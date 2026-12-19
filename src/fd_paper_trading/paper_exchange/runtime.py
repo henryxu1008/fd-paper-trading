@@ -6,6 +6,7 @@ committed quote, order, strategy and accounting cursors.
 
 import asyncio
 import logging
+import os
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from time import monotonic
@@ -53,6 +54,8 @@ class Runtime:
                        "webhooks": Cycle(2)}
         if self.state.public_quotes:
             self.cycles.update(publish=Cycle(1), comparisons=Cycle(10), references=Cycle(60), retention=Cycle(60))
+            if os.getenv("FD_VENUE_ACCOUNTS_FILE"):
+                self.cycles["venue"] = Cycle(10)
         self.scheduler = None
         self.started = None
         self._active = set()
@@ -143,6 +146,10 @@ class Runtime:
 
     async def _invoke(self, name, now):
         state, tape = self.state, self.state.exchange_tape
+        if name == "venue":
+            from .venue_plans import sweep
+
+            return await sweep(state)
         if name == "settlement":
             return await state.exchange_sweeper.sweep()
         if name == "webhooks":

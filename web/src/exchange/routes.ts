@@ -21,6 +21,7 @@ export const pages = {
   mobile: "/mobile",
   developer: "/developer",
   connections: "/connections",
+  venues: "/venues",
   strategies: "/strategies",
   bots: "/bots",
   stress: "/stress",

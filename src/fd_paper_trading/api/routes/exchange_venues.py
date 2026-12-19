@@ -1,0 +1,195 @@
+"""Account-owner access to operator-bound external accounts. No developer keys or paper routes."""
+from contextlib import contextmanager
+from decimal import Decimal
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Path, Request
+from pydantic import Field, StrictBool
+
+from ...paper_exchange import access, venue_accounts, venue_control as control, venue_orders, venue_plans
+from ...paper_exchange.execution import TERMINAL
+from ...paper_exchange.venue_client import VenueError
+from ...paper_exchange.venue_control import Control, Plan, VenueAudit, VenueOrder, scoped
+from ..errors import APIError
+from .exchange_connections import Amount, Confirm, Empty
+from .exchange_security import DB, Owner, private
+from .paper_exchange import _limit_orders
+
+router = APIRouter(prefix="/exchange/venues", tags=["external accounts"], dependencies=[Depends(private)])
+Name = Annotated[str, Path(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
+
+
+class Consent(Confirm):
+    confirmation: str = Field(min_length=1, max_length=40, repr=False)
+
+
+class Ticket(Consent):
+    request_id: UUID
+    symbol: Literal["BTCUSDT", "ETHUSDT"]
+    product: Literal["spot", "swap"]
+    side: Literal["BUY", "SELL"]
+    quantity: Amount
+    price: Amount
+    position_mode: Literal["net"]
+    margin_mode: Literal["cash", "cross", "isolated"]
+    leverage: Amount
+    reduce_only: StrictBool
+
+
+class Grant(Consent):
+    request_id: UUID
+    source_id: UUID
+    budget: Amount
+
+
+@contextmanager
+def boundary():
+    try:
+        yield
+    except VenueError as exc:
+        codes = {"auth": 403, "permissions": 403, "restricted": 403, "configuration": 403,
+                 "unavailable": 503, "disabled": 403, "not_found": 404, "invalid": 422,
+                 "unconfirmed": 409, "conflict": 409, "rejected": 409, "stale": 409,
+                 "busy": 409, "unsupported": 422, "limit": 409, "confirmation": 403}
+        code = exc.code if exc.code in codes else "unavailable"
+        raise APIError("venue_" + code, "Check the external account and order status", codes[code]) from None
+
+
+async def consent(request, owner, name, payload):
+    await access.confirm(request, owner, payload.current_password)
+    if isinstance(payload, Consent) and payload.confirmation != "LIVE " + name:
+        raise VenueError("confirmation")
+    return control.target(owner.id, name)
+
+
+async def account_status(db, state, a, row):
+    ctl = await db.get(Control, (a.owner, a.binding))
+    armed = control.armed(state, a, ctl)
+    rehearsed = await control.rehearsed(db, a)
+    query = scoped(VenueOrder, a).order_by(VenueOrder.created_at.desc())
+    active = list(await db.scalars(query.where(VenueOrder.status.not_in(TERMINAL))))
+    recent = await db.scalars(query.where(VenueOrder.status.in_(TERMINAL)).limit(30))
+    writable = bool(a.can_write and control.operator(state) and state.public_quotes and rehearsed
+                    and control.fresh(row) and not any(o.status in control.UNCERTAIN for o in active)
+                    and not (ctl and ctl.halted and active))
+    plans = []
+    for p in await db.scalars(scoped(Plan, a)):
+        paused = p.status == "active" and (not armed or p.epoch != ctl.epoch)
+        plans.append(dict(id=p.id, source_id=p.source_id, symbol=p.symbol, kind=p.kind,
+                          budget=format(p.budget, "f"), used=format(p.used, "f"),
+                          status="paused" if paused else p.status))
+    logs = await db.scalars(scoped(VenueAudit, a).order_by(VenueAudit.id.desc()).limit(30))
+    row.update(armed=armed, halted=bool(ctl and ctl.halted), rehearsed=rehearsed, writable=writable, plans=plans,
+               orders=[o.public() for o in (*active, *recent)], audit=[dict(at=r.at, action=r.action) for r in logs])
+
+
+@router.get("")
+async def overview(request: Request, db: DB, owner: Owner) -> dict:
+    state = request.app.state
+    with boundary():
+        configured = venue_accounts.accounts(owner.id)
+        page = await venue_accounts.overview(db, owner.id, configured)
+        rows = page["accounts"]
+        for a, row in zip(configured, rows, strict=True):
+            await account_status(db, state, a, row)
+        checks = dict(operator=control.operator(state), public_quotes=state.public_quotes,
+                      credentials=bool(rows) and all(r["can_write"] for r in rows),
+                      rehearsal=bool(rows) and all(r["rehearsed"] for r in rows),
+                      reconciliation=bool(rows) and all(control.fresh(r) for r in rows),
+                      device=False, backup=False)
+        checks.update(control.manual_evidence())
+        return dict(**page, owner_id=owner.id, public_quotes=state.public_quotes,
+                    sources=await venue_plans.sources(db, owner.id) if state.public_quotes else [],
+                    checks=[dict(id=k, passed=v) for k, v in checks.items()])
+
+
+@router.post("/{name}/sync")
+async def sync(name: Name, payload: Empty, request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        access.check_order_quota(request.app.state, owner.id)
+        a = control.target(owner.id, name)
+        control.audit(db, a, "sync")
+        await venue_accounts.sync(db, a)
+    return {"ok": True}
+
+
+@router.post("/{name}/arm")
+async def arm(name: Name, payload: Consent, request: Request, db: DB, owner: Owner) -> dict:
+    state = request.app.state
+    with boundary():
+        a = await consent(request, owner, name, payload)
+        await control.ready(db, state, a)
+        ctl = await db.get(Control, (a.owner, a.binding))
+        epoch = ctl.epoch if ctl else None
+        await db.commit()
+        await control.verify(a, True)
+        await venue_orders.relock(db, state, a, request.state.exchange_session_id)
+        ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
+        if (ctl.epoch if ctl else None) != epoch:
+            raise VenueError("conflict")
+        await control.set_control(db, state, a, True)
+    return {"ok": True}
+
+
+@router.post("/{name}/halt")
+async def halt(name: Name, payload: Confirm, request: Request, db: DB, owner: Owner) -> dict:
+    state = request.app.state
+    with boundary():
+        await access.confirm(request, owner, payload.current_password, emergency=True)
+        a = control.target(owner.id, name)
+        await control.set_control(db, state, a, False)
+        if await venue_orders.drain(db, state, a, request.state.exchange_session_id):
+            raise VenueError("unconfirmed")
+    return {"ok": True}
+
+
+@router.post("/{name}/orders", dependencies=[Depends(_limit_orders)])
+async def place(name: Name, payload: Ticket, request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        a = await consent(request, owner, name, payload)
+        fields = payload.model_dump(exclude={"confirmation", "request_id", "current_password"})
+        await venue_orders.submit(db, request.app.state, a, payload.request_id, fields,
+                                  session_id=request.state.exchange_session_id)
+    return {"ok": True}
+
+
+@router.post("/{name}/orders/{rid}/refresh", dependencies=[Depends(_limit_orders)])
+async def refresh(name: Name, rid: UUID, payload: Empty, request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        await venue_orders.manage(db, request.app.state, control.target(owner.id, name), rid,
+                                  session_id=request.state.exchange_session_id)
+    return {"ok": True}
+
+
+@router.post("/{name}/orders/{rid}/cancel")
+async def cancel(name: Name, rid: UUID, payload: Confirm, request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        a = await consent(request, owner, name, payload)
+        await venue_orders.manage(db, request.app.state, a, rid, cancel=True, session_id=request.state.exchange_session_id)
+    return {"ok": True}
+
+
+@router.post("/{name}/plans")
+async def authorize(name: Name, payload: Grant, request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        a = await consent(request, owner, name, payload)
+        await venue_plans.authorize(db, request.app.state, a, payload.request_id, payload.source_id, Decimal(payload.budget))
+    return {"ok": True}
+
+
+@router.post("/{name}/plans/{pid}/resume")
+async def resume(name: Name, pid: UUID, payload: Consent, request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        a = await consent(request, owner, name, payload)
+        await venue_plans.change(db, request.app.state, a, pid, "resume", request.state.exchange_session_id)
+    return {"ok": True}
+
+
+@router.post("/{name}/plans/{pid}/{action}")
+async def stop_plan(name: Name, pid: UUID, action: Literal["pause", "exit"], payload: Confirm,
+                    request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        a = await consent(request, owner, name, payload)
+        await venue_plans.change(db, request.app.state, a, pid, action, request.state.exchange_session_id)
+    return {"ok": True}

@@ -1,0 +1,139 @@
+import { useState } from "react";
+import Decimal from "decimal.js";
+import { Table } from "./Wallet";
+import { sideLabel, useT } from "./language";
+import { liveText } from "./locales/venues";
+import { connectionText } from "./locales/connections";
+import { awaiting, orderValue, pairs, resting } from "./connectionOrders";
+import { active, type Account, type Instrument, type Confirm, type Source } from "./venueModel";
+import { time } from "./VenueOverview";
+
+type Props = { account: Account; disabled: boolean; confirm: Confirm };
+const instrumentId = (i: Instrument) => [i.product, i.symbol, i.margin_mode].join("-");
+
+function Ticket({ account: a, instrument: i, disabled, confirm }: Props & { instrument: Instrument }) {
+  const t = useT(), w = liveText(t);
+  const [price, setPrice] = useState(""), [quantity, setQuantity] = useState("");
+  const [side, setSide] = useState<"BUY" | "SELL">("BUY");
+  const [reduce, setReduce] = useState(false);
+  const { symbol, product, leverage, margin_mode, position_mode, contract_size } = i;
+  const swap = product === "swap";
+  const reduce_only = swap && (reduce || !active(a));
+  const unit = swap ? w("contracts") : pairs[symbol];
+  const restricted = swap && a.positions.some(p => !p.margin_ratio || new Decimal(p.margin_ratio).lte("1.2"));
+  const value = orderValue(price, quantity, contract_size);
+  const valid = value !== null && new Decimal(price).mod(i.tick).isZero() &&
+    new Decimal(quantity).mod(i.step).isZero() && new Decimal(quantity).gte(i.minimum) &&
+    (!i.min_notional || new Decimal(value).gte(i.min_notional)) && new Decimal(value).lte(a.max_order) &&
+    (reduce_only ? a.positions.some(p => p.symbol === symbol && p.margin_mode === margin_mode &&
+      p.side === (side === "BUY" ? "SHORT" : "LONG") && new Decimal(p.quantity).gte(quantity)) :
+      active(a) && !restricted && !!i.mark_price && new Decimal(price).minus(i.mark_price).abs().lte(new Decimal(i.mark_price).times("0.05"))
+        && (!swap || new Decimal(leverage).lte(a.max_leverage)));
+  const allowed = a.armed && !a.halted && (active(a) || swap) && !disabled;
+  return <form className="live-ticket" autoComplete="off" onSubmit={event => {
+    event.preventDefault();
+    if (allowed && valid) confirm({ kind: "submit", value, contractSize: contract_size, order: {
+      request_id: crypto.randomUUID(), symbol, side, product, price, quantity, leverage, margin_mode, position_mode, reduce_only,
+    } });
+  }}>
+    <p>{w("mark")} {i.mark_price ?? "—"} USDT · {w("tick")} {i.tick} · {w("step")} {i.step} · {w("min")} {i.minimum}
+      {i.min_notional && <> · {w("minAmount")} {i.min_notional} USDT</>}</p>
+    {swap && <><p>{w("unit")} {contract_size} {pairs[symbol]} · {w("net")} · {w(margin_mode)} {leverage}×</p>
+      <p>{w("switch")}</p>
+      {restricted && <p className="gold">{w("lowMargin")}</p>}</>}
+    {!reduce_only && <p>{w("priceLimit")}</p>}
+    <fieldset disabled={!allowed}>
+      <label>{w("side")}<select value={side} onChange={e => setSide(e.target.value as typeof side)}>
+        <option value="BUY">{t(...sideLabel.BUY)}</option><option value="SELL">{t(...sideLabel.SELL)}</option>
+      </select></label>
+      <label>{w("price")}<input inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} /></label>
+      <label>{w("quantity")} ({unit})<input inputMode="decimal" value={quantity} onChange={e => setQuantity(e.target.value)} /></label>
+    </fieldset>
+    {swap && <label className="live-reduce"><input type="checkbox" checked={reduce_only} disabled={!allowed || !active(a)}
+      onChange={e => setReduce(e.target.checked)} />{w("reduce")}</label>}
+    {reduce_only && <p className="gold">{w("reduceOnly")}</p>}
+    {allowed && price && quantity && !valid && <p role="alert" className="down">{w("invalid")}</p>}
+    <div className="live-line"><span>{w("amount")} · <b>{value ?? "—"} USDT</b></span>
+      <button className="live-danger" disabled={!allowed || !valid}>{w("preview")}</button></div>
+  </form>;
+}
+
+export function VenueOrders({ refresh, ...props }: Props & { refresh: (id: string) => void }) {
+  const { account: a, disabled, confirm } = props;
+  const t = useT(), w = liveText(t), c = connectionText(t);
+  const [market, setMarket] = useState("");
+  const choices = a.instruments.filter(i => i.position_mode === "net" && (i.product === "spot" || (a.venue === "okx" && a.allow_swap)));
+  const selected = choices.find(i => instrumentId(i) === market) ?? choices[0];
+  return <>
+    <section className="panel">
+      <h2>{w("orders")} · GTC</h2>
+      {!selected ? <p>{w("noInstrument")}</p> : <>
+        <label>{w("instrument")}<select value={instrumentId(selected)} onChange={e => setMarket(e.target.value)}>
+          {choices.map(i => <option key={instrumentId(i)} value={instrumentId(i)}>
+            {i.symbol} · {w(i.product)} {i.product === "swap" && (w(i.margin_mode) + " " + i.leverage + "×")}
+          </option>)}
+        </select></label>
+        <Ticket key={instrumentId(selected)} {...props} instrument={selected} />
+      </>}
+    </section>
+    <section className="panel">
+      {a.orders.some(awaiting) && <p className="gold">{w("statusUnknown")}</p>}
+      <Table columns={[t("时间 (UTC)", "Time (UTC)"), w("instrument"), w("side"), w("price"),
+        t("成交 / 委托量", "Filled / Ordered"), t("状态", "Status"), t("操作", "Actions")]}
+        rows={a.orders.map(order => ({ key: order.request_id, cells: [
+          <details><summary>{time(order.created_at)}</summary>
+            <p>{c("request")} · {order.request_id}</p><p>{c("client")} · {order.client_id}</p>
+            <p>{c("remote")} · {order.venue_order_id ?? "—"}</p>{order.plan_id && <code>{order.plan_id}</code>}
+          </details>,
+          order.symbol + " · " + w(order.product), t(...sideLabel[order.side]) + (order.reduce_only ? " · " + w("reduce") : ""),
+          order.price, (order.filled ?? "—") + " / " + order.quantity,
+          <strong className={awaiting(order) ? "gold" : ""}>{c(order.status)}</strong>,
+          <div className="live-buttons">
+            {(resting(order) || awaiting(order)) && <button className="outline" disabled={disabled}
+              onClick={() => refresh(order.request_id)}>{w("checkOrder")}</button>}
+            {resting(order) && <button className="outline" disabled={disabled}
+              onClick={() => confirm({ kind: "cancel", order })}>{w("cancel")}</button>}
+          </div>,
+        ] }))} />
+    </section>
+  </>;
+}
+
+export function LivePlans({ account: a, sources, disabled, confirm }: Props & { sources: Source[] }) {
+  const t = useT(), w = liveText(t);
+  const [id, setId] = useState(""), [budget, setBudget] = useState("");
+  const eligible = sources.filter(s => !a.plans.some(p => p.source_id === s.id && p.status !== "exited"));
+  const source = eligible.find(s => s.id === id);
+  const valid = !!orderValue(budget, "1") && new Decimal(budget).lte(a.max_daily);
+  const ready = active(a) && a.allow_auto && !disabled;
+  return <>
+    <section className="panel">
+      <h2>{w("plans")}</h2>
+      <p>{w("planHelp")}</p>
+      {!eligible.length ? <p>{w("sourceNone")}</p> : <>
+        <label>{w("source")}<select disabled={!ready} value={id} onChange={e => setId(e.target.value)}>
+          <option value="">{w("pick")}</option>
+          {eligible.map(s => <option key={s.id} value={s.id}>{w(s.kind)} · {s.name} · {s.symbol}</option>)}
+        </select></label>
+        <label>{w("budget")}<input inputMode="decimal" autoComplete="off" value={budget}
+          disabled={!ready} onChange={e => setBudget(e.target.value)} /></label>
+        {budget && !valid && <p role="alert" className="down">{w("venue_limit")}</p>}
+        <button className="live-danger" disabled={!ready || !source || !valid}
+          onClick={() => source && confirm({ kind: "authorize", source, budget, request_id: crypto.randomUUID() })}>{w("authorize")}</button>
+      </>}
+    </section>
+    <section className="panel"><Table columns={[w("source"), w("budget"), w("spent"), t("状态", "Status"), t("操作", "Actions")]}
+      rows={a.plans.map(plan => ({ key: plan.id, cells: [
+        <details><summary>{w(plan.kind)} · {plan.symbol}</summary><code>{plan.id}</code>
+          <p>{sources.find(s => s.id === plan.source_id)?.name ?? plan.source_id}</p></details>,
+        plan.budget, plan.used, w(plan.status),
+        plan.status === "exited" ? "—" : <div className="live-buttons">
+          {plan.status === "active" ? <button className="outline" disabled={disabled}
+            onClick={() => confirm({ kind: "pause", plan })}>{w("pause")}</button> :
+            <button className="outline" disabled={!ready} onClick={() => confirm({ kind: "resume", plan })}>{w("resume")}</button>}
+          <button className="outline" disabled={disabled} onClick={() => confirm({ kind: "exit", plan })}>{w("exit")}</button>
+        </div>,
+      ] }))} />
+    </section>
+  </>;
+}

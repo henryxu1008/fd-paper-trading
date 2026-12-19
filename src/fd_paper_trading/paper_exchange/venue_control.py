@@ -1,0 +1,198 @@
+"""Explicit production permissions and order records, separate from all practice balances."""
+import hashlib
+import json
+import os
+from decimal import Decimal
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from sqlalchemy import BigInteger, ForeignKey, Index, Numeric, String, select, text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from ..persistence.base import ExchangeBase
+from ..persistence.models import JSONB, User
+from . import access, venue_accounts
+from .connections import SandboxOrder
+from .execution import TERMINAL
+from .venue_client import VenueError
+
+UNCERTAIN = ("submitting", "unknown", "cancel_pending")
+MAX_AGE = 120
+
+
+class Control(ExchangeBase):
+    __tablename__ = "exchange_venue_controls"
+    owner: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
+    binding: Mapped[str] = mapped_column(String(64), primary_key=True)
+    permit: Mapped[str | None] = mapped_column(String(64))
+    epoch: Mapped[UUID] = mapped_column(default=uuid4)
+    halted: Mapped[bool] = mapped_column(default=False)
+
+
+class VenueAudit(ExchangeBase):
+    __tablename__ = "exchange_venue_audit"
+    __table_args__ = (Index("ix_venue_audit_owner", "owner", "binding", "id"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    owner: Mapped[UUID] = mapped_column(ForeignKey(User.id))
+    binding: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(60))
+    at: Mapped[int] = mapped_column(BigInteger, default=access.now)
+    request_id: Mapped[UUID | None]
+
+
+class VenueOrder(ExchangeBase):
+    __tablename__ = "exchange_venue_orders"
+    __table_args__ = (Index("ix_venue_order_day", "owner", "binding", "created_at"),)
+    owner: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(primary_key=True)
+    binding: Mapped[str] = mapped_column(String(64))
+    plan_id: Mapped[UUID | None] = mapped_column(index=True)
+    client_id: Mapped[str] = mapped_column(String(32), unique=True)
+    venue_order_id: Mapped[str | None] = mapped_column(String(64))
+    fields: Mapped[dict] = mapped_column(JSONB)
+    notional: Mapped[Decimal] = mapped_column(Numeric(38, 8))
+    status: Mapped[str] = mapped_column(String(16))
+    filled: Mapped[str | None] = mapped_column(String(48))
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    busy_until: Mapped[int] = mapped_column(BigInteger, default=0)
+    revision: Mapped[int] = mapped_column(BigInteger, default=0)
+
+    def public(self):
+        return {**self.fields, "request_id": self.request_id, "client_id": self.client_id,
+                "venue_order_id": self.venue_order_id, "plan_id": self.plan_id, "filled": self.filled,
+                "status": self.status, "created_at": self.created_at}
+
+
+class Plan(ExchangeBase):
+    __tablename__ = "exchange_venue_plans"
+    __table_args__ = (
+        Index("uq_venue_plan_active", "owner", "binding", "source_id",
+              unique=True, postgresql_where=text("status <> 'exited'")),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    owner: Mapped[UUID] = mapped_column(ForeignKey(User.id))
+    binding: Mapped[str] = mapped_column(String(64))
+    source_id: Mapped[UUID]
+    epoch: Mapped[UUID]
+    kind: Mapped[str] = mapped_column(String(12))
+    symbol: Mapped[str] = mapped_column(String(12))
+    status: Mapped[str] = mapped_column(String(12))
+    budget: Mapped[Decimal] = mapped_column(Numeric(18, 8))
+    used: Mapped[Decimal] = mapped_column(Numeric(18, 8), default=0)
+    cursor: Mapped[int] = mapped_column(BigInteger)
+
+
+def audit(db, account, action, request_id=None):
+    db.add(VenueAudit(owner=account.owner, binding=account.binding, action=action, request_id=request_id))
+
+
+async def revoke_authorizations(db, uid):
+    """The same owner lock protects password resets, order reservation and re-arming."""
+    for ctl in await db.scalars(select(Control).where(Control.owner == uid)):
+        ctl.permit, ctl.epoch = None, uuid4()
+        audit(db, ctl, "revoke")
+
+
+def target(uid, name):
+    for a in venue_accounts.accounts(uid):
+        if a.id == name:
+            return a
+    raise VenueError("not_found")
+
+
+def scoped(model, a):
+    return select(model).where(model.owner == a.owner, model.binding == a.binding)
+
+
+def execution_enabled(state):
+    # The local application must never inherit production access from .env alone.
+    return os.getenv("FD_VENUE_EXECUTION") == "1" and state.settings.live_production_enabled and state.public_quotes
+
+
+def operator(state):
+    return execution_enabled(state) and not state.settings.live_kill_switch
+
+
+def permit(state, a):
+    # A new server process, credentials, alias, limits or permissions require a new arm.
+    return hashlib.sha256(json.dumps([
+        str(state.exchange_instance), str(a.owner), a.binding, a.id, a.key_id(), a.key_id(write=True),
+        str(a.max_order), str(a.max_daily), a.max_leverage, a.allow_auto, a.allow_swap,
+    ]).encode()).hexdigest()
+
+
+def armed(state, a, control):
+    return bool(control and not control.halted and a.can_write and state.public_quotes
+                and operator(state) and control.permit == permit(state, a))
+
+
+def fresh(snapshot):
+    return bool(snapshot and snapshot.get("complete") and snapshot.get("matched")
+                and 0 <= access.now() - (snapshot.get("synced_at") or 0) <= MAX_AGE)
+
+
+async def rehearsed(db, a):
+    return bool(await db.scalar(select(SandboxOrder.client_id).where(
+        SandboxOrder.user_id == a.owner, SandboxOrder.venue == a.venue,
+        SandboxOrder.status.in_(("filled", "canceled")), SandboxOrder.venue_order_id.is_not(None),
+    ).limit(1)))
+
+
+async def verify(a, write):
+    client = a.client(write=write)
+    if await client.identity(write=write) != a.uid:
+        raise VenueError("permissions")
+    return client
+
+
+async def ready(db, state, a, *, reduce=False):
+    if not a.can_write or not operator(state) or not state.public_quotes:
+        raise VenueError("disabled")
+    snapshot = await venue_accounts.latest(db, a)
+    if not reduce:
+        if not await rehearsed(db, a):
+            raise VenueError("unconfirmed")
+        if not fresh(snapshot):
+            raise VenueError("stale")
+        uncertain = scoped(VenueOrder, a).where(VenueOrder.status.in_(UNCERTAIN)).limit(1)
+        if await db.scalar(uncertain):
+            raise VenueError("unconfirmed")
+    if not snapshot:
+        raise VenueError("stale")
+    return snapshot
+
+
+async def set_control(db, state, a, activate):
+    # Caller holds the owner lock. Revocation must work even with a stale snapshot.
+    ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
+    if not ctl:
+        ctl = Control(owner=a.owner, binding=a.binding)
+        db.add(ctl)
+    if activate:
+        await ready(db, state, a)
+        if armed(state, a, ctl):
+            return
+        if ctl.halted and await db.scalar(scoped(VenueOrder, a).where(VenueOrder.status.not_in(TERMINAL)).limit(1)):
+            raise VenueError("unconfirmed")
+        ctl.permit = permit(state, a)
+    else:
+        ctl.permit = None
+    ctl.halted = not activate
+    ctl.epoch = uuid4()
+    audit(db, a, "arm" if activate else "halt")
+    await db.commit()
+
+
+def manual_evidence():
+    """Operator records are separate from the automated release checks."""
+    path = os.getenv("FD_VENUE_EVIDENCE_FILE")
+    if not path or not Path(path).is_absolute():
+        return {}
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        return {key: True for key in ("backup", "device")
+                if isinstance(data.get(key), dict) and data[key].get("passed") is True
+                and type(data[key].get("at")) is int and 0 <= access.now() - data[key]["at"] < 30 * 86400
+                and isinstance(data[key].get("reference"), str) and data[key]["reference"].strip()}
+    except (ValueError, OSError, AttributeError):
+        return {}

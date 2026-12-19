@@ -3,7 +3,6 @@
 import hashlib
 import os
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -15,10 +14,9 @@ from ..api.errors import APIError
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User
 from . import access
-from .execution import Venue
-from .sandbox import Sandbox, SandboxError, Snapshot
+from .execution import TERMINAL, Venue, merge_receipt
+from .sandbox import Sandbox, SandboxError
 
-TERMINAL = ("filled", "canceled", "rejected")
 Operation = Literal["place", "fetch", "cancel"]
 
 
@@ -120,25 +118,6 @@ async def check(db: AsyncSession, uid: UUID, venue: Venue) -> dict:
     return {"ok": True}
 
 
-def _merge(row: SandboxOrder, reply: Snapshot) -> None:
-    # Do not merge a response for a different order or roll back a partial fill.
-    if row.venue_order_id and reply.venue_order_id != row.venue_order_id:
-        raise _failure("unavailable")
-    previous = Decimal(row.filled or "0")
-    filled = Decimal(reply.filled) if reply.filled is not None else previous
-    size = Decimal(row.quantity)
-    if (not previous <= filled <= size
-            or reply.status == "filled" and filled != size
-            or reply.status == "partial" and not 0 < filled < size
-            or reply.status in ("open", "rejected") and filled):
-        raise _failure("unavailable")
-    if reply.filled is not None:
-        row.filled = reply.filled
-    if reply.venue_order_id:
-        row.venue_order_id = reply.venue_order_id
-    row.status = reply.status
-
-
 @dataclass
 class SandboxOrders:
     """Called after interactive authentication has locked the owner row."""
@@ -216,9 +195,9 @@ class SandboxOrders:
         error = None
         if reply:
             try:
-                _merge(row, reply)
-            except APIError as exc:
-                error = exc
+                merge_receipt(row, reply, row.quantity)
+            except (ArithmeticError, ValueError):
+                error = _failure("unavailable")
             row.updated_at = access.now()
         elif operation == "place":
             row.status = "rejected" if failure in ("rejected", "auth", "restricted") else "unknown"

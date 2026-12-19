@@ -1,0 +1,75 @@
+import { useState, type FormEvent } from "react";
+import { Dialog } from "./Dialog";
+import { CurrentPassword } from "./PasswordForm";
+import { sideLabel, useT } from "./language";
+import { liveText } from "./locales/venues";
+import { connectionText } from "./locales/connections";
+import { accountName, challenge, type Account, type Action } from "./venueModel";
+import { pairs } from "./connectionOrders";
+
+function Terms({ action }: { action: Action }) {
+  const t = useT(), w = liveText(t);
+  switch (action.kind) {
+    case "arm": return <><p>{w("armHint")}</p><p>{w("restarts")}</p></>;
+    case "halt": return <p>{w("haltHint")}</p>;
+    case "submit":
+    case "cancel": {
+      const order = action.order;
+      const swap = order.product === "swap";
+      return <>
+        <strong>{order.symbol} · {w(order.product)} · GTC · {t(...sideLabel[order.side])}</strong>
+        {swap && <p>{w(order.margin_mode)} {order.leverage}× · {w("net")} {order.reduce_only && " · " + w("reduce")}</p>}
+        <div className="form-row"><span>{w("price")}</span><b>{order.price}</b></div>
+        <div className="form-row"><span>{w("quantity")}</span><b>{order.quantity} {swap ? w("contracts") : pairs[order.symbol]}</b></div>
+        {action.kind === "submit" ? <>
+          {swap && <p>{w("unit")} · {action.contractSize} {pairs[order.symbol]}</p>}
+          <div className="form-row"><span>{w("amount")}</span><b>{action.value} USDT</b></div>
+        </> : <><code>{action.order.client_id}</code><p>{connectionText(t)("cancelHint")}</p></>}
+      </>;
+    }
+    case "authorize": return <>
+      <strong>{w(action.source.kind)} · {action.source.name} · {action.source.symbol}</strong>
+      <code>{action.source.id}</code><b>{w("budget")} · {action.budget}</b><p>{w("planHelp")}</p>
+    </>;
+    case "pause": case "resume": case "exit": return <>
+      <strong>{w(action.plan.kind)} · {action.plan.symbol}</strong><code>{action.plan.id}</code>
+      <p>{w("spent")} · {action.plan.used} / {action.plan.budget} USDT</p>
+      <p>{w(action.kind === "exit" ? "exitHelp" : action.kind === "pause" ? "pauseHelp" : "planHelp")}</p>
+    </>;
+  }
+}
+
+export function VenueConfirm({ account, email, action, disabled, busy, close, submit }: {
+  account: Account; email: string; action: Action; disabled: boolean; busy: boolean; close: () => void;
+  submit: (credentials: { current_password: string; confirmation?: string }) => void;
+}) {
+  const t = useT(), w = liveText(t);
+  const [phrase, setPhrase] = useState("");
+  const exact = "LIVE " + account.id;
+  const typed = challenge(action);
+  const ready = !busy && !disabled && (!typed || phrase === exact);
+  function confirm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!ready) return;
+    const field = event.currentTarget.elements.namedItem("current_password") as HTMLInputElement;
+    const current_password = field.value;
+    field.value = "";
+    submit(typed ? { current_password, confirmation: phrase } : { current_password });
+  }
+  return <Dialog title={w(action.kind)} close={close} busy={busy}>
+    <form className="money-form credential-form live-confirm" onSubmit={confirm}>
+      <strong className="down">{w("risk")} · {accountName(account)}</strong>
+      <Terms action={action} />
+      {typed && <>
+        <p className="down">{w("alert")}</p>
+        <label>{w("type")} <code>{exact}</code>
+          <input required autoComplete="off" spellCheck={false} autoCapitalize="none"
+            value={phrase} onChange={e => setPhrase(e.target.value)} />
+        </label>
+      </>}
+      <CurrentPassword email={email} />
+      {disabled && !busy && <p role="alert" className="gold">{w("changed")}</p>}
+      <button className="live-danger" disabled={!ready}>{w("verify")} · {w(action.kind)}</button>
+    </form>
+  </Dialog>;
+}

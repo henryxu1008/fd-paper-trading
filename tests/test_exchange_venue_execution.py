@@ -1,0 +1,315 @@
+"""Exercise the production control plane with disposable PostgreSQL and no network."""
+import asyncio
+import json
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+import pytest
+
+from fd_paper_trading.execution.service import RateLimiter
+from fd_paper_trading.paper_exchange import access, venue_plans
+from fd_paper_trading.paper_exchange.connections import SandboxOrder
+from fd_paper_trading.paper_exchange.models import CopyPlan, Entry, Wallet
+from fd_paper_trading.paper_exchange.sandbox import Snapshot
+from fd_paper_trading.paper_exchange.venue_client import VenueError
+from fd_paper_trading.paper_exchange.venue_config import Account
+from fd_paper_trading.paper_exchange.venue_control import manual_evidence
+from test_exchange_venue_accounts import balance, configure, entry, snapshot
+from test_paper_exchange import BASE, user, venue, wallet
+
+PATH = BASE + "/venues"
+PASSWORD = {"current_password": "local-practice-123"}
+YES = dict(**PASSWORD, confirmation="LIVE desk")
+SPOT = dict(symbol="BTCUSDT", product="spot", tick="0.01", step="0.001", minimum="0.001",
+            contract_size="1", leverage="1", margin_mode="cash", mark_price="50000", position_mode="net")
+SWAP = dict(SPOT, product="swap", step="1", minimum="1", contract_size="0.001", leverage="2", margin_mode="cross")
+
+
+def ticket(**changes):
+    return dict(**YES, request_id=str(uuid4()), product="spot", symbol="BTCUSDT", side="BUY",
+                quantity="0.001", price="50000", margin_mode="cash", position_mode="net",
+                leverage="1", reduce_only=False) | changes
+
+
+async def page(v, auth=None):
+    response = await v.client.get(PATH, headers=auth or v.auth)
+    assert response.status_code == 200, response.text
+    assert "dummy-" not in response.text and "123456789" not in response.text
+    return response.json()
+
+
+async def desk(v):
+    return (await page(v))["accounts"][0]
+
+
+async def post(v, action, data=None, expected=200, auth=None):
+    response = await v.client.post(PATH + "/desk/" + action, headers=auth or v.auth, json=data or {})
+    assert response.status_code == expected, (action, response.text)
+    return response.json()
+
+
+async def rehearse(v):
+    async with v.state.db.session_factory() as db:
+        db.add(SandboxOrder(user_id=v.uid, request_id=uuid4(), venue="okx", binding="fixture",
+                            client_id=uuid4().hex, venue_order_id="1", symbol="BTCUSDT", side="BUY",
+                            quantity="0.001", price="50000", filled="0.001", status="filled",
+                            created_at=1, updated_at=1))
+        await db.commit()
+
+
+@pytest.fixture
+async def account(venue, configure, monkeypatch):
+    v = venue
+    v.state = v.app.state
+    v.initial = await wallet(v)
+    configure()
+    v.uid = UUID((await page(v))["owner_id"])
+    v.client_stub = client = AsyncMock()
+    monkeypatch.setattr(Account, "client", lambda self, write=False: client)
+    client.identity.return_value = "123456789"
+    client.read.return_value = snapshot(balances=[balance("USDT", "1000", "1")],
+                                        positions=[], instruments=[SPOT, SWAP], events=[])
+    client.place.return_value = Snapshot("open", "42", "0")
+    client.cancel.return_value = Snapshot("cancel_pending", "42")
+    client.fetch.return_value = Snapshot("canceled", "42", "0")
+    configure(entry(v.uid, id="desk", max_order="100", max_daily="150", max_leverage=3,
+                    write_env="FD_FIXTURE_WRITER", allow_auto=True, allow_swap=True))
+    monkeypatch.setattr(v.state, "settings", v.state.settings.model_copy(update={
+        "live_production_enabled": True, "live_kill_switch": False,
+    }))
+    monkeypatch.setattr(v.state, "public_quotes", True)
+    monkeypatch.setattr(v.state, "access_limiter", RateLimiter(rate=10, burst=50))
+    monkeypatch.setattr(type(v.state.exchange_runtime), "leader", property(lambda _: True))
+    monkeypatch.setenv("FD_VENUE_EXECUTION", "1")
+    return v
+
+
+@pytest.fixture
+async def armed(account):
+    v = account
+    await rehearse(v)
+    await post(v, "sync")
+    await post(v, "arm", YES)
+    assert (await desk(v))["armed"]
+    return v
+
+
+async def test_owner_rehearsal_operator_identity_rotation_and_no_paper_routing(account, monkeypatch):
+    v = account
+    other = await user(v.client)
+    assert not (await page(v, other))["accounts"]
+    await post(v, "sync", expected=404, auth=other)
+    await post(v, "sync")
+    await post(v, "arm", YES, 409)
+    await rehearse(v)
+    monkeypatch.delenv("FD_VENUE_EXECUTION")
+    await post(v, "arm", YES, 403)
+    monkeypatch.setenv("FD_VENUE_EXECUTION", "1")
+    monkeypatch.setattr(v.state, "public_quotes", False)
+    await post(v, "arm", YES, 403)
+    monkeypatch.setattr(v.state, "public_quotes", True)
+    await post(v, "arm", dict(YES, confirmation="LIVE other"), 403)
+    await post(v, "arm", dict(YES, current_password="wrong"), 403)
+    v.client_stub.identity.return_value = "7"
+    await post(v, "arm", YES, 403)
+    v.client_stub.identity.return_value = "123456789"
+    await post(v, "arm", YES)
+    monkeypatch.setenv("FD_FIXTURE_WRITER_SECRET", "dummy-replacement")
+    await post(v, "orders", ticket(), 403)
+    assert not (await desk(v))["armed"]
+    v.client_stub.place.assert_not_called()
+    assert await wallet(v) == v.initial
+
+
+async def test_halt_wins_race_with_pending_activation(account):
+    v = account
+    await rehearse(v)
+    await post(v, "sync")
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(**kwargs):
+        started.set()
+        await asyncio.wait_for(release.wait(), 15)
+        return "123456789"
+
+    v.client_stub.identity.side_effect = slow
+    pending = asyncio.create_task(post(v, "arm", YES, 409))
+    await asyncio.wait_for(started.wait(), 10)
+    await post(v, "halt", PASSWORD)
+    release.set()
+    await pending
+    assert (await desk(v))["halted"]
+
+
+async def test_unknown_does_not_retry_and_late_fill_wins_over_cancel(armed):
+    v = armed
+    v.client_stub.place.side_effect = VenueError("unavailable")
+    order = ticket()
+    await post(v, "orders", order, 409)
+    assert (await desk(v))["orders"][0]["status"] == "unknown"
+    await post(v, "orders", order)
+    await post(v, "orders", dict(order, side="SELL"), 409)
+    await post(v, "orders", ticket(), 409)
+    v.client_stub.place.assert_awaited_once()
+    v.client_stub.fetch.return_value = Snapshot("partial", "42", "0.0005")
+    await post(v, "halt", PASSWORD, 409)
+    assert (await desk(v))["orders"][0]["status"] == "cancel_pending"
+    v.client_stub.fetch.return_value = Snapshot("filled", "42", "0.001")
+    assert await venue_plans.sweep(v.state) == (1, 0)
+    row = await desk(v)
+    assert row["halted"] and row["orders"][0]["status"] == "filled"
+    v.client_stub.cancel.assert_awaited_once()
+    await post(v, "orders", ticket(), 403)
+    assert await wallet(v) == v.initial
+
+
+async def test_concurrent_reservation_replay_limits_and_mismatched_receipt(armed):
+    v = armed
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args):
+        started.set()
+        await asyncio.wait_for(release.wait(), 20)
+        return Snapshot("open", "42", "0")
+
+    v.client_stub.place.side_effect = slow
+    order = ticket(quantity="0.002")
+    pending = asyncio.create_task(post(v, "orders", order))
+    await asyncio.wait_for(started.wait(), 10)
+    await asyncio.gather(*(post(v, "orders", order) for _ in range(4)), post(v, "orders", ticket(), 409))
+    release.set()
+    await pending
+    v.client_stub.place.assert_awaited_once()
+    await post(v, "orders", ticket(quantity="0.002"), 409)
+    path = "orders/" + order["request_id"]
+    v.client_stub.fetch.return_value = Snapshot("filled", "43", "0.002")
+    await post(v, path + "/refresh", expected=409)
+    assert (await desk(v))["orders"][0]["status"] == "unknown"
+    v.client_stub.fetch.return_value = Snapshot("open", "42", "0")
+    await post(v, path + "/refresh")
+    await post(v, path + "/cancel", PASSWORD)
+    v.client_stub.fetch.return_value = Snapshot("canceled", "42", "0")
+    await post(v, path + "/refresh")
+    assert (await desk(v))["orders"][0]["status"] == "canceled"
+    await post(v, "orders", ticket(quantity="0.002"), 409)
+
+
+async def test_swap_position_guard_and_reduce_only_during_failed_sync(armed):
+    v = armed
+    swap = ticket(product="swap", leverage="2", margin_mode="cross", quantity="1")
+    await post(v, "orders", dict(swap, leverage="4"), 409)
+    await post(v, "orders", dict(swap, price="54000"), 409)
+    await post(v, "orders", dict(swap, quantity="1.1"), 422)
+    await post(v, "orders", dict(swap, quantity="3"), 409)
+    pos = dict(snapshot()["positions"][0], margin_mode="cross", margin_ratio="1.1")
+    v.client_stub.read.return_value["positions"] = [pos]
+    await post(v, "sync")
+    await post(v, "sync")
+    await post(v, "orders", swap, 409)
+    v.client_stub.read.side_effect = VenueError("unavailable")
+    await post(v, "sync", expected=503)
+    await post(v, "orders", ticket(), 409)
+    await post(v, "orders", dict(swap, reduce_only=True), 409)
+    await post(v, "orders", dict(swap, reduce_only=True, side="SELL"))
+    v.client_stub.place.assert_awaited_once()
+    assert v.client_stub.place.await_args.args[1]["reduce_only"] is True
+
+
+async def signal(v, source, *, side="BUY", age=0):
+    async with v.state.db.session_factory() as db:
+        w = await db.get(Wallet, v.uid)
+        w.sequence += 1
+        db.add(Entry(user_id=v.uid, sequence=w.sequence, kind="COPY_" + side, amount=0,
+                     balance=w.available, occurred_at=access.now() - age,
+                     detail=dict(symbol="BTCUSDT", copy_id=str(source), source="public", sample=access.now() - age,
+                                 price="50000", quantity="0.001")))
+        await db.commit()
+
+
+@pytest.mark.parametrize("origin", ["copy", "strategy", "bot"])
+async def test_explicit_grant_skips_history_and_paused_signals_and_tracks_inventory(armed, origin):
+    v = armed
+    source, pid = uuid4(), str(uuid4())
+    async with v.state.db.session_factory() as db:
+        db.add(CopyPlan(user_id=v.uid, id=source, leader="fixture", symbol="BTCUSDT", status="RUNNING",
+                        spec={"origin": origin} if origin != "copy" else None, budget=100, cash=100,
+                        quantity=0, avg_price=0, cost_basis=0, realized_pnl=0, fees=0,
+                        fills=0, started_at=1, last_bar=1))
+        await db.commit()
+    await signal(v, source)
+    grant = dict(YES, source_id=str(source), request_id=pid, budget="100")
+    await post(v, "plans", grant)
+    path = f"plans/{pid}/"
+    assert await venue_plans.sweep(v.state) == (1, 0)
+    v.client_stub.place.assert_not_called()
+    await signal(v, source, side="SELL")
+    assert await venue_plans.sweep(v.state) == (1, 1)
+    assert (await desk(v))["plans"][0]["status"] == "paused"
+    await post(v, path + "resume", YES)
+    await signal(v, source, age=90)
+    assert await venue_plans.sweep(v.state) == (1, 1)
+    v.client_stub.place.assert_not_called()
+    await post(v, path + "resume", YES)
+    await signal(v, source)
+    v.client_stub.place.return_value = Snapshot("filled", "42", "0.001")
+    await venue_plans.sweep(v.state)
+    await venue_plans.sweep(v.state)
+    v.client_stub.place.assert_awaited_once()
+    await post(v, path + "pause", PASSWORD)
+    await signal(v, source)
+    await post(v, path + "resume", YES)
+    await signal(v, source, side="SELL")
+    assert await venue_plans.sweep(v.state) == (1, 0)
+    assert v.client_stub.place.await_count == 2
+    await signal(v, source)
+    assert await venue_plans.sweep(v.state) == (1, 1)
+    plan = (await desk(v))["plans"][0]
+    assert plan["status"] == "paused" and plan["used"] == "100.00000000"
+    await post(v, path + "exit", PASSWORD)
+    await post(v, path + "resume", YES, 409)
+    assert (await desk(v))["plans"][0]["status"] == "exited"
+
+
+async def test_account_revocation_and_independent_emergency_limit(armed):
+    v = armed
+    async with v.state.db.session_factory() as db:
+        await access.locked_user(db, v.uid)
+        await access.revoke_all(db, v.uid)
+        await db.commit()
+    assert (await v.client.get(PATH, headers=v.auth)).status_code == 401
+    from sqlalchemy import select
+    from fd_paper_trading.paper_exchange.venue_control import Control, VenueAudit
+    async with v.state.db.session_factory() as db:
+        ctl = await db.scalar(select(Control).where(Control.owner == v.uid))
+        assert ctl.permit is None
+        assert await db.scalar(select(VenueAudit).where(VenueAudit.owner == v.uid, VenueAudit.action == "revoke"))
+
+
+async def test_halt_during_preflight_invalidates_pending_submission(armed):
+    v = armed
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(_fields):
+        started.set()
+        await asyncio.wait_for(release.wait(), 15)
+
+    v.client_stub.preflight.side_effect = slow
+    pending = asyncio.create_task(post(v, "orders", ticket(), 403))
+    await asyncio.wait_for(started.wait(), 10)
+    v.state.access_limiter = RateLimiter(rate=0.01, burst=1)
+    assert v.state.access_limiter.allow(v.uid)
+    await post(v, "halt", PASSWORD)
+    release.set()
+    await pending
+    v.client_stub.place.assert_not_called()
+    assert not (await desk(v))["orders"]
+
+
+def test_acceptance_never_defaults_to_verified(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.json"
+    monkeypatch.setenv("FD_VENUE_EVIDENCE_FILE", str(path))
+    assert not manual_evidence()
+    now = access.now()
+    record = dict(passed=True, at=now, reference="local-test")
+    path.write_text(json.dumps(dict(backup=record, device=dict(record, at=now - 31 * 86400))))
+    assert manual_evidence() == {"backup": True}

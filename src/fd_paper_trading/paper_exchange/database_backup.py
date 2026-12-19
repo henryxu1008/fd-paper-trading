@@ -109,6 +109,18 @@ class Instance:
                         UPDATE exchange_webhooks SET sealed = NULL, lease = NULL, lease_until = NULL,
                           next_attempt = NULL WHERE sealed IS NOT NULL;
                     END IF;
+                    -- Restore observations and unresolved orders, never the authority to
+                    -- initiate trades. Do not set halted: that would request cancellation.
+                    IF to_regclass('exchange_venue_controls') IS NOT NULL THEN
+                        UPDATE exchange_venue_controls SET permit = NULL WHERE permit IS NOT NULL;
+                    END IF;
+                    IF to_regclass('exchange_venue_plans') IS NOT NULL THEN
+                        UPDATE exchange_venue_plans SET status = 'paused' WHERE status = 'active';
+                    END IF;
+                    IF to_regclass('exchange_venue_snapshots') IS NOT NULL THEN
+                        UPDATE exchange_venue_snapshots SET busy_until = NULL,
+                          data = data || '{"complete":false,"matched":false,"changes":["restore_required"]}'::jsonb;
+                    END IF;
                 END $cleanup$;
                 DELETE FROM exchange_sessions;
                 DELETE FROM exchange_recovery;

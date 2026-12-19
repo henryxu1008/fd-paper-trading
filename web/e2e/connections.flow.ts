@@ -1,4 +1,5 @@
-import { expect, test, type Response } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { registerForExchange } from "./exchangeRegistration";
 import type { Snapshot } from "../src/exchange/connectionOrders";
 
 // Ensure the browser sends all fixture traffic through Playwright, including in WebKit.
@@ -11,25 +12,7 @@ test("guard exchange test orders behind configuration and verify the external ve
   const base = "/api/v1/exchange/connections";
   const calls: string[] = [];
   // Keep registration, login and the first protected read on the real server.
-  await page.goto("/connections");
-  await page.getByRole("link", { name: "去注册" }).click();
-  await expect(page).toHaveURL(/\/register$/);
-  // BrowserRouter updates the URL before the transition has replaced the
-  // login form. Both forms have email and password fields.
-  const form = page.locator(".auth-form").filter({
-    has: page.getByRole("heading", { name: "注册账户", exact: true }),
-  });
-  await expect(form).toBeVisible();
-  const email = "simulate-" + crypto.randomUUID() + "@example.invalid";
-  await form.getByLabel("邮箱", { exact: true }).fill(email);
-  await form.getByLabel("密码", { exact: true }).fill(password);
-  await expect(form.getByLabel("邮箱", { exact: true })).toHaveValue(email);
-  const responses = new Map<string, Response>();
-  page.on("response", response => responses.set(new URL(response.url()).pathname, response));
-  await form.getByRole("button", { name: "注册", exact: true }).click();
-  await expect.poll(() => responses.get("/api/v1/auth/register")?.status()).toBe(201);
-  await expect.poll(() => responses.get("/api/v1/auth/login")?.status()).toBe(200);
-  await expect(page).toHaveURL(/\/connections$/);
+  const responses = await registerForExchange(page, "/connections", password);
   const panel = page.locator(".connections-page");
   const button = (name: string) => panel.getByRole("button", { name, exact: true });
   const width = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth))
