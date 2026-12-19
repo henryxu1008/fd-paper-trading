@@ -24,3 +24,20 @@
 .pt-ledger a { display:inline-block; margin-top:8px; }
 @media (max-width: 950px) { .pt-grid { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } .pt-chart { grid-column:1/-1; } }
 @media (max-width: 600px) { .pt-grid, .pt-ledger { grid-template-columns:minmax(0,1fr); } .pt-chart { grid-column:1; } .pt-quotes dl { grid-template-columns:repeat(2,minmax(0,1fr)); } .pt-ticket .row { gap:8px; } }
+
+.pp-market button[aria-pressed="true"] { border-color: #d3a76d; color: #f6d095; background: #2e251c; }
+.pp-buttons { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.pp-trade { display:grid; grid-template-columns:minmax(0,1.05fr) minmax(0,.85fr) minmax(0,1fr); gap:12px; align-items:start; }
+.pp-terminal .pp-details { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.pp-terminal .pp-mark { color:inherit; font-size:1.25rem; font-variant-numeric:tabular-nums; font-weight:700; margin-bottom:5px; }
+.pp-trade :is(p + button, p + .pp-buttons), .pp-message button { margin-top:10px; }
+.pp-form fieldset { display:grid; gap:10px; padding:0; margin:0; border:0; min-width:0; }
+.pp-form legend { margin-bottom:5px; }
+.pp-form label { display:grid; gap:4px; min-width:0; }
+.pp-form .pp-buttons label { display:flex; align-items:center; gap:4px; }
+.pp-form :is(input,select) { min-width:0; max-width:100%; }
+.pp-ledger li { display:grid; gap:3px; overflow-wrap:anywhere; }
+.pp-ledger li time { color:var(--muted); font-size:12px; }
+.pp-ledger ul { margin-top:8px; }
+@media (max-width:950px) { .pp-trade { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:600px) { .pp-trade { grid-template-columns:minmax(0,1fr); } }

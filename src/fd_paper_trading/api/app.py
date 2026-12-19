@@ -166,6 +166,21 @@ def create_app(
     if not paper_only:
         app.include_router(accounts.live_router, prefix="/api/v1")
         app.include_router(strategies.router, prefix="/api/v1")
+    else:
+        # Never attach this exercise to a non-local or non-PostgreSQL store.
+        from sqlalchemy.engine import make_url
+
+        paper_db = make_url(url)
+        if (
+            paper_db.drivername == "postgresql+asyncpg"
+            and paper_db.host in {"127.0.0.1", "localhost", "::1"}
+            and paper_db.database == "paper_trading_local"
+            and paper_db.port
+            and not paper_db.query
+        ):
+            from .routes import paper_perpetual
+
+            app.include_router(paper_perpetual.router, prefix="/api/v1")
     app.include_router(groups.router, prefix="/api/v1")
     app.include_router(instruments.router, prefix="/api/v1")
     app.include_router(ws_route.router)  # mounts /ws at root
