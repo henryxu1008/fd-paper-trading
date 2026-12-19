@@ -13,6 +13,7 @@ import { WatchGroups, useWatchGroup } from "./WatchGroups";
 import { TerminalTools, Comparison, useDesk } from "./Desk";
 import TradingChart from "./TradingChart";
 import OrderTicket from "./OrderTicket";
+import { useDiscipline } from "./disciplineState";
 import { Activity } from "./Wallet";
 import type { Category, Detail, Level, Market, Product, Snapshot } from "./types";
 import "./terminal.css";
@@ -139,7 +140,8 @@ function Workspace(props: Props) {
   const { product, snapshot, market, detail } = props;
   const t = useT();
   const { hash, search } = useLocation();
-  const { signedIn } = useExchange();
+  const { signedIn, portfolio } = useExchange();
+  const discipline = useDiscipline(signedIn ? portfolio?.user.id : undefined);
   const [current, setCurrent] = useState<Tab>("order");
   const desk = useDesk(market, setCurrent);
   const group = useMemo(() => new ChartGroup(), [detail.timeframe, market.symbol]);
@@ -158,7 +160,8 @@ function Workspace(props: Props) {
     { id: "order", text: t("交易", "Trade") }, { id: "chart", text: t("图表", "Chart") },
     { id: "book", text: t("盘口", "Book") }, { id: "markets", text: t("市场", "Markets") },
   ];
-  const ticket = <OrderTicket key={intent} product={product} snapshot={snapshot} market={market} limit={limit} setLimit={setLimit} />;
+  const ticket = <OrderTicket key={intent} product={product} snapshot={snapshot} market={market} limit={limit} setLimit={setLimit}
+    blocked={discipline.isError ? undefined : discipline.data?.blocked[0]} />;
   const sideTicket = options || signedIn;
   const pickPrice = (price: string) => {
     setLimit(price);

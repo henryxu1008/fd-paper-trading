@@ -63,6 +63,8 @@ export function TradeReport({ report, wallet, children }: {
   if (/^[A-Z]{5,12}$/.test(symbol)) common.set("symbol", symbol);
   if (["manual", "copy", "strategy", "trader", "bot"].includes(source)) common.set("source", source);
   if (Object.hasOwn(productLabel, product)) common.set("product", product);
+  const journal = new URLSearchParams(common);
+  journal.delete("source");
   // Dates in the form are inclusive UTC calendar days. The API end is exclusive.
   const from = start ? Date.parse(start + "T00:00:00Z") / 1000 : undefined;
   const until = end ? Date.parse(end + "T00:00:00Z") / 1000 + day : undefined;
@@ -86,9 +88,12 @@ export function TradeReport({ report, wallet, children }: {
   const key = JSON.stringify(params);
   return <div className="wallet trade-report">
     <header className="page-top"><h1>{titles[report]}</h1>
-      <Link className="outline" to={{ pathname: "/" + other, search: common.toString() }}>
-        {titles[other]}<IconArrowRight size={15} />
-      </Link>
+      <div className="wallet-links">
+        <Link className="outline" to={{ pathname: "/journal", search: journal.toString() }}>{t("交易日志", "Trading journal")}</Link>
+        <Link className="outline" to={{ pathname: "/" + other, search: common.toString() }}>
+          {titles[other]}<IconArrowRight size={15} />
+        </Link>
+      </div>
     </header>
     <div className="panel report-controls">
       <div className="report-filters">

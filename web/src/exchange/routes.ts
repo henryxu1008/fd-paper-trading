@@ -13,6 +13,8 @@ export const pages = {
   messages: "/messages",
   orders: "/orders",
   review: "/review",
+  journal: "/journal",
+  discipline: "/discipline",
   security: "/security",
   admin: "/admin",
   assistant: "/assistant",

@@ -14,25 +14,32 @@ import { pages, products } from "./routes";
 import "./exchange.css";
 
 const Terminal = lazy(() => import("./Terminal"));
-const Leaders = lazy(() => import("./Leaders"));
-const Messages = lazy(() => import("./Messages"));
-const Orders = lazy(() => import("./Orders"));
-const Review = lazy(() => import("./Review"));
-const Security = lazy(() => import("./Security"));
-const Admin = lazy(() => import("./Admin"));
-const Assistant = lazy(() => import("./Assistant"));
-const Mobile = lazy(() => import("./Mobile"));
-const Developer = lazy(() => import("./Developer"));
 const Recover = lazy(() => import("./Recover"));
-const Strategies = lazy(() => import("./Strategies"));
-const DataCenter = lazy(() => import("./DataCenter"));
-const Accounting = lazy(() => import("./Accounting"));
-const Social = lazy(() => import("./Social").then(mod => ({ default: mod.Social })));
-const Research = lazy(() => import("./Research"));
-const Bots = lazy(() => import("./Bots"));
-const Stress = lazy(() => import("./Stress"));
 const Activities = lazy(() => import("./Activities"));
-const Support = lazy(() => import("./Support"));
+// Keep paths shared with the safe login return list. Each screen still has
+// its own lazy chunk and suspense boundary.
+const screens = [
+  [pages.data, lazy(() => import("./DataCenter"))],
+  [pages.accounting, lazy(() => import("./Accounting"))],
+  [pages.social, lazy(() => import("./Social").then(mod => ({ default: mod.Social })))],
+  [pages.research, lazy(() => import("./Research"))],
+  [pages.leaders, lazy(() => import("./Leaders"))],
+  [pages.strategies, lazy(() => import("./Strategies"))],
+  [pages.bots, lazy(() => import("./Bots"))],
+  [pages.stress, lazy(() => import("./Stress"))],
+  [pages.support, lazy(() => import("./Support"))],
+  [pages.activities, Activities],
+  [pages.messages, lazy(() => import("./Messages"))],
+  [pages.orders, lazy(() => import("./Orders"))],
+  [pages.review, lazy(() => import("./Review"))],
+  [pages.security, lazy(() => import("./Security"))],
+  [pages.admin, lazy(() => import("./Admin"))],
+  [pages.assistant, lazy(() => import("./Assistant"))],
+  [pages.mobile, lazy(() => import("./Mobile"))],
+  [pages.developer, lazy(() => import("./Developer"))],
+  [pages.journal, lazy(() => import("./Journal"))],
+  [pages.discipline, lazy(() => import("./Discipline"))],
+] as const;
 const cache = new QueryClient({
   defaultOptions: { queries: {
     networkMode: window.fdPaperDevice ? "always" : "online",
@@ -56,28 +63,13 @@ export default function ExchangeApp() {
           <Route element={<Shell />}>
             <Route index element={<Home />} />
             <Route path={pages.markets} element={<Markets />} />
-            <Route path={pages.data} element={<Suspense fallback={<Loading />}><DataCenter /></Suspense>} />
-            <Route path={pages.accounting} element={<Suspense fallback={<Loading />}><Accounting /></Suspense>} />
-            <Route path={pages.social} element={<Suspense fallback={<Loading />}><Social /></Suspense>} />
-            <Route path={pages.research} element={<Suspense fallback={<Loading />}><Research /></Suspense>} />
-            <Route path={pages.leaders} element={<Suspense fallback={<Loading />}><Leaders /></Suspense>} />
+            {screens.map(([path, Screen]) =>
+              <Route key={path} path={path}
+                element={<Suspense fallback={<Loading />}><Screen /></Suspense>} />)}
             <Route path="login" element={<Auth key="login" />} />
             <Route path="register" element={<Auth key="register" register />} />
             <Route path={pages.account} element={<ProfilePage />} />
-            <Route path={pages.strategies} element={<Suspense fallback={<Loading />}><Strategies /></Suspense>} />
-            <Route path={pages.bots} element={<Suspense fallback={<Loading />}><Bots /></Suspense>} />
-            <Route path={pages.stress} element={<Suspense fallback={<Loading />}><Stress /></Suspense>} />
-            <Route path={pages.support} element={<Suspense fallback={<Loading />}><Support /></Suspense>} />
-            <Route path={pages.activities} element={<Suspense fallback={<Loading />}><Activities /></Suspense>} />
             <Route path={pages.invites} element={<Suspense fallback={<Loading />}><Activities invites /></Suspense>} />
-            <Route path={pages.messages} element={<Suspense fallback={<Loading />}><Messages /></Suspense>} />
-            <Route path={pages.orders} element={<Suspense fallback={<Loading />}><Orders /></Suspense>} />
-            <Route path={pages.review} element={<Suspense fallback={<Loading />}><Review /></Suspense>} />
-            <Route path={pages.security} element={<Suspense fallback={<Loading />}><Security /></Suspense>} />
-            <Route path={pages.admin} element={<Suspense fallback={<Loading />}><Admin /></Suspense>} />
-            <Route path={pages.assistant} element={<Suspense fallback={<Loading />}><Assistant /></Suspense>} />
-            <Route path={pages.mobile} element={<Suspense fallback={<Loading />}><Mobile /></Suspense>} />
-            <Route path={pages.developer} element={<Suspense fallback={<Loading />}><Developer /></Suspense>} />
             <Route path="recover" element={<Suspense fallback={<Loading />}><Recover /></Suspense>} />
             <Route path={pages.wallet} element={<Wallet />} />
             {(["spot", "futures", "options"] as const).map(product => {

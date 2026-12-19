@@ -1,0 +1,144 @@
+"""Opt-in practice limits, derived from successful commands and realized fills."""
+
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Numeric, func, or_, select
+from sqlalchemy.orm import Mapped, mapped_column
+
+from ..api.errors import APIError
+from ..persistence.base import ExchangeBase
+from ..persistence.models import User
+from . import access, assets
+from .catalogue import DAY
+from .matching import FILLS
+from .models import Entry, Trade
+from .review import realized_amount
+from .rules import ZERO, number
+from .service import Exchange
+from .valuation import read_wallet
+
+
+class Discipline(ExchangeBase):
+    __tablename__ = "exchange_discipline"
+    __table_args__ = (
+        CheckConstraint("version > 0"),
+        CheckConstraint("max_orders BETWEEN 1 AND 1000"),
+        CheckConstraint("max_loss BETWEEN 0.01 AND 1000000000"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
+    version: Mapped[int] = mapped_column(BigInteger)
+    max_orders: Mapped[int | None]
+    max_loss: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    cooldown_until: Mapped[int | None] = mapped_column(BigInteger)
+
+
+def _adds_risk(intent: dict) -> bool:
+    action = intent["action"]
+    if action == "place":
+        return intent["side"] != "SELL"  # Spot inventory is fully covered, including protective sells.
+    if action == "asset":
+        # Converting USDT to crypto enters the same spot book as a buy.
+        return intent["operation"] == "convert" and intent["to_asset"] in assets.CRYPTO
+    if action == "copy_control":
+        return intent["operation"] == "resume"
+    return action in {"copy_start", "strategy_start", "trader_copy", "bot_start"}
+
+
+async def _usage(exchange: Exchange, now: int) -> tuple[int, Decimal]:
+    # Only the command receipt carries request_id. In particular, neither the
+    # separate initial hold of a partial fill nor its later slices count again.
+    start = now - now % DAY
+    command = Entry.request_id.is_not(None) & or_(
+        Entry.kind.in_(("BUY", "OPEN", "PREMIUM", "COPY_START", "COPY_RESUME")),
+        (Entry.kind == "HOLD") & (Trade.side != "SELL"),
+    )
+    # Resetting practice funds starts a new review period, not a new UTC day.
+    # Keep both sides of a reset, and omit plan-level PnL and cash transfers.
+    query = (
+        select(
+            func.count().filter(command),
+            func.coalesce(func.sum(realized_amount()).filter(Entry.kind.in_(FILLS)), ZERO),
+        )
+        .select_from(Entry)
+        .outerjoin(Trade, (Trade.user_id == Entry.user_id) & (Trade.id == Entry.trade_id))
+        .where(Entry.user_id == exchange.user_id, Entry.occurred_at >= start, Entry.occurred_at < start + DAY)
+    )
+    orders, pnl = (await exchange.session.execute(query)).one()
+    return orders, pnl
+
+
+def _blocked(policy: Discipline, now: int, orders: int, pnl: Decimal) -> list[str]:
+    reasons = []
+    if policy.cooldown_until and policy.cooldown_until > now:
+        reasons.append("discipline_cooldown")
+    if policy.max_orders is not None and orders >= policy.max_orders:
+        reasons.append("discipline_orders")
+    if policy.max_loss is not None and pnl <= -policy.max_loss:
+        reasons.append("discipline_loss")
+    return reasons
+
+
+async def refusal(exchange: Exchange, intent: dict, now: int) -> APIError | None:
+    """Call with the wallet locked, after settlement and request replay checks."""
+    if not _adds_risk(intent):
+        return None
+    policy = await exchange.session.get(Discipline, exchange.user_id, populate_existing=True)
+    if policy is None:
+        return None
+    # Most wallets have no policy. Cooldown-only accounts need no ledger scan.
+    orders, pnl = await _usage(exchange, now) if policy.max_orders or policy.max_loss else (0, ZERO)
+    # The command day follows the venue tick. A cooldown lasts whole seconds
+    # even on the two-second synthetic tape.
+    blocked = _blocked(policy, exchange.clock(), orders, pnl)
+    if blocked:
+        return APIError(blocked[0], "Personal practice limits prevent new exposure", 409)
+    return None
+
+
+async def snapshot(exchange: Exchange, policy: Discipline | None = None) -> dict:
+    if policy is None:
+        policy = await exchange.session.get(Discipline, exchange.user_id) or Discipline(version=0)
+    now = exchange.clock()
+    start = now - now % DAY
+    orders, pnl = await _usage(exchange, now)
+    blocked = _blocked(policy, now, orders, pnl)
+    return {
+        "version": policy.version, "max_orders": policy.max_orders,
+        "max_loss": format(policy.max_loss, ".2f") if policy.max_loss is not None else None,
+        "cooldown_until": policy.cooldown_until if "discipline_cooldown" in blocked else None,
+        "day_start": start, "day_end": start + DAY, "now": now,
+        "orders": orders, "realized_pnl": number(pnl), "blocked": blocked,
+    }
+
+
+async def update(
+    exchange: Exchange, owner: User, request, version: int, *,
+    max_orders: int | None = None, max_loss: Decimal | None = None, minutes: int | None = None,
+) -> dict:
+    # The interactive user lock serializes settings updates and first-wallet
+    # creation. Take the shared wallet lock next to order this write against
+    # commands, without creating a grant or executing orders on a settings page.
+    await read_wallet(exchange)
+    db = exchange.session
+    policy = await db.get(Discipline, owner.id)
+    if version != (policy.version if policy else 0):
+        raise APIError("discipline_conflict", "Refresh the latest practice limits", 409)
+    if policy is None:
+        policy = Discipline(user_id=owner.id, version=0)
+        db.add(policy)
+    if minutes is None:
+        policy.max_orders, policy.max_loss = max_orders, max_loss
+        action = "discipline_update"
+    else:
+        now = exchange.clock()
+        if policy.cooldown_until and policy.cooldown_until > now:
+            raise APIError("discipline_cooldown", "The current break is still active", 409)
+        policy.cooldown_until = now + minutes * 60
+        action = "discipline_cooldown"
+    policy.version += 1
+    access.record(db, owner, request, action)
+    result = await snapshot(exchange, policy)
+    await db.commit()
+    return result

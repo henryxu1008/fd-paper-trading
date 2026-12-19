@@ -6,16 +6,9 @@ if (!database) throw new Error("Use an isolated FD_EXCHANGE_TEST_URL for paper e
 const baseURL = "http://127.0.0.1:39091";
 const python = process.platform === "win32" ? ".venv\\Scripts\\python.exe" : ".venv/bin/python";
 
-const flows = ["exchange.flow.ts", "management.flow.ts", "review.flow.ts", "authenticator.flow.ts",
-  "strategies.flow.ts", "community.flow.ts", "support.flow.ts",
-  "charts.flow.ts", "risk.flow.ts", "desk.flow.ts", "stress.flow.ts", "bots.flow.ts", "workshop.flow.ts",
-  "markets.flow.ts", "data-center.flow.ts", "research.flow.ts", "advanced.flow.ts", "accounting.flow.ts",
-  "social.flow.ts", "runtime.flow.ts", "assistant.flow.ts", "governance.flow.ts",
-  "mobile.flow.ts", "developer.flow.ts"];
-
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: [...flows, "install.flow.ts"],
+  testMatch: "**/*.flow.ts",
   outputDir: "test-results/exchange-flows",
   workers: 1,
   forbidOnly: !!process.env.CI,
@@ -36,7 +29,7 @@ export default defineConfig({
     ...(process.env.FD_EXCHANGE_WEBKIT === "1" ? [{
       name: "webkit", use: { ...devices["iPhone 13"], browserName: "webkit" as const },
       // The installability protocol checks use Chromium DevTools.
-      testMatch: flows,
+      testIgnore: "**/install.flow.ts",
     }] : []),
   ],
 });

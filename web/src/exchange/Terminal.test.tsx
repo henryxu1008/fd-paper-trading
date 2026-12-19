@@ -12,6 +12,7 @@ import { Auth } from "./Auth";
 import { useLanguage } from "./language";
 import { afterLogin } from "./routes";
 import type { Portfolio, Product, Snapshot } from "./types";
+import type { DisciplineState } from "./disciplineState";
 
 const mock = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
 vi.mock("../api/client", () => ({ api: mock }));
@@ -26,6 +27,7 @@ vi.mock("lightweight-charts", () => ({
 }));
 
 let account: Portfolio;
+let limits: DisciplineState;
 let market: Snapshot;
 let cache: QueryClient;
 
@@ -57,10 +59,14 @@ beforeEach(() => {
   cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   market = quotes;
   account = wallet;
+  limits = {
+    now: 8200, day_start: 0, day_end: 86400, version: 0, orders: 0, realized_pnl: "0",
+    max_orders: null, max_loss: null, cooldown_until: null, blocked: [],
+  };
   mock.post.mockReset().mockResolvedValue({ data: { event: "BUY", id: "filled", replayed: false } });
   mock.put.mockReset();
   mock.get.mockReset().mockImplementation(async (path: string) => ({
-    data: path.endsWith("markets") ? market : account,
+    data: path.endsWith("/markets") ? market : path.endsWith("/discipline") ? limits : account,
   }));
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
@@ -73,10 +79,21 @@ afterEach(() => {
 
 describe("local trading experience", () => {
   it("keeps the chosen return route on login and rejects external, recursive and invalid paths", () => {
-    for (const url of ["/copy-trading?tab=mine", "/wallet?tab=history", "/options/ETHUSDT?tf=1h", "/trade/AAPLUSD?side=sell#order"])
+    for (const url of ["/journal", "/discipline", "/copy-trading?tab=mine", "/wallet?tab=history", "/options/ETHUSDT?tf=1h", "/trade/AAPLUSD?side=sell#order"])
       expect(afterLogin(url)).toBe(url);
     for (const url of ["//outside.invalid", "https://outside.invalid/wallet", "/login", "/trade/..", "/wallet/../login", 1, null])
       expect(afterLogin(url)).toBe("/trade/BTCUSDT");
+  });
+
+  it("disables both directions of a futures opening during a break", async () => {
+    limits = { ...limits, version: 1, cooldown_until: 9100, blocked: ["discipline_cooldown"] };
+    app("futures");
+    const link = await screen.findByRole("link", { name: /交易纪律/ });
+    expect(link).toHaveAttribute("href", "/discipline");
+    expect(button("模拟开多 BTC")).toBeDisabled();
+    click("开空");
+    expect(button("模拟开空 BTC")).toBeDisabled();
+    expect(mock.post).not.toHaveBeenCalled();
   });
 
   it("returns from guest login directly to the personal following list", async () => {
