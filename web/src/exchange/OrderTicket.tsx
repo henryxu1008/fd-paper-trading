@@ -14,9 +14,12 @@ import { Loading } from "./ui";
 import { Preview, SwipeRail, type Prepared } from "./SwipePreview";
 import { useDeviceSetting } from "./device";
 import { mobileText } from "./locales/mobile";
+import { disciplineText } from "./locales/discipline";
+import type { Block } from "./disciplineState";
 import type { Action, MarginMode, Market, Portfolio, PositionMode, Product, Protection, Snapshot } from "./types";
 
 interface TicketProps {
+  blocked?: Block;
   product: Product;
   market: Market;
   snapshot: Snapshot;
@@ -24,7 +27,7 @@ interface TicketProps {
   setLimit: (v?: string) => void;
 }
 
-function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, points }: TicketProps & {
+function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, points, blocked }: TicketProps & {
   wallet: Portfolio;
   points: boolean;
 }) {
@@ -90,7 +93,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
       quantity: calc.pending ? new Decimal(qty) : calc.filled, fx: m.quote_per_usdt,
     } : undefined) : !rules.risk_tiers ? snapshot.detail?.liquidation?.[positive ? "LONG" : "SHORT"][leverage] : undefined;
   const available = calc.selling ? wallet.holdings.find(h => h.symbol === m.symbol)?.available ?? "0" : cash;
-  const disabled = stale || unavailable || busy || (!m.open && (!calc.selling || !!m.source));
+  const restricted = !!blocked && !(spot && !positive);
+  const disabled = restricted || stale || unavailable || busy || (!m.open && (!calc.selling || !!m.source));
   const planned = protect && (!spot || !positive);
   const riskError = !planned ? "" : !Object.values(risk).some(Boolean) ? t("请填写至少一个保护条件。", "Enter at least one exit condition.") :
     protectionError(risk, m, spot ? m.price : conditional ? limit ?? trigger! : calc.price.toFixed(), spot || positive, t);
@@ -269,6 +273,10 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
       </dl>
       {capped && <p className="ticket-hint">{t("已按盘口可成交数量下调，实际占用以成交为准。", "Size capped at displayed depth. Actual cost depends on fills.")}</p>}
       {visibleError && <div className="down ticket-error" role="alert">{visibleError}</div>}
+      {restricted && blocked && <p className="ticket-hint" role="status">
+        <span className="down">{disciplineText(t)(blocked)}</span>{" "}
+        <Link className="gold" to="/discipline">{disciplineText(t)("title")} →</Link>
+      </p>}
       {swipe && <SwipeRail disabled={disabled} open={() => void submit()} />}
       <button type="submit" disabled={disabled} className={"place " + (positive ? "long" : "short")}>
         {checking ? t("结果待核对", "Check pending result") : busy ? t("正在提交…", "Submitting…") :

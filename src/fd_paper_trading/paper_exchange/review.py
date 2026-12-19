@@ -43,7 +43,7 @@ def ledger_events(exchange: Exchange, *columns, symbol, product, source):
     return query
 
 
-def _order_query(exchange, limit, *, start, end, before, status, order_id=None, **filters):
+def order_links(exchange, *columns, order_id=None, **filters):
     # A partial GTC fill creates a child trade. The parent owns the residual and
     # the cancel endpoint. Group BEFORE paging so even late closes stay together.
     parent = Trade.plan["parent_id"].astext
@@ -53,12 +53,15 @@ def _order_query(exchange, limit, *, start, end, before, status, order_id=None, 
         ((Trade.plan["time_in_force"].astext == "IOC")
          & (cast(Entry.detail["remaining"].astext, Numeric) > 0)).label("ioc_partial"),
         case((parent.is_(None), func.coalesce(Trade.created_at, Entry.occurred_at))).label("created_at"),
-        case((parent.is_(None), Trade.status)).label("root"), **filters,
+        case((parent.is_(None), Trade.status)).label("root"), *columns, **filters,
     )
     if order_id is not None:
         # A position or earlier receipt may identify a child fill. Resolve it
         # within the same owner and snapshot before selecting the full timeline.
-        if not order_id.startswith("copy-"):
+        if order_id.startswith("copy-"):
+            if not order_id.isascii() or not order_id[5:].isdecimal():
+                raise APIError("not_found", "Order not found", 404)
+        else:
             try:
                 trade_id = UUID(order_id)
             except ValueError:
@@ -69,9 +72,12 @@ def _order_query(exchange, limit, *, start, end, before, status, order_id=None, 
                 .correlate(None).scalar_subquery()
             )
         links = links.where(key == order_id)
-    links = links.cte()
+    return links
+
+
+def order_status(links):
     root = func.max(links.c.root)
-    state = case(
+    return case(
         (func.bool_or(links.c.ioc_partial), "PARTIAL"),
         ((root == "PENDING") & func.bool_or(links.c.root.is_(None)), "PARTIAL"),
         (root.in_(("PENDING", "CANCELLED")), root),
@@ -79,6 +85,11 @@ def _order_query(exchange, limit, *, start, end, before, status, order_id=None, 
         (func.bool_or(links.c.status == "LIQUIDATED"), "LIQUIDATED"),
         else_=func.coalesce(root, "FILLED"),
     )
+
+
+def _order_query(exchange, limit, *, start, end, before, status, **filters):
+    links = order_links(exchange, **filters).cte()
+    state = order_status(links)
     first = func.min(links.c.sequence)
     created = func.min(links.c.created_at)
     orders = select(links.c.order_id, first.label("first"), state.label("status")).group_by(links.c.order_id)
@@ -169,6 +180,15 @@ async def orders_csv(exchange: Exchange, filters: dict):
     yield output.getvalue()
 
 
+def realized_amount():
+    # Event amounts already include assigned fees, funding and option premium.
+    # Trade.realized_pnl is cumulative and is only a fallback for legacy fills.
+    return func.coalesce(
+        cast(Entry.detail["realized_pnl"].astext, Numeric),
+        case((Entry.kind.in_(("SELL", "CLOSED", "LIQUIDATED", "EXPIRED")), Trade.realized_pnl)),
+    )
+
+
 async def _daily(exchange, wallet, start, end, filters):
     # The reset and subsequent trades can have the same clock tick. Use the
     # ledger sequence, bounded by the wallet snapshot even during concurrent writes.
@@ -179,12 +199,7 @@ async def _daily(exchange, wallet, start, end, filters):
                 Entry.user_id == exchange.user_id, Entry.kind == "RESET", Entry.sequence <= wallet.sequence,
             )
         )
-    # Realized event amounts already include assigned entry/exit fees, funding
-    # and option premium. Trade.realized_pnl is cumulative after partial closes.
-    realized = func.coalesce(
-        cast(Entry.detail["realized_pnl"].astext, Numeric),
-        case((Entry.kind.in_(("SELL", "CLOSED", "LIQUIDATED", "EXPIRED")), Trade.realized_pnl)),
-    )
+    realized = realized_amount()
     day = Entry.occurred_at // DAY * DAY
     query = ledger_events(
         exchange, day.label("time"), func.count().label("fills"), func.count(realized).label("closed"),

@@ -3,6 +3,8 @@ import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
 import { useExchange } from "./data";
 import { Dialog } from "./Dialog";
 import { EntryDetail } from "./EntryDetail";
+import { JournalDialog, type Change } from "./JournalEntry";
+import { journalText } from "./locales/journal";
 import { SpotProgress, SpotTerms } from "./SpotProgress";
 import { amount, utc } from "./format";
 import { productLabel, sideLabel, useT } from "./language";
@@ -67,8 +69,8 @@ function OrderDetail({ order, close }: { order: Order; close: () => void }) {
   </>;
 }
 
-function OrderList({ wallet, params }: { wallet: Portfolio; params: ReportParams }) {
-  const t = useT();
+function OrderList({ wallet, params, write }: { wallet: Portfolio; params: ReportParams; write: (id: string) => void }) {
+  const t = useT(), w = journalText(t);
   const { run, busy, unavailable } = useExchange();
   const [pages, setPages] = useState<number[]>([]);
   const [selected, setSelected] = useState<string>();
@@ -105,6 +107,7 @@ function OrderList({ wallet, params }: { wallet: Portfolio; params: ReportParams
           {resting(row) && <button className="text-action" disabled={busy || unavailable}
             onClick={() => void run({ action: "cancel", id: row.id })}>{t("撤单", "Cancel")}</button>}
           <button className="text-action" onClick={() => setSelected(row.id)}>{t("详情", "Details")}</button>
+          <button className="text-action" onClick={() => write(row.id)}>{w("title")}</button>
         </div>,
       ],
     }))} />
@@ -119,8 +122,24 @@ function OrderList({ wallet, params }: { wallet: Portfolio; params: ReportParams
   </section>;
 }
 
+function OrderReport({ wallet }: { wallet: Portfolio }) {
+  const w = journalText(useT());
+  const [orderId, setOrderId] = useState<string>();
+  const [result, setResult] = useState<Change>();
+  return <>
+    <TradeReport report="orders" wallet={wallet}>
+      {params => <>
+        {result && <p className="wallet-note up" role="status">{w(result)}</p>}
+        <OrderList wallet={wallet} params={params} write={id => { setResult(undefined); setOrderId(id); }} />
+      </>}
+    </TradeReport>
+    {orderId && <JournalDialog owner={wallet.user.id} orderId={orderId} close={change => {
+      setOrderId(undefined);
+      setResult(change);
+    }} />}
+  </>;
+}
+
 export default function Orders() {
-  return <Protected>{wallet => <TradeReport report="orders" wallet={wallet}>
-    {params => <OrderList wallet={wallet} params={params} />}
-  </TradeReport>}</Protected>;
+  return <Protected>{wallet => <OrderReport key={wallet.user.id} wallet={wallet} />}</Protected>;
 }

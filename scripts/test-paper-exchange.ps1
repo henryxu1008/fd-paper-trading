@@ -27,16 +27,10 @@ try {
     Start-Sleep -Seconds 1
   }
   if ($i -eq 30) { throw 'Test database did not start' }
-  & $Python -m pytest tests/test_paper_exchange.py tests/test_exchange_review.py tests/test_exchange_security.py `
-    tests/test_exchange_authenticator.py tests/test_exchange_strategies.py tests/test_exchange_support.py `
-    tests/test_exchange_community.py tests/test_exchange_risk.py tests/test_exchange_terminal.py tests/unit/test_exchange_market.py `
-    tests/test_exchange_operations.py tests/test_exchange_bots.py tests/test_exchange_stress.py tests/test_exchange_workshop.py `
-    tests/test_exchange_advanced.py tests/test_exchange_accounting.py tests/test_exchange_laboratory.py `
-    tests/test_exchange_social.py tests/test_exchange_runtime.py `
-    tests/test_exchange_assistant.py tests/test_exchange_governance.py `
-    tests/test_exchange_developer.py tests/test_exchange_webhooks.py tests/test_exchange_sdk.py tests/test_exchange_receiver.py `
-    tests/unit/test_exchange_feeds.py tests/unit/test_exchange_archive.py `
-    tests/unit/test_exchange_research.py tests/unit/test_exchange_valuation.py --tb=short -ra
+  # Pick up new exchange suites without keeping a second per-feature list in this script.
+  $exchangeTests = Get-ChildItem -LiteralPath 'tests', 'tests/unit' -File -Filter 'test_exchange_*.py' |
+    Sort-Object FullName | Select-Object -ExpandProperty FullName
+  & $Python -m pytest tests/test_paper_exchange.py @exchangeTests --tb=short -ra
   if ($LASTEXITCODE) { throw 'Practice venue tests failed' }
   & $Python scripts/verify-paper-recovery.py
   if ($LASTEXITCODE) { throw 'Isolated archive and recovery checks failed' }

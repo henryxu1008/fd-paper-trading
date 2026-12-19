@@ -11,6 +11,7 @@ async def upgrade(connection: AsyncConnection, source: str) -> None:
         """INSERT INTO exchange_operations (id, enrollment_open, claims_open, revision)
            VALUES (1, TRUE, TRUE, 1) ON CONFLICT DO NOTHING""",
         """CREATE INDEX IF NOT EXISTS ix_exchange_entries_time ON exchange_entries (occurred_at)""",
+        """CREATE INDEX IF NOT EXISTS ix_exchange_entries_owner_time ON exchange_entries (user_id, occurred_at)""",
         "ALTER TABLE exchange_wallets ADD COLUMN IF NOT EXISTS liquidity JSONB",
         "ALTER TABLE exchange_wallets ADD COLUMN IF NOT EXISTS funding NUMERIC(30,8) NOT NULL DEFAULT 0",
         "ALTER TABLE exchange_wallets ADD COLUMN IF NOT EXISTS net_flow NUMERIC(30,8) NOT NULL DEFAULT 0",

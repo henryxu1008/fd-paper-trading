@@ -33,6 +33,8 @@ const labels: Record<string, [string, string]> = {
   developer_revoke: ["已撤销开发密钥", "Developer key revoked"],
   webhook_create: ["已启用 Webhook", "Webhook enabled"],
   webhook_revoke: ["已停用 Webhook", "Webhook disabled"],
+  discipline_update: ["已修改交易限额", "Trading limits changed"],
+  discipline_cooldown: ["已开启冷静期", "Cooling-off period started"],
 };
 
 type Operation = { type: "recovery"; renew: boolean } | { type: "revoke"; session?: Session };

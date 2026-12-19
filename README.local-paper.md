@@ -4,7 +4,7 @@
 
 在 Windows 上运行一个本地练习站。注册后首次打开钱包会自动记入 **10,000 模拟 USDT**。默认使用本地模拟行情。也可启动独立的公开行情实例，所有订单只在本机模拟成交，练习金无现金价值。请使用专用测试邮箱和密码。
 
-[首页](http://127.0.0.1:38981/) · [全部行情](http://127.0.0.1:38981/markets) · [BTC 现货](http://127.0.0.1:38981/trade/BTCUSDT) · [永续合约](http://127.0.0.1:38981/futures/BTCUSDT) · [期权](http://127.0.0.1:38981/options/BTCUSDT) · [模拟跟单](http://127.0.0.1:38981/copy-trading) · [我的钱包](http://127.0.0.1:38981/wallet) · [消息中心](http://127.0.0.1:38981/messages) · [订单中心](http://127.0.0.1:38981/orders) · [交易复盘](http://127.0.0.1:38981/review) · [安全中心](http://127.0.0.1:38981/security) · [安装应用](http://127.0.0.1:38981/#app) · [页面验收](./design-qa.md)
+[首页](http://127.0.0.1:38981/) · [全部行情](http://127.0.0.1:38981/markets) · [BTC 现货](http://127.0.0.1:38981/trade/BTCUSDT) · [永续合约](http://127.0.0.1:38981/futures/BTCUSDT) · [期权](http://127.0.0.1:38981/options/BTCUSDT) · [模拟跟单](http://127.0.0.1:38981/copy-trading) · [我的钱包](http://127.0.0.1:38981/wallet) · [消息中心](http://127.0.0.1:38981/messages) · [订单中心](http://127.0.0.1:38981/orders) · [交易复盘](http://127.0.0.1:38981/review) · [交易日志](http://127.0.0.1:38981/journal) · [交易纪律](http://127.0.0.1:38981/discipline) · [安全中心](http://127.0.0.1:38981/security) · [安装应用](http://127.0.0.1:38981/#app) · [页面验收](./design-qa.md)
 
 ![FD Paper 市场首页](./docs/paper-exchange/home-desktop.jpg)
 
@@ -260,6 +260,16 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 在[开放平台](http://127.0.0.1:38981/developer)创建只读或模拟交易密钥，管理到期与撤销，查看本机 Webhook 投递进度。初次接入建议使用只读密钥和 [Python SDK](./sdk/python/README.md) 读取行情与资产。请妥善保存仅显示一次的密钥。激活备份恢复会撤销开发密钥和回调授权。
 
 [接口、权限、限流与重试](./docs/paper-exchange/developer.md) · [本机接收器、签名与事件去重](./docs/paper-exchange/webhooks.md)
+
+## V3.5 个人交易日志与归因
+
+从[订单中心](http://127.0.0.1:38981/orders)选择「写日志」，记录决策、情绪、执行评分和标签。到[交易日志](http://127.0.0.1:38981/journal)筛选、对比、编辑或导出。部分成交归到主委托，盈亏跟随账本更新。重置练习金后保留日志。详见[归因口径、并发编辑与隐私](./docs/paper-exchange/journal.md)。
+
+## V3.6 交易纪律与账户限额
+
+进入[交易纪律](http://127.0.0.1:38981/discipline)查看当日新增风险指令和已实现净损益。每日限额默认关闭，修改时验证当前密码。按 UTC 日统计，同日重置练习金不恢复额度。网页和 SDK 使用相同的服务端限制。
+
+**主动开启冷静期后无法提前解除。** 冷静期或限额生效时，仍可撤单、卖出现货、平仓及退出计划。已挂委托和运行中的计划会继续执行。详见[限制范围与计算方式](./docs/paper-exchange/discipline.md)。
 
 ## 代码与运行边界
 

@@ -580,6 +580,8 @@ class Exchange:
         raise APIError("invalid_action", "Unknown command")
 
     async def execute(self, request_id: UUID, intent: dict) -> dict:
+        from .discipline import refusal
+
         wallet, now, trades = await self.synchronize()
         previous = await self.session.scalar(
             select(Entry).where(Entry.user_id == self.user_id, Entry.request_id == request_id)
@@ -591,6 +593,12 @@ class Exchange:
         else:
             if "quoted_at" in intent and not 0 <= now - intent["quoted_at"] <= 16:
                 raise APIError("stale_price", "Refresh the price before trading", 409)
+            blocked = await refusal(self, intent, now)
+            if blocked:
+                # Keep due settlements that explain the refusal. No new command
+                # has been staged, so a denied request never consumes a slot.
+                await self.session.commit()
+                raise blocked
             available = wallet.available
             guard = risk.summary(self, wallet, trades, now) if risk.cross_lots(trades) else None
             if intent["action"] == "place":

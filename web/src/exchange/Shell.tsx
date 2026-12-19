@@ -82,6 +82,8 @@ function Profile() {
       <Link to="/assistant">{t("AI 交易助手", "AI assistant")}</Link>
       <Link to="/orders">{t("订单中心", "Order center")}</Link>
       <Link to="/review">{t("交易复盘", "Trade review")}</Link>
+      <Link to="/journal">{t("交易日志", "Trading journal")}</Link>
+      <Link to="/discipline">{t("交易纪律", "Trading discipline")}</Link>
       <Link to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
       <Link to="/accounting">{t("资金对账", "Reconciliation")}</Link>
       <Link to="/bots">{t("网格与定投", "Grid & DCA")}</Link>
