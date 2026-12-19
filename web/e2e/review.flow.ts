@@ -21,6 +21,9 @@ test("trace a closed position from its filtered order to the daily review and ex
   await page.getByLabel("密码").fill(crypto.randomUUID());
   await page.locator(".auth-form").getByRole("button", { name: "注册" }).click();
   await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  // The URL changes before the lazy terminal and stylesheet finish loading.
+  // A second document navigation during that fetch aborts the preload in WebKit.
+  await expect(page.locator("#order .place")).toBeVisible();
   await page.goto("/futures/BTCUSDT");
   await expect(page.locator(".stream-on")).toHaveCount(1);
   const order = page.locator("#order");

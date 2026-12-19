@@ -7,6 +7,7 @@ test("enforce a daily limit in the ticket, allow selling, and keep an active bre
   await page.getByLabel("密码", { exact: true }).fill(password);
   await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
   await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await expect(page.locator("#order .place")).toBeVisible();
   await page.goto("/account");
   await page.locator(".profile-links").getByRole("link", { name: "交易纪律" }).click();
   const panel = page.locator(".discipline-page");
