@@ -7,7 +7,7 @@ const python = process.platform === "win32" ? ".venv\\Scripts\\python.exe" : ".v
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: ["exchange.flow.ts", "install.flow.ts"],
+  testMatch: ["exchange.flow.ts", "install.flow.ts", "management.flow.ts", "review.flow.ts"],
   outputDir: "test-results/exchange-flows",
   workers: 1,
   forbidOnly: !!process.env.CI,
@@ -28,7 +28,7 @@ export default defineConfig({
     ...(process.env.FD_EXCHANGE_WEBKIT === "1" ? [{
       name: "webkit", use: { ...devices["iPhone 13"], browserName: "webkit" as const },
       // The installability protocol checks use Chromium DevTools.
-      testMatch: "exchange.flow.ts",
+      testMatch: ["exchange.flow.ts", "management.flow.ts", "review.flow.ts"],
     }] : []),
   ],
 });

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { IconChevronDown, IconHeadset, IconLogout, IconMessageCircleFilled, IconSearch, IconUserCircle, IconX } from "@tabler/icons-react";
-import { useAuth } from "../store/auth";
+import { signOut } from "../api/client";
 import { useExchange } from "./data";
 import { findMarkets, pairName } from "./format";
 import { htmlLang, useLanguage, useT } from "./language";
@@ -65,7 +65,6 @@ function Profile() {
   const { portfolio } = useExchange();
   const t = useT();
   const { open, setOpen, root } = usePopover();
-  const logout = useAuth(s => s.logout);
   const navigate = useNavigate();
   return <div className="user-menu" ref={root}>
     <button className="outline" aria-expanded={open} aria-label={t("账户菜单", "Profile menu")} onClick={() => setOpen(!open)}>
@@ -74,11 +73,15 @@ function Profile() {
     {open && <div className="dropdown" onClick={() => setOpen(false)}>
       <p>{portfolio?.user.email}</p>
       <Link to="/account">{t("账户中心", "Account")}</Link>
+      <Link to="/security">{t("安全中心", "Security")}</Link>
+      {portfolio?.user.is_admin && <Link to="/admin">{t("管理后台", "Administration")}</Link>}
+      <Link to="/orders">{t("订单中心", "Order center")}</Link>
+      <Link to="/review">{t("交易复盘", "Trade review")}</Link>
       <Link to="/messages">{t("消息中心", "Messages")}</Link>
       <Link to="/wallet">{t("我的钱包", "Wallet")}</Link>
       <Link to="/wallet?tab=history">{t("资金流水", "Ledger")}</Link>
       <Link to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
-      <button onClick={() => { logout(); navigate("/"); }}><IconLogout size={16} />{t("退出登录", "Log out")}</button>
+      <button onClick={() => { signOut(); navigate("/"); }}><IconLogout size={16} />{t("退出登录", "Log out")}</button>
     </div>}
   </div>;
 }
@@ -89,7 +92,7 @@ function Header({ onHelp }: { onHelp: () => void }) {
   const { open, setOpen, root } = usePopover();
   const { pathname, search } = useLocation();
   const symbol = snapshot?.markets.find(m => pathname.toUpperCase().endsWith("/" + m.symbol))?.symbol;
-  const from = ["/login", "/register"].includes(pathname) ? "/" : pathname + search;
+  const from = ["/login", "/register", "/recover"].includes(pathname) ? "/" : pathname + search;
   return <header className={"site-header" + (signedIn ? " authenticated" : "")}>
     <Brand />
     <nav aria-label={t("主要导航", "Main navigation")}>

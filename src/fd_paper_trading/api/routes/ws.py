@@ -22,9 +22,8 @@ import uuid
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from ...auth.security import TokenError, decode_access_token
+from ...auth.dependencies import user_from_jwt
 from ...persistence.models import DEFAULT_GROUP_CONFIG, User, group_config
-from ...persistence.repositories import UserRepository
 from ...realtime.manager import ClientConnection, ConnectionManager
 
 router = APIRouter()
@@ -57,8 +56,8 @@ def _manager(websocket: WebSocket) -> ConnectionManager:
     return websocket.app.state.realtime
 
 
-async def _authenticate(websocket: WebSocket) -> tuple[uuid.UUID, int] | None:
-    """Resolve ``(user id, subscription limit)`` from the first auth message.
+async def _authenticate(websocket: WebSocket) -> tuple[uuid.UUID, int, str] | None:
+    """Resolve the user, subscription limit and credential for periodic checks.
 
     Returns ``None`` to reject. The limit is resolved **inside** the session: the
     group is selectin-loaded there, and reading it off a detached ORM object after
@@ -75,21 +74,17 @@ async def _authenticate(websocket: WebSocket) -> tuple[uuid.UUID, int] | None:
         return None
     if not token:
         return None
-    return await stream_identity(websocket, token)
+    identity = await stream_identity(websocket, token)
+    return (*identity, token) if identity else None
 
 
 async def stream_identity(websocket: WebSocket, token: str) -> tuple[uuid.UUID, int] | None:
     """Shared access-token and active-user check for both paper streaming surfaces."""
     if not isinstance(token, str):
         return None
-    try:
-        payload = decode_access_token(token)
-        user_id = uuid.UUID(payload["sub"])
-    except (TokenError, ValueError, KeyError):
-        return None
     db = websocket.app.state.db
     async with db.session_factory() as session:
-        user = await UserRepository(session).get_by_id(user_id)
+        user = await user_from_jwt(session, token, websocket)
         if user is None or not user.is_active:
             return None
         return user.id, _subscription_limit(user)
@@ -102,14 +97,26 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     if identity is None:
         await websocket.close(code=4401)
         return
-    user_id, max_subscriptions = identity
+    user_id, max_subscriptions, token = identity
 
     manager = _manager(websocket)
     conn = ClientConnection(websocket=websocket, user_id=user_id)
     await manager.add(conn)
+    tracked = hasattr(websocket.app.state, "exchange_instance")
+    loop = asyncio.get_running_loop()
+    check_at = loop.time() + 2
     try:
         while True:
-            raw = await websocket.receive_text()
+            if tracked and loop.time() >= check_at:
+                if not await stream_identity(websocket, token):
+                    await websocket.close(code=4401)
+                    break
+                check_at = loop.time() + 2
+            try:
+                async with asyncio.timeout_at(check_at if tracked else None):
+                    raw = await websocket.receive_text()
+            except TimeoutError:
+                continue
             try:
                 msg = json.loads(raw)
             except ValueError:

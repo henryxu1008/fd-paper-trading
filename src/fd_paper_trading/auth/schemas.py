@@ -28,6 +28,7 @@ class TokenResponse(BaseModel):
 
 class ApiTokenCreate(BaseModel):
     name: str = Field(default="default", min_length=1, max_length=120)
+    current_password: str | None = Field(default=None, max_length=128, repr=False)
 
 
 class ApiTokenOut(BaseModel):

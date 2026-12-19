@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -183,16 +184,9 @@ def create_app(
         app.include_router(strategies.router, prefix="/api/v1")
     else:
         # Never attach this exercise to a non-local or non-PostgreSQL store.
-        from sqlalchemy.engine import make_url
+        from ..persistence.base import is_local_paper_database
 
-        paper_db = make_url(url)
-        if (
-            paper_db.drivername == "postgresql+asyncpg"
-            and paper_db.host in {"127.0.0.1", "localhost", "::1"}
-            and paper_db.database == "paper_trading_local"
-            and paper_db.port
-            and not paper_db.query
-        ):
+        if is_local_paper_database(url):
             from ..paper_markets.domain import utcnow
             from .routes import paper_markets, paper_perpetual
 
@@ -204,6 +198,7 @@ def create_app(
                 from ..execution.service import RateLimiter
                 from ..paper_exchange.sweeper import ExchangeSweeper
                 from ..paper_exchange.tape import SYNTHETIC
+                from .routes import exchange_admin, exchange_review, exchange_security
                 from .routes import paper_exchange as exchange_routes
 
                 app.state.db.local_schemas += (ExchangeBase.metadata,)
@@ -215,11 +210,17 @@ def create_app(
                     app.state.exchange_tape = RecordedTape()
                     app.state.db.exchange_source = app.state.exchange_tape.name
                 app.state.exchange_limiter = RateLimiter(rate=5, burst=15)
+                app.state.exchange_instance = uuid4()
+                app.state.access_limiter = RateLimiter(rate=0.2, burst=10)
                 app.state.exchange_sweeper = ExchangeSweeper(app)
                 app.include_router(exchange_routes.router, prefix="/api/v1")
+                app.include_router(exchange_review.router, prefix="/api/v1")
+                app.include_router(exchange_security.router, prefix="/api/v1")
+                app.include_router(exchange_admin.router, prefix="/api/v1")
         elif paper_exchange:
             raise ValueError("The practice exchange requires a dedicated loopback PostgreSQL database")
-    app.include_router(groups.router, prefix="/api/v1")
+    if not paper_exchange:
+        app.include_router(groups.router, prefix="/api/v1")
     app.include_router(instruments.router, prefix="/api/v1")
     app.include_router(ws_route.router)  # mounts /ws at root
 

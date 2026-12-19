@@ -1,0 +1,55 @@
+.security-center { max-width: 1100px; display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); }
+.credential-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.credential-settings section { display: flex; align-items: flex-start; flex-direction: column; gap: 12px; padding: 22px; }
+.credential-settings p { flex: 1; font-size: 14px; overflow-wrap: anywhere; max-width: 100%; }
+.security-center h2 { display: flex; align-items: center; gap: 9px; font-size: 18px; }
+.security-center h2 svg { color: var(--teal); width: 21px; }
+.security-center > section > :is(h2, .page-top) { padding: 18px; }
+.security-center .records td { white-space: normal; overflow-wrap: anywhere; }
+.security-center .records td:first-child { max-width: 300px; }
+.security-center .records td:not(:first-child) { min-width: 120px; }
+.security-center .records td:last-child { min-width: 110px; }
+
+.credential-form { font-size: 14px; overflow-wrap: anywhere; }
+.credential-form label { display: grid; gap: 7px; }
+.credential-form :is(input, select) { min-width: 0; width: 100%; min-height: 42px; text-align: left; }
+.recovery-code {
+  user-select: all;
+  background: var(--bg);
+  color: var(--gold);
+  padding: 18px;
+  border-radius: 8px;
+  font-size: 18px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.operator-tools { margin: 18px; }
+.operator-tools form { display: flex; gap: 10px; min-width: 0; }
+.operator-tools input { width: 280px; padding: 9px 12px; font-size: 14px; }
+.operator-tools p { font-size: 14px; }
+.operator-tools b { color: var(--text); }
+.operator-console [role="status"] { padding: 0 18px 16px; overflow-wrap: anywhere; font-size: 14px; }
+.operator-error { padding: 20px; display: grid; justify-items: center; gap: 12px; }
+.operator-user { display: inline-flex; align-items: center; gap: 12px; }
+.operator-user small { color: var(--teal); font-size: 12px; }
+.operator-reason { display: inline-block; text-align: left; max-width: 250px; }
+.operator-console .records td { white-space: normal; overflow-wrap: anywhere; max-width: 320px; min-width: 105px; }
+.operator-console .records th { white-space: normal; }
+.operator-user span { min-width: 0; }
+.operator-user :is(button, small) { flex: none; }
+
+@media (max-width: 700px) {
+  .security-center, .credential-settings { gap: 12px; }
+  .credential-settings { grid-template-columns: minmax(0, 1fr); }
+  .credential-settings section { padding: 16px; gap: 10px; }
+  .security-center .records td:first-child, .operator-console .records td { max-width: none; }
+  :is(.security-center, .operator-console) .records td::before { flex: none; max-width: 42%; }
+  .operator-user { flex-wrap: wrap; justify-content: flex-end; gap: 6px 12px; }
+  .operator-user .text-action { padding: 10px 14px; }
+  .operator-tools { margin: 14px; }
+  .operator-tools form { width: 100%; }
+  .operator-tools input { flex: 1; }
+  .credential-form :is(input, select), .operator-tools input { font-size: 16px; }
+  .operator-reason { text-align: right; }
+}

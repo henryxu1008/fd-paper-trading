@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import HTTPConnection
 
 from ..config import get_settings
 from ..persistence.base import Database
@@ -56,7 +57,7 @@ async def get_current_user(
     if looks_like_api_token(token):
         user = await _user_from_api_token(session, token)
     else:
-        user = await _user_from_jwt(session, token)
+        user = await user_from_jwt(session, token, request)
 
     if user is None or not user.is_active:
         raise HTTPException(
@@ -67,12 +68,20 @@ async def get_current_user(
     return user
 
 
-async def _user_from_jwt(session: AsyncSession, token: str) -> User | None:
+async def user_from_jwt(session: AsyncSession, token: str, connection: HTTPConnection) -> User | None:
+    instance = getattr(connection.app.state, "exchange_instance", None)
     try:
         payload = decode_access_token(token)
         user_id = uuid.UUID(payload["sub"])
-    except (TokenError, ValueError, KeyError):
+        sid = uuid.UUID(payload["sid"]) if instance else None
+    except (TokenError, ValueError, KeyError, TypeError, AttributeError):
         return None
+    if sid is not None:
+        from ..paper_exchange.access import valid
+
+        if not await valid(session, instance, user_id, sid, touch=True):
+            return None
+        connection.state.exchange_session_id = sid
     return await UserRepository(session).get_by_id(user_id)
 
 

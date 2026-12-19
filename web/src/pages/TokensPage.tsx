@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { PAPER_EXCHANGE } from "../lib/localPaper";
+import type { ApiTokenOut } from "../api/types";
 import {
-  apiErrorMessage,
+  api, apiErrorMessage,
 } from "../api/client";
 import {
   useApiTokens,
-  useCreateApiToken,
   useRevokeApiToken,
 } from "../api/hooks";
 
@@ -19,8 +20,9 @@ import {
  * at nothing — `POST /api/v1/tokens` was reachable only by curl.
  */
 export default function TokensPage() {
-  const { data: tokens, isLoading, error } = useApiTokens();
-  const create = useCreateApiToken();
+  const { data: tokens, isLoading, error, refetch } = useApiTokens();
+  const password = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState(false);
   const revoke = useRevokeApiToken();
 
   const [name, setName] = useState("壹座");
@@ -29,13 +31,22 @@ export default function TokensPage() {
   const [actionError, setActionError] = useState("");
 
   async function mint() {
+    if (pending) return;
+    setPending(true);
     setActionError("");
     setCopied(false);
     try {
-      const created = await create.mutateAsync(name.trim() || "default");
+      // Do not retain a password or a one-time plaintext token in the mutation cache.
+      const { data: created } = await api.post<ApiTokenOut>("/tokens", {
+        name: name.trim() || "default", current_password: password.current?.value,
+      });
       setFresh(created.token);
+      void refetch();
     } catch (e) {
       setActionError(apiErrorMessage(e));
+    } finally {
+      if (password.current) password.current.value = "";
+      setPending(false);
     }
   }
 
@@ -57,6 +68,10 @@ export default function TokensPage() {
       </p>
 
       <section className="mt-6 rounded-md border border-border p-4">
+        {PAPER_EXCHANGE && <label className="block mb-2 text-sm">当前密码
+          <input type="password" autoComplete="current-password" ref={password} maxLength={256}
+            className="ml-2 rounded border border-border bg-background px-2 py-1 text-sm" />
+        </label>}
         <label className="block text-sm font-medium" htmlFor="token-name">
           令牌名称（便于日后辨认）
         </label>
@@ -73,10 +88,10 @@ export default function TokensPage() {
             type="button"
             data-testid="token-mint"
             className="rounded bg-primary px-3 py-1 text-sm text-primary-foreground disabled:opacity-50"
-            disabled={create.isPending}
+            disabled={pending}
             onClick={mint}
           >
-            {create.isPending ? "铸造中…" : "铸造新令牌"}
+            {pending ? "铸造中…" : "铸造新令牌"}
           </button>
         </div>
 

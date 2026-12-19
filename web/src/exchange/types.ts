@@ -137,6 +137,8 @@ export interface Execution {
   sample?: number;
 }
 export interface Entry extends Execution {
+  administrative?: boolean;
+  adjustment_id?: string;
   sequence: number;
   time: number;
   request_id?: string | null;
@@ -183,7 +185,7 @@ export interface Portfolio {
   pnl?: string;
   reset_at?: number;
   sequence?: number;
-  user: { id: string; email: string; created_at: string };
+  user: { id: string; email: string; created_at: string; is_admin?: boolean };
   time: number;
   currency: "USDT";
   available: string;

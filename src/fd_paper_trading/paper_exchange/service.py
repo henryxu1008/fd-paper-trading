@@ -122,6 +122,13 @@ class Exchange:
         inbox.on_entry(self, entry, trade)
         return entry
 
+    async def adjust_funding(self, action: str, amount: str, request_id: UUID) -> None:
+        """Book an operator adjustment in the same transaction as its audit row."""
+        wallet, now = await self._lock()
+        operation = {"credit": "deposit", "debit": "withdraw"}[action]
+        entry = await assets.move(self, wallet, {"operation": operation, "amount": amount}, now)
+        entry.detail = {**entry.detail, "administrative": True, "adjustment_id": str(request_id)}
+
     async def _holding(self, symbol: str) -> Holding:
         holding = await self.session.get(Holding, (self.user_id, symbol))
         if holding is None:

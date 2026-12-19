@@ -16,6 +16,11 @@ import "./exchange.css";
 const Terminal = lazy(() => import("./Terminal"));
 const Leaders = lazy(() => import("./Leaders"));
 const Messages = lazy(() => import("./Messages"));
+const Orders = lazy(() => import("./Orders"));
+const Review = lazy(() => import("./Review"));
+const Security = lazy(() => import("./Security"));
+const Admin = lazy(() => import("./Admin"));
+const Recover = lazy(() => import("./Recover"));
 const cache = new QueryClient({
   defaultOptions: { queries: {
     retry: (count, err) => count < 1 && !(isAxiosError(err) && err.response && err.response.status < 500),
@@ -43,6 +48,11 @@ export default function ExchangeApp() {
             <Route path="register" element={<Auth key="register" register />} />
             <Route path={pages.account} element={<ProfilePage />} />
             <Route path={pages.messages} element={<Suspense fallback={<Loading />}><Messages /></Suspense>} />
+            <Route path={pages.orders} element={<Suspense fallback={<Loading />}><Orders /></Suspense>} />
+            <Route path={pages.review} element={<Suspense fallback={<Loading />}><Review /></Suspense>} />
+            <Route path={pages.security} element={<Suspense fallback={<Loading />}><Security /></Suspense>} />
+            <Route path={pages.admin} element={<Suspense fallback={<Loading />}><Admin /></Suspense>} />
+            <Route path="recover" element={<Suspense fallback={<Loading />}><Recover /></Suspense>} />
             <Route path={pages.wallet} element={<Wallet />} />
             {(["spot", "futures", "options"] as const).map(product => {
               const path = products[product];

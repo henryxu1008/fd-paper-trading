@@ -100,3 +100,11 @@
   .ledger-tools select { flex: 1; min-width: 92px; max-width: 100%; }
   .ledger-tools button:last-of-type { margin-left: 0; }
 }
+
+.profile-links { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr)); }
+.wallet-links { display: flex; gap: 8px; flex-wrap: wrap; }
+.wallet > .page-top { flex-wrap: wrap; gap: 12px; }
+@media (max-width: 540px) {
+  .wallet-links { width: 100%; }
+  .wallet-links .outline { padding-inline: 8px; flex-grow: 1; font-size: 13px; }
+}

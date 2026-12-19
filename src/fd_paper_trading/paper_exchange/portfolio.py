@@ -13,6 +13,32 @@ from .rules import ZERO, cash, futures_value, number, option_payout, threshold
 from .service import Exchange
 
 
+def entry_record(entry: Entry, trade: Trade | None) -> dict:
+    """Use immutable execution facts, falling back to the trade for older entries."""
+    record = {
+        "sequence": entry.sequence, "time": entry.occurred_at, "kind": entry.kind,
+        "amount": number(entry.amount), "balance": number(entry.balance),
+        "fee": number(entry.fee),
+        "request_id": str(entry.request_id) if entry.request_id else None,
+    }
+    if trade:
+        final = entry.kind in ("CLOSED", "EXPIRED", "LIQUIDATED")
+        price = trade.exit_price if final else trade.entry_price
+        if entry.kind in ("HOLD", "CANCEL"):
+            price = trade.limit_price
+        record.update(
+            id=str(trade.id), product=trade.product, symbol=trade.symbol, side=trade.side,
+            quantity=number(trade.quantity), price=number(price),
+            realized_pnl=number(trade.realized_pnl) if final or entry.kind == "SELL" else None,
+            limit_price=number(trade.limit_price), leverage=trade.leverage,
+            strike=number(trade.strike), expires_at=trade.expires_at, created_at=trade.created_at,
+            entry_price=None if entry.kind in ("HOLD", "CANCEL") else number(trade.entry_price),
+            collateral=number(trade.collateral) if trade.product != "spot" else None,
+        )
+    record.update(entry.detail or {})
+    return record
+
+
 async def history(exchange: Exchange, before: int | None = None, section="all", leader=None, symbol=None) -> dict:
     query = (
         select(Entry, Trade)
@@ -33,30 +59,7 @@ async def history(exchange: Exchange, before: int | None = None, section="all", 
     if symbol:
         query = query.where(or_(Trade.symbol == symbol, Entry.detail["symbol"].astext == symbol))
     rows = (await exchange.session.execute(query.order_by(Entry.sequence.desc()).limit(51))).all()
-    entries = []
-    for entry, trade in rows[:50]:
-        record = {
-            "sequence": entry.sequence, "time": entry.occurred_at, "kind": entry.kind,
-            "amount": number(entry.amount), "balance": number(entry.balance),
-            "fee": number(entry.fee),
-            "request_id": str(entry.request_id) if entry.request_id else None,
-        }
-        if trade:
-            final = entry.kind in ("CLOSED", "EXPIRED", "LIQUIDATED")
-            price = trade.exit_price if final else trade.entry_price
-            if entry.kind in ("HOLD", "CANCEL"):
-                price = trade.limit_price
-            record.update(
-                id=str(trade.id), product=trade.product, symbol=trade.symbol, side=trade.side,
-                quantity=number(trade.quantity), price=number(price),
-                realized_pnl=number(trade.realized_pnl) if final or entry.kind == "SELL" else None,
-                limit_price=number(trade.limit_price), leverage=trade.leverage,
-                strike=number(trade.strike), expires_at=trade.expires_at, created_at=trade.created_at,
-                entry_price=None if entry.kind in ("HOLD", "CANCEL") else number(trade.entry_price),
-                collateral=number(trade.collateral) if trade.product != "spot" else None,
-            )
-        record.update(entry.detail or {})
-        entries.append(record)
+    entries = [entry_record(entry, trade) for entry, trade in rows[:50]]
     return {"entries": entries, "before": entries[-1]["sequence"] if len(rows) > 50 else None}
 
 
@@ -67,7 +70,7 @@ async def export_csv(exchange: Exchange, section: str, leader: str | None, symbo
     columns = ("sequence", "time", "kind", "symbol", "product", "side", "quantity", "price", "fee",
                "realized_pnl", "amount", "balance", "funding_change", "funding_balance", "from_asset",
                "sent", "to_asset", "received", "leader", "copy_id", "copy_change", "copy_cash", "reason",
-               "budget", "plan_pnl", "flow", "id", "request_id")
+               "budget", "plan_pnl", "flow", "id", "request_id", "administrative", "adjustment_id")
     writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
     before = None

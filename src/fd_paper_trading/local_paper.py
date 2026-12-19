@@ -7,11 +7,10 @@ import secrets
 from pathlib import Path
 
 import uvicorn
-from sqlalchemy.engine import make_url
 
 from .api.app import create_app
 from .config import get_settings
-from .persistence.base import init_db
+from .persistence.base import init_db, is_local_paper_database
 
 
 def main() -> None:
@@ -24,14 +23,7 @@ def main() -> None:
     dsn = os.environ.get("PAPER_DATABASE_URL", "")
     if not dsn:
         parser.error("Set PAPER_DATABASE_URL to a dedicated local PostgreSQL database")
-    url = make_url(dsn)
-    if (
-        url.drivername != "postgresql+asyncpg"
-        or url.host not in {"127.0.0.1", "localhost", "::1"}
-        or url.query
-        or url.database != "paper_trading_local"
-        or not url.port
-    ):
+    if not is_local_paper_database(dsn):
         parser.error("Use an explicit loopback PostgreSQL DSN for paper_trading_local")
 
     root = Path(__file__).resolve().parents[2]

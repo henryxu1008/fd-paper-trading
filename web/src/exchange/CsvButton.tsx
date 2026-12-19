@@ -1,0 +1,30 @@
+import { useMutation } from "@tanstack/react-query";
+import { IconDownload } from "@tabler/icons-react";
+import { api } from "../api/client";
+import { useT } from "./language";
+
+export function CsvButton({ report, params, name = report }: {
+  report: "orders" | "review" | "history";
+  params: Record<string, string | number | undefined>;
+  name?: string;
+}) {
+  const t = useT();
+  const download = useMutation({
+    mutationFn: async () => {
+      const csv = await api.get<Blob>("/exchange/" + report + ".csv", {
+        params, responseType: "blob", timeout: 30000,
+      });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(csv.data);
+      link.download = "fd-paper-" + name + ".csv";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    },
+  });
+  return <>
+    <button className="outline" disabled={download.isPending} onClick={() => download.mutate()}>
+      <IconDownload size={16} />{t("导出 CSV", "Export CSV")}
+    </button>
+    {download.isError && <span className="down" role="alert">{t("导出失败", "Export failed")}</span>}
+  </>;
+}

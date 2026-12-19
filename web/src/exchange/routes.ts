@@ -7,6 +7,10 @@ export const pages = {
   wallet: "/wallet",
   account: "/account",
   messages: "/messages",
+  orders: "/orders",
+  review: "/review",
+  security: "/security",
+  admin: "/admin",
 };
 export const products: Record<Product, string> = { spot: "/trade", futures: "/futures", options: "/options" };
 

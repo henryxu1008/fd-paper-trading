@@ -13,6 +13,13 @@ from .tape import Frame
 ENGINE = SimFillEngine()
 PRICE_STEP = Decimal("0.000000000001")
 
+# Shared ledger event categories for execution notices and realized results.
+COPY_FILLS = ("COPY_BUY", "COPY_SELL")
+ORDER_FILLS = ("BUY", "SELL", "OPEN", "PREMIUM", *COPY_FILLS)
+FILLS = {
+    *ORDER_FILLS, "CLOSED", "PARTIAL_CLOSE", "TAKE_PROFIT", "STOP_LOSS", "TRAILING", "EXPIRED", "LIQUIDATED",
+}
+
 
 def walk(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: Decimal | None = None) -> FillResult:
     key = frame.quote.instrument_id + (":ask" if buy else ":bid")
