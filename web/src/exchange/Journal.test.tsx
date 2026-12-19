@@ -51,6 +51,17 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+it.each(["loading", "editing"])("dismisses the dialog while %s without passing a DOM event as a journal result", async phase => {
+  if (phase === "loading") api.get.mockReturnValueOnce(new Promise(() => {}));
+  const close = editor();
+  if (phase === "editing") await screen.findByLabelText("复盘笔记");
+  fireEvent(screen.getByRole("dialog"), new Event("close"));
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(close).toHaveBeenCalledWith();
+  expect(api.put).not.toHaveBeenCalled();
+  expect(api.delete).not.toHaveBeenCalled();
+});
+
 it("keeps a conflicting draft and requires comparing the new version before resubmission", async () => {
   api.put.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409 } });
   const close = editor();
