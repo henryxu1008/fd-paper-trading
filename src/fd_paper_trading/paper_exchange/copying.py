@@ -64,12 +64,18 @@ class Copier:
 
     def fill(self, p: CopyPlan, frame: Frame, buy: bool, target=ZERO):
         if buy:
-            size = buy_size(self.wallet, frame, min(p.cash, p.fixed or p.cash))
+            # The minimum applies to the requested budget, before subtracting
+            # fees or rounding lots. A 1 USDT cap must still be executable.
+            cap = min(p.cash, p.fixed or p.cash)
+            scaled = (target * p.budget / GRANT).quantize(QUANTITY_STEP, rounding="ROUND_DOWN")
+            if cap < 1 or (not p.fixed and scaled * frame.quote.ask < 1):
+                p.reason = "TOO_SMALL"
+                return self.record(p, "COPY_SKIP")
+            size = buy_size(self.wallet, frame, cap)
             if not p.fixed:
-                scaled = (target * p.budget / GRANT).quantize(QUANTITY_STEP, rounding="ROUND_DOWN")
                 size = min(size, scaled)
-            if size * frame.quote.ask < 1:
-                p.reason = "TOO_SMALL" if p.cash < 1 or size else "NO_DEPTH"
+            if not size:
+                p.reason = "NO_DEPTH"
                 return self.record(p, "COPY_SKIP")
         else:
             size = p.quantity

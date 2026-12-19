@@ -699,6 +699,11 @@ async def test_funded_copy_is_opt_in_isolated_idempotent_and_uses_shared_depth(v
     assert Decimal(rows[0]["plan_pnl"]) == Decimal(rows[1]["realized_pnl"])
     assert Decimal(rows[0]["plan_pnl"]) == Decimal(state["available"]) - Decimal(initial["available"])
     assert Decimal(rows[1]["fee"]) > 0 and rows[-2]["fills"]
+    # Minimum fixed spend includes fees. Rounding to lots must not suppress it.
+    minimum = await command(v, "/copies", leader="kai", budget="10", fixed="1", mirror=True, quoted_at=NOW)
+    small = (await wallet(v))["copies"][0]
+    assert small["fills"] == 1 and Decimal(9) <= Decimal(small["cash"]) < Decimal("9.001")
+    await command(v, "/copies/" + minimum["id"], operation="stop")
 
 
 async def test_copy_restarts_without_browser_and_consumes_each_closed_signal_once(venue):
