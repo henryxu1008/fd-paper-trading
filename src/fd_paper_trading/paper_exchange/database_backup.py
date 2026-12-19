@@ -61,7 +61,7 @@ def pin_local_docker():
 class Instance:
     container: str
     source: str
-    port: int
+    app_port: int | None
 
     def sql(self, statement, database=DATABASE):
         return _docker("exec", self.container, "psql", "-X", "-U", "postgres", "-d", database,
@@ -73,9 +73,10 @@ class Instance:
             raise BackupError("The source of the database does not match the selected venue.")
 
     def require_offline(self):
-        with socket.socket() as sock:
-            if sock.connect_ex(("127.0.0.1", self.port - 1)) == 0:
-                raise BackupError("Stop the exchange application before activation. Keep PostgreSQL running.")
+        if self.app_port is not None:
+            with socket.socket() as sock:
+                if sock.connect_ex(("127.0.0.1", self.app_port)) == 0:
+                    raise BackupError("Stop the exchange application before activation. Keep PostgreSQL running.")
         if self.sql("SELECT count(*) FROM pg_stat_activity WHERE datname = 'paper_trading_local'", "postgres") != "0":
             raise BackupError("Close database clients before activation.")
 
@@ -122,7 +123,7 @@ def local_instance(public):
     container = identity.split()[0]
     if _docker("port", container, "5432/tcp").decode().strip() != f"127.0.0.1:{port}":
         raise BackupError("Unexpected container binding.")
-    return Instance(container, "public" if public else "local_synthetic", port)
+    return Instance(container, "public" if public else "local_synthetic", app_port=39081 if public else 38981)
 
 
 def _prefix(source):
@@ -187,7 +188,9 @@ def isolated(source):
                 time.sleep(0.5)
         else:
             raise BackupError("Recovery container did not become ready.")
-        yield Instance(container, source, int(binding.split(":")[1])), f"postgresql+asyncpg://postgres:{password}@{binding}/{DATABASE}"
+        # Docker can allocate adjacent ports to unrelated services. The
+        # isolated verification database has no corresponding HTTP process.
+        yield Instance(container, source, app_port=None), f"postgresql+asyncpg://postgres:{password}@{binding}/{DATABASE}"
     finally:
         _docker("stop", "--time", "5", container, timeout=30)
 

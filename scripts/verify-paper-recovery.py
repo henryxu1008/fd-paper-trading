@@ -2,12 +2,15 @@
 
 import asyncio
 import secrets
+import socket
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
 from cryptography.fernet import Fernet
+from sqlalchemy import text
 
 from fd_paper_trading.api.app import create_app
 from fd_paper_trading.paper_exchange.access import Recovery
@@ -15,7 +18,7 @@ from fd_paper_trading.paper_exchange.authenticator import Authenticator
 from fd_paper_trading.paper_exchange.database_backup import (
     BackupError, audit_restored, isolated, pin_local_docker, read, save, verify,
 )
-from fd_paper_trading.persistence.base import init_db
+from fd_paper_trading.persistence.base import create_database, init_db
 from fd_paper_trading.persistence.models import ApiToken
 
 VENUE = "local_synthetic"
@@ -58,6 +61,21 @@ def must_reject(operation):
     raise AssertionError("Unverified archive was accepted")
 
 
+async def check_offline_guards(sandbox, url):
+    sandbox.require_offline()
+    assert sandbox.app_port is None
+    with socket.create_server(("127.0.0.1", 0)) as app:
+        attached = replace(sandbox, app_port=app.getsockname()[1])
+        must_reject(attached.require_offline)
+    db = create_database(url)
+    try:
+        async with db.engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+            must_reject(sandbox.require_offline)
+    finally:
+        await db.engine.dispose()
+
+
 def drill(directory):
     pin_local_docker()
     box = Fernet(Fernet.generate_key())
@@ -65,6 +83,7 @@ def drill(directory):
     file = directory / "recovery.fdbackup"
     with isolated(VENUE) as (sandbox, url):
         asyncio.run(seed(url, factor_key))
+        asyncio.run(check_offline_guards(sandbox, url))
         save(sandbox, file, box)
         must_reject(lambda: read(file, box, "public"))
         must_reject(lambda: read(file, Fernet(Fernet.generate_key()), VENUE))
