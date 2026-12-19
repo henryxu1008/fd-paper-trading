@@ -15,7 +15,7 @@ let state: Overview;
 let cache: QueryClient;
 const showModal = HTMLDialogElement.prototype.showModal;
 const code = "test-only-credential";
-const request = { current_password: code, confirmation: "LIVE primary" };
+const request = { current_password: code, confirmation: "LIVE primary", review_id: "a".repeat(64) };
 const source = { id: "source-1", kind: "strategy", symbol: "BTCUSDT", name: "Fixture" } as const;
 const plan: Plan = { id: "plan-1", source_id: source.id, symbol: source.symbol, kind: source.kind,
   status: "active", used: "10", budget: "50" };
@@ -23,7 +23,7 @@ const path = endpoint + "/primary/";
 beforeEach(() => {
   cache = new QueryClient();
   account = {
-    id: "primary", venue: "okx", writable: true, can_write: true, armed: true, halted: false, rehearsed: true,
+    id: "primary", review_id: request.review_id, venue: "okx", writable: true, can_write: true, armed: true, halted: false, rehearsed: true,
     max_order: "100", max_daily: "400", max_leverage: 3, allow_swap: true, allow_auto: true,
     synced_at: 1800000000, complete: true, matched: true, total_usdt: "300",
     balances: [{ asset: "USDT", free: "180", locked: "120", total: "300", price: "1" }],

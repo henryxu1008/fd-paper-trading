@@ -19,7 +19,7 @@ import "./venues.css";
 
 const tabs = ["overview", "orders", "plans", "checks"] as const;
 type Modal = { action: Action; version: string; account: string };
-const version = (a: Account) => JSON.stringify([a.id, a.venue, a.armed, a.halted, a.writable, a.synced_at,
+const version = (a: Account) => JSON.stringify([a.id, a.review_id, a.venue, a.armed, a.halted, a.writable, a.synced_at,
   a.allow_auto, a.allow_swap, a.max_order, a.max_daily, a.max_leverage, a.plans, a.orders, a.instruments]);
 
 function LiveAccounts({ user }: { user: Portfolio["user"] }) {

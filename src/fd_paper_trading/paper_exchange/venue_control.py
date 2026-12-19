@@ -78,6 +78,7 @@ class Plan(ExchangeBase):
     symbol: Mapped[str] = mapped_column(String(12))
     status: Mapped[str] = mapped_column(String(12))
     budget: Mapped[Decimal] = mapped_column(Numeric(18, 8))
+    inventory_floor: Mapped[Decimal | None] = mapped_column(Numeric(52, 24))
     used: Mapped[Decimal] = mapped_column(Numeric(18, 8), default=0)
     cursor: Mapped[int] = mapped_column(BigInteger)
 
@@ -119,6 +120,12 @@ def permit(state, a):
         str(state.exchange_instance), str(a.owner), a.binding, a.id, a.key_id(), a.key_id(write=True),
         str(a.max_order), str(a.max_daily), a.max_leverage, a.allow_auto, a.allow_swap,
     ]).encode()).hexdigest()
+
+
+def review_id(state, a, control):
+    """Pin a browser confirmation to the exact binding, policy and activation it displayed."""
+    epoch = control.epoch if control else None
+    return hashlib.sha256(f"review:{permit(state, a)}:{epoch}".encode()).hexdigest()
 
 
 def armed(state, a, control):

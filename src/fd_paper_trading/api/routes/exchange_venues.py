@@ -22,6 +22,7 @@ Name = Annotated[str, Path(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
 
 class Consent(Confirm):
     confirmation: str = Field(min_length=1, max_length=40, repr=False)
+    review_id: str = Field(pattern="^[a-f0-9]{64}$")
 
 
 class Ticket(Consent):
@@ -56,11 +57,16 @@ def boundary():
         raise APIError("venue_" + code, "Check the external account and order status", codes[code]) from None
 
 
-async def consent(request, owner, name, payload):
+async def consent(request, db, owner, name, payload):
     await access.confirm(request, owner, payload.current_password)
-    if isinstance(payload, Consent) and payload.confirmation != "LIVE " + name:
-        raise VenueError("confirmation")
-    return control.target(owner.id, name)
+    a = control.target(owner.id, name)
+    if isinstance(payload, Consent):
+        if payload.confirmation != "LIVE " + name:
+            raise VenueError("confirmation")
+        ctl = await db.get(Control, (a.owner, a.binding))
+        if payload.review_id != control.review_id(request.app.state, a, ctl):
+            raise VenueError("conflict")
+    return a
 
 
 async def account_status(db, state, a, row):
@@ -80,7 +86,8 @@ async def account_status(db, state, a, row):
                           budget=format(p.budget, "f"), used=format(p.used, "f"),
                           status="paused" if paused else p.status))
     logs = await db.scalars(scoped(VenueAudit, a).order_by(VenueAudit.id.desc()).limit(30))
-    row.update(armed=armed, halted=bool(ctl and ctl.halted), rehearsed=rehearsed, writable=writable, plans=plans,
+    row.update(review_id=control.review_id(state, a, ctl),
+               armed=armed, halted=bool(ctl and ctl.halted), rehearsed=rehearsed, writable=writable, plans=plans,
                orders=[o.public() for o in (*active, *recent)], audit=[dict(at=r.at, action=r.action) for r in logs])
 
 
@@ -118,7 +125,7 @@ async def sync(name: Name, payload: Empty, request: Request, db: DB, owner: Owne
 async def arm(name: Name, payload: Consent, request: Request, db: DB, owner: Owner) -> dict:
     state = request.app.state
     with boundary():
-        a = await consent(request, owner, name, payload)
+        a = await consent(request, db, owner, name, payload)
         await control.ready(db, state, a)
         ctl = await db.get(Control, (a.owner, a.binding))
         epoch = ctl.epoch if ctl else None
@@ -147,8 +154,8 @@ async def halt(name: Name, payload: Confirm, request: Request, db: DB, owner: Ow
 @router.post("/{name}/orders", dependencies=[Depends(_limit_orders)])
 async def place(name: Name, payload: Ticket, request: Request, db: DB, owner: Owner) -> dict:
     with boundary():
-        a = await consent(request, owner, name, payload)
-        fields = payload.model_dump(exclude={"confirmation", "request_id", "current_password"})
+        a = await consent(request, db, owner, name, payload)
+        fields = payload.model_dump(exclude={"confirmation", "review_id", "request_id", "current_password"})
         await venue_orders.submit(db, request.app.state, a, payload.request_id, fields,
                                   session_id=request.state.exchange_session_id)
     return {"ok": True}
@@ -165,7 +172,7 @@ async def refresh(name: Name, rid: UUID, payload: Empty, request: Request, db: D
 @router.post("/{name}/orders/{rid}/cancel")
 async def cancel(name: Name, rid: UUID, payload: Confirm, request: Request, db: DB, owner: Owner) -> dict:
     with boundary():
-        a = await consent(request, owner, name, payload)
+        a = await consent(request, db, owner, name, payload)
         await venue_orders.manage(db, request.app.state, a, rid, cancel=True, session_id=request.state.exchange_session_id)
     return {"ok": True}
 
@@ -173,7 +180,7 @@ async def cancel(name: Name, rid: UUID, payload: Confirm, request: Request, db: 
 @router.post("/{name}/plans")
 async def authorize(name: Name, payload: Grant, request: Request, db: DB, owner: Owner) -> dict:
     with boundary():
-        a = await consent(request, owner, name, payload)
+        a = await consent(request, db, owner, name, payload)
         await venue_plans.authorize(db, request.app.state, a, payload.request_id, payload.source_id, Decimal(payload.budget))
     return {"ok": True}
 
@@ -181,7 +188,7 @@ async def authorize(name: Name, payload: Grant, request: Request, db: DB, owner:
 @router.post("/{name}/plans/{pid}/resume")
 async def resume(name: Name, pid: UUID, payload: Consent, request: Request, db: DB, owner: Owner) -> dict:
     with boundary():
-        a = await consent(request, owner, name, payload)
+        a = await consent(request, db, owner, name, payload)
         await venue_plans.change(db, request.app.state, a, pid, "resume", request.state.exchange_session_id)
     return {"ok": True}
 
@@ -190,6 +197,6 @@ async def resume(name: Name, pid: UUID, payload: Consent, request: Request, db: 
 async def stop_plan(name: Name, pid: UUID, action: Literal["pause", "exit"], payload: Confirm,
                     request: Request, db: DB, owner: Owner) -> dict:
     with boundary():
-        a = await consent(request, owner, name, payload)
+        a = await consent(request, db, owner, name, payload)
         await venue_plans.change(db, request.app.state, a, pid, action, request.state.exchange_session_id)
     return {"ok": True}

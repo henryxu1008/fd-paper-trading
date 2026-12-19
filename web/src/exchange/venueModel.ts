@@ -26,6 +26,7 @@ type Entry = {
   fee_asset: string | null; status: string | null; at: number;
 };
 export interface Account {
+  review_id: string;
   id: string; venue: Venue; can_write: boolean; max_order: string; max_daily: string; max_leverage: number;
   allow_swap: boolean; allow_auto: boolean; synced_at: number | null; complete: boolean; matched: boolean;
   total_usdt: string; unpriced: string[]; changes: string[]; armed: boolean; halted: boolean; writable: boolean;

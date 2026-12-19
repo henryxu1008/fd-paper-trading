@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import BigInteger, ForeignKey, Index, String, select
+from sqlalchemy import BigInteger, ForeignKey, Index, String, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -91,6 +91,7 @@ class Instrument(Record):
 
 class Event(Record):
     id: str = Field(pattern=r"^[A-Za-z0-9.:_-]{1,64}$")
+    order_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,31}$", exclude_if=lambda value: value is None)
     kind: Literal["order", "fill", "funding", "liquidation"]
     symbol: Symbol
     product: Product
@@ -155,17 +156,27 @@ def _validate(raw: dict) -> tuple[dict, list[Event], int | None]:
     return data, result.events, result.history_through
 
 
-async def _history(db: AsyncSession, account: Account, events: list[Event]) -> bool:
+async def _history(db: AsyncSession, account: Account, events: list[Event], *, caught_up=True) -> bool:
     """Overlap may repeat a fill or advance an order. Never rewrite a disputed payment."""
-    if not events:
-        return True
     incoming = [(f"{e.kind}:{e.product}:{e.symbol}:{e.id}", e) for e in events]
+    keys = {key for key, _ in incoming}
+    needed = VenueEvent.event_key.in_(keys)
+    if caught_up:
+        # A previously open order may predate every history page, especially
+        # after outages. Its absence cannot prove a fill or cancellation.
+        needed = or_(needed, (
+            (VenueEvent.data["kind"].astext == "order")
+            & VenueEvent.data["status"].astext.in_(("open", "partial", "unknown"))
+        ))
     rows = await db.scalars(select(VenueEvent).where(
         VenueEvent.user_id == account.owner, VenueEvent.binding == account.binding,
-        VenueEvent.event_key.in_({key for key, _ in incoming}),
+        needed,
     ))
     saved = {row.event_key: row for row in rows}
     matched = True
+    for key in saved.keys() - keys:
+        saved[key].data = {**saved[key].data, "status": "unknown"}
+        matched = False
     for key, event in incoming:
         data = event.model_dump()
         row = saved.get(key)
@@ -173,6 +184,11 @@ async def _history(db: AsyncSession, account: Account, events: list[Event]) -> b
             row = VenueEvent(user_id=account.owner, binding=account.binding, event_key=key, at=event.at, data=data)
             db.add(row)
             saved[key] = row
+        elif (event.kind == "fill" and event.product == "spot" and event.order_id
+              and "order_id" not in row.data and data == {**row.data, "order_id": event.order_id}):
+            # Older snapshots predate order linkage. Only enrich an exact
+            # match, never replace an existing order ID or a disputed fill.
+            row.data = data
         elif data != row.data:
             if event.kind != "order":
                 matched = False
@@ -239,7 +255,7 @@ async def sync(db: AsyncSession, account: Account) -> None:
         raise VenueError(error)
 
     changes = _changes(row.data if row.synced_at else {}, data)
-    if not await _history(db, account, events):
+    if not await _history(db, account, events, caught_up=through is None):
         changes.append("event_conflict")
         data["complete"] = False
     elif through is not None:

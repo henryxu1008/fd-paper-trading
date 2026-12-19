@@ -43,6 +43,8 @@ async def desk(v):
 
 
 async def post(v, action, data=None, expected=200, auth=None):
+    if data and "confirmation" in data and "review_id" not in data:
+        data = dict(data, review_id=(await desk(v))["review_id"])
     response = await v.client.post(PATH + "/desk/" + action, headers=auth or v.auth, json=data or {})
     assert response.status_code == expected, (action, response.text)
     return response.json()
@@ -114,7 +116,9 @@ async def test_owner_rehearsal_operator_identity_rotation_and_no_paper_routing(a
     await post(v, "arm", YES, 403)
     v.client_stub.identity.return_value = "123456789"
     await post(v, "arm", YES)
+    previous = (await desk(v))["review_id"]
     monkeypatch.setenv("FD_FIXTURE_WRITER_SECRET", "dummy-replacement")
+    await post(v, "orders", ticket(review_id=previous), 409)
     await post(v, "orders", ticket(), 403)
     assert not (await desk(v))["armed"]
     v.client_stub.place.assert_not_called()
@@ -159,6 +163,8 @@ async def test_unknown_does_not_retry_and_late_fill_wins_over_cancel(armed):
     row = await desk(v)
     assert row["halted"] and row["orders"][0]["status"] == "filled"
     v.client_stub.cancel.assert_awaited_once()
+    assert v.client_stub.cancel.await_args.args[-1] == "42"
+    assert v.client_stub.fetch.await_args.args[-1] == "42"
     await post(v, "orders", ticket(), 403)
     assert await wallet(v) == v.initial
 
@@ -226,9 +232,7 @@ async def signal(v, source, *, side="BUY", age=0):
         await db.commit()
 
 
-@pytest.mark.parametrize("origin", ["copy", "strategy", "bot"])
-async def test_explicit_grant_skips_history_and_paused_signals_and_tracks_inventory(armed, origin):
-    v = armed
+async def authorize_plan(v, origin="copy"):
     source, pid = uuid4(), str(uuid4())
     async with v.state.db.session_factory() as db:
         db.add(CopyPlan(user_id=v.uid, id=source, leader="fixture", symbol="BTCUSDT", status="RUNNING",
@@ -239,7 +243,46 @@ async def test_explicit_grant_skips_history_and_paused_signals_and_tracks_invent
     await signal(v, source)
     grant = dict(YES, source_id=str(source), request_id=pid, budget="100")
     await post(v, "plans", grant)
-    path = f"plans/{pid}/"
+    return source, f"plans/{pid}/"
+
+
+async def sync_fills(v, *, total="0.001", fee="0", order="42"):
+    v.client_stub.read.return_value.update(
+        balances=[balance("USDT", "950", "1"), balance("BTC", total, "50000")],
+        events=[dict(id="4711", order_id=order, kind="fill", symbol="BTCUSDT", product="spot",
+                     side="BUY", quantity="0.001", price="50000", fee=fee, fee_asset="BTC",
+                     status="filled", at=access.now())],
+    )
+    await post(v, "sync")
+    await post(v, "sync")
+    assert (await desk(v))["matched"]
+
+
+@pytest.mark.parametrize(("total", "fee", "order"), [
+    ("1.000999", "-0.000001", "42"),  # Fees in BTC leave less than a full lot.
+    ("1.001", "0", "9999"),  # Fills on a different order cannot fund the plan.
+    ("1", "0", "42"),  # An external withdrawal removed the plan's inventory.
+])
+async def test_auto_sale_cannot_use_preexisting_personal_balance(armed, total, fee, order):
+    v = armed
+    v.client_stub.read.return_value["balances"].append(balance("BTC", "1", "50000"))
+    await post(v, "sync")
+    await post(v, "sync")
+    source, _ = await authorize_plan(v)
+    await signal(v, source)
+    v.client_stub.place.return_value = Snapshot("filled", "42", "0.001")
+    assert await venue_plans.sweep(v.state) == (1, 0)
+    await sync_fills(v, total=total, fee=fee, order=order)
+    await signal(v, source, side="SELL")
+    assert await venue_plans.sweep(v.state) == (1, 1)
+    v.client_stub.place.assert_awaited_once()
+    assert (await desk(v))["plans"][0]["status"] == "paused"
+
+
+@pytest.mark.parametrize("origin", ["copy", "strategy", "bot"])
+async def test_explicit_grant_skips_history_and_paused_signals_and_tracks_inventory(armed, origin):
+    v = armed
+    source, path = await authorize_plan(v, origin)
     assert await venue_plans.sweep(v.state) == (1, 0)
     v.client_stub.place.assert_not_called()
     await signal(v, source, side="SELL")
@@ -256,6 +299,8 @@ async def test_explicit_grant_skips_history_and_paused_signals_and_tracks_invent
     await venue_plans.sweep(v.state)
     v.client_stub.place.assert_awaited_once()
     await post(v, path + "pause", PASSWORD)
+    await sync_fills(v)
+    v.client_stub.place.return_value = Snapshot("filled", "43", "0.001")
     await signal(v, source)
     await post(v, path + "resume", YES)
     await signal(v, source, side="SELL")
@@ -270,7 +315,7 @@ async def test_explicit_grant_skips_history_and_paused_signals_and_tracks_invent
     assert (await desk(v))["plans"][0]["status"] == "exited"
 
 
-async def test_account_revocation_and_independent_emergency_limit(armed):
+async def test_account_revocation_clears_authorization(armed):
     v = armed
     async with v.state.db.session_factory() as db:
         await access.locked_user(db, v.uid)
@@ -283,6 +328,23 @@ async def test_account_revocation_and_independent_emergency_limit(armed):
         ctl = await db.scalar(select(Control).where(Control.owner == v.uid))
         assert ctl.permit is None
         assert await db.scalar(select(VenueAudit).where(VenueAudit.owner == v.uid, VenueAudit.action == "revoke"))
+
+
+async def test_operator_stop_can_finish_for_a_frozen_login_without_rearming(armed, monkeypatch):
+    v = armed
+    await post(v, "orders", ticket())
+    async with v.state.db.session_factory() as db:
+        owner = await access.locked_user(db, v.uid)
+        owner.is_active = False
+        await access.revoke_all(db, v.uid)
+        await db.commit()
+    await venue_plans.sweep(v.state)
+    v.client_stub.cancel.assert_not_called()
+    monkeypatch.setattr(v.state.settings, "live_kill_switch", True)
+    v.client_stub.cancel.return_value = Snapshot("canceled", "42", "0")
+    assert await venue_plans.sweep(v.state) == (1, 0)
+    v.client_stub.cancel.assert_awaited_once()
+    v.client_stub.place.assert_awaited_once()
 
 
 async def test_halt_during_preflight_invalidates_pending_submission(armed):

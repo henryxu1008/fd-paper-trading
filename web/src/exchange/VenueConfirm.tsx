@@ -41,7 +41,7 @@ function Terms({ action }: { action: Action }) {
 
 export function VenueConfirm({ account, email, action, disabled, busy, close, submit }: {
   account: Account; email: string; action: Action; disabled: boolean; busy: boolean; close: () => void;
-  submit: (credentials: { current_password: string; confirmation?: string }) => void;
+  submit: (credentials: { current_password: string; confirmation?: string; review_id?: string }) => void;
 }) {
   const t = useT(), w = liveText(t);
   const [phrase, setPhrase] = useState("");
@@ -54,7 +54,7 @@ export function VenueConfirm({ account, email, action, disabled, busy, close, su
     const field = event.currentTarget.elements.namedItem("current_password") as HTMLInputElement;
     const current_password = field.value;
     field.value = "";
-    submit(typed ? { current_password, confirmation: phrase } : { current_password });
+    submit(typed ? { current_password, confirmation: phrase, review_id: account.review_id } : { current_password });
   }
   return <Dialog title={w(action.kind)} close={close} busy={busy}>
     <form className="money-form credential-form live-confirm" onSubmit={confirm}>

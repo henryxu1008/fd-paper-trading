@@ -39,6 +39,7 @@ _OKX = {
     "marks": "/api/v5/public/mark-price",
     "open": "/api/v5/trade/orders-pending",
     "history": "/api/v5/trade/orders-history-archive",
+    "recent": "/api/v5/trade/orders-history",
     "fills": "/api/v5/trade/fills-history",
     "bills": "/api/v5/account/bills-archive",
     "fetch": "/api/v5/trade/order",

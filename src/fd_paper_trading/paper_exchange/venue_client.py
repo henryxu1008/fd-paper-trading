@@ -35,6 +35,26 @@ def _receipt(state: str, identifier, filled=None) -> Snapshot:
         raise VenueError(exc.code) from None
 
 
+def _recover(row: dict, order: dict, binance: bool) -> None:
+    """Client IDs can be reused. Only bind an unacknowledged placement to a matching receipt."""
+    submitted = order.get("created_at")
+    created = str(row.get("time" if binance else "cTime"))
+    require(type(submitted) is int and re.fullmatch(r"[0-9]{13}", created), "unconfirmed")
+    # Allow 30s of venue clock skew, our 30s signing grant and a 7s request.
+    require(submitted - 30 <= int(created) // 1000 <= submitted + 67, "unconfirmed")
+    require(order.get("side") in ("BUY", "SELL"), "unconfirmed")
+    require(row.get("side") == (order["side"] if binance else order["side"].lower()), "unconfirmed")
+    for name, field in (("price", "price" if binance else "px"), ("quantity", "origQty" if binance else "sz")):
+        value, expected = row.get(field), order.get(name)
+        require(all(isinstance(n, str) and _AMOUNT.fullmatch(n) for n in (value, expected))
+                and Decimal(value) == Decimal(expected) > 0, "unconfirmed")
+    if not binance:
+        require(row.get("tdMode") == order.get("margin_mode"), "unconfirmed")
+        if order["product"] == "swap":
+            reduce = order.get("reduce_only")
+            require(type(reduce) is bool and row.get("reduceOnly") == str(reduce).lower(), "unconfirmed")
+
+
 class VenueClient:
     def __init__(self, venue: str, key: str, secret: str, passphrase: str = ""):
         require(venue in ("okx", "binance"), "unsupported")
@@ -120,28 +140,36 @@ class VenueClient:
         require(prepared is not None and prepared == fields, "permissions")
         return await self._order("place", client_id, prepared["product"], prepared["symbol"], prepared)
 
-    async def fetch(self, client_id: str, product: str, symbol: str) -> Snapshot:
+    async def fetch(self, client_id: str, product: str, symbol: str, venue_order_id: str | None = None,
+                    *, expected: dict | None = None) -> Snapshot:
         self._grant(None)
-        return await self._order("fetch", client_id, product, symbol, {})
+        if venue_order_id is None:
+            require(expected and expected.get("symbol") == symbol and expected.get("product") == product, "unconfirmed")
+        return await self._order("fetch", client_id, product, symbol, expected or {}, venue_order_id)
 
-    async def cancel(self, client_id: str, product: str, symbol: str) -> Snapshot:
+    async def cancel(self, client_id: str, product: str, symbol: str, venue_order_id: str | None = None) -> Snapshot:
         self._grant(True)
-        return await self._order("cancel", client_id, product, symbol, {})
+        require(venue_order_id is not None, "unconfirmed")
+        return await self._order("cancel", client_id, product, symbol, {}, venue_order_id)
 
-    async def _order(self, action: str, cid: str, product: str, symbol: str, order: dict) -> Snapshot:
+    async def _order(self, action: str, cid: str, product: str, symbol: str, order: dict,
+                     venue_order_id: str | None = None) -> Snapshot:
         require(isinstance(cid, str) and re.fullmatch(r"[a-zA-Z0-9]{32}", cid), "unsupported")
+        if venue_order_id is not None:
+            require(isinstance(venue_order_id, str) and re.fullmatch(r"[1-9][0-9]{0,31}", venue_order_id), "unconfirmed")
         inst = _instrument(product, symbol, self._wire.binance)
         if self._wire.binance:
-            return await self._spot(action, cid, symbol, order)
+            return await self._spot(action, cid, symbol, order, venue_order_id)
 
-        fields = {"instId": inst, "clOrdId": cid}
+        fields = {"instId": inst, "ordId": venue_order_id} if venue_order_id else {"instId": inst, "clOrdId": cid}
         if action == "place":
             fields.update(tdMode=order["margin_mode"], side=order["side"].lower(), ordType="limit",
                           px=order["price"], sz=order["quantity"])
             if product == "swap":
                 fields.update(posSide="net", reduceOnly=order["reduce_only"])
         row = await self._wire.request(action, fields)
-        require(row.get("clOrdId") == cid and row.get("instId", inst) == inst)
+        require(row.get("instId", inst) == inst)
+        require(row.get("ordId") == venue_order_id if venue_order_id else row.get("clOrdId") == cid)
         if action != "fetch":
             require(row.get("sCode") == "0")
             return _receipt("open" if action == "place" else "cancel_pending", row.get("ordId"))
@@ -150,31 +178,27 @@ class VenueClient:
             require(row.get("tdMode") in ("cross", "isolated") and row.get("posSide") == "net")
         else:
             require(row.get("tdMode") == "cash")
+        if venue_order_id is None:
+            _recover(row, order, False)
         require(isinstance(row.get("state"), str))
         return _receipt(_OKX_STATES.get(row["state"], "unknown"), row.get("ordId"), row.get("accFillSz"))
 
-    async def _spot(self, action: str, cid: str, symbol: str, order: dict) -> Snapshot:
+    async def _spot(self, action: str, cid: str, symbol: str, order: dict, venue_order_id: str | None) -> Snapshot:
         fields = {"symbol": symbol}
-        expected = cid
         if action == "place":
             fields.update(newClientOrderId=cid, type="LIMIT", timeInForce="GTC", newOrderRespType="RESULT",
                           side=order["side"], price=order["price"], quantity=order["quantity"])
+        elif venue_order_id:
+            # Binance replaces clientOrderId on cancellation, including through its website.
+            fields["orderId"] = venue_order_id
         else:
             fields["origClientOrderId"] = cid
-            if action == "cancel":
-                expected = fields["newClientOrderId"] = "C" + cid
-        try:
-            row = await self._wire.request(action, fields)
-        except VenueError as exc:
-            if action != "fetch" or exc.code != "not_found":
-                raise
-            # A successful cancellation replaces the Binance client order ID.
-            expected = "C" + cid
-            row = await self._wire.request("fetch", {"symbol": symbol, "origClientOrderId": expected})
-        require(row.get("symbol") == symbol and row.get("clientOrderId") == expected)
+        row = await self._wire.request(action, fields)
+        require(row.get("symbol") == symbol)
+        require(str(row.get("orderId")) == venue_order_id if venue_order_id else row.get("clientOrderId") == cid)
         require(row.get("type") == "LIMIT" and row.get("timeInForce") == "GTC")
-        if action == "cancel":
-            require(row.get("origClientOrderId") == cid)
+        if action == "fetch" and venue_order_id is None:
+            _recover(row, order, True)
         require(isinstance(row.get("status"), str))
         status = _BINANCE_STATES.get(row["status"], "unknown")
         if action == "cancel" and status not in ("canceled", "filled"):

@@ -200,6 +200,32 @@ async def test_quantities_require_stable_recheck_and_conflicting_fills_are_not_o
         assert len((await db.scalars(select(service.VenueEvent).where(service.VenueEvent.user_id == uid))).all()) == 4
 
 
+@pytest.mark.parametrize("provider", ["binance", "okx"])
+async def test_disappeared_order_requires_a_matching_terminal_observation(venue, configure, remote, provider):
+    uid = UUID((await wallet(venue))["user"]["id"])
+    configure(entry(uid, venue=provider))
+    [account] = service.accounts(uid)
+    _, read = remote
+    resting = event("order", product="spot", status="partial")
+    read.side_effect = [
+        snapshot(events=[resting]), snapshot(events=[]), snapshot(events=[]),
+        snapshot(events=[{**resting, "status": "canceled", "at": resting["at"] + 1}]),
+    ]
+    async with venue.app.state.db.session_factory() as db:
+        await service.sync(db, account)
+        before = await service.latest(db, account)
+        assert before["matched"]
+        for _ in range(2):
+            await service.sync(db, account)
+            [row] = (await service.overview(db, uid))["accounts"]
+            assert not row["complete"] and not row["matched"]
+            assert row["events"][0]["status"] == "unknown"
+        await service.sync(db, account)
+        assert read.await_args.args == (before["synced_at"] - 60,)
+        [row] = (await service.overview(db, uid))["accounts"]
+        assert row["complete"] and row["matched"] and row["events"][0]["status"] == "canceled"
+
+
 async def test_sync_commits_lease_before_io_and_rejects_key_rotation_in_flight(venue, configure, remote, monkeypatch):
     uid = UUID((await wallet(venue))["user"]["id"])
     configure(entry(uid))

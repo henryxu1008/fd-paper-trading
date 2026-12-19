@@ -55,7 +55,9 @@ def _event(row, symbol, product, kind, binance):
             require(type(row["isBuyer"]) is bool)
             side = "BUY" if row["isBuyer"] else "SELL"
             uid, quantity, asset = row["id"], row["qty"], row["commissionAsset"]
-            fee = format(-Decimal(_num(row["commission"], signed=True)), "f")
+            # Binance reports commission charged, OKX already reports a
+            # signed balance change (negative cost, positive rebate).
+            fee = format(Decimal(_num(row["commission"], signed=True)).copy_negate(), "f")
         price = row["price"]
     elif kind == "order":
         uid, at = row["ordId"], row["uTime"]
@@ -78,9 +80,16 @@ def _event(row, symbol, product, kind, binance):
     if fee is not None:
         fee = _num(fee, signed=True)
         require(isinstance(asset, str) and _ASSET.fullmatch(asset))
-    return dict(id=str(uid), kind=kind, symbol=symbol, product=product, side=side, quantity=_optional(quantity),
-                price=_optional(price), fee=fee, fee_asset=asset, status="unknown" if status == "cancel_pending" else status,
-                at=int(at) // 1000)
+    event = dict(id=str(uid), kind=kind, symbol=symbol, product=product, side=side, quantity=_optional(quantity),
+                 price=_optional(price), fee=fee, fee_asset=asset, status="unknown" if status == "cancel_pending" else status,
+                 at=int(at) // 1000)
+    if product == "spot" and kind == "fill":
+        # Trade IDs, bill IDs and client IDs are not venue order IDs. Never
+        # infer a link when the venue omits its assigned order identifier.
+        order_id = row.get("orderId" if binance else "ordId")
+        if type(order_id) in (int, str) and re.fullmatch(r"[1-9][0-9]{0,31}", str(order_id)):
+            event["order_id"] = str(order_id)
+    return event
 
 
 class _Import:
@@ -99,16 +108,34 @@ class _Import:
         self.positions = []
         self.prices = {"USDT": "1"}
         self.events = {}
+        self.order_updates = {}
 
     def _add(self, row, symbol, product, kind, *, pending=False):
         event = _event(row, symbol, product, kind, self.wire.binance)
-        if pending or self.start <= event["at"] <= self.end:
-            key = (event["kind"], symbol, product, event["id"])
-            if event["status"] == "unknown":
-                self.complete = False
-            old = self.events.get(key)
-            if not old or event["at"] >= old["at"]:
-                self.events[key] = event
+        key = (event["kind"], symbol, product, event["id"])
+        old = self.events.get(key)
+        if not pending and not old and not self.start <= event["at"] <= self.end:
+            return
+        if kind == "order":
+            # Pending, archive and recent order pages can overlap or race.
+            # Preserve millisecond order until after choosing one observation.
+            updated = int(row["updateTime" if self.wire.binance else "uTime"])
+            if old:
+                previous = self.order_updates[key]
+                if updated < previous:
+                    return
+                if updated == previous:
+                    rank = {"unknown": 0, "open": 1, "partial": 2}
+                    if rank.get(event["status"], 3) < rank.get(old["status"], 3):
+                        return
+                    if old["status"] not in rank and old["status"] != event["status"]:
+                        raise VenueError("conflict")
+            self.order_updates[key] = updated
+        elif old and old != event:
+            raise VenueError("conflict")
+        if event["status"] == "unknown":
+            self.complete = False
+        self.events[key] = event
 
     async def _binance_events(self, symbol):
         # Open orders can predate the incremental history cursor.
@@ -157,7 +184,9 @@ class _Import:
         return _rows(self.account["balances"])
 
     async def _okx_events(self, symbol, product, inst):
-        endpoints = ["open", "history", "fills"]
+        # The archive omits unfilled cancellations. The recent history feed
+        # retains them for two hours, so read it even during a long catch-up.
+        endpoints = ["open", "history", "recent", "fills"]
         if product == "swap":
             endpoints.append("bills")
         for action in endpoints:
@@ -174,7 +203,9 @@ class _Import:
                     if action == "bills" and row["subType"] not in ("173", "174"):
                         continue
                     kind = {"fills": "fill", "bills": "funding"}.get(action, "order")
-                    self._add(row, symbol, product, kind, pending=action == "open")
+                    self._add(row, symbol, product, kind, pending=action == "open" or (
+                        action == "recent" and self.catchup and row.get("state") == "canceled"
+                    ))
                 if len(rows) < 100:
                     break
                 if action == "history" and int(rows[-1]["cTime"]) < self.start * 1000:

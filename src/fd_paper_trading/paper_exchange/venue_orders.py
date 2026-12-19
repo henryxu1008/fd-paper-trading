@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from . import access
 from .execution import TERMINAL, merge_receipt
 from .venue_client import VenueError
+from .venue_inventory import inventory
 from .venue_control import (
     Control, Plan, VenueOrder, armed, audit, execution_enabled, permit, ready, scoped, target, verify,
 )
@@ -82,24 +83,21 @@ async def reserve(db, a, fields, snapshot, plan):
     if plan:
         require(plan.used + value <= plan.budget, "limit")
         if fields["side"] == "SELL":
-            # Never borrow the owner's manual inventory for an automated exit.
-            owned = Decimal(0)
-            for order in await db.scalars(scoped(VenueOrder, a).where(VenueOrder.plan_id == plan.id)):
-                filled = Decimal(order.filled or "0")
-                if order.fields["side"] == "BUY":
-                    owned += filled
-                else:
-                    owned -= filled if order.status in TERMINAL else Decimal(order.fields["quantity"])
-            require(owned >= amount(fields["quantity"]), "limit")
+            await inventory(db, a, snapshot, plan.symbol, selling=plan.id, quantity=amount(fields["quantity"]))
         plan.used += value
     return value
 
 
-async def relock(db, state, a, session_id):
+async def relock(db, state, a, session_id, *, managing=False):
     # A remote permission lookup may have taken seconds. Recheck revocation,
     # configuration, account activation and the caller after reacquiring the lock.
     user = await access.locked_user(db, a.owner)
-    require(user and user.is_active, "disabled")
+    require(user, "disabled")
+    if not user.is_active:
+        # A frozen login must not prevent a previously requested emergency
+        # stop. Only the elected worker can finish that specific operation.
+        ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
+        require(managing and session_id is None and ctl and ctl.halted, "disabled")
     if session_id is not None:
         require(await access.valid(db, state.exchange_instance, a.owner, session_id), "disabled")
     else:
@@ -150,11 +148,11 @@ async def manage(db, state, a, rid: UUID, *, cancel=False, session_id=None):
     if order.status in TERMINAL:
         return
     require(order.busy_until <= access.now(), "busy")
-    require(not cancel or order.status in ("open", "partial"), "unconfirmed")
+    require(not cancel or order.venue_order_id and order.status in ("open", "partial"), "unconfirmed")
     require(not cancel or execution_enabled(state), "disabled")
     await db.commit()
     client = await verify(a, cancel)
-    await relock(db, state, a, session_id)
+    await relock(db, state, a, session_id, managing=True)
     await db.refresh(order, with_for_update=True)
     if order.status in TERMINAL:
         return
@@ -162,6 +160,10 @@ async def manage(db, state, a, rid: UUID, *, cancel=False, session_id=None):
     if cancel:
         require(execution_enabled(state), "disabled")
         require(order.status in ("open", "partial"), "unconfirmed")
+        if session_id is None:
+            ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
+            plan = await db.get(Plan, order.plan_id, populate_existing=True) if order.plan_id else None
+            require((ctl and ctl.halted) or (plan and plan.status == "exited"), "disabled")
         order.status = "cancel_pending"
     await transmit(db, a, order, client, "cancel" if cancel else "fetch")
 
@@ -178,8 +180,9 @@ async def transmit(db, a, order, client, operation):
         if operation == "place":
             reply = await client.place(order.client_id, order.fields)
         else:
-            method = client.cancel if operation == "cancel" else client.fetch
-            reply = await method(order.client_id, order.fields["product"], order.fields["symbol"])
+            args = (order.client_id, order.fields["product"], order.fields["symbol"], order.venue_order_id)
+            reply = (await client.cancel(*args) if operation == "cancel"
+                     else await client.fetch(*args, expected={**order.fields, "created_at": order.created_at}))
     except VenueError as exc:
         error = exc
     await db.refresh(order, with_for_update=True)

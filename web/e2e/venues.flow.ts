@@ -18,11 +18,11 @@ test("keep live execution closed by default and review a fixture order in an iso
     const path = new URL(req.url()).pathname.slice(base.length);
     if (req.method() === "GET" && !path) return fixture ? route.fulfill({ json: fixture }) : route.continue();
     if (!fixture || req.method() !== "POST") return route.abort();
-    const { current_password, confirmation, ...fields } = req.postDataJSON();
+    const { current_password, confirmation, review_id, ...fields } = req.postDataJSON();
     if (current_password !== password) return route.abort();
     calls.push(path);
     const account = fixture.accounts[0];
-    if (path === "/qa-only/orders" && confirmation === "LIVE qa-only") {
+    if (path === "/qa-only/orders" && confirmation === "LIVE qa-only" && review_id === account.review_id) {
       account.orders.push({ ...fields, client_id: "fixture", venue_order_id: null, filled: null, plan_id: null,
         status: "unknown", created_at: Math.floor(Date.now() / 1000) });
       account.writable = false;
@@ -44,7 +44,7 @@ test("keep live execution closed by default and review a fixture order in an iso
     .toBeLessThanOrEqual(info.project.use.viewport!.width);
   await width();
   const account: Account = {
-    id: "qa-only", venue: "okx", can_write: true, writable: true, armed: true, halted: false, rehearsed: true,
+    id: "qa-only", review_id: "b".repeat(64), venue: "okx", can_write: true, writable: true, armed: true, halted: false, rehearsed: true,
     max_order: "100", max_daily: "200", max_leverage: 2, allow_swap: false, allow_auto: false,
     synced_at: Math.floor(Date.now() / 1000), complete: true, matched: true, total_usdt: "300",
     balances: [{ asset: "USDT", free: "300", locked: "0", total: "300", price: "1" }],

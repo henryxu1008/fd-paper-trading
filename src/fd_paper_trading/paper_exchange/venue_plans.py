@@ -11,6 +11,7 @@ from .execution import TERMINAL
 from .models import CopyPlan, Entry, Wallet
 from .venue_client import VenueError
 from .venue_config import configured_accounts
+from .venue_inventory import inventory
 from .venue_control import Control, Plan, VenueOrder, armed, audit, ready, scoped
 from .venue_orders import amount, drain, manage, require, submit
 
@@ -37,7 +38,7 @@ async def _source(db, owner, sid):
 async def authorize(db, state, a, request_id, source_id, budget, *, resume=False):
     ctl = await db.get(Control, (a.owner, a.binding))
     require(armed(state, a, ctl) and a.allow_auto, "disabled")
-    await ready(db, state, a)
+    snapshot = await ready(db, state, a)
     require(0 < budget <= a.max_daily, "limit")
     plan = await db.get(Plan, request_id)
     if plan:
@@ -54,8 +55,9 @@ async def authorize(db, state, a, request_id, source_id, budget, *, resume=False
     sequence = await db.scalar(select(Wallet.sequence).where(Wallet.user_id == a.owner).with_for_update())
     source = await _source(db, a.owner, source_id)
     if not plan:
+        baseline = await inventory(db, a, snapshot, source.symbol)
         plan = Plan(id=request_id, owner=a.owner, binding=a.binding, source_id=source.id,
-                    kind=kind(source), symbol=source.symbol, budget=budget)
+                    kind=kind(source), symbol=source.symbol, budget=budget, inventory_floor=baseline)
         db.add(plan)
     require(plan.symbol == source.symbol and plan.kind == kind(source), "conflict")
     plan.status, plan.cursor, plan.epoch = "active", sequence, ctl.epoch
@@ -137,19 +139,26 @@ async def _process(db, state, a, pid):
     entry = await _next(db, plan)
     if not entry:
         return
+    if entry.kind == "COPY_SELL":
+        # Fetch actual fills and available funds before admitting an automated sale.
+        await venue_accounts.sync(db, a)
     snapshot = await ready(db, state, a)
     fields = _fields(entry, plan, _spot(snapshot, plan.symbol))
     await submit(db, state, a, uuid5(pid, str(entry.sequence)), fields, plan_id=pid, sequence=entry.sequence)
 
 
 async def _cycle(db, state, a):
+    user = await access.locked_user(db, a.owner)
     ctl = await db.get(Control, (a.owner, a.binding))
+    if not user or not ctl:
+        return 0
     if ctl.halted or state.settings.live_kill_switch:
         if not ctl.halted:
-            await access.locked_user(db, a.owner)
             from .venue_control import set_control
             await set_control(db, state, a, False)
         return await drain(db, state, a)
+    if not user.is_active:
+        return 0
     plans = (await db.execute(scoped(Plan, a).with_only_columns(Plan.id, Plan.status, Plan.epoch))).all()
     cancelled = {p.id for p in plans if p.status == "exited"}
     work = (await db.execute(scoped(VenueOrder, a).where(
