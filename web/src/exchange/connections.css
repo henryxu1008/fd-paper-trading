@@ -1,0 +1,49 @@
+.connections-page {
+  max-width: 1080px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px;
+  font-size: 14px; line-height: 1.6; overflow-wrap: anywhere;
+}
+.connections-page .page-top { margin-bottom: 0; }
+.connections-page h2 { font-size: 17px; display: flex; align-items: center; gap: 8px; }
+.connections-page h2 svg, .venue-uncertain strong { color: var(--gold); }
+.connections-page :is(.outline, .primary) { white-space: normal; }
+.venue-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; }
+.venue-layout .panel, .venue-uncertain { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+.venue-list button[aria-pressed] {
+  background: var(--bg); border: 1px solid var(--line); padding: 16px; border-radius: 8px;
+  flex-wrap: wrap; justify-content: space-between; text-align: left;
+}
+.venue-list button[aria-pressed=true] { border-color: var(--gold); background: #f0b90b0a; }
+.venue-list button[aria-pressed=false]:hover { background: var(--raised); }
+.venue-list .outline { align-self: flex-start; margin-top: auto; }
+.venue-layout button, .venue-layout :is(input, select) { min-height: 44px; }
+.venue-layout p, .venue-orders p { font-size: 13px; }
+.venue-setup dt { margin-block: 10px 3px; }
+.venue-setup dt:first-child { margin-top: 0; }
+.venue-setup code { display: block; user-select: all; font-size: 13px; line-height: 1.7; }
+.venue-ticket fieldset { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.venue-ticket label { display: grid; gap: 5px; color: var(--sub); font-size: 13px; }
+.venue-ticket :is(input, select) { color: var(--text); font-size: 16px; padding: 9px 10px; }
+.venue-value, .venue-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; }
+.venue-actions { justify-content: flex-end; }
+.venue-value span { color: var(--sub); }
+.venue-orders { min-width: 0; padding-top: 16px; }
+.venue-orders :is(h2, p:not(.empty)) { margin: 0 16px 10px; }
+.venue-orders details { white-space: normal; }
+.venue-orders summary { font-weight: 600; color: var(--gold); }
+.venue-orders dl { margin-top: 8px; max-width: 220px; }
+.venue-orders dd { user-select: all; margin-bottom: 5px; }
+.venue-uncertain { background: #f0b90b0a; border-left: 3px solid var(--gold); align-items: flex-start; }
+.venue-review { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .venue-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .venue-layout .panel { padding: 14px; gap: 12px; }
+  .venue-list button[aria-pressed] { padding: 10px 12px; }
+  .venue-list .outline { align-self: stretch; }
+  .connections-page :is(.outline, .text-action) { min-height: 44px; }
+  .venue-orders td { white-space: normal; }
+  .venue-orders td::before { flex-shrink: 0; }
+  .venue-orders details { text-align: right; }
+}
+@media (max-width: 370px) {
+  .venue-ticket fieldset { grid-template-columns: minmax(0, 1fr); }
+}

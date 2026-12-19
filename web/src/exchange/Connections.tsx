@@ -1,0 +1,180 @@
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { IconArrowRight, IconPlugConnected, IconRefresh } from "@tabler/icons-react";
+import { Link } from "react-router-dom";
+import { api } from "../api/client";
+import { useAuth } from "../store/auth";
+import { Protected, Table } from "./Wallet";
+import { useExchange } from "./data";
+import { Loading } from "./ui";
+import { utc } from "./format";
+import { sideLabel, useT } from "./language";
+import { connectionText } from "./locales/connections";
+import { ConfirmOrder, ConnectionTicket, type Intent } from "./ConnectionTicket";
+import {
+  awaiting, connectionError, endpoint, pairs, resting, venues, type Connection, type Order, type Snapshot, type Ticket,
+} from "./connectionOrders";
+import type { Portfolio } from "./types";
+import "./connections.css";
+
+function Setup({ owner, connection }: { owner: string; connection: Connection }) {
+  const w = connectionText(useT());
+  const prefix = "FD_SANDBOX_" + connection.venue.toUpperCase() + "_";
+  return <div className="panel venue-setup">
+    <h2>{w("setup")}</h2>
+    <p>{w("help")}</p>
+    <dl>
+      <dt>{w("owner")}</dt><dd><code>{prefix}OWNER={owner}</code></dd>
+      <dt>{w("credentials")}</dt>
+      <dd><code>{prefix}KEY</code><code>{prefix}SECRET</code>
+        {connection.venue === "okx" && <code>{prefix}PASSPHRASE</code>}</dd>
+      <dt>{w("enable")}</dt><dd><code>{prefix}ENABLED=1</code></dd>
+    </dl>
+  </div>;
+}
+
+function History({ orders, unknown, configured, disabled, refresh, preview }: {
+  orders: Order[]; unknown: Ticket[]; configured: boolean; disabled: boolean;
+  refresh: (order: Ticket) => void; preview: (intent: Intent) => void;
+}) {
+  const t = useT(), w = connectionText(t);
+  return <section className="panel venue-orders">
+    <h2>{w("history")}</h2>
+    <p>{w("scope")}</p>
+    {orders.some(awaiting) && <p className="gold" role="status">{w("uncertain")}</p>}
+    <Table columns={[
+      t("交易对", "Pair"), t("方向", "Side"), t("委托价格", "Limit price") + " (USDT)",
+      t("成交 / 委托量", "Filled / Ordered"), t("状态", "Status"), w("updated"), t("操作", "Actions"),
+    ]} rows={orders.map(order => ({
+      key: order.request_id,
+      cells: [
+        <details><summary>{pairs[order.symbol]}/USDT</summary><dl>
+          <dt>{w("request")}</dt><dd>{order.request_id}</dd>
+          <dt>{w("client")}</dt><dd>{order.client_id}</dd>
+          <dt>{w("remote")}</dt><dd>{order.venue_order_id ?? "—"}</dd>
+          <dt>{t("委托时间 (UTC)", "Placed (UTC)")}</dt><dd>{utc(order.created_at, true)}</dd>
+        </dl></details>,
+        <span className={order.side === "BUY" ? "up" : "down"}>{t(...sideLabel[order.side])}</span>, order.price,
+        (order.filled ?? "—") + " / " + order.quantity,
+        <strong className={awaiting(order) ? "gold" : order.status === "rejected" ? "down" : ""}>{w(order.status)}</strong>,
+        utc(order.updated_at, true),
+        resting(order) || awaiting(order) ? <div className="venue-actions">
+          <button className="text-action" disabled={disabled || !configured} onClick={() => refresh(order)}>{w("sync")}</button>
+          {resting(order) && <button className="outline"
+            disabled={disabled || !configured || unknown.some(u => u.request_id === order.request_id)}
+            onClick={() => preview({ kind: "cancel", order })}>{w("cancel")}</button>}
+        </div> : "—",
+      ],
+    }))} />
+  </section>;
+}
+
+function Dashboard({ user }: { user: Portfolio["user"] }) {
+  const t = useT(), w = connectionText(t);
+  const { walletFailed } = useExchange();
+  const cache = useQueryClient();
+  const queryKey = ["exchange", "portfolio", "connections", user.id];
+  const query = useQuery({
+    queryKey, gcTime: 0, retry: false,
+    queryFn: async ({ signal }) => (await api.get<Snapshot>(endpoint, { signal, timeout: 10000 })).data,
+  });
+  const [selected, setSelected] = useState<Connection["venue"]>();
+  const [intent, setIntent] = useState<Intent>();
+  const [checking, setChecking] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [unknown, setUnknown] = useState<Ticket[]>([]);
+  const [revision, setRevision] = useState(0);
+  const state = query.data;
+  const connections = state?.connections ?? [];
+  const current = connections.find(c => c.venue === selected) ?? connections.find(c => c.enabled && c.configured)
+    ?? connections.find(c => c.configured) ?? connections[0];
+  const stale = query.isError || query.isPaused;
+  const clear = () => { setNotice(""); setError(""); };
+  const reload = () => { clear(); void query.refetch(); };
+  if (!state || state.owner_id !== user.id || !current) return <Loading retry={stale || state ? reload : undefined} />;
+  const { configured, enabled, venue } = current;
+  const orders = state.orders.filter(o => o.venue === venue);
+  const preview = (next: Intent) => { clear(); setIntent(next); };
+
+  async function record(order: Order) {
+    const token = useAuth.getState().token;
+    await cache.cancelQueries({ queryKey });
+    if (token !== useAuth.getState().token) return;
+    cache.setQueryData<Snapshot>(queryKey, old => {
+      if (!old || old.owner_id !== user.id) return old;
+      return { ...old, orders: [order, ...old.orders.filter(o => o.request_id !== order.request_id || o.venue !== order.venue)] };
+    });
+    setUnknown(prev => prev.filter(p => p.request_id !== order.request_id));
+    setNotice(venues[order.venue] + " · " + pairs[order.symbol] + "/USDT · " + w(order.status));
+    void query.refetch();
+  }
+  async function check(order?: Ticket) {
+    const token = useAuth.getState().token;
+    clear();
+    setChecking(true);
+    try {
+      if (order) {
+        const response = await api.post<Order>(endpoint + "/" + order.venue + "/orders/" + order.request_id + "/refresh", {}, { timeout: 20000 });
+        if (token === useAuth.getState().token) await record(response.data);
+      } else {
+        const response = await api.post<{ ok: true }>(endpoint + "/" + venue + "/check", {}, { timeout: 20000 });
+        if (token === useAuth.getState().token && response.data.ok) setNotice(venues[venue] + " · " + w("passed"));
+      }
+    } catch (err) { setError(connectionError(err, t)); }
+    finally { setChecking(false); }
+  }
+  function done(order?: Order) {
+    if (!intent) return;
+    setIntent(undefined);
+    if (intent.kind === "place") setRevision(n => n + 1);
+    if (order) void record(order);
+    else {
+      setUnknown(prev => [...prev.filter(p => p.request_id !== intent.order.request_id), intent.order]);
+      void query.refetch();
+    }
+  }
+  const locked = checking || stale || walletFailed;
+  return <section className="wallet connections-page">
+    <div className="page-top">
+      <h1>{w("title")}</h1>
+      <div className="wallet-links">
+        <Link className="outline" to="/orders">{w("local")}<IconArrowRight size={15} /></Link>
+        <button className="outline" disabled={query.isFetching || checking} onClick={reload}><IconRefresh size={16} />{w("reload")}</button>
+      </div>
+    </div>
+    <p>{w("mode")}</p>
+    <div className="venue-layout">
+      <div className="panel venue-list">
+        <h2><IconPlugConnected size={20} />{w("venue")}</h2>
+        {connections.map(c => <button key={c.venue} aria-pressed={c.venue === venue} disabled={checking}
+          onClick={() => { clear(); setSelected(c.venue); }}>
+          <strong>{venues[c.venue]}</strong>
+          <span className={c.configured ? c.enabled ? "up" : "gold" : "neutral"}>
+            {w(c.configured ? c.enabled ? "ready" : "disabled" : "missing")}
+          </span>
+        </button>)}
+        {configured && <button className="outline" onClick={() => void check()} disabled={locked}>{w("check")}</button>}
+      </div>
+      {configured && enabled ?
+        <ConnectionTicket key={venue + revision} venue={venue} disabled={locked} preview={preview} /> :
+        <Setup connection={current} owner={state.owner_id} />}
+    </div>
+    {stale && <p className="down" role="alert">{w("stale")}</p>}
+    {error && <p className="down" role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {unknown.map(ticket => <div role="alert" className="venue-uncertain" key={ticket.request_id}>
+      <strong>{venues[ticket.venue]} · {w("uncertain")}</strong>
+      <p>{w("request")} · {ticket.request_id}</p>
+      <button className="outline" disabled={checking} onClick={() => void check(ticket)}>{w("sync")}</button>
+    </div>)}
+    <History orders={orders} unknown={unknown} configured={configured} disabled={locked} refresh={check} preview={preview} />
+    {intent && <ConfirmOrder email={user.email} intent={intent} close={() => setIntent(undefined)} done={done}
+      reload={reload} disabled={locked || !configured || venue !== intent.order.venue || (intent.kind === "place"
+        ? !enabled : !orders.some(o => o.request_id === intent.order.request_id && resting(o)))} />}
+  </section>;
+}
+
+export default function Connections() {
+  return <Protected>{wallet => <Dashboard key={wallet.user.id} user={wallet.user} />}</Protected>;
+}

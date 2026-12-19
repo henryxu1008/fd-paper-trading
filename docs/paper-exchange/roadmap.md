@@ -102,6 +102,7 @@
 - V3.4 对应[开放平台](http://127.0.0.1:38981/developer)、[权限与接口](./developer.md)、[本机 Webhook](./webhooks.md)和 [Python SDK](../../sdk/python/README.md)。
 - V3.5 对应[交易日志](http://127.0.0.1:38981/journal)和[归因、并发编辑与隐私边界](./journal.md)。
 - V3.6 对应[交易纪律](http://127.0.0.1:38981/discipline)和[每日限额、冷静期与退出操作](./discipline.md)。
+- V3.7 和 V3.8 对应[交易所模拟盘](http://127.0.0.1:38981/connections)和[订单路由、密钥配置与验收](./connections.md)。
 - [本机验证脚本](../../scripts/test-paper-exchange.ps1)使用独立临时数据库。加上 `-Browser` 会构建并运行桌面和手机端浏览器测试。
 
 ## 架构与交付顺序

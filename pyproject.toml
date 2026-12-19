@@ -69,6 +69,10 @@ paper-exchange = [
     "standardwebhooks>=1.4.2,<2",
     "scikit-learn>=1.6,<2",
     "pandas-market-calendars>=5.7.2,<6",
+    # Signed exchange simulations only. aiohttp client middleware checks the
+    # final URL and demo headers after signing.
+    "pybotters==1.11.2",
+    "aiohttp>=3.12,<4",
 ]
 dev = [
     { include-group = "paper-exchange" },

@@ -15,7 +15,8 @@ import { mobileJa } from "./mobile";
 import { developerJa } from "./developer";
 import { journalJa } from "./journal";
 import { disciplineJa } from "./discipline";
+import { connectionsJa } from "./connections";
 
 export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
-  ...journalJa, ...disciplineJa };
+  ...journalJa, ...disciplineJa, ...connectionsJa };

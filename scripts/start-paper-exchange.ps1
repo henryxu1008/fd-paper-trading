@@ -1,7 +1,11 @@
 #requires -Version 7.2
 # The first launch prepares this checkout. Reuse the existing build for offline launches.
 [CmdletBinding()]
-param([switch]$Foreground, [switch]$Rebuild, [switch]$PublicQuotes)
+param(
+  [switch]$Foreground, [switch]$Rebuild, [switch]$PublicQuotes,
+  [guid]$BinanceTestnetOwner = [guid]::Empty, [guid]$OkxDemoOwner = [guid]::Empty,
+  [switch]$EnableSandboxOrders
+)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Python = Join-Path $Root '.venv\Scripts\python.exe'
@@ -51,5 +55,6 @@ try {
     }
   } finally { Pop-Location }
 
-  & (Join-Path $PSScriptRoot 'start-paper-local.ps1') -Exchange -PublicQuotes:$PublicQuotes -Foreground:$Foreground
+  & (Join-Path $PSScriptRoot 'start-paper-local.ps1') -Exchange -PublicQuotes:$PublicQuotes -Foreground:$Foreground `
+    -BinanceTestnetOwner $BinanceTestnetOwner -OkxDemoOwner $OkxDemoOwner -EnableSandboxOrders:$EnableSandboxOrders
 } finally { Pop-Location }

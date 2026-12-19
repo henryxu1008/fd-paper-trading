@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth.dependencies import get_current_user, get_session
 from ...paper_exchange import access, inbox
 from ...paper_exchange.catalogue import TIMEFRAMES
+from ...paper_exchange.execution import orders_for
 from ...paper_exchange.leaders import EXAMPLES, leaderboard
 from ...paper_exchange.models import Following
 from ...paper_exchange.portfolio import export_csv, history, observed_portfolio, performance
@@ -378,12 +379,12 @@ async def place(
     if isinstance(payload, Spot):
         fields.setdefault("limit_price", None)  # V1 idempotency payload
     with request.app.state.telemetry.operation("order.execute"):
-        return await exchange.execute(payload.request_id, {"action": "place", **fields})
+        return await orders_for(exchange, "local").place(payload.request_id, fields)
 
 
 @router.post("/orders/{order_id}/cancel", dependencies=[Depends(_limit_orders)])
 async def cancel(order_id: UUID, payload: Command, exchange: Exchange = Depends(_exchange)) -> dict:
-    return await exchange.execute(payload.request_id, {"action": "cancel", "id": str(order_id)})
+    return await orders_for(exchange, "local").cancel(order_id, request_id=payload.request_id)
 
 
 @router.post("/orders/{order_id}/close", dependencies=[Depends(_limit_orders)])

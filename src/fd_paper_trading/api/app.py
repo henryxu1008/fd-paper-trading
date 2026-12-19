@@ -1,5 +1,6 @@
 """FastAPI application factory."""
 
+import logging
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -63,11 +64,14 @@ async def lifespan(app: FastAPI):
 
             await start_venue(state, cleanup)
         if not state.paper_only and getattr(state.settings, "live_kill_switch", False):
-            from ..live.reconcile import cancel_resting_live_orders
+            from ..live.reconcile import outstanding_live_orders
 
             async with state.db.session_factory() as session:
-                await cancel_resting_live_orders(session)
-                await session.commit()
+                count = await outstanding_live_orders(session)
+                if count:
+                    logging.getLogger(__name__).warning(
+                        "Live routing halted. Verify and cancel %d outstanding live orders at the venue.", count
+                    )
         yield
 
 

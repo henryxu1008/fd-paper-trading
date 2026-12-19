@@ -20,6 +20,7 @@ export const pages = {
   assistant: "/assistant",
   mobile: "/mobile",
   developer: "/developer",
+  connections: "/connections",
   strategies: "/strategies",
   bots: "/bots",
   stress: "/stress",

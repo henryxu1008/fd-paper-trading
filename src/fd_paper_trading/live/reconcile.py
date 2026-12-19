@@ -22,21 +22,29 @@ class ReconciliationReport:
         return {"ok": self.ok, "mismatches": list(self.mismatches)}
 
 
-def _dec(value: Any) -> Decimal:
+def _dec(value: Any) -> Decimal | None:
     try:
-        return Decimal(str(value))
+        amount = Decimal(str(value))
     except (InvalidOperation, TypeError, ValueError):
-        return Decimal(0)
+        return None
+    return amount if amount.is_finite() else None
 
 
 def compare_positions(
     local: Mapping[str, Any], venue: Mapping[str, Any]
 ) -> ReconciliationReport:
     """Compare position quantities symbol by symbol, in both directions."""
+    if not isinstance(local, Mapping) or not isinstance(venue, Mapping):
+        return ReconciliationReport(False, ("invalid position snapshot",))
     problems: list[str] = []
-    for symbol in sorted(set(local) | set(venue)):
+    symbols = set(local) | set(venue)
+    if any(not isinstance(symbol, str) or not symbol.strip() for symbol in symbols):
+        return ReconciliationReport(False, ("invalid position identifier",))
+    for symbol in sorted(symbols):
         ours, theirs = _dec(local.get(symbol, 0)), _dec(venue.get(symbol, 0))
-        if ours != theirs:
+        if ours is None or theirs is None:
+            problems.append(f"invalid position quantity for {symbol}")
+        elif ours != theirs:
             problems.append(f"position {symbol}: local {ours} venue {theirs}")
     return ReconciliationReport(ok=not problems, mismatches=tuple(problems))
 
@@ -64,12 +72,8 @@ async def reconcile_account(
     """
     try:
         venue = await snapshot(account)
-    except Exception as exc:  # noqa: BLE001 - an unanswered snapshot holds live
-        report = ReconciliationReport(
-            ok=False, mismatches=(f"venue snapshot unavailable: {exc}",)
-        )
-        apply(account, report)
-        return report
+    except Exception:  # Client errors can contain signed URLs and private headers.
+        venue = None
     if venue is None:
         report = ReconciliationReport(ok=False, mismatches=("venue snapshot unavailable",))
         apply(account, report)
@@ -79,23 +83,20 @@ async def reconcile_account(
     return report
 
 
-async def cancel_resting_live_orders(session, account_id=None) -> int:
-    """Kill-switch companion: cancel non-terminal LIVE orders.
+async def outstanding_live_orders(session, account_id=None) -> int:
+    """Count orders requiring venue confirmation when live routing is stopped.
 
-    With ``account_id`` only that account is touched; without it every account
-    (the global switch engages across the deployment). Paper orders are
-    untouched — the switch is about venue-exposed risk. Returns the number of
-    orders cancelled.
+    This deployment has no live cancellation transport. A local status update
+    would hide outstanding exposure, including fills racing a cancellation.
     """
-    from sqlalchemy import update
+    from sqlalchemy import func, select
 
-    from ..persistence.models import ACTIVE_ORDER_STATUSES, Order, OrderStatus
+    from ..persistence.models import ACTIVE_ORDER_STATUSES, Order
 
-    stmt = update(Order).where(
+    stmt = select(func.count(Order.id)).where(
         Order.execution_mode == "live",
         Order.status.in_(ACTIVE_ORDER_STATUSES),
     )
     if account_id is not None:
         stmt = stmt.where(Order.account_id == account_id)
-    result = await session.execute(stmt.values(status=OrderStatus.CANCELLED))
-    return result.rowcount or 0
+    return await session.scalar(stmt)

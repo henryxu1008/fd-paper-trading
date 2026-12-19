@@ -1,5 +1,15 @@
-param([switch]$Foreground, [switch]$Exchange, [switch]$PublicQuotes)
+param(
+  [switch]$Foreground, [switch]$Exchange, [switch]$PublicQuotes,
+  [guid]$BinanceTestnetOwner = [guid]::Empty, [guid]$OkxDemoOwner = [guid]::Empty,
+  [switch]$EnableSandboxOrders
+)
 if ($PublicQuotes -and !$Exchange) { throw 'Public quotes require the dedicated paper exchange.' }
+if ($EnableSandboxOrders -and $BinanceTestnetOwner -eq [guid]::Empty -and $OkxDemoOwner -eq [guid]::Empty) {
+  throw 'Choose a testnet or demo account owner before enabling simulated orders.'
+}
+if (!$Exchange -and ($BinanceTestnetOwner -ne [guid]::Empty -or $OkxDemoOwner -ne [guid]::Empty)) {
+  throw 'Test accounts require the dedicated paper exchange.'
+}
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Python = Join-Path $Root '.venv\Scripts\python.exe'
@@ -80,6 +90,7 @@ if ($Exchange) {
     }
   }
 }
+$sandboxPrevious = @{}
 $password = [System.Net.NetworkCredential]::new('', (Import-Clixml -LiteralPath $Stored)).Password
 $env:PAPER_DATABASE_URL = "postgresql+asyncpg://postgres:$password@127.0.0.1:$DbPort/paper_trading_local"
 try {
@@ -96,6 +107,30 @@ try {
       Write-Warning 'Authenticator key missing. Restore the original totp-key.xml. Enrolled accounts still require a backup code.'
     }
   }
+  # Prompt only after dependencies, Docker and the database are ready. Never
+  # send these values to the frontend, a command line or the state directory.
+  foreach ($venue in 'BINANCE','OKX') {
+    $uid = if ($venue -eq 'OKX') { $OkxDemoOwner } else { $BinanceTestnetOwner }
+    if ($uid -eq [guid]::Empty) { continue }
+    $label = if ($venue -eq 'OKX') { 'OKX Demo' } else { 'Binance Spot Testnet' }
+    $fields = @('OWNER','ENABLED','KEY','SECRET')
+    if ($venue -eq 'OKX') { $fields += 'PASSPHRASE' }
+    foreach ($field in $fields) {
+      $name = "FD_SANDBOX_${venue}_$field"
+      $sandboxPrevious[$name] = [Environment]::GetEnvironmentVariable($name)
+      if ($field -eq 'OWNER') {
+        [Environment]::SetEnvironmentVariable($name, $uid.ToString())
+      } elseif ($field -eq 'ENABLED') {
+        [Environment]::SetEnvironmentVariable($name, [string][int]$EnableSandboxOrders.IsPresent)
+      } else {
+        $value = Read-Host "$label $field (simulation only)" -AsSecureString
+        try {
+          if (!$value.Length) { throw "Missing $label $field" }
+          [Environment]::SetEnvironmentVariable($name, [System.Net.NetworkCredential]::new('', $value).Password)
+        } finally { $value.Dispose() }
+      }
+    }
+  }
   if ($Foreground) {
     Push-Location -LiteralPath $Root
     try { & $Python @AppArgs } finally { Pop-Location }
@@ -110,6 +145,9 @@ try {
     throw 'The simulator did not report ready.'
   }
 } finally {
+  foreach ($name in $sandboxPrevious.Keys) {
+    [Environment]::SetEnvironmentVariable($name, $sandboxPrevious[$name])
+  }
   $env:PAPER_DATABASE_URL = $previous
   $env:PAPER_TOTP_KEY = $previousFactorKey
 }
