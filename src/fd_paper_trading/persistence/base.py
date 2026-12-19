@@ -31,6 +31,7 @@ class Database:
     engine: AsyncEngine
     session_factory: async_sessionmaker[AsyncSession]
     local_schemas: tuple[MetaData, ...] = ()
+    exchange_source: str = "local_synthetic"
 
 
 def create_database(
@@ -74,3 +75,7 @@ async def init_db(database: Database) -> None:
         await conn.run_sync(Base.metadata.create_all)
         for schema in database.local_schemas:
             await conn.run_sync(schema.create_all)
+        if ExchangeBase.metadata in database.local_schemas:
+            from ..paper_exchange.schema import upgrade
+
+            await upgrade(conn, database.exchange_source)

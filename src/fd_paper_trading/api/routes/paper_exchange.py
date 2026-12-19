@@ -4,7 +4,7 @@ import asyncio
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
@@ -12,16 +12,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...auth.dependencies import get_current_user, get_session
 from ...paper_exchange.catalogue import (
-    FUTURES_FEE, GRANT, LEVERAGES, QUANTITY_STEP, SPOT_FEE, TICK, TICKERS, TIMEFRAMES,
+    FUTURES_FEE, GRANT, LEVERAGES, QUANTITY_STEP, SPOT_FEE, TICKERS, TIMEFRAMES,
 )
 from ...paper_exchange.leaders import EXAMPLES, leaderboard
-from ...paper_exchange.market import quote_at, snapshot
 from ...paper_exchange.models import Following
 from ...paper_exchange.portfolio import history, portfolio
-from ...paper_exchange.rules import PREMIUM_RATES, liquidation_preview
+from ...paper_exchange.rules import FUNDING_INTERVAL, FUNDING_RATE, PREMIUM_RATES, liquidation_preview, number
 from ...paper_exchange.service import Exchange, resolve_pair
 from ...persistence.models import User
 from ..errors import APIError
+from .ws import stream_identity
 
 router = APIRouter(prefix="/exchange", tags=["local paper exchange"])
 
@@ -43,13 +43,23 @@ class Place(Quoted):
     quantity: _Amount
 
 
-class Spot(Place):
+class RiskFields(BaseModel):
+    take_profit: _Amount | None = None
+    stop_loss: _Amount | None = None
+    trail_pct: _Amount | None = None
+
+
+class ProtectiveOrder(Place, RiskFields):
+    limit_price: _Amount | None = None
+    stop_price: _Amount | None = None
+
+
+class Spot(ProtectiveOrder):
     product: Literal["spot"]
     side: Literal["BUY", "SELL"]
-    limit_price: _Amount | None = None
 
 
-class Futures(Place):
+class Futures(ProtectiveOrder):
     product: Literal["futures"]
     side: Literal["LONG", "SHORT"]
     leverage: StrictInt
@@ -67,12 +77,24 @@ class FollowChoice(BaseModel):
     enabled: StrictBool
 
 
+class Close(Quoted):
+    quantity: _Amount | None = None
+
+
+class AddMargin(Quoted):
+    amount: _Amount
+
+
+class Protect(Quoted, RiskFields):
+    pass
+
+
 def _exchange(
     request: Request,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> Exchange:
-    return Exchange(session, user.id, request.app.state.exchange_clock)
+    return Exchange(session, user.id, request.app.state.exchange_clock, request.app.state.exchange_tape)
 
 
 def _limit_orders(request: Request, user: User = Depends(get_current_user)) -> None:
@@ -85,26 +107,92 @@ async def markets(
     request: Request, response: Response,
     symbol: _Symbol | None = None, timeframe: str = "1m", limit: int = Query(240, ge=1, le=300),
 ) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return await _snapshot(request.app.state, symbol, timeframe, limit)
+
+
+async def _snapshot(state, symbol, timeframe, limit=240):
     if timeframe not in TIMEFRAMES:
         raise APIError("invalid_timeframe", "Unknown candle interval")
-    response.headers["Cache-Control"] = "no-store"
     pair = resolve_pair(symbol) if symbol else None
-    data = await asyncio.to_thread(snapshot, request.app.state.exchange_clock(), pair, timeframe, limit)
-    if pair:
-        quote = quote_at(pair, data["time"])
+    tape = state.exchange_tape
+    data = await tape.snapshot(state.exchange_clock(), pair, timeframe, limit)
+    if pair and data["detail"]["book"]["bids"]:
+        quote = tape.frame(pair.symbol, data["time"]).quote
         data["detail"]["liquidation"] = liquidation_preview(quote.bid, quote.ask)
     data["rules"] = {
-        "tick": TICK, "grant": str(GRANT), "spot_fee": str(SPOT_FEE), "futures_fee": str(FUTURES_FEE),
+        "tick": tape.tick, "grant": str(GRANT), "spot_fee": str(SPOT_FEE), "futures_fee": str(FUTURES_FEE),
+        "funding_rate": str(FUNDING_RATE), "funding_interval": FUNDING_INTERVAL,
         "quantity_step": str(QUANTITY_STEP), "leverages": LEVERAGES, "tickers": TICKERS,
         "premiums": {str(k): str(v) for k, v in PREMIUM_RATES.items()},
     }
     return data
 
 
+@router.get("/replay")
+async def replay(
+    request: Request, response: Response, symbol: _Symbol,
+    until: int | None = Query(None, ge=0), limit: int = Query(300, ge=1, le=300),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Read-only history of marks and the top of book. Never changes the venue clock."""
+    response.headers["Cache-Control"] = "no-store"
+    state = request.app.state
+    pair = resolve_pair(symbol)
+    tape = state.exchange_tape
+    now = state.exchange_clock()
+    end = min(now, until) if until is not None else now
+    window = limit * tape.tick if tape.name == "local_synthetic" else 900
+    frames = await tape.replay(session, pair.symbol, max(0, end - window), end)
+    return {"symbol": symbol, "source": tape.name, "samples": [
+        {"time": f.at, "price": number(f.mark), "bid": number(f.quote.bid), "ask": number(f.quote.ask)}
+        for f in frames[-limit:]
+    ]}
+
+
 @router.get("/leaders")
 async def demo_leaders(request: Request, response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
     return await asyncio.to_thread(leaderboard, request.app.state.exchange_clock())
+
+
+@router.websocket("/stream")
+async def stream(socket: WebSocket, symbol: _Symbol | None = None, timeframe: str = "1m"):
+    """A public market snapshot and, only for the authenticated owner, portfolio events."""
+    await socket.accept()
+    state = socket.app.state
+    try:
+        if timeframe not in TIMEFRAMES:
+            await socket.close(code=4400)
+            return
+        if symbol:
+            resolve_pair(symbol)
+        hello = await asyncio.wait_for(socket.receive_json(), 5)
+        if not isinstance(hello, dict) or hello.get("type") != "subscribe":
+            await socket.close(code=4400)
+            return
+        token = hello.get("token")
+        while True:
+            started = asyncio.get_running_loop().time()
+            message = {"market": await _snapshot(state, symbol, timeframe)}
+            if token is not None:
+                identity = await stream_identity(socket, token)
+                if not identity:
+                    await socket.close(code=4401)
+                    return
+                async with state.db.session_factory() as session:
+                    exchange = Exchange(session, identity[0], state.exchange_clock, state.exchange_tape)
+                    message["account"] = await portfolio(exchange)
+                    user = await session.get(User, identity[0])
+                    message["account"]["user"] = {
+                        "id": str(user.id), "email": user.email, "created_at": user.created_at.isoformat(),
+                    }
+            await asyncio.wait_for(socket.send_json(message), 5)
+            await asyncio.sleep(max(0.1, 1 - (asyncio.get_running_loop().time() - started)))
+    except (WebSocketDisconnect, TimeoutError):
+        return
+    except (ValueError, APIError):
+        await socket.close(code=4400)
 
 
 @router.get("/following")
@@ -157,7 +245,9 @@ async def place(
 ) -> dict:
     if isinstance(payload, Options) and payload.duration not in PREMIUM_RATES:
         raise APIError("invalid_duration", "Unsupported expiry")
-    fields = payload.model_dump(mode="json", exclude={"request_id"})
+    fields = payload.model_dump(mode="json", exclude={"request_id"}, exclude_none=True)
+    if isinstance(payload, Spot):
+        fields.setdefault("limit_price", None)  # V1 idempotency payload
     return await exchange.execute(payload.request_id, {"action": "place", **fields})
 
 
@@ -167,7 +257,23 @@ async def cancel(order_id: UUID, payload: Command, exchange: Exchange = Depends(
 
 
 @router.post("/orders/{order_id}/close", dependencies=[Depends(_limit_orders)])
-async def close(order_id: UUID, payload: Quoted, exchange: Exchange = Depends(_exchange)) -> dict:
+async def close(order_id: UUID, payload: Close, exchange: Exchange = Depends(_exchange)) -> dict:
     return await exchange.execute(payload.request_id, {
         "action": "close", "id": str(order_id), "quoted_at": payload.quoted_at,
+        **({"quantity": payload.quantity} if payload.quantity is not None else {}),
+    })
+
+
+@router.post("/orders/{order_id}/margin", dependencies=[Depends(_limit_orders)])
+async def margin(order_id: UUID, payload: AddMargin, exchange: Exchange = Depends(_exchange)) -> dict:
+    return await exchange.execute(payload.request_id, {
+        "action": "margin", "id": str(order_id), "quoted_at": payload.quoted_at, "amount": payload.amount,
+    })
+
+
+@router.post("/orders/{order_id}/protect", dependencies=[Depends(_limit_orders)])
+async def protect(order_id: UUID, payload: Protect, exchange: Exchange = Depends(_exchange)) -> dict:
+    return await exchange.execute(payload.request_id, {
+        "action": "protect", "id": str(order_id),
+        **payload.model_dump(exclude={"request_id"}, exclude_none=True),
     })

@@ -12,7 +12,7 @@ import pytest
 
 from fd_paper_trading.api.app import create_app
 from fd_paper_trading.paper_exchange.catalogue import DAY, PAIRS
-from fd_paper_trading.paper_exchange.rules import cash, spot_cost
+from fd_paper_trading.paper_exchange.rules import cash, spot_cost, spot_amount
 from fd_paper_trading.paper_exchange.market import first_crossing, price_at, quote_at
 from fd_paper_trading.persistence.base import init_db
 
@@ -44,6 +44,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
         assert venue.state.db.local_schemas == (LocalExerciseBase.metadata, ExchangeBase.metadata)
         assert classic.state.db.local_schemas == (LocalExerciseBase.metadata,)
         assert set(ExchangeBase.metadata.tables) == {
+            "exchange_quotes", "exchange_venue",
             "exchange_wallets", "exchange_holdings", "exchange_trades", "exchange_entries", "exchange_following",
         }
         assert len(LocalExerciseBase.metadata.tables) == 6
@@ -170,7 +171,18 @@ async def test_concurrent_grant_idempotency_balance_and_conflict(venue):
     data = await wallet(v)
     assert len(data["history"]["entries"]) == 2
     assert Decimal(data["holdings"][0]["quantity"]) == Decimal(".15")
-    assert Decimal(data["history"]["entries"][0]["price"]) == quote_at(BTC, NOW).ask
+    event = data["history"]["entries"][0]
+    levels = (await v.client.get(BASE + "/markets?symbol=BTCUSDT")).json()["detail"]["book"]["asks"]
+    remaining, notional = Decimal(".15"), Decimal(0)
+    for level, fill in zip(levels, event["fills"]):
+        amount = min(remaining, Decimal(str(level["quantity"])))
+        assert Decimal(fill["quantity"]) == amount
+        assert Decimal(fill["price"]) == Decimal(level["price"])
+        notional += amount * Decimal(level["price"])
+        remaining -= amount
+    assert remaining == 0
+    assert Decimal(event["price"]) == (notional / Decimal(".15")).quantize(Decimal("1e-12"))
+    assert Decimal(event["price"]) > quote_at(BTC, NOW).ask
     results = await asyncio.gather(*(v.client.post(
         BASE + "/orders", json=order(quantity="0.04"), headers=v.auth,
     ) for _ in range(2)))
@@ -351,7 +363,11 @@ async def test_rounded_quote_averages_cannot_leak_cost_on_partial_sales(venue, s
     total = Decimal(quantity)
     await submit(v, order(symbol=symbol, quantity=quantity))
     bought = await wallet(v)
-    cost, _ = spot_cost(pair, quote_at(pair, NOW).ask, total, True)
+    fills = bought["history"]["entries"][0]["fills"]
+    assert sum(Decimal(f["quantity"]) for f in fills) == total
+    assert Decimal(fills[0]["price"]) == quote_at(pair, NOW).ask
+    gross = sum(Decimal(f["quantity"]) * Decimal(f["price"]) for f in fills)
+    cost, _ = spot_amount(gross / pair.quote_per_usdt, True)
     assert Decimal(bought["holdings"][0]["cost_basis"]) == cost
     first = Decimal(tranche)
     for size in [first, first, total - first * 2]:
@@ -419,3 +435,220 @@ async def test_concurrent_cancel_and_match_never_double_release_inventory(venue)
     state = await wallet(v)
     assert not state["active"] and not state["holdings"]
     assert [e["kind"] for e in state["history"]["entries"]] == ["SELL", "HOLD", "BUY", "GRANT"]
+
+
+def manage(**fields):
+    return {"request_id": str(uuid4()), "quoted_at": NOW, **fields}
+
+
+async def test_partial_limit_reserves_only_residue_and_consumes_depth_once(venue):
+    v = venue
+    page = (await v.client.get(BASE + "/markets?symbol=BTCUSDT")).json()
+    best, second = page["detail"]["book"]["asks"][:2]
+    size = Decimal(str(best["quantity"])) + Decimal("0.01")
+    cmd = order(quantity=str(size), limit_price=best["price"])
+    result = await submit(v, cmd)
+    assert result["execution"]["resting"]
+    assert Decimal(result["execution"]["remaining"]) == Decimal("0.01")
+    assert (await submit(v, cmd))["replayed"]
+    state = await wallet(v)
+    assert len(state["active"]) == 1
+    parent = state["active"][0]
+    assert result["execution"]["parent_id"] == parent["id"]
+    assert Decimal(state["reserved"]) == spot_cost(BTC, Decimal(best["price"]), Decimal(".01"), True)[0]
+    assert Decimal(state["holdings"][0]["quantity"]) == Decimal(str(best["quantity"]))
+    more = await submit(v, order(quantity="0.001"))
+    assert more["execution"]["fills"][0]["price"] == second["price"]
+    await submit(v, {"request_id": str(uuid4())}, f"/{parent['id']}/cancel")
+    assert Decimal((await wallet(v))["reserved"]) == 0
+
+
+async def test_perpetual_limit_cancel_and_trigger_with_frozen_margin(venue):
+    v = venue
+    cmd = order(product="futures", side="LONG", leverage=5, limit_price="48000")
+    pending = await submit(v, cmd)
+    state = await wallet(v)
+    assert Decimal(state["reserved"]) == Decimal("96.192")
+    assert Decimal(state["futures"]) == 0 and Decimal(state["equity"]) == 10000
+    await submit(v, {"request_id": str(uuid4())}, f"/{pending['id']}/cancel")
+    assert Decimal((await wallet(v))["available"]) == 10000
+    edge = quote_at(BTC, NOW).ask - Decimal("10")
+    active = await submit(v, {**cmd, "request_id": str(uuid4()), "limit_price": str(edge)})
+    v.clock.now += 3600
+    await v.app.state.exchange_sweeper.sweep()
+    state = await wallet(v)
+    assert state["active"][0]["id"] == active["id"]
+    assert state["active"][0]["status"] == "ACTIVE"
+    assert Decimal(state["active"][0]["entry_price"]) <= edge
+    assert Decimal(state["reserved"]) == 0
+    assert state["history"]["entries"][1]["entry_price"] is None
+
+
+@pytest.mark.parametrize("side", ["LONG", "SHORT"])
+async def test_partial_close_margin_and_protection_preserve_original_facts(venue, side):
+    v = venue
+    entry = await submit(v, order(product="futures", side=side, quantity="0.02", leverage=10))
+    path = "/" + entry["id"]
+    original = await wallet(v)
+    original_event = original["history"]["entries"][0]
+    increase = manage(amount="20")
+    await submit(v, increase, path + "/margin", 404, auth=await user(v.client))
+    await submit(v, increase, path + "/margin")
+    assert (await submit(v, increase, path + "/margin"))["replayed"]
+    after = await wallet(v)
+    assert Decimal(original["available"]) - Decimal(after["available"]) == 20
+    change = Decimal(after["active"][0]["liquidation_price"]) - Decimal(original["active"][0]["liquidation_price"])
+    assert (change < 0 if side == "LONG" else change > 0)
+    await submit(v, manage(stop_loss="0"), path + "/protect", 400)
+    await submit(v, manage(trail_pct="1.5"), path + "/protect")
+    assert (await wallet(v))["active"][0]["plan"]["trail_pct"] == "1.5"
+    await submit(v, manage(quantity="0.03"), path + "/close", 400)
+    cmd = manage(quantity="0.007")
+    part = await submit(v, cmd, path + "/close")
+    assert part["event"] == "PARTIAL_CLOSE"
+    assert (await submit(v, cmd, path + "/close"))["replayed"]
+    assert Decimal((await wallet(v))["active"][0]["quantity"]) == Decimal(".013")
+    await submit(v, manage(), path + "/close")
+    final = await wallet(v)
+    assert not final["active"]
+    entries = final["history"]["entries"]
+    assert entries[-2] == original_event
+    assert Decimal(final["available"]) - 10000 == sum(Decimal(e["realized_pnl"]) for e in entries[:2])
+
+
+async def test_stop_limit_latches_and_oco_reserves_spot_once(venue):
+    v = venue
+    trigger = quote_at(BTC, NOW).ask + Decimal("5")
+    stop = await submit(v, order(stop_price=str(trigger), limit_price="48000"))
+    v.clock.now += 3600
+    trail = await wallet(v)
+    active = trail["active"][0]
+    assert active["id"] == stop["id"] and active["plan"]["triggered_at"] > NOW
+    await submit(v, {"request_id": str(uuid4())}, f"/{stop['id']}/cancel")
+    await submit(v, order(quoted_at=v.clock.now))
+    mark = price_at(BTC, v.clock.now)
+    await submit(v, order(quoted_at=v.clock.now, side="SELL", take_profit=str(mark + 5), stop_loss=str(mark - 5)))
+    assert Decimal((await wallet(v))["holdings"][0]["available"]) == 0
+    v.clock.now += 600
+    final = await wallet(v)
+    assert not final["holdings"] and not final["active"]
+    assert final["history"]["entries"][0]["plan"]["exit"] in {"TAKE_PROFIT", "STOP_LOSS"}
+
+
+@pytest.mark.parametrize("field,reason", [
+    ("stop_loss", "STOP_LOSS"), ("take_profit", "TAKE_PROFIT"), ("trail_pct", "TRAILING"),
+])
+async def test_long_protection_replays_first_trigger(venue, field, reason):
+    v = venue
+    mark = price_at(BTC, NOW)
+    level = {"stop_loss": str(mark - 10), "take_profit": str(mark + 10), "trail_pct": "0.1"}[field]
+    await submit(v, order(product="futures", side="LONG", leverage=5, quantity="0.001", **{field: level}))
+    v.clock.now += 7200
+    peak = mark
+    for ts in range(NOW + 2, v.clock.now + 1, 2):
+        current = price_at(BTC, ts)
+        peak = max(peak, current)
+        if {"stop_loss": current <= mark - 10, "take_profit": current >= mark + 10,
+            "trail_pct": current <= peak * Decimal("0.999")}[field]:
+            break
+    else:
+        pytest.fail("fixture never crossed")
+    await v.app.state.exchange_sweeper.sweep()
+    state = await wallet(v)
+    top = state["history"]["entries"][0]
+    assert top["reason"] == reason and top["time"] == ts
+    assert not state["active"]
+
+
+async def test_funding_applies_once_to_isolated_margin(venue):
+    v = venue
+    opened = await submit(v, order(product="futures", side="SHORT", leverage=2))
+    state = await wallet(v)
+    v.clock.now = state["active"][0]["plan"]["next_funding"]
+    after = await wallet(v)
+    assert (await wallet(v))["history"] == after["history"]
+    row = after["history"]["entries"][0]
+    assert row["kind"] == "FUNDING" and Decimal(row["funding"]) > 0
+    assert Decimal(row["amount"]) == 0 and after["available"] == state["available"]
+    await submit(v, manage(quoted_at=v.clock.now), f"/{opened['id']}/close")
+    final = await wallet(v)
+    assert Decimal(final["available"]) - 10000 == Decimal(final["history"]["entries"][0]["realized_pnl"])
+
+
+async def test_replay_caps_history_and_never_moves_the_venue_clock(venue):
+    path = BASE + "/replay?symbol=BTCUSDT"
+    assert (await venue.client.get(path + "&limit=301")).status_code == 422
+    assert (await venue.client.get(BASE + "/replay?symbol=FAKEUSD")).status_code == 404
+    samples = (await venue.client.get(path + f"&limit=3&until={NOW + DAY}")).json()["samples"]
+    assert [s["time"] for s in samples] == [NOW - 4, NOW - 2, NOW]
+    assert Decimal(samples[-1]["price"]) == price_at(BTC, NOW)
+    assert Decimal(samples[-1]["ask"]) == quote_at(BTC, NOW).ask
+    earliest = (await venue.client.get(path + "&until=4")).json()["samples"]
+    assert [s["time"] for s in earliest] == [2, 4]
+    assert venue.clock.now == NOW
+
+
+async def test_v1_ledger_upgrade_is_idempotent_and_refuses_source_changes(venue):
+    from sqlalchemy import text
+
+    from fd_paper_trading.paper_exchange.schema import upgrade
+
+    v = venue
+    opened = await submit(v, order(product="futures", side="LONG", leverage=5))
+    trade_id = UUID(opened["id"])
+    engine = v.app.state.db.engine
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE exchange_entries SET detail=NULL WHERE trade_id=:id"), {"id": trade_id})
+        await upgrade(conn, "local_synthetic")
+    await submit(v, manage(amount="10"), f"/{trade_id}/margin")
+    await submit(v, manage(quantity="0.005"), f"/{trade_id}/close")
+    async with engine.begin() as conn:
+        await upgrade(conn, "local_synthetic")
+    event = (await wallet(v))["history"]["entries"][-2]
+    assert event["kind"] == "OPEN"
+    assert Decimal(event["quantity"]) == Decimal("0.01")
+    assert Decimal(event["collateral"]) == Decimal(opened["execution"]["collateral"])
+    with pytest.raises(ValueError, match="another quote source"):
+        async with engine.begin() as conn:
+            await upgrade(conn, "public")
+
+
+async def test_recorded_book_staleness_cancel_and_gap_protection(venue):
+    from fd_paper_trading.paper_exchange.recording import RecordedTape
+
+    v = venue
+    tape = v.app.state.exchange_tape = RecordedTape()
+    # Only the test user reads this in-memory feed. No external requests.
+    async def publish(t, price):
+        v.clock.now = t
+        tape.data.accept({"stream": "btcusdt@ticker", "data": {
+            "E": t * 1000, "c": price, "o": "100", "h": "105", "l": "70", "v": "100",
+        }}, t)
+        tape.data.accept({"stream": "btcusdt@depth20", "data": {
+            "lastUpdateId": t, "bids": [[str(price - 1), "10"]], "asks": [[str(price + 1), "10"]],
+        }}, t)
+        async with v.app.state.db.session_factory() as session:
+            await tape.record(session, t)
+    await publish(NOW, 100)
+    pending = await submit(v, order(quantity="2", limit_price="90"))
+    v.clock.now += 6
+    assert not tape.frame(BTC.symbol, v.clock.now).tradable
+    await submit(v, order(quoted_at=v.clock.now, quantity="2"), status=409)
+    await submit(v, {"request_id": str(uuid4())}, f"/{pending['id']}/cancel")
+    assert Decimal((await wallet(v))["available"]) == 10000
+    await publish(NOW + 15, 100)
+    await submit(v, order(product="futures", side="LONG", leverage=2, limit_price="95",
+                          stop_loss="90", quantity="2", quoted_at=v.clock.now))
+    await publish(NOW + 25, 85)
+    await publish(NOW + 30, 100)
+    state = await wallet(v)
+    assert not state["active"]
+    assert [e["kind"] for e in state["history"]["entries"][:2]] == ["STOP_LOSS", "OPEN"]
+    assert Decimal(state["history"]["entries"][0]["price"]) == 84
+    assert state["history"]["entries"][0]["time"] == NOW + 25
+    samples = (await v.client.get(BASE + "/replay?symbol=BTCUSDT")).json()["samples"]
+    assert [s["time"] - NOW for s in samples] == [0, 15, 25, 30]
+    assert Decimal(samples[2]["ask"]) == 86
+    # Restarted marks can value a position but may not authorize another fill.
+    tape.ready.clear()
+    await submit(v, order(quoted_at=v.clock.now, quantity="2"), status=409)

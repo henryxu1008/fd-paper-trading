@@ -16,7 +16,7 @@ import mobile from "./art/mobile.webp";
 function Distribution() {
   const t = useT();
   const { snapshot } = useExchange();
-  const rows = snapshot?.markets ?? [];
+  const rows = snapshot?.markets.filter(m => m.observed_at) ?? [];
   const groups = [
     { name: t("跌幅超过 1%", "Down over 1%"), color: "#9f8afa", count: rows.filter(m => m.change_pct < -1).length },
     { name: t("涨跌在 1% 以内", "Within ±1%"), color: "#16c98a", count: rows.filter(m => Math.abs(m.change_pct) <= 1).length },
@@ -35,7 +35,7 @@ function Distribution() {
         <span>{count} {t("个交易对", "pairs")}</span>
       </div>;
     })}</div>
-    <small>{t("按模拟行情统计，休市品种采用最近收盘价。", "Based on practice prices. Closed markets use the latest closing price.")}</small>
+    <small>{t("按最近可用报价统计，不含未报价的品种。", "Based on the last available prices. Unquoted pairs excluded.")}</small>
   </section>;
 }
 
@@ -72,7 +72,7 @@ export default function Home() {
       <img loading="lazy" src={shield} width="1536" height="1024" alt="" />
       <div><h2>{t("为什么选择 FD Paper", "Why FD Paper")}</h2>
         <div><h3>{t("从行情看到成交", "From a quote to a fill")}</h3>
-          <p>{t("模拟价格每 2 秒更新。在同一页对照 K 线、盘口和最新成交。", "Compare candles, depth and prints on a single page. Practice prices refresh every two seconds.")}</p></div>
+          <p>{t("逐档查看模拟成交明细。在同一页对照 K 线、盘口和最新成交。", "Compare candles, depth and prints on a single page. Review simulated fills at each level.")}</p></div>
         <div><h3>{t("一个钱包，四类市场", "One wallet, four markets")}</h3>
           <p>{t("从黄金、比特币到苹果和欧元，用同一笔练习金比较不同市场的波动。", "Compare gold, bitcoin, Apple and the euro with the same practice balance.")}</p></div>
         <div><h3>{t("每笔变动都有记录", "Trace every movement")}</h3>

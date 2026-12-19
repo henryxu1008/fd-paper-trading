@@ -1,5 +1,5 @@
 import Decimal from "decimal.js";
-import type { Market, Product, Rules } from "./types";
+import type { Level, Market, Product, Rules } from "./types";
 
 const Money = Decimal.clone({ precision: 40 });
 const debit = (n: Decimal) => n.toDecimalPlaces(8, Decimal.ROUND_CEIL);
@@ -19,6 +19,8 @@ export interface Ticket {
   market: Market;
   rules: Rules;
   limit?: string;
+  stop?: string;
+  levels?: Level[];
   leverage: number;
   duration: number;
   offset: number;
@@ -34,43 +36,76 @@ export function estimate(ticket: Ticket, quantity: string) {
   const mark = new Money(market.price);
   const quote = product === "options" ? mark : new Money(positive ? market.ask : market.bid);
   const requested = limit !== undefined && validAmount(limit, market.precision) ? new Money(limit) : undefined;
-  const crossing = !!requested && (positive ? requested.gte(quote) : requested.lte(quote));
-  const price = limit === undefined || crossing ? quote : requested ?? zero;
+  const stop = ticket.stop && validAmount(ticket.stop, market.precision) ? new Money(ticket.stop) : undefined;
+  const crossing = !stop && !!requested && (positive ? requested.gte(quote) : requested.lte(quote));
+  const basis = requested ?? stop ?? quote;
   const strike = mark.plus(tick.times(positive ? offset : -offset));
   const rate = product === "options" ? zero : new Money(product === "spot" ? rules.spot_fee : rules.futures_fee);
   const premiumPerUnit = Money.max(tick, mark.times(rules.premiums[duration]));
   const selling = product === "spot" && !positive;
 
   function amounts(size: Decimal) {
-    const notional = price.times(size).div(fx);
-    const fee = debit(notional.times(rate));
-    const margin = product === "futures" ? debit(notional.div(leverage)) : zero;
+    const depth = ticket.levels;
+    const execute = depth?.length && !stop && (limit === undefined || crossing) && product !== "options";
+    let left = size, value = zero;
+    if (execute) {
+      for (const level of depth) {
+        const px = new Money(level.price);
+        if (left.eq(0) || (requested && (positive ? px.gt(requested) : px.lt(requested)))) break;
+        const fill = Money.min(left, level.quantity);
+        value = value.plus(fill.times(px));
+        left = left.minus(fill);
+      }
+    } else if (!stop && (limit === undefined || crossing)) {
+      value = quote.times(size);
+      left = zero;
+    }
+    const filled = size.minus(left);
+    const price = filled.gt(0) ? value.div(filled) : crossing ? quote : basis;
+    const pending = left.gt(0) && (!!requested || !!stop);
+    const residual = pending ? basis.times(left).div(fx) : zero;
+    const fillValue = value.div(fx);
+    const notional = fillValue.plus(residual);
+    const fee = debit(fillValue.times(rate)).plus(debit(residual.times(rate)));
+    const margin = product === "futures" ? debit(fillValue.div(leverage)).plus(debit(residual.div(leverage))) : zero;
     const premium = debit(premiumPerUnit.times(size).div(fx));
     const cash = selling ? credit(notional.minus(fee)) :
-      product === "options" ? premium : product === "futures" ? margin.plus(fee) : debit(notional.plus(fee));
-    return { notional, fee, margin, premium, cash };
+      product === "options" ? premium : product === "futures" ? margin.plus(fee) : debit(fillValue).plus(debit(residual)).plus(fee);
+    return { price, notional, fee, margin, premium, cash, filled, left, pending };
   }
 
-  function sizeFor(available: string, percentage: number) {
+  function sizeFor(available: string, percentage: number, excludeFee = false) {
+    if ((limit !== undefined && !requested) || (ticket.stop !== undefined && !stop)) return "";
     const budget = new Money(available).times(percentage).div(100);
+    let price = crossing || (!stop && !requested) ? quote : basis;
+    // A short can sweep cheaper bids. Use the lowest eligible price as the
+    // upper bound for sizing and then search against the actual depth.
+    if (!positive && product === "futures" && !stop && (crossing || !requested)) {
+      price = requested ?? new Money(ticket.levels?.[ticket.levels.length - 1]?.price ?? quote);
+    }
     const unit = product === "options" ? premiumPerUnit :
-      price.times(rate.plus(new Money(1).div(product === "futures" ? leverage : 1)));
+      price.times((excludeFee ? zero : rate).plus(new Money(1).div(product === "futures" ? leverage : 1)));
     if (unit.lte(0)) return "";
     const raw = selling ? budget : budget.times(fx).div(unit);
     const step = new Money(rules.quantity_step);
-    let units = Money.min(raw, maxQuantity).div(step).floor();
+    const maxDepth = ticket.levels?.[ticket.levels.length - 1]?.total;
+    let units = Money.min(raw, maxQuantity, maxDepth && limit === undefined && !stop && !selling ? maxDepth : maxQuantity).div(step).floor();
     // Fees and margin round up separately. Find the last affordable lot even when one
     // currency step covers several lots, e.g. a 100x position on a low-priced instrument.
-    if (!selling && amounts(units.times(step)).cash.gt(budget)) {
+    const required = (lots: Decimal) => {
+      const a = amounts(lots.times(step));
+      return excludeFee ? product === "futures" ? a.margin : a.notional : a.cash;
+    };
+    if (!selling && required(units).gt(budget)) {
       let low = zero;
       while (units.minus(low).gt(1)) {
         const mid = low.plus(units).div(2).floor();
-        if (amounts(mid.times(step)).cash.lte(budget)) low = mid;
+        if (required(mid).lte(budget)) low = mid;
         else units = mid;
       }
       units = low;
     }
     return units.gt(0) ? units.times(step).toFixed() : "";
   }
-  return { price, crossing, ...amounts(qty), strike, selling, sizeFor };
+  return { crossing, ...amounts(qty), strike, selling, sizeFor };
 }

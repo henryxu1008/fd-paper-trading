@@ -56,6 +56,8 @@ async def lifespan(app: FastAPI):
     # account produces none on its own, so the sweeper supplies that tick.
     await app.state.stop_sweeper.start()
     if app.state.exchange_sweeper:
+        if app.state.public_quotes:
+            await app.state.exchange_tape.start(app)
         app.state.exchange_sweeper.start()
     # Global kill switch: engaged at boot, no live order may rest. Paper is
     # untouched (the sweep filters execution_mode == "live").
@@ -72,6 +74,8 @@ async def lifespan(app: FastAPI):
         # recover() resumes them.
         if app.state.exchange_sweeper:
             await app.state.exchange_sweeper.stop()
+            if app.state.public_quotes:
+                await app.state.exchange_tape.stop()
         await app.state.stop_sweeper.stop()
         await app.state.strategy_runner.shutdown()
         await app.state.realtime.stop()
@@ -84,6 +88,7 @@ def create_app(
     *,
     paper_only: bool = False,
     paper_exchange: bool = False,
+    public_quotes: bool = False,
 ) -> FastAPI:
     """Build the FastAPI app.
 
@@ -94,6 +99,8 @@ def create_app(
     unmatched non-API GET paths fall back to ``index.html`` for client-side
     routing. Defaults to ``<repo>/web/dist``.
     """
+    if public_quotes and not paper_exchange:
+        raise ValueError("Public quotes require the isolated paper exchange")
     if paper_exchange and not paper_only:
         raise ValueError("The practice exchange requires local paper-only mode")
     settings = get_settings()
@@ -196,10 +203,17 @@ def create_app(
             if paper_exchange:
                 from ..execution.service import RateLimiter
                 from ..paper_exchange.sweeper import ExchangeSweeper
+                from ..paper_exchange.tape import SYNTHETIC
                 from .routes import paper_exchange as exchange_routes
 
                 app.state.db.local_schemas += (ExchangeBase.metadata,)
                 app.state.exchange_clock = lambda: int(app.state.paper_market_clock().timestamp())
+                app.state.public_quotes = public_quotes
+                app.state.exchange_tape = SYNTHETIC
+                if public_quotes:
+                    from ..paper_exchange.recording import RecordedTape
+                    app.state.exchange_tape = RecordedTape()
+                    app.state.db.exchange_source = app.state.exchange_tape.name
                 app.state.exchange_limiter = RateLimiter(rate=5, burst=15)
                 app.state.exchange_sweeper = ExchangeSweeper(app)
                 app.include_router(exchange_routes.router, prefix="/api/v1")
@@ -222,7 +236,7 @@ def create_app(
             except Exception:  # noqa: BLE001 — 自报态绝不影响健康面本体
                 pass
         if paper_exchange:
-            return {"status": "ok", "mode": "local_paper", "exchange": True}
+            return {"status": "ok", "mode": "local_paper", "exchange": True, "quotes": app.state.exchange_tape.name}
         if paper_only:
             return {"status": "ok", "mode": "local_paper"}
         return {"status": "ok"}

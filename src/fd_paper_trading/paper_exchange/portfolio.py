@@ -4,11 +4,9 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from ..isolated_contract import liquidation_price
 from .catalogue import PAIRS
-from .market import price_at
 from .models import Entry, Holding, Trade
-from .rules import ZERO, cash, contract, futures_value, number, option_payout
+from .rules import ZERO, cash, futures_value, number, option_payout, threshold
 from .service import Exchange
 
 
@@ -42,17 +40,17 @@ async def history(exchange: Exchange, before: int | None = None) -> dict:
                 entry_price=None if entry.kind in ("HOLD", "CANCEL") else number(trade.entry_price),
                 collateral=number(trade.collateral) if trade.product != "spot" else None,
             )
+        record.update(entry.detail or {})
         entries.append(record)
     return {"entries": entries, "before": entries[-1]["sequence"] if len(rows) > 50 else None}
 
 
-def _active(trade: Trade, now: int) -> tuple[dict, Decimal]:
-    mark = price_at(PAIRS[trade.symbol], now)
+def _active(trade: Trade, mark: Decimal, fresh: bool) -> tuple[dict, Decimal]:
     value = trade.collateral
     liquidation, pnl = None, None
-    if trade.product == "futures":
+    if trade.product == "futures" and trade.status == "ACTIVE":
         value = futures_value(trade, mark)
-        liquidation = liquidation_price(contract(trade))
+        liquidation = threshold(trade)
         pnl = value - trade.collateral
     elif trade.product == "options":
         # Intrinsic value only, without estimating a secondary-market resale premium.
@@ -60,6 +58,7 @@ def _active(trade: Trade, now: int) -> tuple[dict, Decimal]:
         pnl = value - trade.collateral
     return {
         "id": str(trade.id), "symbol": trade.symbol, "product": trade.product,
+        "plan": trade.plan or {}, "fresh": fresh,
         "side": trade.side, "quantity": number(trade.quantity), "status": trade.status,
         "entry_price": number(trade.entry_price), "limit_price": number(trade.limit_price),
         "mark": number(mark), "leverage": trade.leverage, "liquidation_price": number(liquidation),
@@ -78,7 +77,7 @@ async def portfolio(exchange: Exchange) -> dict:
     spot_value, reserved, futures, options = ZERO, ZERO, ZERO, ZERO
     for holding in holdings:
         pair = PAIRS[holding.symbol]
-        mark = price_at(pair, now)
+        mark = exchange.frame(holding.symbol, now).mark
         value = cash(holding.quantity * mark / pair.quote_per_usdt)
         spot_value += value
         positions.append({
@@ -88,9 +87,10 @@ async def portfolio(exchange: Exchange) -> dict:
             "cost_basis": number(holding.cost_basis),
         })
     for trade in reversed(trades):
-        item, value = _active(trade, now)
+        frame = exchange.frame(trade.symbol, now)
+        item, value = _active(trade, frame.mark, frame.tradable)
         active.append(item)
-        if trade.product == "spot":
+        if trade.status == "PENDING":
             reserved += value
         elif trade.product == "futures":
             futures += value
@@ -98,6 +98,7 @@ async def portfolio(exchange: Exchange) -> dict:
             options += value
     result = {
         "time": now, "currency": "USDT", "available": number(wallet.available),
+        "sequence": wallet.sequence, "source": exchange.tape.name,
         "reserved": number(reserved), "spot": number(spot_value), "futures": number(futures),
         "options": number(options), "equity": number(wallet.available + reserved + spot_value + futures + options),
         "holdings": positions, "active": active, "history": await history(exchange),

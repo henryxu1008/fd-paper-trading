@@ -19,7 +19,9 @@ _LOTS = 1_000_000
 
 def _rng(pair: Pair, day: int, stream: int):
     seed = int.from_bytes(pair.symbol.encode("ascii"), "big")
-    return np.random.Generator(np.random.PCG64([seed, day, stream]))
+    # The first UTC day of replay still needs a pre-epoch opening boundary.
+    # Keep the existing seeds for nonnegative dates.
+    return np.random.Generator(np.random.PCG64([seed, day % (1 << 64), stream]))
 
 
 def _boundary(pair: Pair, day: int) -> float:
@@ -144,9 +146,10 @@ def summaries(ts: int) -> list[dict]:
     return [_summary(pair, ts) for pair in PAIRS.values()]
 
 
-def _book(pair: Pair, ts: int) -> dict:
-    mark = price_at(pair, ts)
-    sizes = _rng(pair, ts, 2).lognormal(0, 1.15, (2, 12)) * (2_000 / float(pair.anchor))
+def _book(pair: Pair, ts: int, mark: Decimal | None = None) -> dict:
+    if mark is None:
+        mark = price_at(pair, ts)
+    sizes = _rng(pair, ts, 2).lognormal(0, 1.15, (2, 12)) * (2_000 * float(pair.quote_per_usdt) / float(mark))
     result = {}
     for i, (name, direction) in enumerate((("asks", 1), ("bids", -1))):
         total = 0

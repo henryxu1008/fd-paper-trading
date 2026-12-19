@@ -87,6 +87,17 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
+    services:
+      exchange-db:
+        image: postgres:17.2-alpine
+        env:
+          POSTGRES_DB: paper_trading_local
+          POSTGRES_PASSWORD: ephemeral-test-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d paper_trading_local"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       FD_QUANT_REPO: ${{ github.workspace }}/fd-quant
     steps:
@@ -128,3 +139,7 @@ jobs:
         # webServer (web/e2e/run-backend.sh) starts the backend on :8001 against
         # SQLite + simulated market data, serving the built SPA.
         run: (cd web && npx playwright test)
+      - name: Check the exchange on desktop and mobile
+        env:
+          FD_EXCHANGE_TEST_URL: postgresql+asyncpg://postgres:ephemeral-test-only@127.0.0.1:${{ job.services.exchange-db.ports[5432] }}/paper_trading_local
+        run: (cd web && npm run build:exchange && npx playwright test --config playwright.exchange.config.ts)

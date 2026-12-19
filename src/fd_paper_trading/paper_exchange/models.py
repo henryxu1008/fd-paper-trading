@@ -28,6 +28,8 @@ class Wallet(ExchangeBase):
     user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
     available: Mapped[Decimal] = mapped_column(_CASH)
     sequence: Mapped[int] = mapped_column(BigInteger)
+    # Per-wallet consumption of a displayed depth snapshot, bounded by the catalogue.
+    liquidity: Mapped[dict | None] = mapped_column(JSONB)
 
 
 class Holding(ExchangeBase):
@@ -80,6 +82,7 @@ class Trade(ExchangeBase):
     checked_at: Mapped[int] = mapped_column(BigInteger)
     expires_at: Mapped[int | None] = mapped_column(BigInteger)
     finished_at: Mapped[int | None] = mapped_column(BigInteger)
+    plan: Mapped[dict | None] = mapped_column(JSONB)
 
 
 class Entry(ExchangeBase):
@@ -100,3 +103,21 @@ class Entry(ExchangeBase):
     balance: Mapped[Decimal] = mapped_column(_CASH)
     fee: Mapped[Decimal | None] = mapped_column(_CASH)
     occurred_at: Mapped[int] = mapped_column(BigInteger)
+    # Immutable execution facts, even after quantity, margin or risk instructions change.
+    detail: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class RecordedQuote(ExchangeBase):
+    """Published executable samples for replay. Never reconstructed from OHLC bars."""
+
+    __tablename__ = "exchange_quotes"
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    at: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    data: Mapped[dict] = mapped_column(JSONB)
+
+
+class VenueConfig(ExchangeBase):
+    __tablename__ = "exchange_venue"
+    __table_args__ = (CheckConstraint("id = 1"),)
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    source: Mapped[str] = mapped_column(String(32))

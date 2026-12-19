@@ -1,0 +1,34 @@
+"""Additive upgrades exclusively for the loopback exchange, outside shared Alembic."""
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+
+async def upgrade(connection: AsyncConnection, source: str) -> None:
+    # The V1 tables have no source column. They always used the synthetic tape.
+    for sql in (
+        "ALTER TABLE exchange_wallets ADD COLUMN IF NOT EXISTS liquidity JSONB",
+        "ALTER TABLE exchange_trades ADD COLUMN IF NOT EXISTS plan JSONB",
+        "ALTER TABLE exchange_entries ADD COLUMN IF NOT EXISTS detail JSONB",
+    ):
+        await connection.execute(text(sql))
+    await connection.execute(text("""
+        INSERT INTO exchange_venue (id, source)
+        SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM exchange_wallets)
+            THEN 'local_synthetic' ELSE :source END
+        ON CONFLICT DO NOTHING
+    """), {"source": source})
+    if await connection.scalar(text("SELECT source FROM exchange_venue WHERE id=1")) != source:
+        raise ValueError("This venue already uses another quote source. Use a separate paper database.")
+    # V1 read these amounts from the trade. Partial executions and top-ups can
+    # now mutate that row, so freeze V1 facts before allowing the first write.
+    await connection.execute(text("""
+        UPDATE exchange_entries AS e
+        SET detail = jsonb_build_object(
+            'quantity', t.quantity::text,
+            'collateral', CASE WHEN t.product <> 'spot' THEN t.collateral::text END
+        )
+        FROM exchange_trades AS t
+        WHERE e.trade_id = t.id AND e.user_id = t.user_id AND e.detail IS NULL
+          AND e.kind IN ('HOLD', 'OPEN') AND t.status IN ('PENDING', 'ACTIVE')
+    """))

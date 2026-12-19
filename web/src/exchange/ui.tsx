@@ -52,6 +52,7 @@ export function Brand() {
 }
 
 export function Change({ market, full }: { market: Market; full?: boolean }) {
+  if (!market.observed_at) return <span className="change">—</span>;
   return <span className={"change " + tone(market.change_pct)}>
     {full && signed(market.change, market.precision) + " ("}{signed(market.change_pct)}%{full && ")"}
   </span>;
@@ -69,12 +70,13 @@ export function Quote({ market: m, currency = false }: { market: Market; currenc
     ], { duration: 700, easing: "ease-out" });
     return () => animation.cancel();
   }, [m.price]);
-  return <span ref={node} className="quote">{currency && m.quote + " "}{fmt(m.price, m.precision)}</span>;
+  return <span ref={node} className="quote">{currency && m.quote + " "}{m.observed_at ? fmt(m.price, m.precision) : "—"}</span>;
 }
 
 export function Closed({ market }: { market: Market }) {
   const t = useT();
-  return market.open ? null : <span className="closed">{t("休市", "Closed")}</span>;
+  return market.open ? null : <span className="closed">{market.source === "waiting" ? t("连接中", "Waiting") :
+    market.source === "unavailable" ? t("无报价", "Unavailable") : market.source ? t("暂停", "Paused") : t("休市", "Closed")}</span>;
 }
 
 export const useFavorites = create<{

@@ -22,7 +22,7 @@ export default defineConfig(({ mode }) => ({
     proxy: {
       // Forward API and WebSocket requests to the FastAPI backend in dev so the
       // SPA and API share one effective origin (no CORS).
-      "/api": { target: mode === "paper-exchange" ? "http://127.0.0.1:38981" : "http://localhost:8000", changeOrigin: true },
+      "/api": { target: mode === "paper-exchange" ? "http://127.0.0.1:38981" : "http://localhost:8000", changeOrigin: true, ws: true },
       "/ws": { target: mode === "paper-exchange" ? "ws://127.0.0.1:38981" : "ws://localhost:8000", ws: true },
       "/v1": { target: "http://localhost:4100", changeOrigin: true },
     },

@@ -151,7 +151,7 @@ function Footer({ onHelp }: { onHelp: () => void }) {
   return <footer className="site-footer">
     <div className="footer-columns">
       <div><Brand /><p>{t("多市场模拟交易平台", "Multi-market paper trading")}</p>
-        <p>{t("行情与成交均为本机模拟。练习金没有现金价值，不能充值或提现。", "Local synthetic prices and fills. Practice credits have no cash value. No deposits or withdrawals.")}</p>
+        <p>{t("所有交易均由本机模拟。练习金没有现金价值，不能充值或提现。", "All fills are simulated locally. Practice credits have no cash value. No deposits or withdrawals.")}</p>
       </div>
       <section><h4>{t("探索", "Explore")}</h4>
         <Link to="/markets">{t("行情", "Markets")}</Link>
@@ -215,7 +215,7 @@ function FloatingHelp({ open }: { open: () => void }) {
 export default function Shell() {
   const t = useT();
   const { lang } = useLanguage();
-  const { marketFailed, walletFailed, refresh } = useExchange();
+  const { marketFailed, walletFailed, refresh, snapshot, streaming } = useExchange();
   const { pathname, hash } = useLocation();
   const help = useRef<HTMLDialogElement>(null);
   const showHelp = () => help.current?.showModal();
@@ -233,6 +233,12 @@ export default function Shell() {
   }, [pathname, hash]);
   return <>
     <Header onHelp={showHelp} />
+    {snapshot && <div className="source-banner">
+      <span className={streaming ? "stream-on" : "stream-off"}>{streaming ? t("推送中", "Streaming") : t("轮询中", "Polling")}</span>
+      <span>{snapshot.source === "public" ? t("外部行情 · 加密货币为 Binance 现货，其余为延迟参考或无报价", "Public data · Binance spot for crypto, delayed or unavailable elsewhere") :
+        t("离线行情 · 可回放", "Offline · Replayable prices")}</span>
+      <b>{t("仅模拟成交", "Simulated fills only")}</b>
+    </div>}
     {(marketFailed || walletFailed) &&
       <div className="offline" role="status">{t("同步中，暂时无法下单", "Syncing. Trading temporarily unavailable.")}
         <button onClick={refresh}>{t("刷新", "Refresh")}</button></div>}

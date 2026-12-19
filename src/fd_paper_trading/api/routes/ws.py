@@ -75,6 +75,13 @@ async def _authenticate(websocket: WebSocket) -> tuple[uuid.UUID, int] | None:
         return None
     if not token:
         return None
+    return await stream_identity(websocket, token)
+
+
+async def stream_identity(websocket: WebSocket, token: str) -> tuple[uuid.UUID, int] | None:
+    """Shared access-token and active-user check for both paper streaming surfaces."""
+    if not isinstance(token, str):
+        return None
     try:
         payload = decode_access_token(token)
         user_id = uuid.UUID(payload["sub"])

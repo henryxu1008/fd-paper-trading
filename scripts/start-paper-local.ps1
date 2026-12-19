@@ -1,16 +1,23 @@
-param([switch]$Foreground, [switch]$Exchange)
+param([switch]$Foreground, [switch]$Exchange, [switch]$PublicQuotes)
+if ($PublicQuotes -and !$Exchange) { throw 'Public quotes require the dedicated paper exchange.' }
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Python = Join-Path $Root '.venv\Scripts\python.exe'
 $BuildMode = if ($Exchange) { 'paper-exchange' } else { 'local-paper' }
 $Dist = Join-Path $Root "web\$(if ($Exchange) { 'dist-exchange' } else { 'dist' })\index.html"
-$State = Join-Path $env:LOCALAPPDATA $(if ($Exchange) { 'PaperTradingExchange' } else { 'PaperTradingMvp' })
+$State = Join-Path $env:LOCALAPPDATA $(if ($PublicQuotes) { 'PaperTradingPublic' } elseif ($Exchange) { 'PaperTradingExchange' } else { 'PaperTradingMvp' })
 $Stored = Join-Path $State 'pg-credential.xml'
 $Container = if ($Exchange) { 'paper-trading-exchange-pg' } else { 'paper-trading-local-pg' }
 $DbPort = if ($Exchange) { 38982 } else { 38582 }
 $AppPort = if ($Exchange) { 38981 } else { 38581 }
+if ($PublicQuotes) {
+  $Container = 'paper-trading-public-pg'
+  $DbPort = 39082
+  $AppPort = 39081
+}
 $AppArgs = @('-m','fd_paper_trading.local_paper','--port', $AppPort)
 if ($Exchange) { $AppArgs += '--exchange' }
+if ($PublicQuotes) { $AppArgs += '--public-quotes' }
 $Health = "http://127.0.0.1:$AppPort/health"
 if (!(Test-Path -LiteralPath $Python) -or !(Test-Path -LiteralPath $Dist)) {
   throw "Install and build first: py -m uv sync --locked --python 3.12; cd web; npm ci --ignore-scripts; npm run build -- --mode $BuildMode"
@@ -50,6 +57,7 @@ for ($i=0; $i -lt 30; $i++) {
 if ($i -eq 30) { throw 'The simulator PostgreSQL did not become ready.' }
 $existingApp = try { Invoke-RestMethod -TimeoutSec 2 -Uri $Health } catch { $null }
 if ($existingApp.mode -eq 'local_paper' -and [bool]$existingApp.exchange -eq [bool]$Exchange) {
+  if (($existingApp.quotes -eq 'public') -ne [bool]$PublicQuotes) { throw 'Quote source mismatch. The existing simulator was not changed.' }
   Write-Output "Simulator already running: http://127.0.0.1:$AppPort/"
   return
 }

@@ -1,4 +1,4 @@
-"""Local-only simulator: dedicated PostgreSQL, synthetic feed, no external routes."""
+"""Local simulator with isolated PostgreSQL and optional public, read-only quotes."""
 
 import argparse
 import asyncio
@@ -18,6 +18,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=38581)
     parser.add_argument("--exchange", action="store_true", help="Enable the local multi-market paper venue")
+    parser.add_argument("--public-quotes", action="store_true", help="Read public prices in a separate practice venue")
     args = parser.parse_args()
 
     dsn = os.environ.get("PAPER_DATABASE_URL", "")
@@ -45,7 +46,8 @@ def main() -> None:
     os.environ["JWT_ISSUER"] = "fd-paper-trading-local"
     os.environ["ACCOUNT_CURRENCY"] = "USD"
     get_settings.cache_clear()
-    app = create_app(database_url=dsn, web_dist_dir=dist, paper_only=True, paper_exchange=args.exchange)
+    app = create_app(database_url=dsn, web_dist_dir=dist, paper_only=True, paper_exchange=args.exchange,
+                     public_quotes=args.public_quotes)
 
     async def run() -> None:
         try:

@@ -173,3 +173,13 @@ button.depth-row:hover { background: #ffffff14; }
 .ticket-hint { display: flex; gap: 6px; font-size: 12px; line-height: 1.55; text-wrap: balance; }
 .ticket-hint svg { margin-top: 2px; }
 .ticket-error { font-size: 13px; }
+
+.replay { width: min(760px, calc(100% - 24px)); }
+.replay > div { position: relative; }
+.replay h2 { font-size: 18px; margin: 0; }
+.replay p, .replay time { color: var(--sub); font-size: 13px; line-height: 1.5; }
+.replay strong { display: block; font-size: 22px; margin: 4px 0; }
+.charts .replay .main-pane { height: clamp(160px, 34dvh, 350px); }
+.replay .form-row { margin-top: 14px; }
+.replay input { flex: 1; min-width: 40px; margin: 0 6px; accent-color: var(--gold); }
+.replay output { font-variant-numeric: tabular-nums; }

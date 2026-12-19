@@ -60,7 +60,7 @@ export function Markets({ home = false }: { home?: boolean }) {
 
   return <section className={"panel market-overview " + (home ? "home-markets" : "all-markets")}>
     <div className="market-title">
-      {home ? <div><h2>{t("市场行情", "Market overview")}</h2><p>{t("模拟报价与 24 小时涨跌", "Practice quotes and 24h changes")}</p></div>
+      {home ? <div><h2>{t("市场行情", "Market overview")}</h2><p>{t("最新报价与 24 小时涨跌", "Quotes and 24h changes")}</p></div>
         : <><h1>{t("全部行情", "All markets")}</h1>
           <label className="filter-input"><IconSearch size={17} />
             <input type="search" placeholder={t("搜索全部交易对", "Search all pairs")} aria-label={t("搜索全部交易对", "Search all pairs")}
@@ -77,14 +77,14 @@ export function Markets({ home = false }: { home?: boolean }) {
       <p className="empty">{term ? t("没有匹配的交易对", "No matches") : t("点击交易对旁的星标加入自选。", "Star a pair to add it here.")}</p>}
     {home ? <div className="view-all"><Link to={"/markets?cat=" + selected} className="outline">
       {t("查看全部行情", "View all markets")} <IconArrowRight size={15} /></Link></div> :
-      <div className="market-note">{t("本机模拟行情 · UTC 周末仅加密货币开放新仓", "Synthetic prices · Only crypto accepts new weekend positions (UTC)")}</div>}
+      <div className="market-note">{t("UTC 周末仅加密货币开放新仓", "Only crypto accepts new weekend positions (UTC)")}</div>}
   </section>;
 }
 
 export function Trending() {
   const t = useT();
   const { snapshot } = useExchange();
-  const sorted = [...(snapshot?.markets ?? [])].sort((a, b) => b.change_pct - a.change_pct).slice(0, 5);
+  const sorted = (snapshot?.markets ?? []).filter(m => m.observed_at).sort((a, b) => b.change_pct - a.change_pct).slice(0, 5);
   return <section className="trending">
     <div><h3>{t("热门交易对", "Trending pairs")}</h3><span>{t("24 小时涨幅领先", "Top 24h gainers")}</span></div>
     <div className="trend-cards">
