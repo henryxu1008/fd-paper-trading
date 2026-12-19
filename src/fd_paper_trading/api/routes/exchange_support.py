@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Path, Query
 from pydantic import StringConstraints
 
 from ...paper_exchange.helpdesk import dispatch
+from ...paper_exchange.permissions import require
 from ..errors import APIError
 from .exchange_security import DB, Owner, private
 from .paper_exchange import Command, _limit_orders
@@ -28,8 +29,8 @@ class Reply(Command):
 
 
 async def handle(db, user, staff, **kwargs):
-    if staff and not user.is_admin:
-        raise APIError("forbidden", "Operator required", 403)
+    if staff:
+        await require(db, user, "support")
     return await dispatch(db.get_bind().url, user.id, staff, **kwargs)
 
 

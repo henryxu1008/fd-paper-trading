@@ -1,3 +1,4 @@
+import { usePortal } from "./portal";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -248,6 +249,7 @@ export function Wallet() {
 }
 
 export function ProfilePage() {
+  const { permissions } = usePortal(useExchange().portfolio?.user.id);
   const t = useT();
   const navigate = useNavigate();
   return <Protected>{wallet => <div className="profile panel">
@@ -262,7 +264,7 @@ export function ProfilePage() {
       <Link className="outline" to="/orders">{t("订单中心", "Order center")}</Link>
       <Link className="outline" to="/review">{t("交易复盘", "Trade review")}</Link>
       <Link className="outline" to="/security">{t("安全中心", "Security")}</Link>
-      {wallet.user.is_admin && <Link className="outline" to="/admin">{t("管理后台", "Administration")}</Link>}
+      {(wallet.user.is_admin || permissions.length > 0) && <Link className="outline" to="/admin">{t("管理后台", "Administration")}</Link>}
       <Link className="outline" to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
       <Link className="outline" to="/messages">{t("消息中心", "Messages")}</Link>
       <Link className="outline" to="/strategies">{t("策略中心", "Strategies")}</Link>
@@ -271,10 +273,11 @@ export function ProfilePage() {
       <Link className="outline" to="/bots">{t("网格与定投", "Grid & DCA")}</Link>
       <Link className="outline" to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
       <Link className="outline" to="/accounting">{t("资金对账", "Reconciliation")}</Link>
+      <Link className="outline" to="/assistant">{t("AI 交易助手", "AI assistant")}</Link>
       <Link className="outline" to="/activities">{t("活动中心", "Activities")}</Link>
       <Link className="outline" to="/invitations">{t("邀请返佣", "Invitations")}</Link>
       <Link className="outline" to="/support">{t("在线客服", "Support")}</Link>
-      {wallet.user.is_admin && <Link className="outline" to="/support?staff=1">{t("客服工作台", "Support desk")}</Link>}
+      {(wallet.user.is_admin || permissions.includes("support")) && <Link className="outline" to="/support?staff=1">{t("客服工作台", "Support desk")}</Link>}
     </div>
     <InstallButton />
     <a href="/classic/" className="outline">{t("经典工作台 · 独立资金账户", "Classic workspace · Separate balances")}</a>

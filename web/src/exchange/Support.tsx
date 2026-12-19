@@ -1,3 +1,4 @@
+import { usePortal } from "./portal";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
@@ -232,9 +233,15 @@ function Desk({ uid, staff, admin }: { uid: string; staff: boolean; admin: boole
   </div>;
 }
 
-export default function Support() {
+function SupportDesk({ uid, admin }: { uid: string; admin: boolean }) {
+  const portal = usePortal(uid);
+  const allowed = admin || portal.permissions.includes("support");
   const [params] = useSearchParams();
   const staff = params.get("staff") === "1";
-  return <Protected>{({ user }) => <Desk key={user.id + String(staff)} uid={user.id}
-    admin={!!user.is_admin} staff={staff && !!user.is_admin} />}</Protected>;
+  if (staff && !admin && !portal.data) return <Loading retry={portal.retry} />;
+  return <Desk key={uid + String(staff && allowed)} uid={uid} admin={allowed} staff={staff && allowed} />;
+}
+
+export default function Support() {
+  return <Protected>{({ user }) => <SupportDesk uid={user.id} admin={!!user.is_admin} />}</Protected>;
 }

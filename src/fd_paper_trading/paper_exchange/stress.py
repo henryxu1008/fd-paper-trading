@@ -58,12 +58,13 @@ def project(book: valuation.Snapshot, now: int, shock: Decimal, overrides: dict[
         elif risk.margin_warning(scenario.trades[t.id], risk.maintenance(t, mark)):
             warnings[symbol] += 1
     lots = risk.cross_lots(book.trades)
+    invested = ("spot", "futures", "options", "copy_value")
     return {
         "time": now, "sequence": book.wallet.sequence, "shock_pct": number(shock),
         "equity": number(base.equity), "projected": number(scenario.equity),
         "change": number(scenario.equity - base.equity),
-        "changes": {k: number(scenario.buckets[k] - base.buckets[k])
-                    for k in ("spot", "futures", "options", "copy_value")},
+        "invested": number(sum(base.buckets[k] for k in invested)),
+        "changes": {k: number(scenario.buckets[k] - base.buckets[k]) for k in invested},
         "cross": _margin(lots, book.wallet.available, base.marks),
         "projected_cross": _margin(lots, book.wallet.available, scenario.marks),
         "rows": [{

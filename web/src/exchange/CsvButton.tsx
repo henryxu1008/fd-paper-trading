@@ -12,7 +12,7 @@ export function downloadBlob(data: Blob, name: string) {
 }
 
 export function CsvButton({ report, params, name = report }: {
-  report: "orders" | "review" | "history" | "admin/audit";
+  report: "orders" | "review" | "history" | "admin/audit" | "admin/analytics";
   params: Record<string, string | number | undefined>;
   name?: string;
 }) {

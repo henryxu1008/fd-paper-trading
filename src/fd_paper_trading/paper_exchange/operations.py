@@ -6,20 +6,23 @@ from io import StringIO
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, or_, select
+from sqlalchemy import BigInteger, Numeric, cast, extract, func, literal, or_, select, tuple_, union_all
 
 from ..api.errors import APIError
 from ..persistence.models import User
 from .access import AdminAudit, Login, live
 from .catalogue import DAY
-from .models import CopyPlan, PriceAlert, Publication, Trade
+from .governance import Participation
+from .matching import FILLS
+from .models import CopyPlan, Entry, PriceAlert, Publication, Trade
 from .rules import number
 
 
 class AuditFilters(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     action: Literal["grant_admin", "revoke_admin", "credit", "debit", "enable", "disable", "revoke",
-                    "social_hide", "social_dismiss"] | None = None
+                    "social_hide", "social_dismiss", "set_role", "settings", "activity", "announcement",
+                    "analytics_export", "audit_export"] | None = None
     q: str = Field("", max_length=320)
     start: date | None = None
     end: date | None = None
@@ -51,6 +54,18 @@ class AuditPage(AuditFilters):
     before: int | None = Field(None, gt=0, le=2**63 - 1)
 
 
+def audit_change(row):
+    """Display only fixed, non-secret parts of a change. Never expose draft text."""
+    fields = (row.intent or {}).get("fields", {})
+    if row.action == "set_role" and fields:
+        return f"{fields['previous_role']} → {fields['role']}"
+    if row.action == "settings" and fields:
+        return f"enrollment_open={int(fields['enrollment_open'])} · claims_open={int(fields['claims_open'])}"
+    if row.action in ("activity", "announcement") and fields:
+        return f"v{fields.get('revision', 0) + 1} · published={int(fields['published'])}"
+    return ""
+
+
 def _cell(value: str) -> str:
     # Keep user-entered text in one quoted field. Neutralize formula prefixes
     # after leading whitespace, including common full-width variants.
@@ -68,10 +83,60 @@ async def audit_csv(db, filters: AuditFilters) -> str:
         raise APIError("export_limit", "Narrow the audit filters to 10000 records or fewer", 422)
     buffer = StringIO(newline="")
     writer = csv.writer(buffer, quoting=csv.QUOTE_ALL)
-    writer.writerow(("id", "time_utc", "actor", "target", "action", "amount_usdt", "reason"))
+    writer.writerow(("id", "time_utc", "actor", "target", "action", "amount_usdt", "reason", "change"))
     for row in rows:
         writer.writerow((row.id, datetime.fromtimestamp(row.time, UTC).isoformat(), _cell(row.actor),
-                         _cell(row.target), _cell(row.action), number(row.amount), _cell(row.reason)))
+                         _cell(row.target), _cell(row.action), number(row.amount), _cell(row.reason),
+                         _cell(audit_change(row))))
+    return "\ufeff" + buffer.getvalue()
+
+
+async def record_export(db, actor, action, target, filters):
+    db.add(AdminAudit(actor=actor.email, action=action, target=target, reason="CSV export", intent=filters))
+    await db.commit()
+
+
+async def analytics(db, now: int, days: int) -> dict:
+    """Window and UTC-day unique counts from one statement, without account identifiers in the result."""
+    start = (now // DAY - days + 1) * DAY
+    # Registration is a UTC timestamp. Use a half-open boundary to include
+    # registrations in the current second without rounding fractional times.
+    zero = literal(0, Numeric(30, 8))
+    events = union_all(
+        select(cast(func.floor(extract("epoch", User.created_at)), BigInteger).label("ts"),
+               User.id.label("uid"), literal("registration").label("kind"), zero.label("fee"))
+        .where(User.created_at >= datetime.fromtimestamp(start, UTC),
+               User.created_at < datetime.fromtimestamp(now + 1, UTC)),
+        select(Entry.occurred_at, Entry.user_id, literal("fill"), func.coalesce(Entry.fee, zero))
+        .where(Entry.kind.in_(FILLS), Entry.occurred_at.between(start, now)),
+        select(Participation.joined, Participation.user_id, literal("participant"), zero)
+        .where(Participation.joined.between(start, now)),
+    ).subquery()
+    day = (events.c.ts // DAY) * DAY
+    fills = events.c.kind == "fill"
+    query = select(
+        day.label("day"),
+        func.count().filter(events.c.kind == "registration").label("registrations"),
+        func.count(events.c.uid.distinct()).filter(fills).label("traders"),
+        func.count().filter(fills).label("fills"),
+        func.coalesce(func.sum(events.c.fee), zero).label("fees"),
+        func.count(events.c.uid.distinct()).filter(events.c.kind == "participant").label("participants"),
+    ).group_by(func.grouping_sets(tuple_(day), tuple_()))
+    grouped = {r.day: dict(registrations=r.registrations, traders=r.traders, fills=r.fills,
+                           participants=r.participants, fees=number(r.fees)) for r in await db.execute(query)}
+    empty = dict(registrations=0, traders=0, fills=0, participants=0, fees="0")
+    return dict(days=days, start=start, as_of=now, totals=grouped[None],
+                daily=[dict(day=ts, **grouped.get(ts, empty)) for ts in range(start, now + 1, DAY)])
+
+
+def analytics_csv(report):
+    # Static column allowlist. Nothing entered by a user is interpolated.
+    buffer = StringIO(newline="")
+    writer = csv.writer(buffer, quoting=csv.QUOTE_ALL)
+    writer.writerow(("day_utc", "registrations", "traders", "fills", "fees_usdt", "participants"))
+    for row in report["daily"] + [report["totals"]]:
+        day = datetime.fromtimestamp(row["day"], UTC).date().isoformat() if "day" in row else "TOTAL"
+        writer.writerow((day, row["registrations"], row["traders"], row["fills"], row["fees"], row["participants"]))
     return "\ufeff" + buffer.getvalue()
 
 

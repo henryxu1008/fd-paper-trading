@@ -15,6 +15,7 @@ export const pages = {
   review: "/review",
   security: "/security",
   admin: "/admin",
+  assistant: "/assistant",
   strategies: "/strategies",
   bots: "/bots",
   stress: "/stress",

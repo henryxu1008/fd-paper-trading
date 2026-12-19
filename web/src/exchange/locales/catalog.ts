@@ -9,6 +9,8 @@ import { accountingJa } from "./accounting";
 import { advancedJa } from "./advanced";
 import { socialJa } from "./social";
 import { runtimeJa } from "./runtime";
+import { assistantJa } from "./assistant";
+import { governanceJa } from "./governance";
 
 export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
-  ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa };
+  ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa, ...assistantJa, ...governanceJa };

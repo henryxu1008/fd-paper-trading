@@ -1,0 +1,71 @@
+"""Attach the optional practice venue only after the local database guard passes."""
+
+import os
+from contextlib import AsyncExitStack
+from uuid import uuid4
+
+from fastapi import FastAPI
+from starlette.datastructures import State
+
+from ..execution.service import RateLimiter
+from ..paper_exchange.accounting import Accounting
+from ..paper_exchange.feed import ExchangeFeed
+from ..paper_exchange.laboratory import Laboratory
+from ..paper_exchange.runtime import Runtime
+from ..paper_exchange.sweeper import ExchangeSweeper
+from ..paper_exchange.tape import SYNTHETIC
+from ..paper_exchange.telemetry import Telemetry, TraceRequests
+from ..paper_exchange.workshop import Workshop
+from ..persistence.base import ExchangeBase
+from .routes import (
+    exchange_accounting, exchange_admin, exchange_assistant, exchange_bots, exchange_community,
+    exchange_research, exchange_review, exchange_security, exchange_social, exchange_strategies,
+    exchange_support, paper_exchange,
+)
+
+
+def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
+    state = app.state
+    state.db.local_schemas += (ExchangeBase.metadata,)
+    state.exchange_clock = lambda: int(state.paper_market_clock().timestamp())
+    state.public_quotes = public_quotes
+    state.exchange_tape = SYNTHETIC
+    if public_quotes:
+        from ..paper_exchange.recording import RecordedTape
+
+        state.exchange_tape = RecordedTape()
+        state.db.exchange_source = state.exchange_tape.name
+
+    state.exchange_instance = uuid4()
+    state.exchange_factor_key = os.environ.get("PAPER_TOTP_KEY")
+    state.exchange_limiter = RateLimiter(rate=5, burst=15)
+    state.social_limiter = RateLimiter(rate=1, burst=12)
+    state.bot_preview_limiter = RateLimiter(rate=5, burst=15)
+    state.access_limiter = RateLimiter(rate=0.2, burst=10)
+    state.telemetry = Telemetry()
+    state.exchange_workshop = Workshop(state.telemetry)
+    state.exchange_lab = Laboratory(state.db.session_factory, state.exchange_tape, state.telemetry)
+    state.exchange_assistant = exchange_assistant.Assistant(state.telemetry)
+    state.exchange_sweeper = ExchangeSweeper(app)
+    state.exchange_accounting = Accounting(app)
+    state.exchange_feed = ExchangeFeed(state)
+    state.exchange_runtime = Runtime(app)
+    app.add_middleware(TraceRequests, telemetry=state.telemetry)
+    for module in (
+        paper_exchange, exchange_social, exchange_accounting, exchange_review, exchange_security,
+        exchange_admin, exchange_support, exchange_strategies, exchange_research, exchange_bots,
+        exchange_community, exchange_assistant,
+    ):
+        app.include_router(module.router, prefix="/api/v1")
+
+
+async def start_venue(state: State, cleanup: AsyncExitStack) -> None:
+    # Drain accepted work before shutting down its telemetry, including after
+    # failed startup when a second scheduler cannot obtain the database lock.
+    cleanup.callback(state.telemetry.provider.shutdown)
+    cleanup.push_async_callback(state.exchange_assistant.drain)
+    cleanup.push_async_callback(state.exchange_workshop.drain)
+    cleanup.push_async_callback(state.exchange_lab.close)
+    cleanup.push_async_callback(state.exchange_feed.close)
+    await state.exchange_runtime.start()
+    cleanup.push_async_callback(state.exchange_runtime.stop)

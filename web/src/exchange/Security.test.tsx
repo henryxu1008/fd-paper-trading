@@ -15,11 +15,11 @@ const originalShow = HTMLDialogElement.prototype.showModal;
 const other = { id: "other", device: "Other device", current: false, created_at: 1, last_seen: 2, expires_at: 3 };
 const here = { ...other, id: "current", device: "My device", current: true };
 const target = {
-  id: "user-2", email: "practice@example.invalid", is_admin: false, is_active: true,
+  id: "user-2", email: "practice@example.invalid", is_admin: false, is_active: true, role: "member",
   available: "1000", funding: "10.1", sessions: 2, created_at: 1,
 };
-const userList = { users: [target, { ...target, id: wallet.user.id, email: wallet.user.email },
-  { ...target, id: "admin-2", email: "admin@example.invalid", is_admin: true }],
+const userList = { users: [target, { ...target, id: wallet.user.id, email: wallet.user.email, role: "admin", is_admin: true },
+  { ...target, id: "admin-2", email: "admin@example.invalid", is_admin: true, role: "admin" }],
   active: 3, total: 3, next: null };
 const pwd = "local example secret";
 const code = "test-recovery-code";
@@ -35,6 +35,11 @@ function openPage(route: string, admin = false) {
     switch (path) {
       case "/exchange/markets": return { data: quotes };
       case "/exchange/portfolio": return { data: account };
+      case "/exchange/community/portal": return { data: {
+        role: admin ? "admin" : "member", announcements: [], activities: [],
+        permissions: admin ? ["users", "roles", "audit", "audit_export", "runtime", "operations",
+          "analytics", "analytics_export", "support", "moderation"] : [],
+      } };
       case "/exchange/security": return { data: { sessions: [here, other], recovery_enabled: false,
         events: [{ action: "login", device: here.device, time: 1 }] } };
       case "/exchange/admin/users": return { data: userList };
@@ -180,7 +185,7 @@ it("sends the recovery secret only in the POST body and passes only email to log
     { email: wallet.user.email, code, new_password: pwd }, expect.anything());
 });
 
-it("never queries admin endpoints when the current profile lacks the admin role", async () => {
+it("never queries admin endpoints when the current profile has no staff permissions", async () => {
   openPage("/admin");
   expect(await screen.findByRole("alert")).toHaveTextContent("仅管理员");
   expect(api.get.mock.calls.some(([path]) => path.includes("/admin/"))).toBe(false);

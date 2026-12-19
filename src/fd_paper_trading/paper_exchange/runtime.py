@@ -225,7 +225,8 @@ class Runtime:
             if not any(s in tape.latest and tape.frame(s, now).tradable for s in CRYPTO):
                 alerts.append("feed")
         queues = {"research": state.exchange_lab.runs, "archive": state.exchange_lab.reads,
-                  "scan": state.exchange_workshop, "preview": state.exchange_workshop.previews}
+                  "scan": state.exchange_workshop, "preview": state.exchange_workshop.previews,
+                  "assistant": state.exchange_assistant}
         compute = {name: {"busy": len(queue.pending), "capacity": queue.capacity} for name, queue in queues.items()}
         return dict(started=self.started, active=active, leader=self.leader, jobs=jobs,
                     alerts=alerts, compute=compute, cache=state.exchange_feed.stats())

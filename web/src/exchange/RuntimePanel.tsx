@@ -79,6 +79,7 @@ export function RuntimePanel({ platform, admin, status }: {
     lease: t("主调度器", "Scheduler"), feed: t("可用行情", "Price availability"),
     archive: t("数据归档", "Data archive"), scan: t("参数扫描", "Parameter scan"),
     research: t("量化回测", "Research"), preview: t("策略预览", "Strategy preview"),
+    assistant: t("AI 交易助手", "AI assistant"),
     market: t("行情", "Markets"), account: t("账户估值", "Account valuation"),
   };
   const { alerts } = platform;

@@ -33,6 +33,7 @@ try {
     tests/test_exchange_operations.py tests/test_exchange_bots.py tests/test_exchange_stress.py tests/test_exchange_workshop.py `
     tests/test_exchange_advanced.py tests/test_exchange_accounting.py tests/test_exchange_laboratory.py `
     tests/test_exchange_social.py tests/test_exchange_runtime.py `
+    tests/test_exchange_assistant.py tests/test_exchange_governance.py `
     tests/unit/test_exchange_feeds.py tests/unit/test_exchange_archive.py `
     tests/unit/test_exchange_research.py tests/unit/test_exchange_valuation.py --tb=short -ra
   if ($LASTEXITCODE) { throw 'Practice venue tests failed' }
