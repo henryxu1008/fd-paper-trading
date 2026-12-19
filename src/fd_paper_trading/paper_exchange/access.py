@@ -144,14 +144,19 @@ async def interactive(db: AsyncSession, user: User, request: Request) -> User:
     return fresh
 
 
-async def confirm(request: Request, user: User, password: str) -> None:
-    limit(request, user.id)
+async def confirm(request: Request, user: User, password: str, *, emergency=False) -> None:
+    if emergency:
+        if not request.app.state.halt_limiter.allow(user.id):
+            raise APIError("rate_limited", "Too many attempts. Try again later.", 429)
+    else:
+        limit(request, user.id)
     if not await asyncio.to_thread(verify_password, password, user.password_hash):
         raise APIError("incorrect_password", "Incorrect current password", 403)
 
 
 async def revoke_all(db: AsyncSession, uid: UUID, *, clear_recovery=False, keep_session: UUID | None = None) -> None:
     from .developer import revoke_all as revoke_developer_keys
+    from .venue_control import revoke_authorizations
     from .webhooks import revoke_all as revoke_webhooks
 
     logins = delete(Login).where(Login.user_id == uid)
@@ -161,6 +166,7 @@ async def revoke_all(db: AsyncSession, uid: UUID, *, clear_recovery=False, keep_
     await db.execute(update(ApiToken).where(ApiToken.user_id == uid, ApiToken.revoked_at.is_(None))
                      .values(revoked_at=datetime.now(UTC)))
     await revoke_developer_keys(db, uid)
+    await revoke_authorizations(db, uid)
     await revoke_webhooks(db, uid)
     if clear_recovery:
         await db.execute(delete(Recovery).where(Recovery.user_id == uid))

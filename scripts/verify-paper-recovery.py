@@ -5,23 +5,95 @@ import secrets
 import socket
 import tempfile
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx
 from cryptography.fernet import Fernet
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from fd_paper_trading.api.app import create_app
+from fd_paper_trading.paper_exchange import venue_accounts, venue_control, venue_orders
 from fd_paper_trading.paper_exchange.access import Recovery
 from fd_paper_trading.paper_exchange.authenticator import Authenticator
 from fd_paper_trading.paper_exchange.database_backup import (
-    BackupError, audit_restored, isolated, pin_local_docker, read, save, verify,
+    DATABASE, BackupError, _docker, audit_restored, isolated, pin_local_docker, read, save, verify,
 )
 from fd_paper_trading.persistence.base import create_database, init_db
 from fd_paper_trading.persistence.models import ApiToken
 
 VENUE = "local_synthetic"
+
+
+def seed_external(session, uid, instance, now):
+    """Offline records only. No operator configuration, network client or actual grants."""
+    account = SimpleNamespace(
+        owner=uid, id="drill", binding=uuid4().hex, key_id=lambda write=False: "fixture-write" if write else "fixture-read",
+        max_order=Decimal(100), max_daily=Decimal(300), max_leverage=1, allow_swap=False, allow_auto=True,
+    )
+    scope = dict(owner=uid, binding=account.binding)
+    state = SimpleNamespace(exchange_instance=instance)
+    control = venue_control.Control(**scope, permit=venue_control.permit(state, account), epoch=uuid4(), halted=False)
+    plan = venue_control.Plan(**scope, id=uuid4(), source_id=uuid4(), epoch=control.epoch, status="active",
+                              kind="copy", symbol="BTCUSDT", budget=Decimal(100), used=Decimal(60), cursor=3)
+    venue_control.audit(session, account, "plan_authorize", plan.id)
+    fields = dict(symbol="BTCUSDT", product="spot", side="BUY", price="20000", quantity="0.001",
+                  margin_mode="cash", position_mode="net", leverage="1", reduce_only=False)
+    orders = [
+        venue_control.VenueOrder(
+            **scope, request_id=uuid4(), client_id=uuid4().hex, plan_id=plan.id,
+            fields=fields, notional=Decimal(20), status=status, created_at=now,
+            venue_order_id=remote_id, filled=filled, revision=2,
+        )
+        for status, remote_id, filled in (
+            ("unknown", None, None), ("partial", "123", "0.0004"), ("cancel_pending", "124", "0"),
+        )
+    ]
+    balance = dict(asset="USDT", total="100", free="80", locked="20", price="1")
+    snapshot = venue_accounts.VenueSnapshot(
+        user_id=uid, binding=account.binding, read_key=account.key_id(), synced_at=now, revision=5, cursor=now,
+        data=dict(balances=[balance], positions=[], instruments=[], complete=True, matched=True, changes=[]),
+    )
+    event = venue_accounts.VenueEvent(
+        user_id=uid, binding=account.binding, at=now, event_key="fill:spot:BTCUSDT:42",
+        data=dict(kind="fill", id="42", product="spot", symbol="BTCUSDT", side="BUY", fee="-0.01",
+                  fee_asset="USDT", at=now, quantity="0.0004", price="20000", status="filled"),
+    )
+    session.add_all([control, plan, snapshot, event, *orders])
+    return account, control, plan, snapshot, event, orders
+
+
+async def check_external(url, seeded):
+    account, original, plan, snapshot, event, orders = seeded
+    key = account.owner, account.binding
+    db = create_database(url)
+    try:
+        async with db.session_factory() as session:
+            control = await session.get(venue_control.Control, key)
+            assert original.permit and original.permit != venue_control.permit(
+                SimpleNamespace(exchange_instance=uuid4()), account
+            )
+            assert control.permit is None and not control.halted
+            paused = await session.get(venue_control.Plan, plan.id)
+            assert paused.status == "paused" and paused.cursor == plan.cursor and paused.used == plan.used
+            audit = await session.scalar(select(venue_control.VenueAudit).where(
+                venue_control.VenueAudit.request_id == plan.id
+            ))
+            assert audit.action == "plan_authorize"
+            stored = await session.get(venue_accounts.VenueSnapshot, key)
+            assert stored.cursor == snapshot.cursor and stored.data["balances"] == snapshot.data["balances"]
+            assert not stored.data["complete"] and not stored.data["matched"]
+            assert stored.data["changes"] == ["restore_required"]
+            history = await session.get(venue_accounts.VenueEvent, (*key, event.event_key))
+            assert history.data == event.data
+            for order in orders:
+                record = await session.get(venue_control.VenueOrder, (account.owner, order.request_id))
+                assert record.public() == order.public()
+                assert await venue_orders.duplicate(session, account, order.request_id, order.fields, plan.id)
+    finally:
+        await db.engine.dispose()
 
 
 async def seed(url, factor_key):
@@ -57,6 +129,7 @@ async def seed(url, factor_key):
                 sealed = Fernet(factor_key).encrypt(uid.bytes + secrets.token_bytes(20))
                 session.add(Authenticator(user_id=uid, sealed_seed=sealed, last_counter=1,
                                           backup_digests=[secrets.token_hex(32)]))
+                return seed_external(session, uid, app.state.exchange_instance, now)
     finally:
         await app.state.exchange_lab.close()
         await app.state.db.engine.dispose()
@@ -91,7 +164,7 @@ def drill(directory):
     factor_key = Fernet.generate_key()
     file = directory / "recovery.fdbackup"
     with isolated(VENUE) as (sandbox, url):
-        asyncio.run(seed(url, factor_key))
+        external = asyncio.run(seed(url, factor_key))
         asyncio.run(check_offline_guards(sandbox, url))
         save(sandbox, file, box)
         must_reject(lambda: read(file, box, "public"))
@@ -122,8 +195,19 @@ def drill(directory):
         assert sandbox.sql("SELECT count(*) FROM exchange_sessions") == "0"
         assert sandbox.sql("SELECT count(*) FROM exchange_recovery") == "0"
         assert sandbox.sql("SELECT cardinality(backup_digests) FROM exchange_authenticators") == "0"
+        assert sandbox.sql("SELECT count(*) FROM exchange_venue_controls WHERE permit IS NOT NULL", saved) == "1"
+        assert sandbox.sql("SELECT status FROM exchange_venue_plans", saved) == "active"
+        asyncio.run(check_external(url, external))
         assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
-        print("Recovery drill passed. Verified balances, holdings, orders and the retained database.")
+        # A pre-V3.9 archive has no external accounts. Exercise the same
+        # activation cleanup on that schema in this disposable instance.
+        legacy = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
+                         "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_*", DATABASE)
+        assert verify(legacy, VENUE, factor_key) == expected
+        sandbox.activate(legacy)
+        assert sandbox.sql("SELECT to_regclass('exchange_venue_controls') IS NULL") == "t"
+        assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
+        print("Recovery drill passed. Verified local and external records, revoked grants and retained database.")
 
 
 if __name__ == "__main__":

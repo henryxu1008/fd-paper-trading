@@ -1,0 +1,231 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import { wallet } from "./fixtures.testdata";
+import { endpoint, type Account, type Overview, type Plan } from "./venueModel";
+import Venues from "./Venues";
+
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock("../api/client", () => ({ api }));
+vi.mock("./data", () => ({ useExchange: () => ({ signedIn: true, portfolio: wallet }) }));
+
+let account: Account;
+let state: Overview;
+let cache: QueryClient;
+const showModal = HTMLDialogElement.prototype.showModal;
+const code = "test-only-credential";
+const request = { current_password: code, confirmation: "LIVE primary", review_id: "a".repeat(64) };
+const source = { id: "source-1", kind: "strategy", symbol: "BTCUSDT", name: "Fixture" } as const;
+const plan: Plan = { id: "plan-1", source_id: source.id, symbol: source.symbol, kind: source.kind,
+  status: "active", used: "10", budget: "50" };
+const path = endpoint + "/primary/";
+beforeEach(() => {
+  cache = new QueryClient();
+  account = {
+    id: "primary", review_id: request.review_id, venue: "okx", writable: true, can_write: true, armed: true, halted: false, rehearsed: true,
+    max_order: "100", max_daily: "400", max_leverage: 3, allow_swap: true, allow_auto: true,
+    synced_at: 1800000000, complete: true, matched: true, total_usdt: "300",
+    balances: [{ asset: "USDT", free: "180", locked: "120", total: "300", price: "1" }],
+    positions: [{ symbol: "BTCUSDT", side: "LONG", quantity: "2", mark_price: "50000", notional: "100",
+      leverage: "2", margin_mode: "isolated", liquidation_price: "20000", margin_ratio: "4" }],
+    instruments: [
+      { product: "spot", symbol: "BTCUSDT", contract_size: "1", leverage: "1", position_mode: "net",
+        margin_mode: "cash", mark_price: "50000", tick: "0.1", step: "0.001", minimum: "0.001" },
+      { product: "swap", symbol: "BTCUSDT", contract_size: "0.001", leverage: "2", position_mode: "net",
+        margin_mode: "isolated", mark_price: "50000", tick: "1", step: "1", minimum: "1" },
+    ],
+    unpriced: [], changes: [], orders: [], plans: [], events: [], audit: [],
+  };
+  state = { owner_id: wallet.user.id, accounts: [account], total_usdt: "300", public_quotes: true,
+    sources: [source], checks: [{ id: "device", passed: false }, { id: "backup", passed: true }] };
+  api.get.mockImplementation(async () => ({ data: structuredClone(state) }));
+  api.post.mockResolvedValue({ data: { ok: true } });
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+});
+afterEach(() => {
+  cleanup();
+  cache.clear();
+  HTMLDialogElement.prototype.showModal = showModal;
+  vi.resetAllMocks();
+});
+
+async function show() {
+  render(<QueryClientProvider client={cache}><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <Venues />
+  </MemoryRouter></QueryClientProvider>);
+  await screen.findByText("真实资金");
+}
+const button = (name: string) => screen.getByRole("button", { name });
+const click = (name: string) => fireEvent.click(button(name));
+const type = (label: string | RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const confirm = async (phrase?: string) => {
+  const dialog = within(screen.getByRole("dialog"));
+  type("当前密码", code);
+  if (phrase) type(/手动输入/, phrase);
+  else expect(dialog.queryByLabelText(/手动输入/)).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: /核对后确认/ }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+};
+const ticket = () => {
+  click("实盘委托");
+  type("限价 (USDT)", "50000");
+  type("数量 (BTC)", "0.001");
+};
+
+it("makes no mutations by default and keeps the release checks visible without an account", async () => {
+  state.accounts = [];
+  await show();
+  expect(screen.getByText("还没有连接实盘账户")).toBeVisible();
+  expect(screen.getByText("尚未验收")).toBeVisible();
+  expect(screen.getByText("已核验")).toBeVisible();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("separates accounts, incomplete valuations and margin alerts without granting execution rights", async () => {
+  state.accounts.push({ ...account, id: "audit", venue: "binance", can_write: false, armed: false, writable: false,
+    unpriced: ["TEST"], changes: ["balance_mismatch"], matched: false, positions: [] });
+  account.positions[0].margin_ratio = "0.95";
+  await show();
+  expect(screen.getByRole("alert")).toHaveTextContent("保证金比率");
+  fireEvent.click(screen.getByRole("button", { name: /Binance/ }));
+  expect(screen.getByText("余额不一致")).toBeVisible();
+  expect(screen.getByText(/未报价资产不计入估值/)).toHaveTextContent("TEST");
+  expect(screen.queryByRole("button", { name: "启用实盘" })).toBeNull();
+  click("同步账户");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(api.post).toHaveBeenCalledWith(endpoint + "/audit/sync", {}, { timeout: 110000 });
+});
+
+it("shows venue funding events, restoration warnings and account-level audit history", async () => {
+  account.changes.push("restore_required");
+  account.events.push({ id: "bill-1", kind: "funding", product: "swap", symbol: "BTCUSDT", at: 1800000000,
+    price: null, quantity: null, side: null, status: "settled", fee: "-0.5", fee_asset: "USDT" });
+  account.audit.push({ action: "plan_exit", at: 1800000000 });
+  await show();
+  expect(screen.getByText(/已恢复备份/)).toBeVisible();
+  click("资金费与强平");
+  expect(screen.getByText("-0.5 USDT")).toBeVisible();
+  expect(screen.getByText("已结算")).toBeVisible();
+  click("发布验收");
+  expect(screen.getByText("退出计划")).toBeVisible();
+});
+
+it("requires an exact account challenge to arm and keeps the stop action independent of readiness", async () => {
+  account.armed = false;
+  await show();
+  click("启用实盘");
+  type("当前密码", code);
+  type(/手动输入/, "LIVE different");
+  expect(button("核对后确认 · 启用实盘")).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+  account.armed = true;
+  account.writable = false;
+  await confirm(request.confirmation);
+  expect(api.post).toHaveBeenCalledWith(path + "arm", request, expect.anything());
+  await waitFor(() => expect(button("紧急停单")).toBeEnabled());
+  click("紧急停单");
+  await confirm();
+  expect(api.post).toHaveBeenLastCalledWith(path + "halt", { current_password: code }, expect.anything());
+});
+
+it("lets the user halt while a slow sync is still in flight", async () => {
+  let finish!: () => void;
+  api.post.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ data: { ok: true } }); }));
+  await show();
+  click("同步账户");
+  expect(button("同步账户")).toBeDisabled();
+  click("紧急停单");
+  await confirm();
+  expect(api.post).toHaveBeenLastCalledWith(path + "halt", { current_password: code }, expect.anything());
+  finish();
+  await waitFor(() => expect(button("同步账户")).toBeEnabled());
+});
+
+it("enforces price ticks, size steps, mark bands, account limits and user confirmation for live spot", async () => {
+  await show();
+  ticket();
+  for (const price of ["49999.99", "1e2", "52500.1"]) {
+    type("限价 (USDT)", price);
+    expect(button("核对实盘委托")).toBeDisabled();
+  }
+  type("限价 (USDT)", "50000");
+  for (const quantity of ["0.0001", "0.003", "0.0011"]) {
+    type("数量 (BTC)", quantity);
+    expect(button("核对实盘委托")).toBeDisabled();
+  }
+  type("数量 (BTC)", "0.002");
+  click("核对实盘委托");
+  expect(api.post).not.toHaveBeenCalled();
+  expect(within(screen.getByRole("dialog")).getByText("100 USDT")).toBeVisible();
+  await confirm(request.confirmation);
+  expect(api.post).toHaveBeenCalledWith(path + "orders", {
+    ...request, symbol: "BTCUSDT", product: "spot", quantity: "0.002", price: "50000", side: "BUY",
+    leverage: "1", position_mode: "net", margin_mode: "cash", reduce_only: false, request_id: expect.any(String),
+  }, expect.anything());
+  expect(JSON.stringify(cache.getQueryCache().getAll().map(q => q.state))).not.toContain(code);
+});
+
+it("only reduces opposite net positions when stale and never offers hedge instruments", async () => {
+  account.writable = false;
+  account.instruments.push({ ...account.instruments[1], position_mode: "hedge", margin_mode: "cross" });
+  await show();
+  click("实盘委托");
+  expect(screen.getByLabelText("合约或现货").children).toHaveLength(2);
+  type("合约或现货", "swap-BTCUSDT-isolated");
+  type("限价 (USDT)", "50000");
+  type("数量 (张)", "2");
+  expect(screen.getByRole("checkbox")).toBeChecked();
+  expect(screen.getByRole("checkbox")).toBeDisabled();
+  expect(button("核对实盘委托")).toBeDisabled();
+  type("方向", "SELL");
+  click("核对实盘委托");
+  expect(within(screen.getByRole("dialog")).getByText("100 USDT")).toBeVisible();
+  await confirm(request.confirmation);
+  expect(api.post).toHaveBeenCalledWith(path + "orders", expect.objectContaining({
+    ...request, side: "SELL", reduce_only: true, product: "swap", margin_mode: "isolated", leverage: "2",
+  }), expect.anything());
+});
+
+it("invalidates a pending order confirmation if the account changes", async () => {
+  await show();
+  ticket();
+  click("核对实盘委托");
+  type(/手动输入/, request.confirmation);
+  cache.setQueryData(["exchange", "portfolio", "venues", wallet.user.id], {
+    ...state, accounts: [{ ...account, armed: false }],
+  });
+  expect(await within(screen.getByRole("dialog")).findByRole("alert")).toHaveTextContent("账户状态已变化");
+  expect(button("核对后确认 · 提交真实委托")).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("leaves a request ID for uncertain replies and never sends a second order automatically", async () => {
+  api.post.mockRejectedValueOnce(new Error("private failure"));
+  await show();
+  ticket();
+  click("核对实盘委托");
+  await confirm(request.confirmation);
+  const warning = await screen.findByRole("alert");
+  expect(warning).toHaveTextContent(api.post.mock.calls[0][1].request_id);
+  expect(warning).not.toHaveTextContent("private failure");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(button("核对实盘委托")).toBeDisabled();
+});
+
+it("authorizes an independent budget and lets a paused source exit without submitting a new live order", async () => {
+  await show();
+  click("自动交易授权");
+  type("信号来源", source.id);
+  type("独立预算 (USDT)", plan.budget);
+  click("授权实盘计划");
+  account.plans = [{ ...plan, status: "paused" }];
+  await confirm(request.confirmation);
+  expect(api.post).toHaveBeenCalledWith(path + "plans", {
+    ...request, source_id: source.id, budget: plan.budget, request_id: expect.any(String),
+  }, expect.anything());
+  fireEvent.click(await screen.findByRole("button", { name: "退出计划" }));
+  await confirm();
+  expect(api.post).toHaveBeenLastCalledWith(path + "plans/plan-1/exit", { current_password: code }, expect.anything());
+});

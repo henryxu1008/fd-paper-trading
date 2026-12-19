@@ -275,11 +275,17 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 登录后打开[交易所模拟盘](http://127.0.0.1:38981/connections)或[公开行情实例的模拟盘](http://127.0.0.1:39081/connections)。支持 Binance Spot Testnet 和 OKX Global Demo 的 BTC/USDT、ETH/USDT 现货限价委托、查单和撤单。默认未连接。请按[模拟账户绑定与验收说明](./docs/paper-exchange/connections.md)在服务器启动时输入专用模拟密钥，网页不接收交易所凭据。
 
-第三方账户使用交易所提供的模拟资产，独立于本机账本与纪律限额。本机终端、开发者密钥、跟单和策略仍只使用本机钱包。关闭本机应用不会撤销交易所挂单。
+模拟盘使用交易所提供的模拟资产，独立于本机账本与纪律限额。本机终端和开发者密钥仍只使用本机钱包。关闭本机应用不会撤销交易所挂单。
+
+## V3.9 至 V4.4 第三方账户
+
+[外部账户](http://127.0.0.1:39081/venues)提供 Binance 和 OKX Global 的只读同步、多账户估值、对账、订单和风险管理。默认没有账户和交易权限。真实交易仅适用于显式配置的公开行情实例，独立启用后才可下达现货限价单或 OKX 单向永续限价单。自动交易还需要逐个授权信号来源和预算。
+
+**真实成交会影响本人在交易所的资金。** 查看[服务器配置、停单和发布验收](./docs/paper-exchange/venues.md)。请勿把交易所密钥交给网页、客服、聊天工具或代码仓库。CI 使用测试凭据和隔离数据库，真实账户验收另行记录。
 
 ## 代码与运行边界
 
-- `scripts/start-paper-exchange.ps1` 最终调用 `scripts/start-paper-local.ps1 -Exchange` 和 `python -m fd_paper_trading.local_paper --port 38981 --exchange`。只有显式本机模拟模式和指定的回环 PostgreSQL 数据库能挂载 `/api/v1/exchange`。本机入口不挂载实盘配置、自定义策略执行接口或 MCP。
+- `scripts/start-paper-exchange.ps1` 最终调用 `scripts/start-paper-local.ps1 -Exchange` 和 `python -m fd_paper_trading.local_paper --port 38981 --exchange`。只有显式本机模式和指定的回环 PostgreSQL 数据库能挂载 `/api/v1/exchange`。外部账户使用专用的 `/api/v1/exchange/venues`，原通用实盘配置、自定义代码执行和 MCP 仍不挂载。
 - [模拟行情与交易](./src/fd_paper_trading/paper_exchange/)复用仓库的模拟撮合、平均成本、逐仓计算和模板回测。NumPy 生成可重放的逐笔序列。钱包事务使用 PostgreSQL 行锁，同一账户的请求编号有唯一约束。本机表按运行模式单独注册，通用 Alembic 元数据不含练习表。
 - [页面入口](./web/src/exchange/main.tsx)通过 `paper-exchange` 模式单独构建到 `web/dist-exchange`。使用 React、TanStack Query、Zustand、TradingView Lightweight Charts、technicalindicators、decimal.js、Tabler Icons、cryptocurrency-icons、react-circular-progressbar、qrcode.react、Split Grid、React Hotkeys Hook 及 react-swipeable。[许可证与声明](./web/public/third-party/)随构建提供。站内品牌和插图为 FD Paper 专用。
 - [经典工作台](http://127.0.0.1:38981/classic/)沿用同一登录身份，保留原来的独立账户、BTC 场景和黄金练习数据。手动改价和自动撮合各用自己的账本，两边不转账。如果要使用原 `38581` 实例的数据，按照下一节启动原实例。

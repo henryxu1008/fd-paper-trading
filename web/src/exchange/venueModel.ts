@@ -1,0 +1,73 @@
+import { isAxiosError } from "axios";
+import { localError, type Translate } from "./language";
+import { liveText, isVenueError } from "./locales/venues";
+import type { Order, Ticket, Venue } from "./connectionOrders";
+
+export const endpoint = "/exchange/venues";
+export const labels = { binance: "Binance", okx: "OKX" };
+export type Product = "spot" | "swap";
+type Terms = {
+  symbol: Ticket["symbol"]; product: Product; leverage: string; margin_mode: "cash" | "isolated" | "cross";
+  position_mode: "net" | "hedge";
+};
+export type Instrument = Terms & {
+  tick: string; step: string; minimum: string; contract_size: string; mark_price: string | null; min_notional?: string | null;
+};
+export type Request = Terms & Omit<Ticket, "venue"> & { reduce_only: boolean };
+export type LiveOrder = Request & Pick<Order, "client_id" | "venue_order_id" | "filled" | "status" | "created_at">
+  & { plan_id: string | null };
+export type Source = { id: string; kind: "copy" | "strategy" | "bot"; symbol: string; name: string };
+export type Plan = Omit<Source, "name"> & {
+  source_id: string; budget: string; used: string; status: "active" | "paused" | "exited";
+};
+type Entry = {
+  id: string; kind: "order" | "fill" | "funding" | "liquidation"; symbol: string; product: Product;
+  side: string | null; quantity: string | null; price: string | null; fee: string | null;
+  fee_asset: string | null; status: string | null; at: number;
+};
+export interface Account {
+  review_id: string;
+  id: string; venue: Venue; can_write: boolean; max_order: string; max_daily: string; max_leverage: number;
+  allow_swap: boolean; allow_auto: boolean; synced_at: number | null; complete: boolean; matched: boolean;
+  total_usdt: string; unpriced: string[]; changes: string[]; armed: boolean; halted: boolean; writable: boolean;
+  instruments: Instrument[]; events: Entry[]; orders: LiveOrder[]; plans: Plan[];
+  rehearsed: boolean; audit: {at: number; action: string}[];
+  balances: {asset: string; free: string; locked: string; total: string; price: string | null}[];
+  positions: {
+    symbol: string; side: "LONG" | "SHORT"; quantity: string; mark_price: string | null; notional: string | null;
+    leverage: string | null; margin_mode: "isolated" | "cross"; liquidation_price: string | null; margin_ratio: string | null;
+  }[];
+}
+export type Check = "operator" | "public_quotes" | "credentials" | "rehearsal" | "reconciliation" | "device" | "backup";
+export interface Overview {
+  owner_id: string; accounts: Account[]; total_usdt: string; sources: Source[]; public_quotes: boolean;
+  checks: { id: Check; passed: boolean }[];
+}
+
+export type Action = { kind: "arm" | "halt" }
+  | { kind: "submit"; order: Request; contractSize: string; value: string }
+  | { kind: "cancel"; order: LiveOrder }
+  | { kind: "authorize"; request_id: string; source: Source; budget: string }
+  | { kind: "pause" | "resume" | "exit"; plan: Plan };
+export type Confirm = (action: Action) => void;
+export const accountName = (a: Account) => labels[a.venue] + " · " + a.id;
+export const active = (a: Account) => a.writable && a.armed && !a.halted;
+export const challenge = (action: Action) => ["arm", "submit", "authorize", "resume"].includes(action.kind);
+export function command(action: Action) {
+  switch (action.kind) {
+    case "arm": case "halt": return { path: action.kind };
+    case "submit": return { path: "orders", data: action.order };
+    case "cancel": return { path: "orders/" + encodeURIComponent(action.order.request_id) + "/cancel" };
+    case "authorize": return { path: "plans", data: {
+      request_id: action.request_id, source_id: action.source.id, budget: action.budget,
+    } };
+    case "pause": case "resume": case "exit": return { path: "plans/" + encodeURIComponent(action.plan.id) + "/" + action.kind };
+  }
+}
+
+export function venueError(err: unknown, t: Translate) {
+  const response = isAxiosError(err) ? err.response : undefined;
+  const code = response?.data?.error?.code;
+  if (isVenueError(code)) return liveText(t)(code);
+  return response && response.status < 500 ? localError(err, t) : liveText(t)("statusUnknown");
+}

@@ -18,15 +18,16 @@ export interface Order extends Ticket {
   created_at: number; updated_at: number;
 }
 export interface Snapshot { owner_id: string; connections: Connection[]; orders: Order[] }
-export const awaiting = (order: Order) => ["submitting", "cancel_pending", "unknown"].includes(order.status);
-export const resting = (order: Order) => order.status === "open" || order.status === "partial";
+export const awaiting = (order: Pick<Order, "status">) => ["submitting", "cancel_pending", "unknown"].includes(order.status);
+export const resting = (order: Pick<Order, "status">) => order.status === "open" || order.status === "partial";
 
 // Keep the actual decimal strings through review and submission. A product
-// of two 18-digit inputs can exceed decimal.js's default 20-digit precision.
-const Exact = Decimal.clone({ precision: 36 });
+// of two 18-digit inputs and a contract size can exceed decimal.js's default precision.
+const Exact = Decimal.clone({ precision: 110 });
 const valid = (s: string) => /^(?:0|[1-9]\d{0,9})(?:\.\d{1,8})?$/.test(s) && new Exact(s).gt(0);
-export function orderValue(price: string, quantity: string) {
-  return valid(price) && valid(quantity) ? new Exact(price).times(quantity).toFixed() : null;
+export function orderValue(price: string, quantity: string, contractSize = "1") {
+  return valid(price) && valid(quantity) && /^\d{1,24}(?:\.\d{1,24})?$/.test(contractSize) && new Exact(contractSize).gt(0)
+    ? new Exact(price).times(quantity).times(contractSize).toFixed() : null;
 }
 
 export function connectionError(err: unknown, t: Translate) {

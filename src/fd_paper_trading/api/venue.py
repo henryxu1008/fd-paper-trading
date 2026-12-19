@@ -21,7 +21,7 @@ from .routes import (
     exchange_accounting, exchange_admin, exchange_assistant, exchange_bots, exchange_community,
     exchange_connections, exchange_developer, exchange_discipline, exchange_journal,
     exchange_research, exchange_review, exchange_security, exchange_social,
-    exchange_strategies, exchange_support, exchange_webhooks, paper_exchange,
+    exchange_strategies, exchange_support, exchange_venues, exchange_webhooks, paper_exchange,
 )
 
 
@@ -43,6 +43,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     state.social_limiter = RateLimiter(rate=1, burst=12)
     state.bot_preview_limiter = RateLimiter(rate=5, burst=15)
     state.access_limiter = RateLimiter(rate=0.2, burst=10)
+    state.halt_limiter = RateLimiter(rate=0.2, burst=5)
     state.developer_limiter = RateLimiter(rate=5, burst=15)
     state.developer_owner_limiter = RateLimiter(rate=10, burst=30)
     state.telemetry = Telemetry()
@@ -58,7 +59,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
         paper_exchange, exchange_social, exchange_accounting, exchange_review, exchange_security,
         exchange_admin, exchange_support, exchange_strategies, exchange_research, exchange_bots,
         exchange_community, exchange_assistant, exchange_developer, exchange_webhooks,
-        exchange_journal, exchange_discipline, exchange_connections,
+        exchange_journal, exchange_discipline, exchange_connections, exchange_venues,
     ):
         app.include_router(module.router, prefix="/api/v1")
 

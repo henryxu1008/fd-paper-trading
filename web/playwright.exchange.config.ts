@@ -18,7 +18,11 @@ export default defineConfig({
   webServer: {
     command: python + " -m fd_paper_trading.local_paper --port 39091 --exchange",
     cwd: "..",
-    env: { PAPER_DATABASE_URL: database, PAPER_TOTP_KEY: randomBytes(32).toString("base64").replaceAll("+", "-").replaceAll("/", "_") },
+    env: {
+      PAPER_DATABASE_URL: database, PAPER_TOTP_KEY: randomBytes(32).toString("base64").replaceAll("+", "-").replaceAll("/", "_"),
+      FD_VENUE_ACCOUNTS_FILE: "", FD_VENUE_EXECUTION: "0", FD_VENUE_EVIDENCE_FILE: "",
+      FD_SANDBOX_BINANCE_ENABLED: "0", FD_SANDBOX_OKX_ENABLED: "0",
+    },
     url: baseURL + "/health",
     reuseExistingServer: false,
     timeout: 60_000,

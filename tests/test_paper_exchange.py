@@ -86,6 +86,8 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
             "exchange_assignments", "exchange_operations", "exchange_bulletins", "exchange_activity_members",
             "exchange_developer_keys", "exchange_webhooks", "exchange_journal", "exchange_discipline",
             "exchange_sandbox_orders",
+            "exchange_venue_snapshots", "exchange_venue_events", "exchange_venue_controls", "exchange_venue_orders",
+            "exchange_venue_plans", "exchange_venue_audit",
             "exchange_wallets", "exchange_holdings", "exchange_trades", "exchange_entries", "exchange_following",
         }
         assert len(LocalExerciseBase.metadata.tables) == 6
@@ -101,7 +103,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 for path in ("/assistant", "/community/portal", "/admin/analytics", "/developer/keys",
                              "/developer/orders", "/developer/webhooks", "/discipline", "/journal/copy-1",
-                             "/connections"):
+                             "/connections", "/venues"):
                     assert (await client.get(BASE + path)).status_code == 404
                 # The optional built SPA has a catch-all GET route that returns
                 # method-not-allowed for POST. Without that build there is no route.

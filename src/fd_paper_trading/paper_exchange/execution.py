@@ -1,5 +1,6 @@
 """Select an execution boundary from the authenticated route, never from an order body."""
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -49,3 +50,24 @@ def orders_for(exchange: Exchange, target: Literal["local"] | Venue) -> OrderExe
         # Deliberately pass no wallet, price source, or local matching engine.
         return SandboxOrders(exchange.session, exchange.user_id, target)
     raise APIError("paper_only", "Only simulated orders are available")
+
+
+TERMINAL = ("filled", "canceled", "rejected")
+
+
+def merge_receipt(row, reply, quantity: str) -> None:
+    """Reject cross-order, regressing and inconsistent fills before mutating either ledger."""
+    if not reply.venue_order_id or row.venue_order_id and reply.venue_order_id != row.venue_order_id:
+        raise ValueError("Mismatched venue order")
+    previous = Decimal(row.filled or "0")
+    filled = Decimal(reply.filled) if reply.filled is not None else previous
+    size = Decimal(quantity)
+    if (reply.status not in (*TERMINAL, "open", "partial", "cancel_pending")
+            or not filled.is_finite() or not previous <= filled <= size
+            or reply.status == "filled" and filled != size
+            or reply.status == "partial" and not 0 < filled < size
+            or reply.status in ("open", "rejected") and filled):
+        raise ValueError("Invalid cumulative fill")
+    row.filled = reply.filled if reply.filled is not None else row.filled
+    row.venue_order_id = reply.venue_order_id
+    row.status = reply.status
