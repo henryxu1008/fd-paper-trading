@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth.dependencies import get_current_user, get_session
 from ...execution import OrderRejected, PaperExecutionService
 from ...live.gate import LiveGateError, assert_live_allowed
-from ...persistence.models import Account, User
+from ...persistence.models import Account, Order, User
 from ...persistence.repositories import (
     AccountRepository,
     FillRepository,
@@ -22,6 +22,15 @@ router = APIRouter(tags=["orders"])
 
 def _execution_service(request: Request) -> PaperExecutionService:
     return request.app.state.execution_service
+
+
+async def _paper_order(session: AsyncSession, order_id: uuid.UUID, user_id: uuid.UUID) -> Order:
+    order = await OrderRepository(session).get_for_user(order_id, user_id)
+    if order is None:
+        raise APIError("not_found", "Order not found", 404)
+    if not order.is_paper:
+        raise APIError("paper_only", "Manage this order at its venue and verify the result", 400)
+    return order
 
 
 async def _broadcast_order(request: Request, user_id: uuid.UUID, order) -> None:
@@ -121,9 +130,7 @@ async def cancel_order(
     session: AsyncSession = Depends(get_session),
     exec_service: PaperExecutionService = Depends(_execution_service),
 ) -> OrderOut:
-    order = await OrderRepository(session).get_for_user(order_id, user.id)
-    if order is None:
-        raise APIError("not_found", "Order not found", 404)
+    order = await _paper_order(session, order_id, user.id)
     try:
         await exec_service.cancel_order(session, order)
     except OrderRejected as exc:
@@ -148,35 +155,19 @@ async def modify_order(
     caller can follow the chain. History is intact: the original stays queryable
     in ``CANCELLED`` state.
     """
-    order = await OrderRepository(session).get_for_user(order_id, user.id)
-    if order is None:
-        raise APIError("not_found", "Order not found", 404)
+    order = await _paper_order(session, order_id, user.id)
+    # An omitted execution_mode defaults to "paper" in the request. Preserve
+    # the original execution path on replacement, including paper_live.
+    original_mode = order.execution_mode or "paper"
+    if "execution_mode" in payload.model_fields_set and payload.execution_mode != original_mode:
+        raise APIError("execution_mode_conflict", "An amendment cannot change execution mode", 400)
+    if request.app.state.paper_only and original_mode != "paper":
+        raise APIError("paper_only", "Only simulated orders are available", 400)
     account = await AccountRepository(session).get_for_user(
         order.account_id, user.id, for_update=True, eager=False
     )
     if account is None:
         raise APIError("not_found", "Account not found", 404)
-    if request.app.state.paper_only and payload.execution_mode != "paper":
-        raise APIError("paper_only", "Only simulated orders are available", 400)
-    if payload.execution_mode == "live":
-        settings = getattr(request.app.state, "settings", None)
-        if getattr(settings, "live_kill_switch", False):
-            raise APIError(
-                "live_kill_switched",
-                "Global live kill-switch is engaged",
-                400,
-            )
-        try:
-            assert_live_allowed(account)
-        except LiveGateError as exc:
-            raise APIError(exc.code, str(exc), 400) from exc
-        # The gate passed, but this deployment has no live runtime installed.
-        # Say so instead of silently treating the order as paper.
-        raise APIError(
-            "live_runtime_unavailable",
-            "Live execution runtime is not installed in this deployment",
-            400,
-        )
     try:
         new_order = await exec_service.replace_order(
             session,
@@ -251,7 +242,7 @@ async def cancel_account_orders(
     session: AsyncSession = Depends(get_session),
     exec_service: PaperExecutionService = Depends(_execution_service),
 ) -> list[OrderOut]:
-    """Cancel every non-terminal order on the caller's own account (panic button).
+    """Cancel non-terminal paper orders on the caller's own account.
 
     Owner-scoped like the fills listing: another user's account id yields an
     empty list, not a 403. Idempotent — a second call finds nothing active.
@@ -264,6 +255,8 @@ async def cancel_account_orders(
     active = await OrderRepository(session).list_active_for_account(account_id, user.id)
     cancelled_ids: list[uuid.UUID] = []
     for order in active:
+        if not order.is_paper:
+            continue
         try:
             await exec_service.cancel_order(session, order)
             cancelled_ids.append(order.id)

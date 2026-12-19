@@ -24,6 +24,7 @@ from sqlalchemy import (
     Uuid,
 )
 from sqlalchemy.dialects.postgresql import JSONB as _PG_JSONB
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base
@@ -67,6 +68,7 @@ ACTIVE_ORDER_STATUSES = (
     OrderStatus.OPEN,
     OrderStatus.PARTIALLY_FILLED,
 )
+PAPER_EXECUTION_MODES = ("paper", "paper_live")
 
 
 class StrategyRunMode:
@@ -246,6 +248,17 @@ class Order(Base):
     client_order_id: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
     #: "paper" (default) | "paper_live" | "live". Snapshotted per order.
     execution_mode: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+    @hybrid_property
+    def is_paper(self) -> bool:
+        # NULL predates the execution-mode column and represents a paper order.
+        return self.execution_mode is None or self.execution_mode in PAPER_EXECUTION_MODES
+
+    @is_paper.inplace.expression
+    @classmethod
+    def _paper_expression(cls):
+        return cls.execution_mode.is_(None) | cls.execution_mode.in_(PAPER_EXECUTION_MODES)
+
     instrument_id: Mapped[str] = mapped_column(String(80), index=True)  # e.g. "AAPL.NASDAQ"
     symbol: Mapped[str] = mapped_column(String(40), index=True)
     # Snapshotted at placement: a reference reclassification must not rewrite

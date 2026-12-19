@@ -96,6 +96,7 @@ class StopSweeper:
             stmt = (
                 select(Order.account_id)
                 .where(
+                    Order.is_paper,
                     Order.status == OrderStatus.OPEN,
                     Order.order_type.in_(_RESTING_STOP_TYPES),
                     ~Order.account_id.in_(

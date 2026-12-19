@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { IconChevronDown, IconHeadset, IconLogout, IconMessageCircleFilled, IconSearch, IconUserCircle, IconX } from "@tabler/icons-react";
 import { signOut } from "../api/client";
 import { useExchange } from "./data";
@@ -10,6 +10,7 @@ import { Bell, MobileDock, NewMessage } from "./Navigation";
 import { AssetIcon, Brand, Change, Closed, Quote, usePopover } from "./ui";
 import { FAQ } from "./help";
 import { usePortal } from "./portal";
+import { pages } from "./routes";
 
 function Search() {
   const { snapshot } = useExchange();
@@ -78,6 +79,7 @@ function Profile() {
       <Link to="/security">{t("安全中心", "Security")}</Link>
       <Link to="/mobile">{t("移动设置", "Mobile settings")}</Link>
       <Link to="/developer">{t("开放平台", "Developer platform")}</Link>
+      <Link to="/connections">{t("交易所模拟盘", "Exchange test trading")}</Link>
       {(portfolio?.user.is_admin || portal.permissions.length > 0) && <Link to="/admin">{t("管理后台", "Administration")}</Link>}
       <Link to="/assistant">{t("AI 交易助手", "AI assistant")}</Link>
       <Link to="/orders">{t("订单中心", "Order center")}</Link>
@@ -188,7 +190,7 @@ function Footer({ onHelp }: { onHelp: () => void }) {
   return <footer className="site-footer">
     <div className="footer-columns">
       <div><Brand /><p>{t("多市场模拟交易平台", "Multi-market paper trading")}</p>
-        <p>{t("交易和充提均由本机模拟。练习金没有现金价值。", "Trading, deposits and withdrawals are simulated locally. Practice credits have no cash value.")}</p>
+        <p>{t("本机与交易所模拟盘各自独立，均不使用真实资金。", "Local and exchange simulations are separate. Both use virtual funds.")}</p>
       </div>
       <section><h4>{t("探索", "Explore")}</h4>
         <Link to="/markets">{t("行情", "Markets")}</Link>
@@ -255,6 +257,7 @@ export default function Shell() {
   const t = useT();
   const { lang } = useLanguage();
   const { marketFailed, walletFailed, refresh, snapshot, streaming } = useExchange();
+  const connections = useMatch(pages.connections);
   const { pathname, hash } = useLocation();
   const help = useRef<HTMLDialogElement>(null);
   const showHelp = () => help.current?.showModal();
@@ -272,13 +275,13 @@ export default function Shell() {
   }, [pathname, hash]);
   return <>
     <Header onHelp={showHelp} />
-    {snapshot && <div className="source-banner">
+    {snapshot && !connections && <div className="source-banner">
       <span className={streaming ? "stream-on" : "stream-off"}>{streaming ? t("推送中", "Streaming") : t("轮询中", "Polling")}</span>
       <span>{snapshot.source === "public" ? t("外部行情 · 加密货币为 Binance 现货，其余为延迟参考或无报价", "Public data · Binance spot for crypto, delayed or unavailable elsewhere") :
         t("离线行情 · 可回放", "Offline · Replayable prices")}</span>
       <b>{t("仅模拟成交", "Simulated fills only")}</b>
     </div>}
-    {(marketFailed || walletFailed) &&
+    {((!connections && marketFailed) || walletFailed) &&
       <div className="offline" role="status">{t("同步中，暂时无法下单", "Syncing. Trading temporarily unavailable.")}
         <button onClick={refresh}>{t("刷新", "Refresh")}</button></div>}
     <main><Outlet /></main>

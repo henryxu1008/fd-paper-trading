@@ -8,6 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ...paper_exchange import access, developer
+from ...paper_exchange.execution import orders_for
 from ...paper_exchange.portfolio import observed_portfolio
 from ...paper_exchange.review import orders
 from ...paper_exchange.service import Exchange
@@ -84,11 +85,7 @@ async def list_orders(exchange: Read, filters: Annotated[OrderFilters, Query()])
 
 @router.get("/orders/{order_id}")
 async def order_detail(exchange: Read, order_id: Annotated[str, Path(min_length=1, max_length=36)]) -> dict:
-    # Use the same grouping as the order center for partial fills, TWAP, and copy executions.
-    page = await orders(exchange, {**OrderFilters().model_dump(), "order_id": order_id})
-    if not page["items"]:
-        raise APIError("not_found", "Order not found", 404)
-    return page["items"][0]
+    return await orders_for(exchange, "local").lookup(order_id)
 
 
 # Only these three commands are exposed. The shared command adapters retain

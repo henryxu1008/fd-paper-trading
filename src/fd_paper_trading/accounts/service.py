@@ -17,6 +17,10 @@ from ..persistence.repositories import AccountRepository, PositionLotRepository
 from ..valuation import marked_equity_by_currency
 
 
+class UnconfirmedVenueOrders(ValueError):
+    """Resetting local balances cannot settle exposure at an external venue."""
+
+
 class AccountService:
     def __init__(
         self,
@@ -115,7 +119,10 @@ class AccountService:
         layer is wired, this will flatten at current market. When the execution
         engine is integrated, open orders will also be cancelled on the engine.
         """
-        for order in await self.repo.list_open_orders(account.id):
+        active = await self.repo.list_open_orders(account.id)
+        if any(not order.is_paper for order in active):
+            raise UnconfirmedVenueOrders("Verify outstanding orders at the venue before resetting the account")
+        for order in active:
             order.status = OrderStatus.CANCELLED
             order.reject_reason = "account reset"
 

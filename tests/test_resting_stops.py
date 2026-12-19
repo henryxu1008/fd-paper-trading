@@ -113,7 +113,7 @@ async def _resting_sell_stop(
     # overnight-held shares; a same-day buy's stop is correctly refused, which
     # is covered by test_same_day_stop_cannot_fill_under_t1.
     if app is not None:
-        from datetime import date as _date, timedelta as _td
+        from datetime import timedelta
 
         from sqlalchemy import select as _select
 
@@ -126,7 +126,9 @@ async def _resting_sell_stop(
                 _select(_Lot).where(_Lot.account_id == account_uuid)
             )).scalars().all()
             for lot in lots:
-                lot.opened_on = _date.today() - _td(days=1)
+                # The execution service stamps the lot using the UTC trade
+                # date. Host-local yesterday can still be the same UTC day.
+                lot.opened_on -= timedelta(days=1)
             await session.commit()
 
     quote = await movable.get_quote("AAPL")

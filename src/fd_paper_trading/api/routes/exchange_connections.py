@@ -1,0 +1,70 @@
+"""Explicit, session-only commands for exchange-hosted simulations."""
+from decimal import Decimal
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from ...paper_exchange import access, connections
+from ...paper_exchange.execution import Venue, orders_for
+from ...paper_exchange.service import Exchange
+from .exchange_security import DB, Owner, Verify, private
+from .paper_exchange import _exchange, _limit_orders
+
+router = APIRouter(prefix="/exchange/connections", tags=["exchange simulations"], dependencies=[Depends(private)])
+Account = Annotated[Exchange, Depends(_exchange)]
+Amount = Annotated[str, Field(strict=True, max_length=19, pattern=r"^(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,8})?$")]
+
+
+class Empty(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Confirm(Verify):
+    current_password: str = Field(min_length=1, max_length=128, repr=False)
+
+
+class LimitOrder(Confirm):
+    request_id: UUID
+    symbol: Literal["BTCUSDT", "ETHUSDT"]
+    side: Literal["BUY", "SELL"]
+    quantity: Amount
+    price: Amount
+
+    @field_validator("quantity", "price")
+    @classmethod
+    def positive(cls, amount):
+        if Decimal(amount) <= 0:
+            raise ValueError("Expected a positive decimal")
+        return amount
+
+
+@router.get("")
+async def overview(db: DB, owner: Owner) -> dict:
+    return await connections.overview(db, owner.id)
+
+
+@router.post("/{venue}/check", dependencies=[Depends(_limit_orders)])
+async def check(venue: Venue, payload: Empty, db: DB, owner: Owner) -> dict:
+    return await connections.check(db, owner.id, venue)
+
+
+@router.post("/{venue}/orders", dependencies=[Depends(_limit_orders)])
+async def submit(venue: Venue, payload: LimitOrder, request: Request, owner: Owner, exchange: Account) -> dict:
+    await access.confirm(request, owner, payload.current_password)
+    fields = payload.model_dump(include={"symbol", "side", "price", "quantity"})
+    return await orders_for(exchange, venue).place(payload.request_id, fields)
+
+
+@router.post("/{venue}/orders/{request_id}/refresh", dependencies=[Depends(_limit_orders)])
+async def refresh(venue: Venue, request_id: UUID, payload: Empty, owner: Owner, exchange: Account) -> dict:
+    return await orders_for(exchange, venue).lookup(str(request_id))
+
+
+@router.post("/{venue}/orders/{request_id}/cancel", dependencies=[Depends(_limit_orders)])
+async def cancel(
+    venue: Venue, request_id: UUID, payload: Confirm, request: Request, owner: Owner, exchange: Account,
+) -> dict:
+    await access.confirm(request, owner, payload.current_password)
+    return await orders_for(exchange, venue).cancel(request_id)

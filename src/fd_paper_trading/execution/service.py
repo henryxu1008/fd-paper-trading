@@ -27,6 +27,7 @@ from ..marketdata.provider import (
     TradingCalendar,
 )
 from ..persistence.models import (
+    PAPER_EXECUTION_MODES,
     Account,
     BalanceTransaction,
     Fill,
@@ -152,6 +153,8 @@ class PaperExecutionService:
         trade_date=None,
         execution_mode: str = "paper",
     ) -> Order:
+        if execution_mode not in PAPER_EXECUTION_MODES:
+            raise OrderRejected("paper_only", "The simulator only accepts paper orders")
         # Idempotency: a replay of a submission already accepted under this key
         # returns the order that key produced. Nothing is re-fetched, re-priced
         # or re-applied, so a retry cannot move cash twice.
@@ -160,6 +163,8 @@ class PaperExecutionService:
                 account.id, client_order_id
             )
             if existing is not None:
+                if not existing.is_paper or (existing.execution_mode or "paper") != execution_mode:
+                    raise OrderRejected("execution_mode_conflict", "Client order ID belongs to a different execution mode")
                 return existing
 
         if self.rate_limiter is not None and not self.rate_limiter.allow(account.id):
@@ -463,9 +468,7 @@ class PaperExecutionService:
             )
 
     def _provenance(self, execution_mode: str) -> str:
-        """How this fill came about; the ledger must not blur the three modes."""
-        if execution_mode == "live":
-            return "live"
+        """Record the market data source of a paper fill."""
         if execution_mode == "paper_live":
             return "paper_on_real_market"
         return "synthetic" if getattr(self.provider, "is_simulated", False) else "paper_on_real_market"
@@ -552,6 +555,7 @@ class PaperExecutionService:
             select(Order)
             .where(
                 Order.account_id == account.id,
+                Order.is_paper,
                 Order.status == OrderStatus.OPEN,
                 Order.order_type.in_([OrderType.STOP, OrderType.STOP_LIMIT]),
             )
@@ -636,6 +640,8 @@ class PaperExecutionService:
         order = await session.get(
             Order, order.id, with_for_update=True, populate_existing=True
         )
+        if not order.is_paper:
+            raise OrderRejected("paper_only", "Cancel non-paper orders at their venue and verify the result")
         if order.status not in (
             OrderStatus.PENDING,
             OrderStatus.SUBMITTED,
@@ -674,6 +680,8 @@ class PaperExecutionService:
         order = await session.get(
             Order, order.id, with_for_update=True, populate_existing=True
         )
+        if not order.is_paper:
+            raise OrderRejected("paper_only", "Modify non-paper orders at their venue")
         if order.status != OrderStatus.OPEN:
             raise OrderRejected(
                 "not_modifiable",
@@ -691,6 +699,7 @@ class PaperExecutionService:
             client_order_id=client_order_id,
             strategy_run_id=order.strategy_run_id,
             stop_price=stop_price if stop_price is not None else order.stop_price,
+            execution_mode=order.execution_mode or "paper",
         )
 
     async def _apply_fill(
@@ -707,6 +716,8 @@ class PaperExecutionService:
         instrument: Instrument | None = None,
         provenance: str | None = None,
     ) -> None:
+        if not order.is_paper:
+            raise OrderRejected("paper_only", "The simulator cannot fill a non-paper order")
         position = await PositionRepository(session).get(account.id, instrument_id)
         lots = await PositionLotRepository(session).list_for(account.id, instrument_id)
         # The trading day a fill belongs to. For a live order it is the wall

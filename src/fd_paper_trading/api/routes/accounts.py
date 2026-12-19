@@ -17,7 +17,7 @@ from ...accounts.schemas import (
     LiveExecutionOut,
     LiveExecutionUpdate,
 )
-from ...accounts.service import AccountService
+from ...accounts.service import AccountService, UnconfirmedVenueOrders
 from ...auth.dependencies import get_current_user, get_session
 from ...persistence.models import Account, User
 from ...persistence.repositories import AccountRepository, OrderRepository, PositionRepository
@@ -26,6 +26,7 @@ from ...persistence.models import Fill
 from ..errors import APIError
 from ..schemas import DailyPnlGap, DailyPnlOut, OrderOut, PositionOut
 from ...live.gate import LiveGateError, disable as live_disable, enable as live_enable, status as live_status
+from ...live.reconcile import outstanding_live_orders
 
 router = APIRouter(tags=["accounts"])
 live_router = APIRouter(tags=["live execution"])
@@ -112,7 +113,10 @@ async def reset_account(
     session: AsyncSession = Depends(get_session),
 ) -> Account:
     account = await _get_owned_account(account_id, user.id, session, for_update=True)
-    await AccountService(session, settings=request.app.state.settings).reset(account, payload.starting_balance)
+    try:
+        await AccountService(session, settings=request.app.state.settings).reset(account, payload.starting_balance)
+    except UnconfirmedVenueOrders as exc:
+        raise APIError("venue_orders_pending", str(exc), 409) from exc
     await session.commit()
     return account
 
@@ -227,14 +231,27 @@ async def list_orders(
     )
 
 
+async def _live_status(request: Request, session: AsyncSession, account: Account) -> dict:
+    state = live_status(account).as_dict()
+    if request.app.state.settings.live_kill_switch:
+        state.update(held=True, held_reason="Global live kill-switch is engaged")
+    if not state["enabled"] or state["held"]:
+        count = await outstanding_live_orders(session, account.id)
+        if count:
+            warning = f"Verify and cancel {count} outstanding live order(s) at the venue."
+            state.update(held=True, held_reason=f"{state['held_reason']} {warning}".strip())
+    return state
+
+
 @live_router.get("/accounts/{account_id}/live", response_model=LiveExecutionOut)
 async def get_live_execution(
     account_id: uuid.UUID,
+    request: Request,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     account = await _get_owned_account(account_id, user.id, session)
-    return live_status(account).as_dict()
+    return await _live_status(request, session, account)
 
 
 @live_router.put("/accounts/{account_id}/live", response_model=LiveExecutionOut)
@@ -245,11 +262,11 @@ async def set_live_execution(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    account = await _get_owned_account(account_id, user.id, session)
+    account = await _get_owned_account(account_id, user.id, session, for_update=True)
     settings = getattr(request.app.state, "settings", None) or get_settings()
     try:
         if payload.enabled:
-            state = live_enable(
+            live_enable(
                 account,
                 venue=payload.venue,
                 environment=payload.environment,
@@ -257,24 +274,22 @@ async def set_live_execution(
                 production_enabled=settings.live_production_enabled,
             )
         else:
-            state = live_disable(account)
+            live_disable(account)
     except LiveGateError as exc:
         raise APIError(exc.code, str(exc), 400) from exc
     await session.commit()
-    return state.as_dict()
+    return await _live_status(request, session, account)
 
 
 @live_router.delete("/accounts/{account_id}/live", response_model=LiveExecutionOut)
 async def kill_live_execution(
     account_id: uuid.UUID,
+    request: Request,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Kill-switch: disable live routing immediately and cancel resting live orders."""
-    account = await _get_owned_account(account_id, user.id, session)
-    state = live_disable(account)
-    from ...live.reconcile import cancel_resting_live_orders
-
-    await cancel_resting_live_orders(session, account.id)
+    """Halt new live submissions. Outstanding orders must be checked at the venue."""
+    account = await _get_owned_account(account_id, user.id, session, for_update=True)
+    live_disable(account)
     await session.commit()
-    return state.as_dict()
+    return await _live_status(request, session, account)

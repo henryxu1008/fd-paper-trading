@@ -37,6 +37,7 @@ const screens = [
   [pages.assistant, lazy(() => import("./Assistant"))],
   [pages.mobile, lazy(() => import("./Mobile"))],
   [pages.developer, lazy(() => import("./Developer"))],
+  [pages.connections, lazy(() => import("./Connections"))],
   [pages.journal, lazy(() => import("./Journal"))],
   [pages.discipline, lazy(() => import("./Discipline"))],
 ] as const;

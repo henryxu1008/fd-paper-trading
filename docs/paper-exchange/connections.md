@@ -1,0 +1,74 @@
+# V3.7 统一执行与 V3.8 交易所模拟盘
+
+[合成行情实例](http://127.0.0.1:38981/connections) · [公开行情实例](http://127.0.0.1:39081/connections) · [路线图](./roadmap.md)
+
+本页只支持第三方模拟资产。交易所模拟价格、可用余额、手续费和撮合结果可能与本机终端不同。账户由交易所提供，FD Paper 不提供生产下单、充值、提现或密钥托管。
+
+| 入口 | 成交与资金来源 | 操作范围 |
+| --- | --- | --- |
+| 原有交易终端、跟单、机器人、策略和开发者 SDK | 本机钱包和模拟撮合 | 保留原有风控、交易纪律和订单中心 |
+| 交易所模拟盘 → Binance Spot Testnet | Binance 现货测试账户 | BTC/USDT 和 ETH/USDT 限价买卖、查单与撤单 |
+| 交易所模拟盘 → OKX Demo | OKX Global 模拟账户 | 同上，仅现货现金模式 |
+
+**本机限额、冷静期和练习金重置仅影响本机订单。** 关闭网页、重启应用或禁止新增委托均不会撤销交易所模拟账户的挂单。需要紧急处置时，也可直接在交易所模拟环境核对和处理。
+
+## 在 Windows 上绑定账户
+
+1. 先按[启动指南](../../README.local-paper.md)启动实例并注册。进入账户菜单中的「交易所模拟盘」，复制所选实例中本人的账户 UUID。两个实例的账户通常不同。
+2. 在 [Binance Spot Testnet](https://developers.binance.com/en/docs/products/spot/testnet/general-info) 创建测试网 HMAC 密钥，或在 [OKX 模拟盘](https://www.okx.com/docs-v5/en/#overview-demo-trading-services) 创建模拟 API 密钥和口令。仅使用所在地区可用的官方模拟环境，不使用生产密钥。连接检查需要读取模拟账户，发单和撤单需要模拟交易权限。
+3. 关闭使用该实例的网页，在仓库根目录的 PowerShell 7 中运行以下命令。提示时输入 UUID 和对应模拟凭据。首轮建议只检查连接。
+
+```powershell
+$ownerId = [guid](Read-Host '本机账户 UUID')
+./scripts/stop-paper-exchange.ps1 -KeepDatabaseRunning
+./scripts/start-paper-exchange.ps1 -OkxDemoOwner $ownerId
+```
+
+4. 重新登录并点击「测试连接」。该操作执行签名的账户查询，页面不返回密钥或余额。确认成功后，如需发模拟单，可使用以下命令重新启动。每次启动都需要重新输入凭据。
+
+```powershell
+./scripts/stop-paper-exchange.ps1 -KeepDatabaseRunning
+./scripts/start-paper-exchange.ps1 -OkxDemoOwner $ownerId -EnableSandboxOrders
+```
+
+Binance 改用 `-BinanceTestnetOwner $ownerId`。也可同时指定两个账户，开关对本次指定的两家都生效。公开行情实例需给停止和启动命令都加上 `-PublicQuotes`。脚本在完成依赖准备后隐藏输入，只向应用进程传递凭据，不将凭据写入启动参数或本地状态文件。
+
+也支持在服务进程环境中配置以下变量。请勿把密钥写进版本库、网页、命令历史或聊天。未绑定时仅本人能看到自己的 UUID 和配置说明。每个实例每家交易所最多绑定一个本机用户。不同用户请使用独立的模拟账户。
+
+| 前缀 | 必填后缀 | 新委托开关 |
+| --- | --- | --- |
+| `FD_SANDBOX_BINANCE_` | `OWNER`、`KEY`、`SECRET` | 仅 `ENABLED=1` 启用 |
+| `FD_SANDBOX_OKX_` | `OWNER`、`KEY`、`SECRET`、`PASSPHRASE` | 仅 `ENABLED=1` 启用 |
+
+`OWNER` 使用规范小写 UUID。配置后重启进程生效。禁止新委托后仍可核对和撤单。系统按 API Key 指纹绑定已有记录，换用不同的 Key 无法查询或撤销原委托，轮换前请先核对未结委托。原凭据失效或丢失时需在交易所模拟账户中直接处理。
+
+## 逐单核对与恢复
+
+- 选择交易所、交易对、方向、价格与数量，检查限价和订单金额，输入当前**本机登录密码**确认。仅支持现货 GTC 限价单，价格和数量均为正的十进制数，最多 10 位整数和 8 位小数。实际精度、最低金额和余额由目标交易所校验。
+- 交易所受理后点击「核对状态」，查看累计成交和交易所订单号。OKX 的受理回执不包含最终成交结果。页面显示所有未结委托和最近 30 笔终态委托。重新加载列表只读取服务端记录，逐单核对才向交易所查询。
+- 申请撤单需要再次验证密码。撤单待确认时仍可能成交。核对结果可能是已成交、已撤销或仍有未成交数量。请同时对照交易所记录。
+- 请求超时、应用重启或暂时查不到原单时，请保留请求编号和客户委托编号。处理中的请求最多占用 30 秒，之后用原记录核对。不要换新编号重复下单。未能确认时保留原状态，交易所测试环境清理历史也可能导致记录无法追溯。
+- 若收到 HTTP 451，检查交易所在当前环境的服务可用范围。不会改用生产地址、其他交易所或本机撮合。
+
+## 实现与验收
+
+[执行接口](../../src/fd_paper_trading/paper_exchange/execution.py)由登录入口决定目标。第三方接口只在本机交易所启用，要求本人交互会话，拒绝开发者密钥和通用令牌。接口统一使用 `/api/v1/exchange/connections` 前缀，`venue` 只能是 `binance` 或 `okx`。
+
+| 请求 | 行为 |
+| --- | --- |
+| `GET /`（前缀本身，无尾斜杠） | 查看本人绑定状态和委托记录 |
+| `POST /{venue}/check` | 发送空 JSON 对象，检查专用模拟密钥 |
+| `POST /{venue}/orders` | 提交 `request_id`、`symbol`、`side`、`price`、`quantity` 和 `current_password`。价格和数量必须是字符串 |
+| `POST /{venue}/orders/{request_id}/refresh` | 发送空 JSON 对象，按已保存的客户委托编号重新核对 |
+| `POST /{venue}/orders/{request_id}/cancel` | 提交 `current_password` 申请撤单 |
+
+[订单记录](../../src/fd_paper_trading/paper_exchange/connections.py)在出站前提交，释放账户锁，按用户与请求编号去重。相同请求返回已保存的记录，更换交易所或参数返回冲突。网络调用不持有钱包锁。迟到响应必须匹配操作版本、原委托号和累计成交量。
+
+[适配器](../../src/fd_paper_trading/paper_exchange/sandbox.py)复用 [pybotters](https://github.com/pybotters/pybotters) 的签名和 aiohttp 的客户端中间件。仅在第三方请求时加载。Binance 固定为 `testnet.binance.vision`，OKX 使用[官方兼容域名](https://www.okx.com/docs-v5/log_en/#2026-05-20-new-rest-api-domain-openapi-okx-com) `www.okx.com`，每个请求都校验 `x-simulated-trading: 1`。签名后检查目标，禁止重定向。通用服务的实盘发单仍关闭，停止路由不会把远端订单直接标记为已撤。
+
+| 验收层次 | 覆盖范围 |
+| --- | --- |
+| [离线签名测试](../../tests/test_exchange_sandbox.py) | 执行真实 SDK 签名，截获网络传输，校验请求、异常和回报解析 |
+| [临时 PostgreSQL](../../tests/test_exchange_connections.py) | 账户隔离、并发防重、查询恢复、密钥轮换、撤单和成交竞态 |
+| [浏览器](../../web/e2e/connections.flow.ts) | 访问未配置接口，再由测试拦截模拟账户回报，验证下单、核对和撤单 |
+| 两家模拟账户分别验收 | 使用本人专用模拟凭据检查连接，提交模拟委托，核对交易所订单号、成交数量和撤单终态。记录执行环境和时间，勿记录密钥。此项不能由公开行情请求或离线测试替代 |

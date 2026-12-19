@@ -248,11 +248,12 @@ class OrderRepository:
         return list(res.scalars().all())
 
     async def list_active_for_run(self, run_id: uuid.UUID) -> list[Order]:
-        """Non-terminal orders of a run, oldest first (stop cancels LIMITs)."""
+        """Resting paper LIMITs the paper run may cancel when stopped."""
         res = await self.session.execute(
             select(Order)
             .where(
                 Order.strategy_run_id == run_id,
+                Order.is_paper,
                 Order.order_type == OrderType.LIMIT,
                 Order.status.in_(ACTIVE_ORDER_STATUSES),
             )

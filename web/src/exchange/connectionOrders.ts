@@ -1,0 +1,35 @@
+import Decimal from "decimal.js";
+import { isAxiosError } from "axios";
+import { localError, type Translate } from "./language";
+import { connectionText, isConnectionError } from "./locales/connections";
+
+export const endpoint = "/exchange/connections";
+export const venues = { binance: "Binance Spot Testnet", okx: "OKX Demo" };
+export type Venue = keyof typeof venues;
+export interface Connection { venue: Venue; configured: boolean; enabled: boolean }
+export const pairs = { BTCUSDT: "BTC", ETHUSDT: "ETH" };
+export interface Ticket {
+  request_id: string; venue: Venue; symbol: keyof typeof pairs; side: "BUY" | "SELL";
+  quantity: string; price: string;
+}
+export interface Order extends Ticket {
+  client_id: string; venue_order_id: string | null; filled: string | null;
+  status: "submitting" | "open" | "partial" | "filled" | "canceled" | "rejected" | "cancel_pending" | "unknown";
+  created_at: number; updated_at: number;
+}
+export interface Snapshot { owner_id: string; connections: Connection[]; orders: Order[] }
+export const awaiting = (order: Order) => ["submitting", "cancel_pending", "unknown"].includes(order.status);
+export const resting = (order: Order) => order.status === "open" || order.status === "partial";
+
+// Keep the actual decimal strings through review and submission. A product
+// of two 18-digit inputs can exceed decimal.js's default 20-digit precision.
+const Exact = Decimal.clone({ precision: 36 });
+const valid = (s: string) => /^(?:0|[1-9]\d{0,9})(?:\.\d{1,8})?$/.test(s) && new Exact(s).gt(0);
+export function orderValue(price: string, quantity: string) {
+  return valid(price) && valid(quantity) ? new Exact(price).times(quantity).toFixed() : null;
+}
+
+export function connectionError(err: unknown, t: Translate) {
+  const code = isAxiosError(err) ? err.response?.data?.error?.code : null;
+  return isConnectionError(code) ? connectionText(t)(code) : localError(err, t);
+}
