@@ -7,7 +7,8 @@ const baseURL = "http://127.0.0.1:39091";
 const python = process.platform === "win32" ? ".venv\\Scripts\\python.exe" : ".venv/bin/python";
 
 const flows = ["exchange.flow.ts", "management.flow.ts", "review.flow.ts", "authenticator.flow.ts",
-  "strategies.flow.ts", "community.flow.ts", "support.flow.ts"];
+  "strategies.flow.ts", "community.flow.ts", "support.flow.ts",
+  "charts.flow.ts", "risk.flow.ts", "desk.flow.ts"];
 
 export default defineConfig({
   testDir: "./e2e",

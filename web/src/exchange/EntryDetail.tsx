@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { IconX } from "@tabler/icons-react";
 import { amount, pairName, tone, utc } from "./format";
 import { useExchange } from "./data";
+import { percent } from "./ContractRisk";
 import { copyReason, productLabel, sideLabel, useT, type Translate } from "./language";
 import { automationEvent, templateName } from "./strategyLabels";
 import type { Entry } from "./types";
@@ -58,7 +59,11 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
         {e.created_at != null && e.time !== e.created_at && <><dt>{t("委托时间 (UTC)", "Placed (UTC)")}</dt>
           <dd>{utc(e.created_at, true)}</dd></>}
         {e.quantity && <><dt>{t("数量", "Quantity")}</dt><dd>{amount(e.quantity)} {m?.base}</dd></>}
-        {e.limit_price && <><dt>{t("委托价格", "Limit price")}</dt><dd>{price(e.limit_price)}</dd></>}
+        {e.plan?.oco_limit ? <>
+          <dt>{t("OCO 限价", "OCO limit")}</dt><dd>{price(e.plan.oco_limit)}</dd>
+          {e.plan.oco_leg && <><dt>{t("OCO 生效委托", "Active OCO leg")}</dt>
+            <dd>{e.plan.oco_leg === "limit" ? t("限价单", "Limit") : t("触发市价单", "Stop market")}</dd></>}
+        </> : e.limit_price && <><dt>{t("委托价格", "Limit price")}</dt><dd>{price(e.limit_price)}</dd></>}
         {e.entry_price && <><dt>{e.product === "spot" ? t("成交价格", "Fill price") : t("开仓价格", "Entry price")}</dt>
           <dd>{price(e.entry_price)}</dd></>}
         {e.strike && <><dt>{t("行权价", "Strike")}</dt><dd>{price(e.strike)}</dd></>}
@@ -68,6 +73,12 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
         {e.price && ["CLOSED", "LIQUIDATED", "EXPIRED", "PARTIAL_CLOSE", "STOP_LOSS", "TAKE_PROFIT", "TRAILING"].includes(e.kind) && <>
           <dt>{e.product === "options" ? t("结算价格", "Settlement") : t("平仓价格", "Exit price")}</dt><dd>{price(e.price)}</dd></>}
         {e.fee != null && <><dt>{t("本笔手续费", "Event fee")}</dt><dd>{money(e.fee)}</dd></>}
+        {e.plan?.margin_mode && <><dt>{t("保证金模式", "Margin mode")}</dt>
+          <dd>{e.plan.margin_mode === "cross" ? t("全仓", "Cross") : t("逐仓", "Isolated")}</dd></>}
+        {e.plan?.position_mode && <><dt>{t("持仓模式", "Position mode")}</dt>
+          <dd>{e.plan.position_mode === "one_way" ? t("单向", "One-way") : t("双向", "Hedge")}</dd></>}
+        {e.plan?.maintenance_rate && <><dt>{t("维持保证金率", "Maintenance rate")}</dt><dd>{percent(e.plan.maintenance_rate)}</dd></>}
+        {e.funding_rate && <><dt>{t("资金费率", "Funding rate")}</dt><dd>{percent(e.funding_rate)}</dd></>}
         {e.funding != null && <><dt>{t("资金费", "Funding")}</dt><dd>{money(e.funding)}</dd></>}
         {e.plan?.stop_price && <><dt>{t("触发价", "Stop")}</dt><dd>{price(e.plan.stop_price)}</dd></>}
         {e.plan?.take_profit && <><dt>{t("止盈价", "Take profit")}</dt><dd>{price(e.plan.take_profit)}</dd></>}
@@ -75,8 +86,8 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
         {e.plan?.trail_pct && <><dt>{t("移动止损", "Trailing stop")}</dt><dd>{e.plan.trail_pct}%</dd></>}
         {e.realized_pnl != null && <><dt>{t("已实现净损益", "Net realized P&L")}</dt>
           <dd className={tone(e.realized_pnl)}>{money(e.realized_pnl)}</dd></>}
-        <dt>{t("交易可用变动", "Trading change")}</dt><dd className={"entry-change " + tone(e.amount)}>{money(e.amount)}</dd>
-        <dt>{t("交易可用余额", "Trading cash")}</dt><dd>{money(e.balance)}</dd>
+        <dt>{t("交易账户变动", "Trading change")}</dt><dd className={"entry-change " + tone(e.amount)}>{money(e.amount)}</dd>
+        <dt>{t("交易账户余额", "Trading cash")}</dt><dd>{money(e.balance)}</dd>
       </dl>
       {!!e.fills?.length && <details className="fill-details">
         <summary>{t("逐档成交", "Depth fills")} · {e.fills.length}</summary>

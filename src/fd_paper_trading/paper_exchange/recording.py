@@ -130,7 +130,7 @@ class RecordedTape:
         ts, row = self.latest[symbol]
         frame = self.frame(symbol, now)
         change = frame.mark - Decimal(row["open_price"])
-        return dict(info, source=frame.source, observed_at=frame.quote.ts_event, sample=ts,
+        return dict(info, source=frame.source, observed_at=frame.quote.ts_event, sample=ts, transport=row.get("transport"),
                     price=number(frame.mark), bid=number(frame.quote.bid), ask=number(frame.quote.ask),
                     open=frame.tradable, high=row["high"], low=row["low"], volume=row["volume"],
                     change=number(change), change_pct=round(float(100 * change / Decimal(row["open_price"])), 3))

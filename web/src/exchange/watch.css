@@ -1,0 +1,8 @@
+.watch-groups { display: flex; gap: 6px; align-items: center; padding: 8px 12px; }
+.watch-groups select { min-width: 0; flex: 1; max-width: 260px; padding: 6px 8px; font-size: 13px; }
+.watch-form { display: grid; gap: 14px; }
+.watch-form > label input { display: block; margin-top: 6px; width: 100%; }
+.watch-form > div:last-child { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+.watch-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px,1fr)); max-height: 43dvh; overflow-y: auto; }
+.watch-checks label { display: flex; gap: 8px; align-items: center; font-size: 13px; padding: 9px 2px; }
+.watch-checks input { width: 16px; height: 16px; accent-color: var(--gold); }

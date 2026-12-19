@@ -22,7 +22,7 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
     return { times: data.map(p => p.time), values: data.map(p => Number(p.pnl)) };
   }, [series.data]);
   const balances = [
-    [t("交易可用", "Trading"), w.available, "#f0b90b"],
+    [w.risk?.cross_ratio != null ? t("交易账户", "Trading account") : t("交易可用", "Trading"), w.available, "#f0b90b"],
     [t("资金账户", "Funding"), w.funding_account ?? "0", "#76aaff"],
     [t("挂单冻结", "Reserved"), w.reserved, "#e58076"],
     [t("现货市值", "Spot"), w.spot, "#0ecb81"],
@@ -37,6 +37,7 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
       <div>
         <p>{t("账户总权益", "Total equity")} · {t("模拟 USDT", "Practice USDT")}</p>
         <strong>{fmt(w.equity, 4)}</strong>
+        {w.risk?.cross_ratio != null && <p>{t("可动用资金", "Spendable")} · {amount(w.risk.spendable)} USDT</p>}
       </div>
       <AssetActions wallet={w} />
     </div>

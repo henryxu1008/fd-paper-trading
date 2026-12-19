@@ -76,6 +76,7 @@ async def lifespan(app: FastAPI):
         # recover() resumes them.
         if app.state.exchange_sweeper:
             await app.state.exchange_sweeper.stop()
+            await app.state.exchange_feed.close()
             if app.state.public_quotes:
                 await app.state.exchange_tape.stop()
         await app.state.stop_sweeper.stop()
@@ -218,6 +219,7 @@ def create_app(
                 app.state.exchange_factor_key = os.environ.get("PAPER_TOTP_KEY")
                 app.state.access_limiter = RateLimiter(rate=0.2, burst=10)
                 app.state.exchange_sweeper = ExchangeSweeper(app)
+                app.state.exchange_feed = exchange_routes.ExchangeFeed(app.state)
                 app.include_router(exchange_routes.router, prefix="/api/v1")
                 app.include_router(exchange_review.router, prefix="/api/v1")
                 app.include_router(exchange_security.router, prefix="/api/v1")

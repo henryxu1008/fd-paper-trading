@@ -120,3 +120,60 @@ async def test_public_bars_do_not_block_an_executable_snapshot():
         release.set()
         await asyncio.gather(*tape.data.loading.values())
         assert tape.data.candles(pair, "1m", 30)[-1]["close"] == "52"
+
+
+@pytest.mark.parametrize("status", [503, 429, 403])
+async def test_public_rest_switches_only_for_transport_outages(status):
+    import httpx
+    from fd_paper_trading.paper_exchange.public_data import PublicData
+
+    hosts = []
+
+    def response(request):
+        hosts.append(request.url.host)
+        return httpx.Response(status if len(hosts) == 1 else 200, json={"serverTime": 123})
+
+    data = PublicData()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as data.client:
+        if status == 503:
+            assert (await data._get("/time")).json()["serverTime"] == 123
+            assert hosts == ["data-api.binance.vision", "api.binance.com"]
+        else:
+            with pytest.raises(httpx.HTTPStatusError):
+                await data._get("/time")
+            assert hosts == ["data-api.binance.vision"]
+        with pytest.raises(ValueError):
+            await data._get("/unrelated")
+
+
+async def test_public_stream_reconnects_on_alternate_transport_without_reusing_a_book(monkeypatch):
+    import asyncio
+    import time
+    from contextlib import asynccontextmanager
+
+    import httpx
+    from fd_paper_trading.paper_exchange import public_data
+
+    attempts = []
+    feed = public_data.PublicData()
+    feed.books["BTCUSDT"] = 1, NOW, {}
+    feed.tickers["BTCUSDT"] = NOW, NOW, {}
+
+    @asynccontextmanager
+    async def connection(url, **kwargs):
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise TimeoutError
+        assert not feed.books and not feed.tickers
+        raise asyncio.CancelledError
+        yield
+
+    def clock(request):
+        return httpx.Response(200, json={"serverTime": int(time.time() * 1000)})
+
+    monkeypatch.setattr(public_data, "connect", connection)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(clock)) as feed.client:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(feed.stream(), 5)
+    assert attempts[0].startswith(public_data.WSS)
+    assert attempts[1] == attempts[0].replace(public_data.WSS, public_data.BACKUP_WSS)

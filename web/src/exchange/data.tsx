@@ -95,11 +95,22 @@ function useStream(symbol: string | undefined, timeframe: Interval, token: strin
         }, 6000);
       }
       heartbeat();
-      ws.onopen = () => ws.send(JSON.stringify({ type: "subscribe", token }));
+      ws.onopen = () => ws.send(JSON.stringify({ type: "subscribe", token, delta: true }));
       ws.onmessage = ({ data }) => {
         if (disposed || useAuth.getState().token !== token) return;
-        let frame: { market: Snapshot; account?: Portfolio };
+        let frame: { market: Snapshot; account?: Portfolio; account_delta?: Omit<Portfolio, "history"> };
         try { frame = JSON.parse(data); } catch { ws.close(); return; }
+        if (token && frame.account_delta) {
+          const old = cache.getQueryData<Portfolio>(walletKey);
+          const delta = frame.account_delta;
+          // A newer HTTP result can win the race against an older socket
+          // frame. Never splice a ledger onto a different account or sequence.
+          if (!old || old.user.id !== delta.user.id || old.sequence !== delta.sequence) {
+            if (!old || old.user.id !== delta.user.id || (old.sequence ?? 0) < (delta.sequence ?? 0)) ws.close();
+            return;
+          }
+          frame.account = { ...delta, history: old.history };
+        }
         if (!frame.market || frame.market.detail?.symbol !== symbol ||
           (symbol && frame.market.detail?.timeframe !== timeframe) || (token && !frame.account)) return;
         heartbeat();

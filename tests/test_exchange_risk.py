@@ -1,0 +1,284 @@
+"""Practice risk tests against the actual ledger and deterministic execution tape."""
+
+import asyncio
+from collections import defaultdict
+from dataclasses import replace
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+from fd_paper_trading.marketdata.provider import Quote
+from fd_paper_trading.paper_exchange import risk
+from fd_paper_trading.paper_exchange.market import first_crossing
+from fd_paper_trading.paper_exchange.rules import FUNDING_RATE
+from fd_paper_trading.paper_exchange.service import Exchange
+from fd_paper_trading.paper_exchange.tape import Frame
+from test_paper_exchange import BASE, BTC, NOW, command, manage, order, submit, venue, wallet
+
+
+class Samples:
+    """Committed sparse samples with predictable prices and executable sizes."""
+    tick = 1
+    name = "public"
+
+    def __init__(self, v):
+        self.v = v
+        v.app.state.exchange_tape = self
+        self.data = defaultdict(list)
+
+    def publish(self, delay, mark, symbol="BTCUSDT", depth=1000):
+        ts = self.v.clock.now = NOW + delay
+        quote = Quote(symbol, Decimal(mark - 1), Decimal(mark + 1), ts)
+        book = {"asks": [{"price": str(quote.ask), "quantity": depth}],
+                "bids": [{"price": str(quote.bid), "quantity": depth}]}
+        self.data[symbol].append(Frame(ts, Decimal(mark), quote, book, self.name))
+
+    def frame(self, symbol, now):
+        row = self.data[symbol][-1]
+        return replace(row, tradable=now - row.at <= 5)
+
+    async def replay(self, session, symbol, after, until):
+        return [row for row in self.data[symbol] if after < row.at <= until]
+
+    async def settle(self):
+        user_id = UUID((await wallet(self.v))["user"]["id"])
+        async with self.v.app.state.db.session_factory() as db:
+            await Exchange(db, user_id, lambda: self.v.clock.now, self).synchronize()
+            await db.commit()
+
+
+def future(**params):
+    return order(**{"product": "futures", "side": "LONG", "leverage": 10, "margin_mode": "cross",
+                    "position_mode": "one_way", "quantity": "20", **params})
+
+
+async def test_modes_and_direction_are_locked_by_pending_or_live_lots(venue):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000)
+    pending = await submit(v, future(limit_price="995"))
+    for change, code in (({"position_mode": "hedge"}, "mode_locked"),
+                         ({"margin_mode": "isolated"}, "mode_locked"),
+                         ({"side": "SHORT"}, "opposite_position")):
+        assert (await submit(v, future(**change), status=409))["error"]["code"] == code
+    tape.publish(1, 990, depth=5)
+    await tape.settle()
+    state = await wallet(v)
+    assert len(state["active"]) == 2
+    assert {t["position_mode"] for t in state["active"]} == {"one_way"}
+    assert {t["margin_mode"] for t in state["active"]} == {"cross"}
+    cancel = {"request_id": str(uuid4())}
+    await submit(v, cancel, f"/{pending['id']}/cancel")
+    conflict = await submit(v, future(side="SHORT"), status=409)
+    assert conflict["error"]["code"] == "opposite_position"
+    active = (await wallet(v))["active"][0]
+    await submit(v, manage(amount="1"), f"/{active['id']}/margin", 409)
+    await submit(v, manage(), f"/{active['id']}/close")
+    assert not (await wallet(v))["active"]
+    tape.publish(2, 1000)
+    for side in ("LONG", "SHORT"):
+        await submit(v, future(side=side, position_mode="hedge"))
+    assert {t["side"] for t in (await wallet(v))["active"]} == {"LONG", "SHORT"}
+
+
+async def test_concurrent_opposite_entries_serialize_and_mode_is_part_of_intent(venue):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000)
+    orders = [future(side=side) for side in ("SHORT", "LONG")]
+    results = await asyncio.gather(*(v.client.post(BASE + "/orders", json=p, headers=v.auth) for p in orders))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    first = next(p for p, r in zip(orders, results) if r.status_code == 200)
+    assert (await submit(v, first))["replayed"]
+    wrong = await submit(v, {**first, "position_mode": "hedge"}, status=409)
+    assert wrong["error"]["code"] == "idempotency_conflict"
+    assert len((await wallet(v))["active"]) == 1
+
+
+async def test_tier_cap_combines_pending_and_active_and_is_rechecked_on_gaps(venue):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000)
+    first = await submit(v, future(side="SHORT", quantity="49", limit_price="1020", leverage=100))
+    assert (await submit(v, future(side="SHORT", quantity="1"), status=409))["error"]["code"] == "risk_limit"
+    tape.publish(1, 1100)
+    await tape.settle()
+    final = await wallet(v)
+    assert final["history"]["entries"][0]["id"] == first["id"]
+    assert final["history"]["entries"][0]["reason"] == "risk_limit"
+    assert not final["active"] and Decimal(final["available"]) == 10000
+    await submit(v, future(quantity="60", margin_mode="isolated", leverage=50))
+    active = (await wallet(v))["active"][0]
+    assert Decimal(active["maintenance_rate"]) == Decimal(".01")
+    assert Decimal(active["liquidation_price"]).quantize(Decimal(".001")) == Decimal("1089.879")
+    await submit(v, future(quantity="200", margin_mode="isolated", leverage=20), status=409)
+    assert (await submit(v, future(quantity="9999", margin_mode="isolated", leverage=1), status=409))[
+        "error"]["code"] == "risk_limit"
+
+
+async def test_cross_loss_can_exceed_lot_cash_and_cannot_be_transferred_or_spent(venue):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000)
+    pos = await submit(v, future())
+    tape.publish(1, 900)
+    await tape.settle()
+    row = await wallet(v)
+    active = row["active"][0]
+    assert Decimal(active["unrealized_pnl"]) == -2020 < -Decimal(active["collateral"])
+    assert Decimal(row["risk"]["cross_equity"]) == Decimal(row["equity"])
+    assert Decimal(row["risk"]["cross_maintenance"]) == 90
+    assert Decimal(row["risk"]["spendable"]) == Decimal(row["available"]) - 2020
+    assert 500 < Decimal(active["liquidation_price"]) < 510
+    for attempt in (
+        command(v, "/assets", status=409, operation="transfer_out", amount="7000"),
+        submit(v, order(quantity="7"), status=409),
+        submit(v, future(quantity="75"), status=409),
+    ):
+        assert (await attempt)["error"]["code"] == "cross_margin"
+    assert (await wallet(v))["sequence"] == row["sequence"]
+    await submit(v, manage(quantity="5"), f"/{pos['id']}/close")
+    partial = await wallet(v)
+    assert Decimal(partial["available"]) < Decimal(row["available"])
+    await submit(v, manage(), f"/{pos['id']}/close")
+    final = await wallet(v)
+    assert not final["active"] and final["risk"]["cross_ratio"] is None
+    assert Decimal(final["pnl"]) == sum(Decimal(e["realized_pnl"]) for e in final["history"]["entries"][:2])
+
+
+async def test_cross_liquidation_replays_first_breach_and_waits_for_depth(venue):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000)
+    await submit(v, future())
+    await submit(v, future(quantity="1", limit_price="100"))
+    tape.publish(1, 500, depth=5)
+    tape.publish(2, 980, depth=10)
+    await tape.settle()
+    state = await wallet(v)
+    assert len(state["active"]) == 1
+    row = state["active"][0]
+    assert Decimal(row["quantity"]) == 5 and row["plan"]["exit"] == "LIQUIDATED"
+    assert state["risk"]["warning"] and Decimal(state["risk"]["spendable"]) == 0
+    tape.publish(3, 950, depth=5)
+    await tape.settle()
+    state = await wallet(v)
+    history = state["history"]["entries"]
+    assert not state["active"]
+    exits = [row for row in history if row.get("reason") == "LIQUIDATED"]
+    assert [e["time"] for e in exits] == [NOW + 3, NOW + 2, NOW + 1]
+    assert Decimal(state["pnl"]) == sum(Decimal(e["realized_pnl"]) for e in exits)
+    assert history[0]["kind"] == "LIQUIDATED" and any(e["kind"] == "CANCEL" for e in history)
+
+
+async def test_stale_pool_freezes_new_spending_but_allows_risk_reduction(venue):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000)
+    tape.publish(0, 1000, "ETHUSDT")
+    await submit(v, future())
+    second = await submit(v, future(symbol="ETHUSDT"))
+    tape.publish(7, 1000, "ETHUSDT")
+    state = await wallet(v)
+    assert state["risk"]["stale"] and Decimal(state["risk"]["spendable"]) == 0
+    r = await command(v, "/assets", operation="transfer_out", amount="1", status=409)
+    assert r["error"]["code"] == "risk_stale"
+    await submit(v, manage(), f"/{second['id']}/close")
+    assert len((await wallet(v))["active"]) == 1
+
+
+async def test_cross_gap_only_caps_the_combined_book_once(venue):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000)
+    tape.publish(0, 1000, "ETHUSDT")
+    await submit(v, future())
+    await submit(v, future(symbol="ETHUSDT"))
+    # Only BTC is executable on the trigger tick. Its loss consumes the
+    # free balance and part of the other lot's collateral.
+    tape.publish(1, 400)
+    await tape.settle()
+    pending = await wallet(v)
+    assert Decimal(pending["available"]) == 0
+    assert Decimal(pending["risk"]["cross_offset"]) > 0
+    assert pending["active"][0]["plan"]["exit"] == "LIQUIDATED"
+    tape.publish(2, 1000, "ETHUSDT")
+    await tape.settle()
+    final = await wallet(v)
+    assert not final["active"]
+    assert Decimal(final["available"]) == 0
+    assert Decimal(final["history"]["entries"][0]["fee"]) == 0
+    assert sum(Decimal(row["realized_pnl"]) for row in final["history"]["entries"][:2]) == -10000
+
+
+async def test_profitable_hedge_backs_a_realized_loss_until_both_lots_are_closed(venue):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000)
+    tape.publish(0, 1000, "ETHUSDT")
+    losing = await submit(v, future())
+    winning = await submit(v, future(symbol="ETHUSDT"))
+    tape.publish(1, 600)
+    tape.publish(1, 1500, "ETHUSDT")
+    await submit(v, manage(), f"/{losing['id']}/close")
+    state = await wallet(v)
+    assert Decimal(state["available"]) == 0
+    assert Decimal(state["risk"]["cross_offset"]) > 0
+    assert not state["risk"]["warning"]
+    assert Decimal(state["active"][0]["unrealized_pnl"]) == 9980
+    await submit(v, manage(), f"/{winning['id']}/close")
+    final = await wallet(v)
+    assert not final["active"]
+    assert Decimal(final["risk"]["cross_offset"]) == 0
+    assert Decimal(final["pnl"]) == sum(Decimal(r["realized_pnl"]) for r in final["history"]["entries"][:2])
+
+
+async def test_an_automatic_gap_fill_cannot_spend_another_markets_cross_margin(venue):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000)
+    tape.publish(0, 1000, "ETHUSDT")
+    await submit(v, future())
+    before = await wallet(v)
+    await submit(v, order(quantity="1", symbol="ETHUSDT", stop_price="1050"))
+    tape.publish(1, 900)
+    tape.publish(1, 6500, "ETHUSDT")
+    await tape.settle()
+    final = await wallet(v)
+    assert final["history"]["entries"][0]["reason"] == "cross_margin"
+    assert not final["holdings"] and Decimal(final["reserved"]) == 0
+    assert final["available"] == before["available"]
+
+
+async def test_synthetic_cross_replay_uses_same_earliest_price_as_the_tape(venue):
+    v = venue
+    await command(v, "/assets", operation="transfer_out", amount="9940")
+    await submit(v, future(side="SHORT", quantity="0.1", leverage=100))
+    active = (await wallet(v))["active"][0]
+    until = NOW + 3600 * 5
+    hit = first_crossing(BTC, NOW, until, Decimal(active["liquidation_price"]), below=False)
+    assert hit
+    v.clock.now = until
+    await v.app.state.exchange_sweeper.sweep()
+    final = await wallet(v)
+    assert final["history"]["entries"][0]["time"] == hit
+    assert final["history"]["entries"][0]["kind"] == "LIQUIDATED"
+
+
+async def test_variable_funding_uses_settlement_depth_and_is_only_charged_once(venue):
+    v = venue
+    assert risk.funding_rate(None) == risk.funding_rate({"bids": [], "asks": []}) == FUNDING_RATE
+    assert risk.funding_rate({"bids": [{"quantity": 1}], "asks": [{"quantity": 9}]}) == Decimal("-0.00022")
+    rates = (await v.client.get(BASE + "/markets?symbol=BTCUSDT")).json()["rules"]
+    assert rates["risk_tiers"] == risk.tiers()
+    await submit(v, future(quantity="0.002"))
+    row = (await wallet(v))["active"][0]
+    assert row["funding_rate"] == rates["funding_rate"]
+    v.clock.now = row["plan"]["next_funding"]
+    await v.app.state.exchange_sweeper.sweep()
+    await v.app.state.exchange_sweeper.sweep()
+    entries = (await wallet(v))["history"]["entries"]
+    posted = [e for e in entries if e["kind"] == "FUNDING"]
+    book = v.app.state.exchange_tape.frame(BTC.symbol, v.clock.now).book
+    assert len(posted) == 1 and Decimal(posted[0]["funding_rate"]) == risk.funding_rate(book)
+    assert posted[0]["funding_rate"] != row["funding_rate"]
+    assert Decimal(posted[0]["funding"]) < 0

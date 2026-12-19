@@ -1,3 +1,4 @@
+import { useWatchGroup, WatchGroups } from "./WatchGroups";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { IconArrowRight, IconChevronRight, IconSearch, IconStar } from "@tabler/icons-react";
@@ -5,7 +6,7 @@ import { useExchange } from "./data";
 import { categoryLabel, useT } from "./language";
 import { categories, type Category, type Market } from "./types";
 import { findMarkets, pairName, signed, tone } from "./format";
-import { AssetIcon, Change, Closed, Loading, Quote, Star, useFavorites } from "./ui";
+import { AssetIcon, Change, Closed, Loading, Quote, Star } from "./ui";
 
 export function CategoryTabs({ value, onChange, trading = false, favorites = false }: {
   value: Category | "favorites";
@@ -49,14 +50,14 @@ function MarketRow({ market: m, home }: { market: Market; home: boolean }) {
 export function Markets({ home = false }: { home?: boolean }) {
   const t = useT();
   const { snapshot, refresh, marketFailed } = useExchange();
-  const list = useFavorites(s => s.list);
+  const watch = useWatchGroup();
   const [params, setParams] = useSearchParams();
   const [term, setTerm] = useState("");
   const cat = params.get("cat");
   const selected = !home && cat === "favorites" ? cat : categories.find(c => c === cat) ?? "commodities";
   const all = snapshot?.markets ?? [];
   const matches = term.trim() ? findMarkets(all, term) :
-    all.filter(m => selected === "favorites" ? list.includes(m.symbol) : m.category === selected);
+    all.filter(m => selected === "favorites" ? watch.symbols.includes(m.symbol) : m.category === selected);
 
   return <section className={"panel market-overview " + (home ? "home-markets" : "all-markets")}>
     <div className="market-title">
@@ -72,6 +73,7 @@ export function Markets({ home = false }: { home?: boolean }) {
       setTerm("");
       setParams({ cat: value }, { preventScrollReset: true });
     }} />
+    {selected === "favorites" && <WatchGroups markets={all} value={watch.name} select={watch.select} />}
     {!snapshot ? <Loading retry={marketFailed ? refresh : undefined} /> :
       matches.length ? matches.map(m => <MarketRow key={m.symbol} market={m} home={home} />) :
       <p className="empty">{term ? t("没有匹配的交易对", "No matches") : t("点击交易对旁的星标加入自选。", "Star a pair to add it here.")}</p>}

@@ -40,7 +40,9 @@ export function ProtectionFields({ risk, setRisk, market }: {
 
 export type PositionAction = "close" | "protect" | "margin";
 
-export function PositionDialog({ id, initial, close }: { id: string; initial: PositionAction; close: () => void }) {
+export function PositionDialog({ id, initial, close, suggested }: {
+  id: string; initial: PositionAction; close: () => void; suggested?: Protection;
+}) {
   const { snapshot, portfolio, run, busy, unavailable, stale } = useExchange();
   const t = useT();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -51,6 +53,7 @@ export function PositionDialog({ id, initial, close }: { id: string; initial: Po
   const [margin, setMargin] = useState("");
   const [risk, setRisk] = useState<Protection>(() => ({
     take_profit: row?.plan?.take_profit, stop_loss: row?.plan?.stop_loss, trail_pct: row?.plan?.trail_pct,
+    ...suggested,
   }));
   const [error, setError] = useState("");
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -60,7 +63,7 @@ export function PositionDialog({ id, initial, close }: { id: string; initial: Po
     event.preventDefault();
     if (!row || !snapshot || !m || busy || stale || unavailable) return;
     const invalid = action === "close" ? (!validSize ? t("数量不能超过持仓。", "Enter a valid open size.") : "") :
-      action === "margin" ? (!validAmount(margin) || Number(margin) > Number(portfolio?.available) ?
+      action === "margin" ? (!validAmount(margin) || Number(margin) > Number(portfolio?.risk?.spendable ?? portfolio?.available) ?
         t("请输入可用余额内的正数。", "Enter a positive amount within the available balance.") : "") :
         protectionError(risk, m, row.mark, row.side === "LONG", t);
     if (invalid) { setError(invalid); return; }
@@ -78,7 +81,8 @@ export function PositionDialog({ id, initial, close }: { id: string; initial: Po
       {row && m ? <form onSubmit={submit}>
         <h2>{row.symbol} · {row.leverage}× {row.side === "LONG" ? t("多", "Long") : t("空", "Short")}</h2>
         <div className="order-kinds">{(["close", "protect", "margin"] as const).map(k =>
-          <button type="button" key={k} aria-pressed={action === k} onClick={() => { setError(""); setAction(k); }}>{titles[k]}</button>)}</div>
+          k === "margin" && row.margin_mode === "cross" ? null :
+            <button type="button" key={k} aria-pressed={action === k} onClick={() => { setError(""); setAction(k); }}>{titles[k]}</button>)}</div>
         <div className="form-row"><span>{t("标记价", "Mark")}</span><b>{amount(row.mark)} {m.quote}</b></div>
         <div className="form-row"><span>{t("当前保证金", "Current margin")}</span><b>{amount(row.collateral)} USDT</b></div>
         {action === "close" && <>
@@ -91,7 +95,7 @@ export function PositionDialog({ id, initial, close }: { id: string; initial: Po
         {action === "margin" && <>
           <label className="input-row"><span>{t("追加金额", "Increase by")}</span>
             <input value={margin} inputMode="decimal" onChange={e => setMargin(e.target.value.trim())} /><span>USDT</span></label>
-          <div className="form-row"><span>{t("可用练习金", "Available")}</span><b>{amount(portfolio?.available)} USDT</b></div>
+          <div className="form-row"><span>{t("可用练习金", "Available")}</span><b>{amount(portfolio?.risk?.spendable ?? portfolio?.available)} USDT</b></div>
         </>}
         {action === "protect" && <>
           <ProtectionFields risk={risk} setRisk={setRisk} market={m} />
@@ -110,6 +114,7 @@ export function RiskSummary({ trade }: { trade: OpenTrade }) {
   const p = trade.plan;
   if (!p) return null;
   return <small className="risk-summary">
+    {p.oco && p.stop_price && <span>OCO</span>}
     {p.take_profit && <span className="up">TP {amount(p.take_profit)}</span>}
     {p.stop_loss && <span className="down">SL {amount(p.stop_loss)}</span>}
     {p.trail_pct && <span>↝ {amount(p.trail_pct)}%</span>}

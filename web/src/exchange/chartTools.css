@@ -1,0 +1,107 @@
+.sketch-tools, .sketch-tools button, .sketch-tools summary, .sketch-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sketch-tools {
+  position: relative;
+  flex-wrap: wrap;
+  font-size: 13px;
+  margin: 0 0 8px;
+  color: var(--sub);
+}
+.sketch-tools button, .sketch-tools summary {
+  padding: 5px 7px;
+  min-height: 30px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font-size: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.sketch-tools svg { width: 16px; height: 16px; }
+.sketch-tools button:hover:not(:disabled), .sketch-tools summary:hover { background: var(--raised); color: var(--text); }
+.sketch-tools button[aria-pressed=true], .sketch-tools details[open] summary {
+  color: var(--gold);
+  background: var(--raised);
+  border-color: var(--line);
+}
+.sketch-tools summary::-webkit-details-marker { display: none; }
+.sketch-tools .order-picker { margin-left: auto; color: var(--gold); border-color: var(--line); }
+.sketch-tools.position-tools select { min-width: 80px; flex: 1; max-width: 320px; font-size: 12px; }
+.sketch-tools .drawing-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 6;
+  width: min(100%, 320px);
+  padding: 12px;
+  max-height: min(270px, 55dvh);
+  overflow: auto;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 8px 24px #0006;
+}
+.drawing-list b { display: block; margin-bottom: 8px; }
+.drawing-list div { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); gap: 8px; }
+.drawing-list span { overflow-wrap: anywhere; }
+.drawing-list > button { color: var(--sub); }
+.sketch-hint {
+  justify-content: space-between;
+  padding: 1px 10px;
+  background: var(--raised);
+  font-size: 12px;
+  color: var(--gold);
+  margin-bottom: 7px;
+  border-radius: 6px;
+}
+.sketch-hint button { display: grid; place-content: center; min-width: 30px; min-height: 30px; }
+.chart-pane.picking .chart-target canvas { cursor: crosshair; }
+.chart-handle {
+  position: absolute;
+  width: 0;
+  height: 0;
+  z-index: 5;
+  top: -100px;
+  border-top: 1px dashed currentColor;
+  pointer-events: none;
+}
+.chart-handle.tp { color: var(--green); }
+.chart-handle.sl { color: var(--red); }
+.chart-handle button {
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  position: absolute;
+  top: -1px;
+  transform: translateY(-50%);
+  left: 5px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 5px;
+  min-height: 26px;
+  color: inherit;
+  background: var(--panel);
+  cursor: ns-resize;
+}
+.chart-handle.sl button { left: auto; right: 5px; }
+.chart-handle[data-drag] { z-index: 6; border-top-style: solid; }
+.chart-handle[data-drag] button { background: var(--raised); }
+.chart-handle[data-edge]:not([data-edge=""]):not([data-drag]) { border-color: transparent; }
+.chart-handle[data-edge="↑"]:not([data-drag]) button::before { content: "↑ "; }
+.chart-handle[data-edge="↓"]:not([data-drag]) button::before { content: "↓ "; }
+.chart-pane.picking .chart-handle button { pointer-events: none; }
+@media (max-width: 740px) {
+  .sketch-tools { gap: 2px; margin: 3px 0 7px; font-size: 12px; }
+  .sketch-tools button, .sketch-tools summary { padding: 5px; min-height: 33px; gap: 3px; }
+  .sketch-tools svg { width: 14px; height: 14px; }
+}
+@media (max-width: 359px) {
+  .sketch-tools > button[aria-pressed] svg { display: none; }
+  .sketch-tools .order-picker { margin-left: 0; }
+}

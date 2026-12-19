@@ -61,6 +61,7 @@ paper-exchange = [
     "psycopg[binary]>=3.2,<4",
     "cryptography>=46",
     "asgiref>=3.8,<4",
+    "async-lru>=2.0.5,<3",
 ]
 dev = [
     { include-group = "paper-exchange" },

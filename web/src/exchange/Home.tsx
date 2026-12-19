@@ -55,7 +55,7 @@ export default function Home() {
         {signedIn ? <>
           <div className="hero-actions"><Link className="primary" to="/trade/BTCUSDT">{t("进入交易", "Start trading")}</Link>
             <Link className="outline" to="/wallet">{t("我的钱包", "My wallet")}</Link></div>
-          <small>{t("可用练习金", "Available")} {fmt(portfolio?.available)} USDT</small>
+          <small>{t("可用练习金", "Available")} {fmt(portfolio?.risk?.spendable ?? portfolio?.available)} USDT</small>
         </> : <>
           <form className="signup" onSubmit={e => { e.preventDefault(); navigate("/register", { state: { email } }); }}>
             <input aria-label={t("邮箱", "Email")} type="email" maxLength={320} value={email} onChange={e => setEmail(e.target.value)}
@@ -86,7 +86,7 @@ export default function Home() {
       <div>
         <div className="panel"><b>10,000 USDT</b>{t("初始练习金", "Starting balance")}<IconCoins /></div>
         <div className="panel"><b>{t("6 个周期", "6 intervals")}</b>{t("1 分钟至日线", "One minute to daily")}<IconChartCandle /></div>
-        <div className="panel"><b>{t("逐仓模式", "Isolated margin")}</b>{t("每笔合约独立计提保证金", "Separate collateral per position")}<IconShieldCheck /></div>
+        <div className="panel"><b>{t("逐仓与全仓", "Isolated & cross")}</b>{t("按品种设置合约保证金模式", "Select a margin mode per market")}<IconShieldCheck /></div>
       </div>
     </section>
     <section className="mobile-info panel" id="app">

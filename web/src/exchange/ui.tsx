@@ -81,12 +81,21 @@ export function Closed({ market }: { market: Market }) {
 
 export const useFavorites = create<{
   list: string[];
+  groups: { name: string; symbols: string[] }[];
   toggle: (symbol: string) => void;
+  saveGroup: (name: string, symbols: string[], old?: string) => void;
+  removeGroup: (name: string) => void;
 }>()(persist(set => ({
-  list: [],
-  toggle: symbol => set(({ list }) => ({
-    list: list.includes(symbol) ? list.filter(item => item !== symbol) : [...list, symbol],
+  list: [], groups: [],
+  toggle: symbol => set(({ list, groups }) => list.includes(symbol) ? {
+    list: list.filter(item => item !== symbol),
+    groups: groups.map(g => ({ ...g, symbols: g.symbols.filter(s => s !== symbol) })),
+  } : { list: [...list, symbol] }),
+  saveGroup: (name, symbols, old) => set(({ list, groups }) => ({
+    list: [...new Set([...list, ...symbols])],
+    groups: old ? groups.map(g => g.name === old ? { name, symbols } : g) : [...groups, { name, symbols }],
   })),
+  removeGroup: name => set(({ groups }) => ({ groups: groups.filter(g => g.name !== name) })),
 }), { name: "fd-exchange-favorites" }));
 
 export function Star({ market }: { market: Market }) {

@@ -42,7 +42,7 @@ def on_entry(exchange: "Exchange", entry: Entry, trade: Trade | None) -> None:
     _emit(exchange, entry.kind, category, entry.occurred_at, sequence=entry.sequence, **fields)
 
 
-def warn(exchange: "Exchange", trade: Trade, now: int, frame: Frame) -> None:
+def warn(exchange: "Exchange", trade: Trade, now: int, frame: Frame, *, edge=None) -> None:
     """Warn once per live position. A settled position never gets a late warning."""
     plan = trade.plan or {}
     if trade.status != "ACTIVE" or plan.get("warned") or plan.get("exit"):
@@ -55,7 +55,7 @@ def warn(exchange: "Exchange", trade: Trade, now: int, frame: Frame) -> None:
             return
         _emit(exchange, "OPTION_DUE", "option", now, expires_at=trade.expires_at, **details)
     elif trade.product == "futures" and frame.tradable and PAIRS[trade.symbol].is_open(now):
-        edge = threshold(trade)
+        edge = threshold(trade) if edge is None else edge
         if edge is None or abs(frame.mark - edge) * 100 > frame.mark * 2:
             return
         _emit(exchange, "LIQUIDATION_RISK", "risk", now, price=number(frame.mark),

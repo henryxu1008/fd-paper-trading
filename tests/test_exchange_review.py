@@ -151,6 +151,7 @@ async def test_realized_results_include_funding_only_when_the_lot_closes(venue):
     v = venue
     opened = await submit(v, order(product="futures", side="SHORT", leverage=2))
     v.clock.now = opened["execution"]["plan"]["next_funding"]
+    await v.app.state.exchange_sweeper.sweep()
     state = await wallet(v)
     assert state["history"]["entries"][0]["kind"] == "FUNDING"
     summary = (await report(v, "/review"))["summary"]
@@ -178,6 +179,7 @@ async def test_book_conversion_and_option_expiry_use_execution_days(venue):
     assert gain > 0
     opened = await submit(v, order(product="options", side="CALL", duration=60, quoted_at=v.clock.now))
     v.clock.now = midnight + 30
+    await v.app.state.exchange_sweeper.sweep()
     net = Decimal((await wallet(v))["pnl"])
     loss = net - gain
     assert loss == -Decimal(opened["execution"]["collateral"]) < 0
