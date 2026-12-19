@@ -10,28 +10,16 @@
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 
-import pytest
-
+from backtest_bars import daily_bars
 from fd_paper_trading._vendor.fd_quant.risk import evaluate_portfolio_gate
-from fd_paper_trading.marketdata.provider import Bar
 from fd_paper_trading.strategy.spec import Rebalance, WeightSpec
 from fd_paper_trading.strategy.weight_backtester import replay_weights
 
 TH = {"per_symbol_max": 0.45, "industry_max": 0.9,
       "drawdown_max": 0.9, "daily_loss_max": 0.9}
-
-
-def _bars(closes: list[str]) -> list[Bar]:
-    d0 = date(2026, 6, 1)
-    out = []
-    for i, c in enumerate(closes):
-        px = Decimal(c)
-        out.append(Bar(ts=int((d0 + timedelta(days=i)).toordinal() * 86400),
-                       open=px, high=px, low=px, close=px, volume=Decimal("1000")))
-    return out
 
 
 def _spec(weights: dict[str, float], universe: list[str], every: int = 4) -> WeightSpec:
@@ -40,8 +28,8 @@ def _spec(weights: dict[str, float], universe: list[str], every: int = 4) -> Wei
                       weights_series={"2026-06-01": dict(weights)})
 
 
-BARS = {"A": _bars(["10", "11", "12", "13", "14", "15", "16", "17"]),
-        "B": _bars(["20", "20", "21", "21", "22", "22", "23", "23"])}
+BARS = {"A": daily_bars(range(10, 18), date(2026, 6, 1)),
+        "B": daily_bars([20, 20, 21, 21, 22, 22, 23, 23], date(2026, 6, 1))}
 SPEC = _spec({"A": 0.4, "B": 0.4}, ["A", "B"])
 
 
@@ -60,12 +48,24 @@ def test_without_thresholds_no_risk_events_and_same_result():
 def test_with_thresholds_records_one_verdict_per_rebalance():
     out = replay_weights(SPEC, BARS, Decimal("100000"), risk_thresholds=TH,
                          risk_sectors={"A": "tech", "B": "fin"})
-    assert out.risk_events, "配了阈值却没有判定记录"
-    clean = [s for s in out.snapshots if s.error is None]
-    assert len(out.risk_events) == len(clean) // 1 or len(out.risk_events) >= 1
+    assert [s.day for s in out.snapshots if s.error is None] == [date(2026, 6, 1), date(2026, 6, 5)]
+    assert [ev["day"] for ev in out.risk_events] == ["2026-06-01", "2026-06-05"]
     for ev in out.risk_events:
-        assert ev["day"]
         assert ev["verdict"]["status"] in ("ok", "breached", "unavailable")
+
+
+def test_later_weights_do_not_trigger_an_earlier_risk_breach():
+    spec = WeightSpec(
+        kind="weight", universe=["A", "B"], rebalance=Rebalance(every_n_bars=4),
+        weights_series={"2026-06-01": {"A": 0.4, "B": 0.4}, "2026-06-05": {"A": 0.8, "B": 0.1}},
+    )
+    out = replay_weights(spec, BARS, Decimal("100000"), risk_thresholds=TH)
+    assert [(s.day, s.target_weights["A"]) for s in out.snapshots] == [
+        (date(2026, 6, 1), 0.4), (date(2026, 6, 5), 0.8),
+    ]
+    assert [(e["day"], e["verdict"]["status"]) for e in out.risk_events] == [
+        ("2026-06-01", "ok"), ("2026-06-05", "breached"),
+    ]
 
 
 def test_verdict_shape_is_the_shared_gate_shape():
@@ -100,7 +100,7 @@ def test_threshold_tightening_changes_backtest_verdicts(monkeypatch):
     assert "per_symbol" in kinds
 
 
-def test_gate_is_byte_identical_to_upstream():
+def test_gate_is_byte_identical_to_upstream(fd_quant_checkout):
     """镜像件与上游同一实现（漂移闸之外的运行时自证）。"""
     import hashlib
     import pathlib
@@ -108,10 +108,7 @@ def test_gate_is_byte_identical_to_upstream():
     import fd_paper_trading._vendor
 
     here = pathlib.Path(fd_paper_trading._vendor.__file__).parent / "fd_quant" / "risk.py"
-    upstream = (pathlib.Path(__file__).resolve().parents[2].parent
-                / "fd-quant" / "fd_quant" / "risk.py")
-    if not upstream.is_file():
-        pytest.skip("upstream fd-quant checkout absent")
+    upstream = fd_quant_checkout / "fd_quant" / "risk.py"
     assert hashlib.sha256(here.read_bytes()).hexdigest() == \
            hashlib.sha256(upstream.read_bytes()).hexdigest()
 

@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import asyncio
 import math
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
-from fd_paper_trading.marketdata.provider import Bar
+from backtest_bars import daily_bars as _bars
 from fd_paper_trading.strategy import costs as C
 from fd_paper_trading.strategy.backtester import (
     EvaluationError,
@@ -37,32 +37,21 @@ from fd_paper_trading.strategy.walk_forward import (
 )
 
 
-def _bars(prices, start=date(2026, 1, 1)):
-    out = []
-    for i, p in enumerate(prices):
-        d = start + timedelta(days=i)
-        ts = datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp()
-        px = Decimal(str(p))
-        out.append(Bar(ts=ts, open=px, high=px, low=px, close=px, volume=Decimal(1000)))
-    return out
-
-
 # ── 1. 迁移与回归基线 ────────────────────────────────────────────
 
 
-def test_v2_migration_columns_exist_and_are_nullable():
+def test_v2_migration_columns_exist_and_are_nullable(tmp_path):
     """task 1.1：迁移加 8 列，全部 nullable（既有行不受影响）。"""
+    import os
     import sqlite3
     import subprocess
-    import os
+    import sys
     from pathlib import Path
 
-    db = Path("/tmp") / "fpt_mig_cols.db"
-    if db.exists():
-        db.unlink()
-    env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db}"}
+    db = tmp_path / "fpt_mig_cols.db"
+    env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db.as_posix()}"}
     root = Path(__file__).resolve().parents[2]
-    r = subprocess.run([str(root / ".venv/bin/python"), "-m", "alembic", "upgrade", "head"],
+    r = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
                        cwd=str(root), env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr[-1500:]
 
@@ -515,10 +504,6 @@ async def test_benchmark_unavailable_does_not_affect_strategy_result():
     """change4 task 5.2（降级语义保持不变）：基准不可得时，
     ① fetch_benchmark 不抛异常、返回 available:false 形态；
     ② 策略自身的回测照常完成（相对指标缺位不污染主结果）。"""
-    from datetime import timedelta
-    from decimal import Decimal as D
-
-    from fd_paper_trading.marketdata.provider import Bar
     from fd_paper_trading.strategy.spec import Rebalance, WeightSpec
     from fd_paper_trading.strategy.weight_backtester import replay_weights
 
@@ -526,9 +511,7 @@ async def test_benchmark_unavailable_does_not_affect_strategy_result():
         async def get_bars(self, symbol, timeframe, days):
             raise RuntimeError("benchmark feed down")
 
-    bars_a = [Bar(ts=int((date(2026, 6, 1) + timedelta(days=i)).toordinal() * 86400),
-                  open=D(10), high=D(10), low=D(10), close=D(10), volume=D(1))
-              for i in range(4)]
+    bars_a = _bars([10] * 4, date(2026, 6, 1), volume=1)
     spec = WeightSpec(kind="weight", universe=["A"],
                       rebalance=Rebalance(every_n_bars=4),
                       weights_series={"2026-06-01": {"A": 0.5}})
@@ -555,16 +538,10 @@ async def test_benchmark_available_yields_numeric_relative_metrics():
     from datetime import timedelta
     from decimal import Decimal as D
 
-    from fd_paper_trading.marketdata.provider import Bar
     from fd_paper_trading.strategy.benchmarks import fetch_benchmark, relative_metrics
 
     d0 = date(2026, 6, 1)
-    # ts 必须是**真实 epoch 秒**：fetch_benchmark 会用 _bar_date(ts) 与窗口比对，
-    # 用 toordinal*86400 这类伪时间戳会落到窗口外，从而假报「no bar data」。
-    import calendar
-    idx_bars = [Bar(ts=calendar.timegm((d0 + timedelta(days=i)).timetuple()),
-                    open=D(100 + i), high=D(100 + i), low=D(100 + i),
-                    close=D(100 + i), volume=D(1)) for i in range(10)]
+    idx_bars = _bars(range(100, 110), d0, volume=1)
 
     class _HasIndex:
         async def get_bars(self, symbol, timeframe, days):
