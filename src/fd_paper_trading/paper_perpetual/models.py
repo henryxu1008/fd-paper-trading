@@ -8,27 +8,28 @@ from sqlalchemy import CheckConstraint, DateTime, ForeignKey, JSON, Numeric, Str
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..persistence.base import Base
+from ..persistence.base import LocalExerciseBase
+from ..persistence.models import Account, User
 
 _MONEY = Numeric(24, 8)
 _JSON = JSON().with_variant(JSONB, "postgresql")
 
 
-class ExerciseWallet(Base):
+class ExerciseWallet(LocalExerciseBase):
     __tablename__ = "paper_perp_wallets"
     __table_args__ = (
         CheckConstraint("available >= 0 AND reserved >= 0", name="paper_perp_wallet_nonnegative"),
         CheckConstraint("scenario IN ('RESET','UP','DOWN')", name="paper_perp_known_scenario"),
     )
 
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
     available: Mapped[Decimal] = mapped_column(_MONEY)
     reserved: Mapped[Decimal] = mapped_column(_MONEY)
     scenario: Mapped[str] = mapped_column(String(8))
     journal_sequence: Mapped[int]
 
 
-class ExercisePosition(Base):
+class ExercisePosition(LocalExerciseBase):
     __tablename__ = "paper_perp_positions"
     __table_args__ = (
         CheckConstraint("side IN ('LONG','SHORT')", name="paper_perp_known_side"),
@@ -39,7 +40,7 @@ class ExercisePosition(Base):
     # A single active position per user's separately funded USDT wallet.
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("paper_perp_wallets.user_id"), primary_key=True)
     id: Mapped[uuid.UUID] = mapped_column(Uuid, unique=True)
-    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id"))
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(Account.id))
     side: Mapped[str] = mapped_column(String(5))
     quantity: Mapped[Decimal] = mapped_column(_MONEY)
     leverage: Mapped[int]
@@ -51,12 +52,12 @@ class ExercisePosition(Base):
     opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
-class ExerciseReceipt(Base):
+class ExerciseReceipt(LocalExerciseBase):
     __tablename__ = "paper_perp_receipts"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("paper_perp_wallets.user_id"), index=True)
-    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id"))
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(Account.id))
     position_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     kind: Mapped[str] = mapped_column(String(24))
     side: Mapped[str] = mapped_column(String(5))
@@ -67,7 +68,7 @@ class ExerciseReceipt(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
-class ExerciseJournal(Base):
+class ExerciseJournal(LocalExerciseBase):
     __tablename__ = "paper_perp_journal"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, unique=True)
@@ -79,7 +80,7 @@ class ExerciseJournal(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
-class ExerciseRequest(Base):
+class ExerciseRequest(LocalExerciseBase):
     __tablename__ = "paper_perp_requests"
 
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("paper_perp_wallets.user_id"), primary_key=True)

@@ -12,7 +12,7 @@ from ..config import get_settings
 from ..execution import PaperExecutionService
 from ..execution.stop_sweeper import StopSweeper
 from ..marketdata import MarketDataProvider, build_market_data_provider
-from ..persistence.base import Database, create_database
+from ..persistence.base import Database, ExchangeBase, LocalExerciseBase, create_database
 from ..realtime import ConnectionManager
 from ..strategy.runner import PaperRunSupervisor
 from ..wellknown import register as register_well_known
@@ -55,6 +55,8 @@ async def lifespan(app: FastAPI):
     # A resting stop's trigger point is "a new quote arrives"; a manually traded
     # account produces none on its own, so the sweeper supplies that tick.
     await app.state.stop_sweeper.start()
+    if app.state.exchange_sweeper:
+        app.state.exchange_sweeper.start()
     # Global kill switch: engaged at boot, no live order may rest. Paper is
     # untouched (the sweep filters execution_mode == "live").
     if not app.state.paper_only and getattr(app.state.settings, "live_kill_switch", False):
@@ -68,6 +70,8 @@ async def lifespan(app: FastAPI):
     finally:
         # Cancel runner tasks without touching run status so the next boot's
         # recover() resumes them.
+        if app.state.exchange_sweeper:
+            await app.state.exchange_sweeper.stop()
         await app.state.stop_sweeper.stop()
         await app.state.strategy_runner.shutdown()
         await app.state.realtime.stop()
@@ -79,6 +83,7 @@ def create_app(
     web_dist_dir: Path | None = None,
     *,
     paper_only: bool = False,
+    paper_exchange: bool = False,
 ) -> FastAPI:
     """Build the FastAPI app.
 
@@ -89,6 +94,8 @@ def create_app(
     unmatched non-API GET paths fall back to ``index.html`` for client-side
     routing. Defaults to ``<repo>/web/dist``.
     """
+    if paper_exchange and not paper_only:
+        raise ValueError("The practice exchange requires local paper-only mode")
     settings = get_settings()
     url = database_url or settings.database_url
 
@@ -128,6 +135,7 @@ def create_app(
     )
     app.state.settings = settings
     app.state.paper_only = paper_only
+    app.state.exchange_sweeper = None
     if market_data_provider is not None and not paper_only:
         provider = market_data_provider
     else:
@@ -181,9 +189,22 @@ def create_app(
             from ..paper_markets.domain import utcnow
             from .routes import paper_markets, paper_perpetual
 
+            app.state.db.local_schemas = (LocalExerciseBase.metadata,)
             app.state.paper_market_clock = utcnow
             app.include_router(paper_perpetual.router, prefix="/api/v1")
             app.include_router(paper_markets.router, prefix="/api/v1")
+            if paper_exchange:
+                from ..execution.service import RateLimiter
+                from ..paper_exchange.sweeper import ExchangeSweeper
+                from .routes import paper_exchange as exchange_routes
+
+                app.state.db.local_schemas += (ExchangeBase.metadata,)
+                app.state.exchange_clock = lambda: int(app.state.paper_market_clock().timestamp())
+                app.state.exchange_limiter = RateLimiter(rate=5, burst=15)
+                app.state.exchange_sweeper = ExchangeSweeper(app)
+                app.include_router(exchange_routes.router, prefix="/api/v1")
+        elif paper_exchange:
+            raise ValueError("The practice exchange requires a dedicated loopback PostgreSQL database")
     app.include_router(groups.router, prefix="/api/v1")
     app.include_router(instruments.router, prefix="/api/v1")
     app.include_router(ws_route.router)  # mounts /ws at root
@@ -200,6 +221,8 @@ def create_app(
                     return {"status": "ok", "last_surface_report": state}
             except Exception:  # noqa: BLE001 — 自报态绝不影响健康面本体
                 pass
+        if paper_exchange:
+            return {"status": "ok", "mode": "local_paper", "exchange": True}
         if paper_only:
             return {"status": "ok", "mode": "local_paper"}
         return {"status": "ok"}

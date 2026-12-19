@@ -85,11 +85,7 @@ async def test_code_strategy_allowed_and_backtests_when_enabled(client, app):
     assert r.status_code == 202, r.text
     run_id = r.json()["id"]
 
-    # Poll to COMPLETED (sandbox subprocesses are slowish but sub-second total).
-    #
-    # 30s 上限而非 10s：这条用例在跑全量时偶发假红（实测 1 次/两轮），原因是
-    # 沙箱子进程 + 后台回测任务与紧轮询抢同一个 SQLite 连接，机器负载高时
-    # 10s 窗口不够。窗口放宽只影响"多久判失败"，不影响"失败是否被判定"。
+    # Poll on a separate transaction while the sandbox backtest runs.
     for _ in range(600):
         r = await client.get(f"/api/v1/strategy-runs/{run_id}", headers=h)
         d = r.json()
@@ -98,11 +94,7 @@ async def test_code_strategy_allowed_and_backtests_when_enabled(client, app):
         await asyncio.sleep(0.05)
     assert d["status"] == "COMPLETED", d
     assert d["stats"]["trade_count"] >= 1
-    # Re-read once: the poll response and the equity-points read can land on
-    # either side of the completion commit under load (one CI run saw
-    # COMPLETED with an empty list; a fresh read had them). The assertion
-    # stays — a run that really has no points must still fail here.
-    d = (await client.get(f"/api/v1/strategy-runs/{run_id}", headers=h)).json()
+    # COMPLETED must already include the committed equity points.
     assert d["equity_points"], d
 
 

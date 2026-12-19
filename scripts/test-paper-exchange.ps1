@@ -1,0 +1,36 @@
+#requires -Version 7.2
+# Use a disposable database for matching, concurrent wallet writes and settlement tests.
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $PSScriptRoot
+$Python = Join-Path $Root '.venv\Scripts\python.exe'
+$Compute = if ($env:FD_QUANT_REPO) { $env:FD_QUANT_REPO } else { Join-Path (Split-Path -Parent $Root) 'fd-quant' }
+if (!(Test-Path -LiteralPath $Python)) { throw 'Run py -m uv sync --locked --python 3.12 in the project first.' }
+if (!(Test-Path -LiteralPath (Join-Path $Compute 'fd_quant\compute\server.py'))) {
+  throw 'The shared test fixture needs a runnable fd-quant checkout. Set FD_QUANT_REPO as shown in README.local-paper.md.'
+}
+$Original = $env:FD_EXCHANGE_TEST_URL
+$OriginalPassword = $env:POSTGRES_PASSWORD
+$ContainerId = $null
+Push-Location -LiteralPath $Root
+try {
+  $env:POSTGRES_PASSWORD = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+  $ContainerId = docker run --pull never --rm -d --publish '127.0.0.1::5432' --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD -e POSTGRES_DB=paper_trading_local postgres:17.2-alpine
+  if ($LASTEXITCODE -or $ContainerId -notmatch '^[a-f0-9]{64}$') { throw 'Could not launch disposable PostgreSQL' }
+  $Binding = docker port $ContainerId 5432/tcp
+  if ($LASTEXITCODE -or $Binding -notmatch '^127\.0\.0\.1:(\d+)$') { throw 'Expected a loopback test port' }
+  $env:FD_EXCHANGE_TEST_URL = "postgresql+asyncpg://postgres:$($env:POSTGRES_PASSWORD)@$Binding/paper_trading_local"
+  $env:POSTGRES_PASSWORD = $OriginalPassword
+  for ($i=0; $i -lt 30; $i++) {
+    docker exec $ContainerId pg_isready -h 127.0.0.1 -U postgres -d paper_trading_local | Out-Null
+    if (!$LASTEXITCODE) { break }
+    Start-Sleep -Seconds 1
+  }
+  if ($i -eq 30) { throw 'Test database did not start' }
+  & $Python -m pytest tests/test_paper_exchange.py tests/unit/test_exchange_market.py --tb=short -ra
+  if ($LASTEXITCODE) { throw 'Practice venue tests failed' }
+} finally {
+  $env:POSTGRES_PASSWORD = $OriginalPassword
+  $env:FD_EXCHANGE_TEST_URL = $Original
+  if ($ContainerId -match '^[a-f0-9]{64}$') { docker stop --timeout 5 $ContainerId | Out-Null }
+  Pop-Location
+}

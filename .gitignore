@@ -20,6 +20,7 @@ wheels/
 
 # Frontend (web/) build artifacts and deps
 web/dist/
+web/dist-exchange/
 web/node_modules/
 web/copilot-runtime/node_modules/
 

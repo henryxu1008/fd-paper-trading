@@ -15,11 +15,17 @@ from fd_paper_trading.persistence.base import init_db
 TEST_DB_URL = "sqlite+aiosqlite://"
 
 
+@pytest.fixture
+def app_database_url():
+    """Concurrent test modules can override this to use an isolated SQLite file."""
+    return TEST_DB_URL
+
+
 @pytest_asyncio.fixture
-async def app():
+async def app(app_database_url):
     # Explicit simulated provider so tests never hit the network.
     application = create_app(
-        database_url=TEST_DB_URL,
+        database_url=app_database_url,
         market_data_provider=SimulatedMarketDataProvider(),
     )
     await init_db(application.state.db)
@@ -247,6 +253,15 @@ def error_response_fixture():
 # ===== fd-quant compute plane (backtest-engine-v2, design D2) =====
 
 
+def _compute_python(repo):
+    """Use the compute checkout's interpreter on either Windows or POSIX."""
+    import os
+    import sys
+
+    path = repo / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return path if path.exists() else sys.executable
+
+
 def _warm_compute_plane(url: str, proc) -> None:
     """Port-open != ready: uvicorn binds its socket before the heavy compute
     imports finish, so on a loaded CI runner the first MCP ``initialize`` can
@@ -306,9 +321,7 @@ def compute_plane_server():
     if not (candidate / "fd_quant" / "compute" / "server.py").exists():
         pytest.skip(f"fd-quant checkout not found at {candidate} (set FD_QUANT_REPO)")
 
-    python = candidate / ".venv" / "bin" / "python"
-    if not python.exists():
-        python = Path("python3")
+    python = _compute_python(candidate)
 
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -379,9 +392,7 @@ def _compute_plane_for_backtests(request):
             f"requires it (set FD_QUANT_REPO to the checkout)"
         )
 
-    python = candidate / ".venv" / "bin" / "python"
-    if not python.exists():
-        python = Path("python3")
+    python = _compute_python(candidate)
 
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

@@ -24,6 +24,7 @@ dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
     "requests>=2.31",
+    "numpy>=1.26",
     "fastmcp>=4.2.4,<5",
     # Library import of the open-data ontology (read_range bulk series API is
     # required by the fd-open-data market-data provider).

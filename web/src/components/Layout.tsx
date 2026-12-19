@@ -2,7 +2,7 @@ import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../store/auth";
 import AccountSwitcher from "./AccountSwitcher";
 import SymbolSearch from "./SymbolSearch";
-import { LOCAL_PAPER } from "../lib/localPaper";
+import { LOCAL_PAPER, PAPER_EXCHANGE } from "../lib/localPaper";
 
 export default function Layout() {
   const logout = useAuth((s) => s.logout);
@@ -26,6 +26,7 @@ export default function Layout() {
           flexWrap: "wrap",
         }}
       >
+        {PAPER_EXCHANGE && <a href="/">返回 FD Paper</a>}
         <strong style={{ fontSize: 16 }}>{LOCAL_PAPER ? "Paper Trading" : "fd-paper-trading"}</strong>
         {LOCAL_PAPER && <span className="muted">模拟行情 · 虚拟资金</span>}
         <nav style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>

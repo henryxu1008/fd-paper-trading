@@ -1,0 +1,23 @@
+import { matchPath } from "react-router-dom";
+import type { Product } from "./types";
+
+export const pages = {
+  markets: "/markets",
+  leaders: "/copy-trading",
+  wallet: "/wallet",
+  account: "/account",
+};
+export const products: Record<Product, string> = { spot: "/trade", futures: "/futures", options: "/options" };
+
+// The login return allowlist comes from the same route map as the router. Never redirect
+// to another origin or the sign-in form, even if the stored router state is malformed.
+export function afterLogin(from: unknown) {
+  const home = products.spot + "/BTCUSDT";
+  if (typeof from !== "string" || !from.startsWith("/") || from.startsWith("//") || from.includes("\\")) return home;
+  const path = from.split(/[?#]/, 1)[0];
+  if (Object.values(pages).some(page => matchPath(page, path))) return from;
+  return Object.values(products).some(page => {
+    const match = matchPath(page + "/:symbol", path);
+    return match && /^[A-Za-z]{5,12}$/.test(match.params.symbol ?? "");
+  }) ? from : home;
+}

@@ -22,7 +22,7 @@ import StrategyDetailPage from "./pages/StrategyDetailPage";
 import TokensPage from "./pages/TokensPage";
 import MobileApp from "./mobile/MobileApp";
 import PaperMarketCenter from "./components/PaperMarketCenter";
-import { LOCAL_PAPER } from "./lib/localPaper";
+import { LOCAL_PAPER, PAPER_EXCHANGE } from "./lib/localPaper";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
@@ -79,7 +79,7 @@ function AppContent() {
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <BrowserRouter basename={PAPER_EXCHANGE ? "/classic" : "/"}>
         <RealtimeBridge />
         <AppContent />
       </BrowserRouter>

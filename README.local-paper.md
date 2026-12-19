@@ -1,34 +1,105 @@
-# 本机模拟交易
+# FD Paper 本机模拟交易
 
-本分支基于 MIT 许可的 fd-paper-trading。Windows 本地运行版保留注册登录、虚拟资金账户、现货持仓、模拟成交和订单历史。不连接交易所，不接受真实充值，不提供实盘或测试网下单。
+在 Windows 上运行一个本地练习站。注册后首次打开钱包会自动记入 **10,000 模拟 USDT**。报价、成交和演示交易员均由本机生成，练习金无现金价值。请使用专用测试邮箱和密码。
 
-## 启动
+[首页](http://127.0.0.1:38981/) · [全部行情](http://127.0.0.1:38981/markets) · [BTC 现货](http://127.0.0.1:38981/trade/BTCUSDT) · [永续合约](http://127.0.0.1:38981/futures/BTCUSDT) · [期权](http://127.0.0.1:38981/options/BTCUSDT) · [模拟跟单](http://127.0.0.1:38981/copy-trading) · [我的钱包](http://127.0.0.1:38981/wallet) · [页面验收](./design-qa.md)
 
-安装 Git、PowerShell 7、Python Launcher、Node.js 与 Docker Desktop。确保本机有 `postgres:17.2-alpine` 镜像；启动脚本不会自动拉取镜像。第一次在项目目录执行：
+![FD Paper 市场首页](./docs/paper-exchange/home-desktop.jpg)
+
+## 启动和停止
+
+安装 PowerShell 7.2 或更高版本、Python 3.12 与 uv、Node.js 20 或更高版本及 npm、Docker Desktop。打开 Docker Desktop，使用 Linux 容器。在项目目录执行下面的命令。若已安装 uv 并且已有数据库镜像，可直接运行最后一行。
 
 ```powershell
-py -m uv sync --locked --python 3.12
+py -m pip install uv
+docker pull postgres:17.2-alpine
+pwsh -NoProfile -File scripts/start-paper-exchange.ps1
+```
+
+第一次启动会按 `uv.lock` 和 `web/package-lock.json` 准备依赖并构建网页，需要访问包仓库。脚本只在本机寻找指定的 PostgreSQL 镜像。日常启动复用本地环境和产物。前端源码更新时会重新构建，使用 `-Rebuild` 可主动同步 Python 环境并重建页面。启动脚本不会替换已运行的后端进程。后端代码或依赖变化后先停止再启动。
+
+```powershell
+pwsh -NoProfile -File scripts/stop-paper-exchange.ps1
+pwsh -NoProfile -File scripts/start-paper-exchange.ps1 -Rebuild
+```
+
+- 服务启动后打开 [127.0.0.1:38981](http://127.0.0.1:38981/)。[健康检查](http://127.0.0.1:38981/health) 应返回 `status=ok`、`mode=local_paper`、`exchange=true`。
+- 如需查看控制台日志，在停止后用 `-Foreground` 启动。停止脚本接受 `-WhatIf` 预览或 `-KeepDatabaseRunning` 只停应用。停止不会删除容器或清空数据。
+- 数据库使用容器 `paper-trading-exchange-pg`，只绑定 `127.0.0.1:38982`。系统为当前 Windows 用户保存数据库凭据和后台日志，目录是 `%LOCALAPPDATA%\PaperTradingExchange`。请保留数据库容器和凭据文件。重启后需重新登录，历史数据仍在。
+- 发现名称、端口或凭据冲突时脚本会中止。先检查 Docker Desktop 和 `app.stderr.log`。请勿用删除容器、删除凭据或重置卷的办法排错。
+- 服务只监听本机回环地址。手机布局可以缩窄浏览器窗口检查。外部手机无法直接访问此地址。项目没有打包 APK、iOS 安装描述文件、在线客服或真实资金入口。
+
+## 三分钟体验
+
+1. 在首页切换中文或 English，注册本机账户。进入钱包，确认流水中只有一笔初始练习金。
+2. 在「行情」切换大宗商品、加密货币、股票或外汇。搜索支持名称和交易对，方向键选择、回车进入、Esc 关闭。星标自选与语言保存在当前浏览器。
+3. 在 BTC 现货页输入数量 `0.01`，查看预估费用。尝试低于卖一价的限价买单，未成交时可在「当前委托」撤单。点击盘口价格能直接填入限价。
+4. 在顶部切换合约或期权，保留当前交易对。可以查看逐仓杠杆对应的预计强平价，或选择一分钟的模拟欧式期权并观察到期结算。每次提交都会改变本机模拟余额。
+5. 打开「我的钱包 → 资金流水」，点击事件查看订单编号、成交价、各笔手续费、净损益及可用余额。点击「更多 → 模拟跟单」查看回测排名，关注后可在「我的跟单」追踪或取消。
+6. 窄屏下由交易页顶部标签切换下单、图表、盘口和市场。期权页只提供交易、图表和市场。图表支持切换周期、分时、均线、布林带、MACD、KDJ、RSI、缩放和全屏。
+
+![登录后的现货交易终端](./docs/paper-exchange/terminal-desktop.jpg)
+
+## 模拟规则
+
+| 范围 | 本机规则 |
+| --- | --- |
+| 市场 | 8 个商品、10 个加密货币、5 个股票、4 个外汇，共 27 对。加密货币全天开放，其他品种按 UTC 周一至周五开放。周末使用最后有效报价，仅允许卖出现货、平仓和撤单，不模拟节假日。 |
+| 行情 | 每 2 秒一笔模拟成交，图表、标记价、买卖价和自动撮合共用同一序列。K 线周期为 1m、5m、15m、1h、4h、1d。涨跌幅相对上个交易日同一时刻。盘口每边 12 档，数量用于演示，展示最近 30 笔模拟成交。 |
+| 钱包 | 一个用户共用一份模拟资金。1 USDT 固定折合 1 USD 或 150 JPY。数量精度 6 位小数，现金精度 8 位。新买入和开仓的最小名义委托额为 1 USDT。每个用户最多保留 100 个活动挂单和仓位。 |
+| 现货 | 市价买入按卖一、卖出按买一全额成交。限价可立即成交时按最优对手价预估和撮合，保留原委托价。挂单按限价冻结买方资金及手续费或锁定卖方持仓，撤单时释放。最低委托额按即时成交价或挂单限价计算。单边费用 0.1%，不模拟排队或部分成交。 |
+| 永续 | 逐笔逐仓做多或做空，10 档杠杆从 1× 到 100×。双边各收 0.04%，维持保证金率 0.5%。达到阈值自动按对手价结算，不计资金费。手动平仓一次结清该笔。1× 多仓没有正数强平线。 |
+| 期权 | 仅买入看涨或看跌，平值或向虚值方向偏移 1–100 个最小价格单位。到期为 1、5、15、60 分钟，对应练习费率为 0.05%、0.1%、0.2%、0.4%。每单位权利金至少一个价格跳动。到期按当时标的价格与行权价的正向差额乘数量结算。无提前行权和转售。 |
+| 跟单 | 排行来自 6 个内置示例。用最近 21 天的 126 根已完成 4 小时 K 线回放，按收盘价成交并计现货费，不计滑点。可按账户关注、取消和查看列表。跟单仅跟踪表现，不自动为用户下单。 |
+| 数据恢复 | 后台任务处理触价、强平及到期。重启后根据记录的处理时间回放首个触发点。行情时间戳超过 16 秒时拒绝下单和平仓，仍允许撤单。网络中断后可用原请求编号核实结果，重复请求不会重复扣款。 |
+
+钱包权益汇总可用金额、买单冻结、现货市值、合约权益与期权内在价值，不预扣未来平仓费。资金流水按可用金额的变化记账，开仓、平仓分别记录费用。权利金已在买入时扣除，结算时的到账金额可能与净损益不同。
+
+## 代码与运行边界
+
+- `scripts/start-paper-exchange.ps1` 最终调用 `scripts/start-paper-local.ps1 -Exchange` 和 `python -m fd_paper_trading.local_paper --port 38981 --exchange`。只有显式本机模拟模式和指定的回环 PostgreSQL 数据库能挂载 `/api/v1/exchange`。本机入口不挂载实盘配置、自定义策略执行接口或 MCP。
+- [模拟行情与交易](./src/fd_paper_trading/paper_exchange/)复用仓库的模拟撮合、平均成本、逐仓计算和模板回测。NumPy 生成可重放的逐笔序列。钱包事务使用 PostgreSQL 行锁，同一账户的请求编号有唯一约束。本机表按运行模式单独注册，通用 Alembic 元数据不含练习表。
+- [页面入口](./web/src/exchange/main.tsx)通过 `paper-exchange` 模式单独构建到 `web/dist-exchange`。使用 React、TanStack Query、Zustand、TradingView Lightweight Charts、technicalindicators、decimal.js、Tabler Icons、cryptocurrency-icons 及 react-circular-progressbar。[许可证与声明](./web/public/third-party/)随构建提供。站内品牌和插图为 FD Paper 专用。
+- [经典工作台](http://127.0.0.1:38981/classic/)沿用同一登录身份，保留原来的独立账户、BTC 场景和黄金练习数据。手动改价和自动撮合各用自己的账本，两边不转账。如果要使用原 `38581` 实例的数据，按照下一节启动原实例。
+- 组件依据 [GATAS 公开网页](https://gatasexchange.com/)开发。没有访问其私有账户、复制品牌与下载包或接入第三方交易接口。费率、时段、生成行情、跟单和结算均是本项目练习规则，不代表参考站内部规则。本机版本未做公网部署验收。
+
+## 原本机练习入口
+
+原入口使用 `127.0.0.1:38581`、独立数据库端口 `38582`、容器 `paper-trading-local-pg` 和 `%LOCALAPPDATA%\PaperTradingMvp`。两套实例可以共存。准备同一项目的 Python、npm 依赖和 PostgreSQL 镜像后执行以下命令。
+
+```powershell
 Push-Location web
-npm ci --ignore-scripts
 npm run build -- --mode local-paper
 Pop-Location
 pwsh -NoProfile -File scripts/start-paper-local.ps1
 ```
 
-打开 http://127.0.0.1:38581/；手机布局为同一站点的 `/m`。注册一个**仅用于本机演示**的账户，再创建模拟资金账户。可在搜索或观察列表打开 BTC-USD、ETH-USD。行情由本地程序生成，不代表任何市场的真实报价。
+在 [原本机站点](http://127.0.0.1:38581/) 中注册并创建独立模拟资金账户。原版手机入口为 `/m`。原版交易终端的布局参考 [tbt-paper-terminal](https://github.com/TheNewMikeMusic/tbt-paper-terminal/tree/a82fab28f59d889837bf96e359a23b92ffca1e3d)。保留的 `scripts/verify-paper-local.py` 和 `web/verify-paper-local.mjs` 面向此原版入口。
 
-- 网站和独立 PostgreSQL 分别只绑定 `127.0.0.1:38581`、`127.0.0.1:38582`。
-- 启动脚本保留本机模拟订单与账户，不改其他 Docker 应用。每次应用进程重启后重新登录，历史数据仍在专用容器中。不要删除容器或本机专用状态目录，除非确实要丢弃模拟数据。
-- 这个入口不挂载实盘配置、策略或 MCP，也拒绝非模拟订单。上游通用启动命令并不是本地模拟入口。
-- 进入「交易终端」查看同屏价格图、最近模拟买卖报价、模拟下单和账户摘要；手机沿用底部导航。没有真实盘口数据时不展示深度。布局参考 Apache-2.0 的 [tbt-paper-terminal](https://github.com/TheNewMikeMusic/tbt-paper-terminal/tree/a82fab28f59d889837bf96e359a23b92ffca1e3d)，未复制代码、静态资源、订单引擎或行情生成。合约、跟单、真实行情与对外发布均不在本次范围。
+## 开发验证
 
-## 验证
+网页和本机服务的日常运行无需启动 fd-quant。仓库共享 pytest 夹具要求真实的 [fd-quant](https://github.com/FindDataTechnology/fd-quant) 测试依赖。将它检出在同级目录并准备 `.[server]` 环境，或将 `FD_QUANT_REPO` 指向已有检出目录。
 
-启动后可重复跑下面的用例。它们只连接本机模拟器，并创建独立的测试账号。
+合约一致性检查会逐字节比对两份源码。Windows 上如需新检出上游，使用 `git clone -c core.autocrlf=false https://github.com/FindDataTechnology/fd-quant.git ..\fd-quant` 保留 LF 换行。本仓库的 `.gitattributes` 已固定镜像文本的换行格式。不要为消除换行差异更新合约指纹。
+
+如果从旧分支直接切换过来，Git 可能保留原本的 CRLF 文件。用 `git ls-files --eol src/fd_paper_trading/_vendor` 检查。发现 `i/lf w/crlf` 时，可在目标版本上运行 `git worktree add --detach ..\fd-paper-clean HEAD`，在新目录执行安装和测试，保留原工作目录中的改动。
 
 ```powershell
-.venv\Scripts\python scripts/verify-paper-local.py
-node web/verify-paper-local.mjs
+$env:FD_QUANT_REPO = (Resolve-Path ..\fd-quant).Path
+$env:FD_QUANT_ROOT = $env:FD_QUANT_REPO
+Push-Location $env:FD_QUANT_REPO
+py -m uv venv .venv --python 3.12
+py -m uv pip install --python .venv\Scripts\python.exe -e ".[server]"
+Pop-Location
+
+.\.venv\Scripts\python.exe scripts/check_contract_drift.py --check
+.\.venv\Scripts\python.exe scripts/check_contract_drift.py --selfcheck
+pwsh -NoProfile -File scripts/test-paper-exchange.ps1
+Push-Location web
+npm run lint
+npm test
+npm run build:exchange
+Pop-Location
 ```
 
-覆盖注册登录、双账号隔离、普通并行模拟买单、重复提交不重复记账、现金和持仓对账、撤单、T+0 平仓、UTC 当日盈亏以及 Edge 桌面和 390px 页面。上游全量后端测试另需真实的 fd-quant 测试依赖。本地启动验收不等于可公开部署；生产之前应完成依赖审计与全套回归。
+专项脚本使用回环随机端口和一次性 PostgreSQL 容器，结束时停止测试容器。测试覆盖并发、幂等、账户隔离、成本分摊、触价回放、强平、期权结算、跟单和新旧数据库模式隔离。重启测试会在发出任何账户请求前直接检查到期时刻和入账次数，避免读取钱包时的自动撮合掩盖后台故障。不要将 `FD_EXCHANGE_TEST_URL` 指向保存用户练习记录的数据库。完整 Linux 回归配置见 [CI](./.github/workflows/ci.yml)。

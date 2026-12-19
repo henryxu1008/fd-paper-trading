@@ -46,6 +46,7 @@ from ..persistence.repositories import (
 from .costs import CostModel, apply_costs
 from .fill_engine import FillResult, SimFillEngine
 from .lots import available, consume_fifo, new_lot
+from .positions import apply_average_fill
 
 # How old a quote may be and still be traded against. Daily-close-derived quotes
 # (``fd_open_data``) stay valid through a weekend or a short holiday, so the
@@ -862,44 +863,4 @@ class PaperExecutionService:
             settlement_rule=lot.settlement_rule or "T+1",
         )
 
-    @staticmethod
-    def _update_position(
-        position: Position, side: str, qty: Decimal, price: Decimal,
-        realized: Decimal | None = None,
-    ) -> Decimal:
-        """Maintain the averaged position from a fill; return the realized amount.
-
-        ``realized`` is supplied by the caller when it computed PnL from lots
-        (the authoritative figure); this method still maintains ``quantity`` and
-        ``avg_price`` for the positions view, and adds the realized amount to the
-        lifetime accumulator. When ``realized`` is None (no lots, legacy path) it
-        falls back to the average-cost arithmetic, matching the pre-lot behaviour.
-        """
-        signed = qty if side == OrderSide.BUY else -qty
-        old_qty = position.quantity
-        old_avg = position.avg_price
-
-        if old_qty == 0:
-            position.quantity = signed
-            position.avg_price = price
-            if realized:
-                position.realized_pnl += realized
-            return realized or Decimal("0")
-
-        same_direction = (old_qty > 0) == (signed > 0)
-        if same_direction:
-            new_qty = old_qty + signed
-            position.avg_price = (abs(old_qty) * old_avg + qty * price) / abs(new_qty)
-            position.quantity = new_qty
-            return Decimal("0")
-
-        # Reducing / closing / flipping.
-        closing = min(qty, abs(old_qty))
-        new_qty = old_qty + signed
-        if abs(signed) > abs(old_qty):
-            position.avg_price = price  # flipped to the other side
-        position.quantity = new_qty
-        if realized is None:
-            realized = (price - old_avg) * closing * (1 if old_qty > 0 else -1)
-        position.realized_pnl += realized
-        return realized
+    _update_position = staticmethod(apply_average_fill)

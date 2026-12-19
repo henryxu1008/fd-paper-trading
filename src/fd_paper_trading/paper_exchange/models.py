@@ -1,0 +1,102 @@
+"""The automatic paper venue is isolated from the classic manual scenario wallet."""
+
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Numeric, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from ..persistence.base import ExchangeBase
+from ..persistence.models import JSONB, User
+
+_CASH = Numeric(30, 8)
+_PRICE = Numeric(28, 12)
+
+
+class Following(ExchangeBase):
+    """Private watch list of public demo strategies. No account or order access."""
+
+    __tablename__ = "exchange_following"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
+    leader: Mapped[str] = mapped_column(String(32), primary_key=True)
+
+
+class Wallet(ExchangeBase):
+    __tablename__ = "exchange_wallets"
+    __table_args__ = (CheckConstraint("available >= 0", name="exchange_cash_nonnegative"),)
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
+    available: Mapped[Decimal] = mapped_column(_CASH)
+    sequence: Mapped[int] = mapped_column(BigInteger)
+
+
+class Holding(ExchangeBase):
+    __tablename__ = "exchange_holdings"
+    __table_args__ = (
+        CheckConstraint("quantity >= locked AND locked >= 0", name="exchange_covered_sells"),
+        CheckConstraint("cost_basis >= 0 AND (quantity > 0 OR cost_basis = 0)", name="exchange_basis"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_wallets.user_id"), primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    quantity: Mapped[Decimal] = mapped_column(_CASH)
+    locked: Mapped[Decimal] = mapped_column(_CASH)
+    # Exact remaining USDT debit. The rounded, quote-denominated average is for display.
+    cost_basis: Mapped[Decimal] = mapped_column(_CASH)
+    avg_price: Mapped[Decimal] = mapped_column(_PRICE)
+    realized_pnl: Mapped[Decimal] = mapped_column(_CASH)
+
+
+class Trade(ExchangeBase):
+    __tablename__ = "exchange_trades"
+    __table_args__ = (
+        Index("ix_exchange_trade_active", "status", "user_id"),
+        Index("ix_exchange_trade_history", "user_id", "created_at"),
+        CheckConstraint("quantity > 0 AND collateral >= 0 AND fee >= 0", name="exchange_positive_trade"),
+        CheckConstraint(
+            "(product = 'spot' AND side IN ('BUY', 'SELL')) OR "
+            "(product = 'futures' AND side IN ('LONG', 'SHORT') AND leverage BETWEEN 1 AND 100) OR "
+            "(product = 'options' AND side IN ('CALL', 'PUT') AND expires_at IS NOT NULL)",
+            name="exchange_valid_product",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_wallets.user_id"))
+    symbol: Mapped[str] = mapped_column(String(16))
+    product: Mapped[str] = mapped_column(String(12))
+    side: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(16))
+    quantity: Mapped[Decimal] = mapped_column(_CASH)
+    limit_price: Mapped[Decimal | None] = mapped_column(_PRICE)
+    entry_price: Mapped[Decimal | None] = mapped_column(_PRICE)
+    exit_price: Mapped[Decimal | None] = mapped_column(_PRICE)
+    leverage: Mapped[int | None]
+    strike: Mapped[Decimal | None] = mapped_column(_PRICE)
+    collateral: Mapped[Decimal] = mapped_column(_CASH)
+    fee: Mapped[Decimal] = mapped_column(_CASH)
+    realized_pnl: Mapped[Decimal | None] = mapped_column(_CASH)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    checked_at: Mapped[int] = mapped_column(BigInteger)
+    expires_at: Mapped[int | None] = mapped_column(BigInteger)
+    finished_at: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class Entry(ExchangeBase):
+    """One cash movement per command, including zero-value inventory holds."""
+
+    __tablename__ = "exchange_entries"
+    __table_args__ = (
+        UniqueConstraint("user_id", "request_id", name="uq_exchange_entry_request"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_wallets.user_id"), primary_key=True)
+    sequence: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    trade_id: Mapped[UUID | None] = mapped_column(ForeignKey("exchange_trades.id"))
+    request_id: Mapped[UUID | None]
+    intent: Mapped[dict | None] = mapped_column(JSONB)
+    kind: Mapped[str] = mapped_column(String(16))
+    amount: Mapped[Decimal] = mapped_column(_CASH)
+    balance: Mapped[Decimal] = mapped_column(_CASH)
+    fee: Mapped[Decimal | None] = mapped_column(_CASH)
+    occurred_at: Mapped[int] = mapped_column(BigInteger)

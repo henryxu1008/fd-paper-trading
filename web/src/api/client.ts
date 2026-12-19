@@ -1,5 +1,6 @@
 import axios from "axios";
 import { useAuth } from "../store/auth";
+import { PAPER_EXCHANGE } from "../lib/localPaper";
 
 export const api = axios.create({ baseURL: "/api/v1" });
 
@@ -16,10 +17,11 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (r) => r,
   (error) => {
-    if (error?.response?.status === 401) {
+    if (error?.response?.status === 401 && error?.config?.url !== "/auth/login") {
       useAuth.getState().logout();
-      if (typeof location !== "undefined" && location.pathname !== "/login") {
-        location.assign("/login");
+      if (typeof location !== "undefined") {
+        const login = PAPER_EXCHANGE && /^\/classic(?:\/|$)/.test(location.pathname) ? "/classic/login" : "/login";
+        if (location.pathname !== login) location.assign(login);
       }
     }
     return Promise.reject(error);

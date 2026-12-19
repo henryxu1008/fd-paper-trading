@@ -1,0 +1,212 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { IconArrowRight, IconChevronLeft, IconChevronRight, IconLogout } from "@tabler/icons-react";
+import { api } from "../api/client";
+import { useAuth } from "../store/auth";
+import { useExchange } from "./data";
+import { amount, fmt, pairName, routeFor, signed, tone, utc } from "./format";
+import { eventLabel, productLabel, sideLabel, useLanguage, useT } from "./language";
+import { AssetIcon, Loading } from "./ui";
+import { EntryDetail } from "./EntryDetail";
+import type { Entry, Ledger, Portfolio, Product } from "./types";
+
+const tabs = ["holdings", "orders", "futures", "options", "history"] as const;
+type Tab = typeof tabs[number];
+const pnl = (value: string | null | undefined) =>
+  value == null ? "—" : <span className={tone(value)}>{signed(value, 6)}</span>;
+
+function Table({ columns, rows }: {
+  columns: string[];
+  rows: { key: string | number; cells: ReactNode[] }[];
+}) {
+  const t = useT();
+  if (!rows.length) return <p className="empty">{t("暂无记录", "No records yet")}</p>;
+  return <div className="records"><table>
+    <thead><tr>{columns.map(name => <th key={name}>{name}</th>)}</tr></thead>
+    <tbody>{rows.map(row => <tr key={row.key}>{row.cells.map((cell, i) =>
+      <td key={columns[i]} data-label={columns[i]}>{cell}</td>)}</tr>)}</tbody>
+  </table></div>;
+}
+
+function Pair({ symbol, product = "spot" }: { symbol: string; product?: Product }) {
+  const { snapshot } = useExchange();
+  const market = snapshot?.markets.find(m => m.symbol === symbol);
+  return <Link className="pair-inline" to={routeFor(product, symbol)}>
+    {market ? <><AssetIcon market={market} size={21} />{pairName(market)}</> : symbol}
+  </Link>;
+}
+
+function LedgerTable({ wallet }: { wallet: Portfolio }) {
+  const t = useT();
+  const [pages, setPages] = useState<number[]>([]);
+  const [selected, setSelected] = useState<Entry>();
+  const cursor = pages[pages.length - 1];
+  const page = useQuery({
+    queryKey: ["exchange", "portfolio", "history", wallet.user.id, cursor],
+    enabled: !!cursor,
+    queryFn: async ({ signal }) => (await api.get<Ledger>("/exchange/history", {
+      params: { before: cursor }, signal, timeout: 10000,
+    })).data,
+  });
+  const data = cursor ? page.data : wallet.history;
+  const before = data?.before;
+  return <>
+    {data ? <Table columns={[
+      t("时间 (UTC)", "Time (UTC)"), t("事件", "Event"), t("交易对", "Pair"),
+      t("数量", "Size"), t("价格", "Price"), t("手续费", "Fee"), t("已实现损益", "Realized P&L"),
+      t("可用变动", "Change"), t("可用余额", "Available"),
+    ]} rows={data.entries.map(e => ({
+      key: e.sequence,
+      cells: [<time dateTime={new Date(e.time * 1000).toISOString()}>{utc(e.time, true)}</time>,
+        <button className="ledger-event" onClick={() => setSelected(e)}>{t(...eventLabel[e.kind])}
+          {e.side && !["BUY", "SELL"].includes(e.kind) && <small>· {t(...sideLabel[e.side])}</small>}
+          <IconChevronRight size={14} /></button>,
+        e.symbol ? <Pair symbol={e.symbol} product={e.product} /> : "—", amount(e.quantity), amount(e.price),
+        amount(e.fee), pnl(e.realized_pnl), <span className={tone(e.amount)}>{amount(e.amount)}</span>, amount(e.balance)],
+    }))} /> : <Loading retry={page.isError ? () => void page.refetch() : undefined} />}
+    {selected && <EntryDetail entry={selected} onClose={() => setSelected(undefined)} />}
+    <div className="ledger-nav"><small>{t("点击事件查看详情。金额为模拟 USDT，价格以交易对报价币计。", "Select an event for details. Cash in practice USDT, prices in quote currency.")}</small>
+      {!!cursor && <button className="outline" onClick={() => setPages(pages.slice(0, -1))}>
+        <IconChevronLeft size={15} />{t("上一页", "Newer")}</button>}
+      {!!before && <button className="outline" onClick={() => setPages([...pages, before])}>
+        {t("下一页", "Older")}<IconChevronRight size={15} /></button>}
+    </div>
+  </>;
+}
+
+function Positions({ wallet, tab }: { wallet: Portfolio; tab: Tab }) {
+  const { stale, busy, unavailable, run, snapshot } = useExchange();
+  const t = useT();
+  const active = wallet.active;
+  const pair = t("交易对", "Pair"), quantity = t("数量", "Quantity"), action = t("操作", "Action");
+  const mark = t("标记价格", "Mark"), side = t("方向", "Side"), value = t("浮动损益", "Unrealized P&L");
+  const pending = busy || unavailable;
+  const time = Math.max(wallet.time, snapshot?.time ?? 0);
+  switch (tab) {
+    case "holdings":
+      return <Table columns={[pair, quantity, t("可卖", "Available"), t("持仓均价", "Avg. cost"), mark, t("市值", "Value"), value, action]}
+        rows={wallet.holdings.map(h => ({ key: h.symbol, cells: [
+          <Pair symbol={h.symbol} />, amount(h.quantity), amount(h.available), amount(h.avg_price), amount(h.mark),
+          amount(h.value), pnl(h.unrealized_pnl),
+          Number(h.available) > 0 ? <Link className="text-action" to={"/trade/" + h.symbol + "?side=sell#order"}>{t("卖出", "Sell")}</Link>
+            : t("已冻结", "Locked"),
+        ] }))} />;
+    case "orders":
+      return <Table columns={[pair, side, t("委托价格", "Limit"), quantity, mark, t("冻结", "Reserved"), t("委托时间 (UTC)", "Placed (UTC)"), action]}
+        rows={active.filter(r => r.product === "spot").map(r => ({ key: r.id, cells: [
+          <Pair symbol={r.symbol} />, t(...sideLabel[r.side]), amount(r.limit_price), amount(r.quantity), amount(r.mark),
+          r.side === "BUY" ? amount(r.collateral) + " USDT" : amount(r.quantity) + " " + r.symbol.replace(/(USDT?|JPY)$/, ""),
+          utc(r.created_at, true),
+          <button className="text-action" disabled={pending} onClick={() => void run({ action: "cancel", id: r.id })}>{t("撤单", "Cancel")}</button>,
+        ] }))} />;
+    case "futures":
+      return <Table columns={[pair, side, quantity, t("开仓价", "Entry"), mark, t("强平价", "Liquidation"), t("保证金", "Margin"), value, action]}
+        rows={active.filter(r => r.product === "futures").map(r => ({ key: r.id, cells: [
+          <Pair symbol={r.symbol} product={r.product} />,
+          <span className={r.side === "LONG" ? "up" : "down"}>{t(...sideLabel[r.side])} {r.leverage}×</span>,
+          amount(r.quantity), amount(r.entry_price), amount(r.mark), amount(r.liquidation_price), amount(r.collateral), pnl(r.unrealized_pnl),
+          <button className="text-action" disabled={pending || stale} onClick={() => snapshot && void run({
+            action: "close", id: r.id, quoted_at: snapshot.time,
+          })}>{t("平仓", "Close")}</button>,
+        ] }))} />;
+    case "options":
+      return <Table columns={[pair, side, quantity, t("行权价", "Strike"), mark, t("权利金", "Premium"), t("按现价到期损益", "P&L at current mark"),
+        t("到期 (UTC)", "Expiry (UTC)"), t("剩余时间", "Time left")]}
+        rows={active.filter(r => r.product === "options").map(r => ({ key: r.id, cells: [
+          <Pair symbol={r.symbol} product={r.product} />,
+          <span className={r.side === "CALL" ? "up" : "down"}>{t(...sideLabel[r.side])}</span>,
+          amount(r.quantity), amount(r.strike), amount(r.mark), amount(r.collateral), pnl(r.unrealized_pnl),
+          r.expires_at && utc(r.expires_at, true), r.expires_at && r.expires_at > time ? (r.expires_at - time) + "s" : t("结算中", "Settling"),
+        ] }))} />;
+    case "history":
+      return <LedgerTable wallet={wallet} />;
+  }
+}
+
+export function Activity({ product }: { product?: Product }) {
+  const { portfolio: wallet, placed } = useExchange();
+  const last = useRef(placed);
+  const t = useT();
+  const [params, setParams] = useSearchParams();
+  const [local, setLocal] = useState<Tab>(!product || product === "spot" ? "holdings" : product);
+  useEffect(() => {
+    if (placed && placed !== last.current && product) {
+      last.current = placed;
+      setLocal(product === "spot" ? placed.event === "HOLD" ? "orders" : "holdings" : product);
+    }
+  }, [placed, product]);
+  if (!wallet) return null;
+  const tab = product ? local : tabs.find(id => id === params.get("tab")) ?? "holdings";
+  const count = (product: Product) => wallet.active.filter(r => r.product === product).length;
+  const options: Record<Tab, [string, number?]> = {
+    holdings: [t("现货持仓", "Spot"), wallet.holdings.length],
+    orders: [t("当前委托", "Open orders"), count("spot")],
+    futures: [t("合约持仓", "Perpetuals"), count("futures")],
+    options: [t("期权持仓", "Options"), count("options")],
+    history: [t("资金流水", "Ledger")],
+  };
+  return <section className="panel activity">
+    <div className="category-tabs">{tabs.map(id => {
+      const [label, total] = options[id];
+      const suffix = total == null ? "" : " (" + total + ")";
+      return <button key={id} aria-label={label + suffix} aria-pressed={tab === id}
+        onClick={() => product ? setLocal(id) : setParams({ tab: id })}>
+        {label}{suffix && <span className={total === 0 ? "zero-count" : undefined}>{suffix}</span>}
+      </button>;
+    })}</div>
+    <Positions wallet={wallet} tab={tab} />
+  </section>;
+}
+
+function Protected({ children }: { children: (p: Portfolio) => ReactNode }) {
+  const { signedIn, portfolio, refresh, walletFailed } = useExchange();
+  const { pathname, search } = useLocation();
+  if (!signedIn) return <Navigate to="/login" replace state={{ from: pathname + search }} />;
+  return portfolio ? <>{children(portfolio)}</> : <Loading retry={walletFailed ? refresh : undefined} />;
+}
+
+export function Wallet() {
+  const t = useT();
+  return <Protected>{wallet => <div className="wallet">
+    <div className="page-top"><h1>{t("我的钱包", "My wallet")}</h1>
+      <Link className="outline" to="/account">{t("账户中心", "Account")}<IconArrowRight size={15} /></Link>
+    </div>
+    <section className="panel balances">
+      <div>
+        <p>{t("账户总权益", "Total equity")} · {t("模拟 USDT", "Practice USDT")}</p>
+        <strong>{fmt(wallet.equity, 4)}</strong>
+      </div>
+      <dl>{[
+        [t("可用练习金", "Available"), wallet.available], [t("挂单冻结", "Cash on hold"), wallet.reserved],
+        [t("现货市值", "Spot value"), wallet.spot], [t("合约权益", "Perpetual equity"), wallet.futures],
+        [t("期权内在价值", "Option intrinsic value"), wallet.options],
+      ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{amount(value)}</dd></div>)}</dl>
+      <nav>{(["spot", "futures", "options"] as const).map(p =>
+        <Link key={p} className={p === "spot" ? "primary" : "outline"} to={routeFor(p, "BTCUSDT")}>{t(...productLabel[p])}</Link>)}</nav>
+    </section>
+    <Activity />
+    <p className="wallet-note">{t("权益按模拟标记价格计算，未扣预计平仓费用。期权仅按内在价值计价。练习金无现金价值。",
+      "Equity uses synthetic marks before closing fees. Options are valued at intrinsic value. All funds are virtual.")}</p>
+  </div>}</Protected>;
+}
+
+export function ProfilePage() {
+  const t = useT();
+  const { lang, set } = useLanguage();
+  const logout = useAuth(s => s.logout);
+  const navigate = useNavigate();
+  return <Protected>{wallet => <div className="profile panel">
+    <h1>{t("账户中心", "Account")}</h1>
+    <dl><div><dt>{t("邮箱", "Email")}</dt><dd>{wallet.user.email}</dd></div>
+      <div><dt>{t("注册日期", "Registered")}</dt><dd>{wallet.user.created_at.slice(0, 10)}</dd></div>
+      <div><dt>{t("模式", "Mode")}</dt><dd>{t("本机模拟交易", "Local simulation")}</dd></div>
+      <div><dt>{t("显示语言", "Language")}</dt><dd><select aria-label={t("显示语言", "Display language")} value={lang}
+        onChange={e => set(e.target.value === "zh" ? "zh" : "en")}><option value="zh">中文</option><option value="en">English</option></select></dd></div>
+    </dl>
+    <Link className="primary" to="/wallet">{t("我的钱包", "Wallet")}</Link>
+    <Link className="outline" to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
+    <a href="/classic/" className="outline">{t("经典工作台 · 独立资金账户", "Classic workspace · Separate balances")}</a>
+    <button className="outline" onClick={() => { logout(); navigate("/"); }}><IconLogout size={16} />{t("退出登录", "Log out")}</button>
+  </div>}</Protected>;
+}

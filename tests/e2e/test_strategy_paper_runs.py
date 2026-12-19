@@ -2,13 +2,10 @@
 
 Two driving modes:
 
-* **Deterministic** (most tests): the run row is created directly in the DB and
-  ``_tick_once`` / ``_finalize_stop`` are called directly. This avoids spawning
-  the auto-task, whose cancellation mid-DB-statement corrupts the in-memory
-  SQLite StaticPool connection (a test-only artifact - Postgres pool handles it).
-* **Real loop** (ERROR-on-crash, full e2e): POST /runs spawns the task with
-  ``poll_seconds=0.01``; cleanup happens only once the task is sleeping (after
-  ERROR / after a graceful stop), so no mid-tick cancellation occurs.
+* **Deterministic** (most tests): create the run row and drive
+  ``_tick_once`` / ``_finalize_stop`` directly.
+* **Real loop**: POST /runs spawns the task with ``poll_seconds=0.01``.
+  API reads and the runner write concurrently and need separate transactions.
 
 Bar data is controlled by ``_ControlledProvider`` so new-bar detection is
 deterministic: a fresh daily series is primed on the first tick, and appending
@@ -422,7 +419,9 @@ async def test_e2e_start_tick_order_stop(client, app):
     # Stop via the API; the real task finalizes STOPPED gracefully.
     r = await client.post(f"/api/v1/strategy-runs/{run_id}/stop", headers=h)
     assert r.status_code == 200, r.text
-    assert r.json()["status"] == "STOPPED"
+    assert r.json()["status"] == "STOPPED", r.text
+    assert r.json()["params"]["last_bar_date"] == "2026-01-05"
+    assert len(await _orders_for_run(client, h, account_id, run_id)) == 1
 
 
 # ---------------------------------------------------------------------------

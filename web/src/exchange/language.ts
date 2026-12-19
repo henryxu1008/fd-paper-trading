@@ -1,0 +1,57 @@
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import type { Category, EventKind, Product, Side } from "./types";
+
+export type Language = "zh" | "en";
+type Words = [string, string];
+export type Translate = (chinese: string, english: string) => string;
+const chinese: Translate = zh => zh;
+const english: Translate = (_, en) => en;
+export const useLanguage = create<{ lang: Language; set: (lang: Language) => void }>()(persist(
+  set => ({ lang: "zh", set: lang => set({ lang }) }), { name: "fd-exchange-language" },
+));
+export const useT = () => useLanguage(state => state.lang === "zh" ? chinese : english);
+
+export const categoryLabel: Record<Category, Words> = {
+  commodities: ["大宗商品", "Commodities"], crypto: ["加密货币", "Crypto"],
+  stock: ["股票", "Stocks"], forex: ["外汇", "Forex"],
+};
+export const productLabel: Record<Product, Words> = {
+  spot: ["现货", "Spot"], futures: ["永续合约", "Perpetual"], options: ["期权交易", "Options"],
+};
+export const sideLabel: Record<Side, Words> = {
+  BUY: ["买入", "Buy"], SELL: ["卖出", "Sell"], LONG: ["开多", "Long"], SHORT: ["开空", "Short"],
+  CALL: ["看涨", "Call"], PUT: ["看跌", "Put"],
+};
+export const eventLabel: Record<EventKind, Words> = {
+  GRANT: ["初始练习金", "Practice credit"], HOLD: ["限价挂单", "Limit placed"],
+  CANCEL: ["撤单解冻", "Cancelled"], BUY: ["现货买入", "Spot buy"], SELL: ["现货卖出", "Spot sell"],
+  OPEN: ["合约开仓", "Opened"], CLOSED: ["合约平仓", "Closed"], LIQUIDATED: ["强制平仓", "Liquidated"],
+  PREMIUM: ["买入期权", "Option bought"], EXPIRED: ["到期结算", "Expired"],
+};
+
+const errors: Record<string, Words> = {
+  invalid_credentials: ["邮箱或密码错误。", "Incorrect email or password."],
+  email_exists: ["该邮箱已注册，请登录。", "Email already registered. Please log in."],
+  user_inactive: ["账户已停用。", "Account disabled."],
+  insufficient_usdt: ["可用练习金不足，请减少数量。", "Insufficient practice funds. Reduce quantity."],
+  insufficient_position: ["可卖数量不足，请检查冻结中的委托。", "Insufficient available holdings. Check pending orders."],
+  invalid_limit: ["请检查限价及小数位数。", "Check the limit price and its precision."],
+  invalid_quantity: ["请输入有效数量。", "Enter a valid quantity."],
+  minimum_order: ["委托价值至少为 1 USDT。", "Order value must be at least 1 USDT."],
+  not_pending: ["订单已处理，请查看流水。", "Order no longer pending. Check the ledger."],
+  not_active: ["仓位已结算，请查看流水。", "Position already settled. Check the ledger."],
+  stale_price: ["报价已过期，请确认新价格后重新提交。", "Quote expired. Review the new price and resubmit."],
+  market_closed: ["当前休市，仅可卖出或平仓。", "Market closed. Sales and closes only."],
+  expiry_closed: ["到期时间处于休市时段，请选择其他期限。", "Expiry falls outside market hours."],
+  rate_limited: ["请求过于频繁，请稍后重试。", "Too many requests. Try again shortly."],
+  validation_error: ["输入格式有误，请检查后重试。", "Check the input format and try again."],
+  too_many_active: ["请先平仓或撤销挂单。", "Close a position or cancel a pending order first."],
+  idempotency_conflict: ["请求编号已占用，请核对订单记录。", "Request ID already used. Check the ledger."],
+};
+
+export function localError(err: unknown, t: Translate) {
+  const code = (err as { response?: { data?: { error?: { code: string } } } })?.response?.data?.error?.code;
+  return code && Object.hasOwnProperty.call(errors, code) ? t(...errors[code])
+    : t("操作未完成，请检查连接并重试。", "Could not complete the request. Check the connection and retry.");
+}

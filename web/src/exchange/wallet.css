@@ -1,0 +1,68 @@
+.wallet { width: min(1300px, 100%); margin: 12px auto; }
+.page-top, .balances, .balances dl, .balances nav, .profile dl > div, .ledger-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.balances { padding: 28px; margin-top: 18px; }
+.balances > div { font-size: 14px; }
+.balances strong { font-size: clamp(28px, 3vw, 38px); font-weight: 700; }
+.balances dl { width: 100%; order: 3; border-top: 1px solid var(--line); padding-top: 20px; }
+.balances dt { font-size: 13px; margin-bottom: 5px; }
+.balances dd { font-size: 16px; font-weight: 600; }
+.balances nav { gap: 10px; }
+.wallet-note { margin-top: 14px; font-size: 13px; }
+.profile.panel { margin: 32px auto; max-width: 500px; }
+.profile dl > div { border-bottom: 1px solid var(--line); padding: 15px 0; font-size: 14px; }
+.profile dd { overflow-wrap: anywhere; }
+.activity { margin-top: 18px; min-width: 0; overflow: hidden; }
+.activity .category-tabs { font-size: 14px; gap: 0 18px; flex-wrap: wrap; }
+.activity .category-tabs button { gap: 4px; }
+.records { overflow-x: auto; }
+.records table { border-collapse: collapse; width: 100%; white-space: nowrap; text-align: right; font-size: 13px; }
+.records :is(th, td) { padding: 12px 15px; }
+.records th { font-weight: 500; color: var(--sub); }
+.records :is(th,td):first-child { text-align: left; }
+.records td { border-top: 1px solid var(--line); }
+.records tr:hover td { background: var(--raised); }
+.records .text-action { padding: 6px 9px; color: var(--gold); background: #f0b90b0f; border-radius: 5px; }
+.records .text-action:hover { background: #f0b90b21; }
+.pair-inline { display: inline-flex; gap: 7px; align-items: center; font-weight: 600; }
+.pair-inline:hover { color: var(--gold); }
+.ledger-nav { padding: 14px 18px; border-top: 1px solid var(--line); justify-content: flex-end; }
+.ledger-nav small { margin-right: auto; }
+.ledger-event { gap: 4px; padding: 5px 0; }
+.ledger-event svg { color: var(--gold); }
+.ledger-event:hover, .ledger-event:focus-visible { color: var(--gold); }
+.help-dialog.entry-detail { width: min(460px, calc(100% - 24px)); }
+.entry-detail h2 { font-size: 19px; padding-right: 34px; }
+.entry-detail p { font-size: 13px; margin: 4px 0 16px; }
+.entry-detail dl { display: grid; grid-template-columns: auto 1fr; gap: 11px; font-size: 14px; }
+.entry-detail dd { text-align: right; overflow-wrap: anywhere; }
+.entry-detail .ledger-ids { padding-top: 14px; margin-top: 15px; border-top: 1px solid var(--line); font-size: 12px; }
+.ledger-ids dd { user-select: all; }
+.entry-detail .entry-change { font-weight: 650; }
+@media (max-width: 700px) {
+  .balances { padding: 16px; }
+  .balances dl { display: grid; grid-template-columns: 1fr 1fr; overflow-wrap: anywhere; }
+  .balances dd { font-size: 14px; }
+  .balances nav { order: 4; width: 100%; justify-content: start; margin-top: 6px; gap: 6px; }
+  .balances nav a { flex: 1; font-size: 13px; padding: 6px; }
+  .activity .category-tabs { padding-inline: 6px; gap: 0 4px; font-size: 13px; }
+  .activity .category-tabs button { flex: 1 0 auto; padding-inline: 1px; gap: 2px; min-height: 44px; }
+  .activity .category-tabs .zero-count { display: none; }
+  .records :is(table, tbody, tr, td) { display: block; }
+  .records thead { display: none; }
+  .records tr { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .records tr:last-child { border: 0; }
+  .records td { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 0; border: 0; }
+  .records td::before { content: attr(data-label); color: var(--sub); text-align: left; }
+  .records .text-action { padding: 9px 18px; }
+  .ledger-nav small { width: 100%; }
+  .wallet { margin: 0 auto; }
+}
+@media (max-width: 370px) {
+  .activity .category-tabs { font-size: 12px; }
+}

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from sqlalchemy import MetaData
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -9,11 +10,18 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
-from sqlalchemy.pool import StaticPool
 
 
 class Base(DeclarativeBase):
-    """Declarative base for all ORM models."""
+    """Only the common tables managed by Alembic belong to this metadata."""
+
+
+class LocalExerciseBase(DeclarativeBase):
+    """Classic loopback-only scenario tables."""
+
+
+class ExchangeBase(DeclarativeBase):
+    """Automatic loopback-only exchange, independent of the classic exercise."""
 
 
 @dataclass
@@ -22,6 +30,7 @@ class Database:
 
     engine: AsyncEngine
     session_factory: async_sessionmaker[AsyncSession]
+    local_schemas: tuple[MetaData, ...] = ()
 
 
 def create_database(
@@ -31,8 +40,9 @@ def create_database(
 ) -> Database:
     """Create a ``Database`` bound to ``database_url``.
 
-    SQLite (used for tests/dev) needs ``check_same_thread=False`` and a
-    ``StaticPool`` so an in-memory database survives across sessions. Pool
+    Let the aiosqlite dialect select StaticPool for in-memory databases and
+    independent connections for files. Forcing a single connection on a file
+    lets one session roll back another session's transaction. Explicit pool
     sizing applies only to Postgres.
     """
     is_sqlite = database_url.startswith("sqlite")
@@ -40,7 +50,6 @@ def create_database(
     kwargs: dict = {}
     if is_sqlite:
         connect_args["check_same_thread"] = False
-        kwargs["poolclass"] = StaticPool
     else:
         if pool_size is not None:
             kwargs["pool_size"] = pool_size
@@ -60,6 +69,8 @@ def create_database(
 
 
 async def init_db(database: Database) -> None:
-    """Create all tables. Used for SQLite/tests and first-run bootstrapping."""
+    """Bootstrap shared tables first, then the local schemas explicitly enabled for this DB."""
     async with database.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        for schema in database.local_schemas:
+            await conn.run_sync(schema.create_all)

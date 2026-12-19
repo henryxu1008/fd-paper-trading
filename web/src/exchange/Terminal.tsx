@@ -1,0 +1,185 @@
+import { useLayoutEffect, useState } from "react";
+import { Link, useLocation, useParams } from "react-router-dom";
+import { IconChevronDown, IconArrowRight, IconArrowsExchange, IconArrowDown, IconArrowUp } from "@tabler/icons-react";
+import { useExchange } from "./data";
+import { useT, productLabel } from "./language";
+import { fmt, pairName, routeFor, tone, utc } from "./format";
+import { AssetIcon, Change, Closed, Loading, Quote, Star } from "./ui";
+import { Ticker } from "./Shell";
+import { CategoryTabs } from "./Markets";
+import TradingChart from "./TradingChart";
+import OrderTicket from "./OrderTicket";
+import { Activity } from "./Wallet";
+import type { Category, Detail, Level, Market, Product, Snapshot } from "./types";
+import "./terminal.css";
+import "./terminal-responsive.css";
+
+type Tab = "order" | "chart" | "book" | "markets";
+type Props = { product: Product; market: Market; snapshot: Snapshot; detail: Detail };
+
+function Sidebar({ product, market, snapshot, onChoose }: Props & { onChoose: () => void }) {
+  const t = useT();
+  const [category, setCategory] = useState<Category | "favorites">(market.category);
+  return <aside className="market-rail panel">
+    <CategoryTabs trading value={category} onChange={setCategory} />
+    <div className="pair-list">
+      {snapshot.markets.filter(m => m.category === category).map(m =>
+        <Link key={m.symbol} to={routeFor(product, m.symbol)} onClick={onChoose}
+          aria-current={m.symbol === market.symbol ? "page" : undefined}>
+          <AssetIcon market={m} size={30} />
+          <div className="symbol-copy"><b>{m.symbol === "USDJPY" ? "USDJPY" : m.base}</b>
+            <small>{m.category === "crypto" ? m.name : t(m.name_zh, m.name)}</small></div>
+          <div className="market-price"><b><Quote market={m} /></b><Change market={m} /></div>
+        </Link>)}
+    </div>
+  </aside>;
+}
+
+function PairHeader({ market: m, product, choose }: { market: Market; product: Product; choose: () => void }) {
+  const t = useT();
+  const next: Product = product === "spot" ? "futures" : product === "futures" ? "options" : "spot";
+  return <div className="pair-head">
+    <AssetIcon market={m} size={46} />
+    <div className="pair-name">
+      <h1><span>{pairName(m)}</span>
+        <button className="choose-market" onClick={choose}>{pairName(m)} <IconChevronDown size={17} /></button>
+        <small>{t(...productLabel[product])}</small>
+        <Closed market={m} />
+        <Star market={m} />
+      </h1>
+      <div className="headline-price">
+        <strong className={tone(m.change_pct)}>{fmt(m.price, m.precision)}</strong>
+        {m.quote} <Change market={m} />
+      </div>
+    </div>
+    <dl className="pair-stats">
+      <div><dt>{t("24h 最高价", "24h high")}</dt><dd>{fmt(m.high, m.precision)}</dd></div>
+      <div><dt>{t("24h 最低价", "24h low")}</dt><dd>{fmt(m.low, m.precision)}</dd></div>
+      <div><dt>{t("24h 成交量", "24h volume")}</dt><dd>{fmt(m.volume, 0)}</dd></div>
+    </dl>
+    <div className="pair-related">
+      <span>{t("模拟行情", "Synthetic")} · {utc(m.observed_at)} UTC</span>
+      <Link to={routeFor(next, m.symbol)}>{t(...productLabel[next])} <IconArrowRight size={14} /></Link>
+    </div>
+  </div>;
+}
+
+function Depth({ levels, asks, precision, choose }: {
+  levels: Level[]; asks?: boolean; precision: number; choose?: (price: string) => void;
+}) {
+  const t = useT();
+  const total = levels[levels.length - 1]?.total || 1;
+  return <div className={asks ? "ask-levels" : "bid-levels"}>
+    {(asks ? [...levels].reverse() : levels).map((level, i) => {
+      const contents = <>
+        <i style={{ width: (level.total / total * 100) + "%" }} />
+        <span className={asks ? "down" : "up"}>{fmt(level.price, precision)}</span>
+        <span>{fmt(level.quantity, 4)}</span><span>{fmt(level.total, 4)}</span>
+      </>;
+      return choose ? <button key={i} type="button" className="depth-row"
+        title={t("填入限价", "Use limit price")} onClick={() => choose(level.price)}>{contents}</button> :
+        <div key={i} className="depth-row">{contents}</div>;
+    })}
+  </div>;
+}
+
+function OrderBook({ market, detail, choose }: { market: Market; detail: Detail; choose?: (price: string) => void }) {
+  const t = useT();
+  const { book, trades } = detail;
+  const up = trades[0]?.side === "BUY";
+  const props = { precision: market.precision, choose };
+  return <div className="tape">
+    <section className="panel order-book">
+      <h3>{t("盘口", "Order book")} <small>{pairName(market)}</small></h3>
+      <div className="depth-row depth-title">
+        <span>{t("价格", "Price")} ({market.quote})</span><span>{t("数量", "Size")} ({market.base})</span>
+        <span>{t("累计", "Total")}</span>
+      </div>
+      <Depth levels={book.asks} asks {...props} />
+      <div className={"depth-mark " + (up ? "up" : "down")}>{fmt(market.price, market.precision)}
+        {up ? <IconArrowUp size={17} /> : <IconArrowDown size={17} />}
+        <span>{market.quote}</span>
+      </div>
+      <Depth levels={book.bids} {...props} />
+    </section>
+    <section className="panel recent">
+      <h3>{t("最新成交", "Recent trades")}</h3>
+      <div className="depth-row depth-title">
+        <span>{t("价格", "Price")} ({market.quote})</span><span>{t("数量", "Size")} ({market.base})</span>
+        <span>{t("时间", "Time")} (UTC)</span>
+      </div>
+      <div className="prints">
+        {trades.map(r => <div className="depth-row" key={r.time}>
+          <span className={r.side === "BUY" ? "up" : "down"}>{fmt(r.price, market.precision)}</span>
+          <span>{fmt(r.quantity, 4)}</span><span>{utc(r.time)}</span>
+        </div>)}
+      </div>
+    </section>
+  </div>;
+}
+
+function Workspace(props: Props) {
+  const { product, snapshot, market, detail } = props;
+  const t = useT();
+  const { hash, search } = useLocation();
+  const { signedIn } = useExchange();
+  const [current, setCurrent] = useState<Tab>("order");
+  const options = product === "options";
+  const [limit, setLimit] = useState<string>();
+  const intent = product === "spot" ? (new URLSearchParams(search).get("side") ?? "buy") + hash : product;
+  useLayoutEffect(() => {
+    setLimit(undefined);
+    if (hash === "#order") {
+      setCurrent("order");
+      const frame = requestAnimationFrame(() => document.getElementById("order")?.scrollIntoView({ block: "nearest" }));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [intent, hash, signedIn]);
+  const tabs: { id: Tab; text: string }[] = [
+    { id: "order", text: t("交易", "Trade") }, { id: "chart", text: t("图表", "Chart") },
+    { id: "book", text: t("盘口", "Book") }, { id: "markets", text: t("市场", "Markets") },
+  ];
+  const ticket = <OrderTicket key={intent} product={product} snapshot={snapshot} market={market} limit={limit} setLimit={setLimit} />;
+  const sideTicket = options || signedIn;
+  const pickPrice = (price: string) => {
+    setLimit(price);
+    setCurrent("order");
+    requestAnimationFrame(() => document.getElementById("order")?.scrollIntoView({ block: "nearest" }));
+  };
+  return <div className={"workspace " + product + (signedIn ? " authenticated" : "")} data-tab={current}>
+    {!options && <Ticker product={product === "spot" ? "trade" : "futures"} />}
+    <div className="mobile-trade-tabs">
+      {tabs.filter(tab => !options || tab.id !== "book").map(tab =>
+        <button key={tab.id} onClick={() => setCurrent(tab.id)} aria-pressed={tab.id === current}>
+          {tab.id === "markets" && <IconArrowsExchange size={15} />}{tab.text}</button>)}
+    </div>
+    <div className="trade-layout">
+      <Sidebar {...props} onChoose={() => setCurrent("order")} />
+      <div className="trade-center">
+        <PairHeader market={market} product={product} choose={() => setCurrent("markets")} />
+        <TradingChart detail={detail} market={market} option={options} />
+        {!sideTicket && ticket}
+      </div>
+      <div className="trade-right">
+        {sideTicket && ticket}
+        {!options && <OrderBook market={market} detail={detail} choose={product === "spot" && signedIn ? pickPrice : undefined} />}
+      </div>
+    </div>
+    {signedIn && <Activity key={hash} product={product} />}
+  </div>;
+}
+
+export default function Terminal({ product }: { product: Product }) {
+  const t = useT();
+  const symbol = useParams().symbol?.toUpperCase();
+  const { snapshot, missingPair, marketFailed, refresh } = useExchange();
+  const market = snapshot?.markets.find(m => m.symbol === symbol);
+  if (missingPair || !symbol || !/^[A-Z]{5,12}$/.test(symbol)) {
+    return <section className="empty"><h2>{t("未找到交易对", "Market not found")}</h2>
+      <Link className="primary" to="/markets">{t("查看全部行情", "View all markets")}</Link>
+    </section>;
+  }
+  if (!snapshot?.detail || !market || snapshot.detail.symbol !== symbol)
+    return <Loading retry={marketFailed ? refresh : undefined} />;
+  return <Workspace key={symbol} product={product} market={market} snapshot={snapshot} detail={snapshot.detail} />;
+}
