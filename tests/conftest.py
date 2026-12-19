@@ -272,11 +272,10 @@ def _warm_compute_plane(url: str, proc) -> None:
 
     import httpx
 
-    deadline = time.time() + 90
-    while time.time() < deadline:
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
         if proc.poll() is not None:
-            out = proc.stdout.read() if proc.stdout else ""
-            raise RuntimeError(f"compute plane exited early:\n{out[-2000:]}")
+            raise RuntimeError(f"compute plane exited early with status {proc.returncode}")
         try:
             r = httpx.post(
                 url,
@@ -290,108 +289,36 @@ def _warm_compute_plane(url: str, proc) -> None:
             )
             if r.status_code == 200 and r.headers.get("mcp-session-id"):
                 return
-        except Exception:  # noqa: BLE001 - not ready yet
+        except httpx.TransportError:
             pass
         time.sleep(0.5)
-    proc.kill()
     raise RuntimeError(f"compute plane {url} did not answer initialize within 90s")
 
 
 @pytest.fixture(scope="session")
-def compute_plane_server():
-    """Start the **real** fd-quant compute plane and point the client at it.
-
-    Why the real server rather than a stub: design D2 makes "same numbers as the
-    compute plane" a spec-level acceptance item, so the test must exercise the
-    actual cross-repo contract — a stub would pass while the contract was broken.
-    Starting it costs one process for the whole session; the server is a stateless
-    pure-compute service with no credentials, so there is nothing to isolate.
-
-    Skips (rather than fails) when the fd-quant checkout is absent, so this repo's
-    suite stays runnable on a machine that only has fd-paper-trading.
-    """
+def fd_quant_checkout():
+    """The server and the byte-level risk check must use the same checkout."""
     import os
-    import socket
-    import subprocess
-    import time
     from pathlib import Path
 
     repo = Path(__file__).resolve().parents[1]
-    candidate = Path(os.environ.get("FD_QUANT_REPO", repo.parent / "fd-quant"))
-    if not (candidate / "fd_quant" / "compute" / "server.py").exists():
-        pytest.skip(f"fd-quant checkout not found at {candidate} (set FD_QUANT_REPO)")
-
-    python = _compute_python(candidate)
-
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-
-    proc = subprocess.Popen(
-        [str(python), "-m", "fd_quant.compute.server", "--http", str(port)],
-        cwd=str(candidate), stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
-    )
-    url = f"http://127.0.0.1:{port}/mcp"
-    deadline = time.time() + 30
-    ready = False
-    while time.time() < deadline:
-        if proc.poll() is not None:
-            out = proc.stdout.read() if proc.stdout else ""
-            raise RuntimeError(f"compute plane exited early:\n{out[-2000:]}")
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                ready = True
-                break
-        except OSError:
-            time.sleep(0.2)
-    if not ready:
-        proc.kill()
-        raise RuntimeError(f"compute plane did not open port {port} within 30s")
-
-    _warm_compute_plane(url, proc)
-    previous = os.environ.get("FD_QUANT_COMPUTE_ENDPOINT")
-    os.environ["FD_QUANT_COMPUTE_ENDPOINT"] = url
-    os.environ.setdefault("FD_QUANT_COMPUTE_TIMEOUT", "60")
-    try:
-        yield url
-    finally:
-        if previous is None:
-            os.environ.pop("FD_QUANT_COMPUTE_ENDPOINT", None)
-        else:
-            os.environ["FD_QUANT_COMPUTE_ENDPOINT"] = previous
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _compute_plane_for_backtests(request):
-    """Session-scoped autouse wrapper: start the compute plane for every test.
-
-    Autouse rather than name-matched, because ``item.fixturenames.append`` in
-    ``pytest_collection_modifyitems`` runs after fixture resolution and therefore
-    never actually requests the fixture. Starting one extra local process for the
-    whole session is cheaper than a hook that silently does nothing.
-
-    Tests that do not touch the compute plane pay nothing but process start-up;
-    the server is idle otherwise.
-    """
-    from pathlib import Path
-    import os, socket, subprocess, time
-
-    repo = Path(__file__).resolve().parents[1]
-    candidate = Path(os.environ.get("FD_QUANT_REPO", repo.parent / "fd-quant"))
-    server = candidate / "fd_quant" / "compute" / "server.py"
-    if not server.exists():
-        # 不 skip：fd-paper-trading 的回测路径**依赖**计算面，静默跳过会让
-        # "跨仓口径一致"这条 spec 验收在 CI 里变成空跑。
+    candidate = Path(os.environ.get("FD_QUANT_REPO", repo.parent / "fd-quant")).resolve()
+    if not (candidate / "fd_quant" / "compute" / "server.py").is_file():
         pytest.fail(
             f"fd-quant compute plane not found at {candidate} — the backtest path "
             f"requires it (set FD_QUANT_REPO to the checkout)"
         )
+    return candidate
 
+
+@pytest.fixture(scope="session", autouse=True)
+def compute_plane_server(fd_quant_checkout):
+    """Start one real compute server per test session for the cross-repo contract."""
+    import os
+    import socket
+    import subprocess
+
+    candidate = fd_quant_checkout
     python = _compute_python(candidate)
 
     with socket.socket() as s:
@@ -402,36 +329,19 @@ def _compute_plane_for_backtests(request):
         [str(python), "-m", "fd_quant.compute.server", "--http", str(port)],
         cwd=str(candidate), stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
     )
-    deadline = time.time() + 30
-    ready = False
-    while time.time() < deadline:
-        if proc.poll() is not None:
-            out = proc.stdout.read() if proc.stdout else ""
-            raise RuntimeError(f"compute plane exited early:\n{out[-2000:]}")
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                ready = True
-                break
-        except OSError:
-            time.sleep(0.2)
-    if not ready:
-        proc.kill()
-        raise RuntimeError(f"compute plane did not open port {port} within 30s")
-
     url = f"http://127.0.0.1:{port}/mcp"
-    _warm_compute_plane(url, proc)
-    previous = os.environ.get("FD_QUANT_COMPUTE_ENDPOINT")
-    os.environ["FD_QUANT_COMPUTE_ENDPOINT"] = url
-    os.environ.setdefault("FD_QUANT_COMPUTE_TIMEOUT", "60")
     try:
-        yield url
+        _warm_compute_plane(url, proc)
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("FD_QUANT_COMPUTE_ENDPOINT", url)
+            if "FD_QUANT_COMPUTE_TIMEOUT" not in os.environ:
+                env.setenv("FD_QUANT_COMPUTE_TIMEOUT", "60")
+            yield url
     finally:
-        if previous is None:
-            os.environ.pop("FD_QUANT_COMPUTE_ENDPOINT", None)
-        else:
-            os.environ["FD_QUANT_COMPUTE_ENDPOINT"] = previous
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()

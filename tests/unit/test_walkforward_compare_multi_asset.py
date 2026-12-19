@@ -7,22 +7,10 @@ from uuid import uuid4
 
 import pytest
 
-from fd_paper_trading.marketdata.provider import Bar
+from backtest_bars import daily_bars
 from fd_paper_trading.strategy import replay, validate_spec
 from fd_paper_trading.strategy.run_comparison import compare_runs
 from fd_paper_trading.strategy.walk_forward import run_walk_forward
-
-
-def _bars(closes, start=date(2026, 1, 1)):
-    out = []
-    for i, c in enumerate(closes):
-        day = start.toordinal() + i
-        out.append(Bar(
-            ts=(day - date(1970, 1, 1).toordinal()) * 86_400,
-            open=Decimal(str(c)), high=Decimal(str(c)), low=Decimal(str(c)),
-            close=Decimal(str(c)), volume=Decimal(0),
-        ))
-    return out
 
 
 class _SameBarRoundTrip:
@@ -40,7 +28,7 @@ class _SameBarRoundTrip:
 
 async def _replay_trade_count(settlement_rule: str) -> int:
     result = await replay(
-        _bars([100, 101, 102, 103]), _SameBarRoundTrip(), Decimal("1000"),
+        daily_bars([100, 101, 102, 103], volume=0), _SameBarRoundTrip(), Decimal("1000"),
         settlement_rule=settlement_rule,
     )
     return result.stats["trade_count"]
@@ -59,7 +47,7 @@ async def test_walk_forward_carries_settlement_rule_for_crypto():
         "params": {"quantity": 0.01, "interval_bars": 1},
     })
     out = await run_walk_forward(
-        spec, _bars([100 + i for i in range(40)]), Decimal("10000"),
+        spec, daily_bars(range(100, 140), volume=0), Decimal("10000"),
         train_window=10, test_window=10, step=10, settlement_rule="T+0",
     )
     assert out.windows, "walk-forward produced no windows"

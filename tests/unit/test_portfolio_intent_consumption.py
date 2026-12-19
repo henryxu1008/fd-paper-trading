@@ -10,34 +10,20 @@
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
+from backtest_bars import daily_bars
 from fd_paper_trading._vendor.fd_quant import (
     PriceSeriesRef,
     validate_target_weights,
 )
-from fd_paper_trading.marketdata.provider import Bar
 from fd_paper_trading.strategy.spec import Rebalance, WeightSpec
 from fd_paper_trading.strategy.weight_backtester import replay_weights
 
 PRODUCER = {"pack": "wire-equity-research", "skill": "portfolio-construction"}
-
-
-def _bars(symbol: str, closes: list[str], start: date | None = None) -> list[Bar]:
-    d0 = start or date(2026, 6, 1)
-    out = []
-    for i, c in enumerate(closes):
-        px = Decimal(c)
-        out.append(
-            Bar(
-                ts=int((d0 + timedelta(days=i)).toordinal() * 86400),
-                open=px, high=px, low=px, close=px, volume=Decimal("1000"),
-            )
-        )
-    return out
 
 
 def _spec(weights: dict[str, float], symbols: list[str], every: int = 5) -> WeightSpec:
@@ -90,13 +76,13 @@ def test_vendored_price_series_ref_is_usable_for_provenance():
 def test_exported_weights_run_through_the_engine_and_trade():
     """跑出非零成交笔数与最终净值——"能喂进去"与"真跑起来"是两件事。"""
     bars = {
-        "600519": _bars("600519", ["100", "102", "104", "106", "108", "110", "112", "114"]),
-        "000001": _bars("000001", ["20", "20.5", "21", "21.5", "22", "22.5", "23", "23.5"]),
+        "600519": daily_bars(["100", "102", "104", "106", "108", "110", "112", "114"], date(2026, 6, 1)),
+        "000001": daily_bars(["20", "20.5", "21", "21.5", "22", "22.5", "23", "23.5"], date(2026, 6, 1)),
     }
     spec = _spec({"600519": 0.4, "000001": 0.4}, ["600519", "000001"])
     result = replay_weights(spec, bars, Decimal("100000"))
 
-    assert result.snapshots, "回测没有产生任何调仓快照"
+    assert [s.day for s in result.snapshots] == [date(2026, 6, 1), date(2026, 6, 6)]
     assert result.stats["trade_count"] > 0, f"没有任何成交：{result.stats}"
     assert result.stats["rebalance_count"] >= 1
     final_equity = result.equity_points[-1][1]
@@ -107,8 +93,8 @@ def test_exported_weights_run_through_the_engine_and_trade():
 def test_cash_floor_is_kept_out_of_the_market():
     """cash_floor=0.5 → 最多一半资金入场，净值涨幅应显著小于满仓。"""
     bars = {
-        "600519": _bars("600519", ["100", "110", "120", "130", "140", "150"]),
-        "000001": _bars("000001", ["20", "22", "24", "26", "28", "30"]),
+        "600519": daily_bars(["100", "110", "120", "130", "140", "150"], date(2026, 6, 1)),
+        "000001": daily_bars(["20", "22", "24", "26", "28", "30"], date(2026, 6, 1)),
     }
     full = replay_weights(_spec({"600519": 0.5, "000001": 0.5}, ["600519", "000001"]),
                           bars, Decimal("100000"))
