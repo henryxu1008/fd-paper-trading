@@ -40,12 +40,14 @@ export const sideLabel: Record<Side, Words> = {
   CALL: ["看涨", "Call"], PUT: ["看跌", "Put"],
 };
 export const copyReason: Record<string, Words> = {
+  SOURCE_ENDED: ["交易员已停止发布", "Trader stopped sharing"],
   MANUAL: ["手动结束", "Manual exit"], MIRROR: ["同步已有持仓", "Mirror existing position"],
   SIGNAL: ["策略成交", "Strategy fill"], TAKE_PROFIT: ["触发止盈", "Take profit"],
   STOP_LOSS: ["触发止损", "Stop loss"], NO_DEPTH: ["深度不足", "Insufficient depth"],
   TOO_SMALL: ["余额或下单量不足", "Insufficient balance or size"],
 };
 export const eventLabel: Record<EventKind, Words> = {
+  COPY_PUBLISH: ["发布策略", "Strategy published"], COPY_UNPUBLISH: ["撤回策略", "Strategy withdrawn"],
   COPY_START: ["启用自动跟单", "Copy started"], COPY_PAUSE: ["暂停跟单", "Copy paused"],
   COPY_RESUME: ["恢复跟单", "Copy resumed"], COPY_EXIT: ["申请结束跟单", "Copy exit requested"],
   COPY_STOP: ["跟单结算", "Copy settled"], COPY_BUY: ["跟单买入", "Copy buy"],
@@ -63,6 +65,19 @@ export const eventLabel: Record<EventKind, Words> = {
 };
 
 const errors: Record<string, Words> = {
+  factor_required: ["请输入动态验证码或备用码。", "Enter an authenticator or backup code."],
+  invalid_factor: ["验证码无效或已使用，请重试。", "Invalid or used code. Try again."],
+  factor_changed: ["验证器状态已变化，请刷新后重试。", "Authenticator settings changed. Refresh and try again."],
+  enrollment_expired: ["绑定已过期，请重新开始。", "Setup expired. Start again."],
+  factor_unavailable: ["验证器密钥不可用，请使用备用码或联系本机管理员。", "Authenticator key unavailable. Use a backup code or contact the local operator."],
+  invalid_strategy: ["请检查策略参数和交易数量。", "Check strategy parameters and size."],
+  plan_limit: ["策略与社区跟单最多共 10 个。", "Up to 10 strategies and trader plans."],
+  alias_taken: ["昵称已被占用，请换一个。", "Nickname already taken."],
+  trader_unavailable: ["此策略已撤回或无法跟随。", "This strategy is unavailable for copying."],
+  invalid_referral: ["邀请码无效，请核对或留空。", "Check the invitation code or leave it blank."],
+  no_reward: ["当前没有可领取的奖励。", "No rewards available."],
+  season_changed: ["新赛季已开始，请刷新。", "Refresh for the new season."],
+  ticket_changed: ["工单状态已变化，请刷新。", "Ticket status changed. Refresh to continue."],
   incorrect_password: ["当前密码不正确。", "Incorrect current password."],
   same_password: ["新密码不能与当前密码相同。", "Choose a different password."],
   invalid_recovery: ["邮箱或恢复码有误，或恢复码已失效。", "Incorrect email or invalid recovery code."],

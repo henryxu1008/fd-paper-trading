@@ -1,0 +1,164 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useAuth } from "../store/auth";
+import { ExchangeProvider } from "./data";
+import { btc, quotes, wallet } from "./fixtures.testdata";
+import { translate } from "./language";
+import { messageTitle } from "./messageFormat";
+import Leaders from "./Leaders";
+import Strategies from "./Strategies";
+
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock("../api/client", () => ({ api }));
+vi.mock("./EquityCurve", () => ({ EquityCurve: () => null }));
+
+const period = { type: "integer", minimum: 1, maximum: 60, default: 10 };
+const quantity = { type: "number", minimum: 0.000001, maximum: 999999999 };
+const templates = [
+  { id: "sma_cross", params: { quantity, fast: period, slow: { ...period, default: 30 } } },
+  { id: "dca", params: { quantity, interval_bars: { ...period, default: 6 } } },
+];
+const source = {
+  id: "abc", symbol: btc.symbol, alias: "Alice", template: "dca", params: { interval_bars: 6 },
+  mine: false, holding: true, followers: 0, started_at: wallet.time,
+};
+const plan = {
+  ...source, alias: undefined, leader: "private-id", params: { ...source.params, quantity: 0.001 },
+  origin: "strategy", status: "RUNNING", budget: "100", cash: "100", quantity: "0", avg_price: "0",
+  equity: "100", pnl: "0", fees: "0", fills: 0, last_bar: wallet.time, fresh: true,
+};
+const originalShow = HTMLDialogElement.prototype.showModal;
+let cache: QueryClient;
+let plans: object[];
+function LoginRedirect() {
+  return <p>{useLocation().state.from}</p>;
+}
+function renderPage(path: string) {
+  render(<QueryClientProvider client={cache}>
+    <MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <ExchangeProvider>
+        <Routes>
+          <Route path="/strategies" element={<Strategies />} />
+          <Route path="/copy-trading" element={<Leaders />} />
+          <Route path="/login" element={<LoginRedirect />} />
+        </Routes>
+      </ExchangeProvider>
+    </MemoryRouter>
+  </QueryClientProvider>);
+}
+beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  useAuth.getState().setToken("local-fixture");
+  cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  plans = [];
+  api.get.mockImplementation(async (path: string) => {
+    if (path.endsWith("/markets")) return { data: quotes };
+    if (path.endsWith("/portfolio")) return { data: { ...wallet, copies: plans } };
+    if (path.endsWith("/strategies")) return { data: {
+      templates, symbols: [btc.symbol], interval: 14400, days: 21, fee: "0.001",
+    } };
+    if (path.endsWith("/traders")) return { data: { items: [source, { ...source, id: "def", alias: "Mine", mine: true }] } };
+    return { data: [] };
+  });
+  api.post.mockImplementation(async (path: string) => {
+    if (path.endsWith("/backtest")) return { data: {
+      initial: "1000", equity: [1000, 1050], return_pct: 5, drawdown_pct: 2, trades: 2, position: "0.01",
+      start: wallet.time - 21 * 86400, end: wallet.time, interval: 14400, source: "local_synthetic",
+    } };
+    return { data: { event: "COPY_START", execution: { origin: "strategy" } } };
+  });
+});
+afterEach(() => {
+  HTMLDialogElement.prototype.showModal = originalShow;
+  cleanup();
+  cache.clear();
+  useAuth.getState().logout();
+  vi.resetAllMocks();
+});
+
+it.each(["/strategies?tab=mine", "/copy-trading?tab=traders"])("protects %s before loading user data", async path => {
+  useAuth.getState().logout();
+  renderPage(path);
+  expect(await screen.findByText(path)).toBeVisible();
+  expect(api.get.mock.calls.every(([url]) => url.endsWith("/markets"))).toBe(true);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+function change(label: RegExp, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+}
+
+it("distinguishes demo, personal and community activity in alerts", () => {
+  expect(messageTitle("COPY_SELL", translate.zh)).toBe("跟单卖出");
+  expect(messageTitle("COPY_SELL", translate.zh, "trader")).toBe("社区跟单卖出");
+  expect(messageTitle("COPY_BUY", translate.en, "strategy")).toBe("Strategy buy");
+  expect(messageTitle("COPY_BUY", translate.ja, "strategy")).not.toBe("Strategy buy");
+});
+
+it("requires a successful replay of the exact settings before funding the plan", async () => {
+  renderPage("/strategies");
+  const start = await screen.findByRole("button", { name: "启动模拟交易" });
+  expect(start).toBeEnabled();
+  expect(api.post).toHaveBeenCalledWith("/exchange/strategies/backtest", {
+    symbol: btc.symbol, template: "sma_cross", params: { quantity: 0.001, fast: 10, slow: 30 }, budget: "1000",
+  }, expect.anything());
+  change(/快线周期/, "30");
+  expect(screen.getByRole("alert")).toHaveTextContent("快线周期应小于慢线周期");
+  expect(screen.getByRole("button", { name: "运行回测" })).toBeDisabled();
+  change(/策略模板/, "dca");
+  change(/每次买入/, "0.0005");
+  expect(start).toBeDisabled();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "运行回测" }));
+  const spec = { symbol: btc.symbol, template: "dca", params: { quantity: 0.0005, interval_bars: 6 }, budget: "1000" };
+  const updated = await screen.findByRole("button", { name: "启动模拟交易" });
+  expect(api.post).toHaveBeenLastCalledWith("/exchange/strategies/backtest", spec, expect.anything());
+  fireEvent.click(updated);
+  fireEvent.click(screen.getByLabelText(/同步已有持仓/));
+  change(/止损/, "5");
+  fireEvent.click(screen.getByRole("button", { name: "启用并模拟买入" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/strategies",
+    { ...spec, stop_pct: "5", mirror: true, quoted_at: quotes.time, request_id: expect.any(String) }, expect.anything()));
+});
+
+it("publishes by plan ID and requires confirmation when pausing a published strategy", async () => {
+  plans = [plan];
+  renderPage("/strategies?tab=mine");
+  fireEvent.click(await screen.findByRole("button", { name: "交易员入驻" }));
+  change(/公开别名/, "alice@example");
+  expect(screen.getByRole("button", { name: "确认公开策略" })).toBeDisabled();
+  change(/公开别名/, "Alice");
+  plans = [{ ...plan, publication_id: "public-id", alias: "Alice" }];
+  fireEvent.click(screen.getByRole("button", { name: "确认公开策略" }));
+  await screen.findByText("撤下策略");
+  expect(api.post).toHaveBeenCalledWith("/exchange/strategies/abc/publish",
+    { alias: "Alice", request_id: expect.any(String) }, expect.anything());
+  const pause = screen.getByRole("button", { name: "暂停" });
+  await waitFor(() => expect(pause).toBeEnabled());
+  fireEvent.click(pause);
+  expect(screen.getByRole("dialog")).toHaveTextContent("会让所有跟单计划退出");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "确认暂停" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/copies/abc",
+    { operation: "pause", request_id: expect.any(String) }, expect.anything()));
+});
+
+it("shows only other users' copy actions and requires a per-buy limit within the follower budget", async () => {
+  renderPage("/copy-trading?tab=traders");
+  expect(await screen.findByRole("link", { name: "管理我的策略" })).toHaveAttribute("href", "/strategies?tab=mine");
+  expect(screen.getAllByRole("button", { name: "自动跟单" })).toHaveLength(1);
+  change(/搜索别名/, "ali");
+  expect(screen.queryByText("Mine")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "自动跟单" }));
+  change(/跟单预算/, "300");
+  change(/每笔上限/, "301");
+  expect(screen.getByRole("button", { name: "启用自动跟单" })).toBeDisabled();
+  change(/每笔上限/, "50");
+  fireEvent.click(screen.getByLabelText(/同步已有持仓/));
+  fireEvent.click(screen.getByRole("button", { name: "启用并模拟买入" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/traders/abc/copy", {
+    budget: "300", fixed: "50", mirror: true, quoted_at: quotes.time, request_id: expect.any(String),
+  }, expect.anything()));
+});

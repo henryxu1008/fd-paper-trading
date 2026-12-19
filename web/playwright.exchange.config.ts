@@ -1,13 +1,17 @@
 import { defineConfig, devices } from "@playwright/test";
+import { randomBytes } from "node:crypto";
 
 const database = process.env.FD_EXCHANGE_TEST_URL;
 if (!database) throw new Error("Use an isolated FD_EXCHANGE_TEST_URL for paper exchange tests.");
 const baseURL = "http://127.0.0.1:39091";
 const python = process.platform === "win32" ? ".venv\\Scripts\\python.exe" : ".venv/bin/python";
 
+const flows = ["exchange.flow.ts", "management.flow.ts", "review.flow.ts", "authenticator.flow.ts",
+  "strategies.flow.ts", "community.flow.ts", "support.flow.ts"];
+
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: ["exchange.flow.ts", "install.flow.ts", "management.flow.ts", "review.flow.ts"],
+  testMatch: [...flows, "install.flow.ts"],
   outputDir: "test-results/exchange-flows",
   workers: 1,
   forbidOnly: !!process.env.CI,
@@ -17,7 +21,7 @@ export default defineConfig({
   webServer: {
     command: python + " -m fd_paper_trading.local_paper --port 39091 --exchange",
     cwd: "..",
-    env: { PAPER_DATABASE_URL: database },
+    env: { PAPER_DATABASE_URL: database, PAPER_TOTP_KEY: randomBytes(32).toString("base64").replaceAll("+", "-").replaceAll("/", "_") },
     url: baseURL + "/health",
     reuseExistingServer: false,
     timeout: 60_000,
@@ -28,7 +32,7 @@ export default defineConfig({
     ...(process.env.FD_EXCHANGE_WEBKIT === "1" ? [{
       name: "webkit", use: { ...devices["iPhone 13"], browserName: "webkit" as const },
       // The installability protocol checks use Chromium DevTools.
-      testMatch: ["exchange.flow.ts", "management.flow.ts", "review.flow.ts"],
+      testMatch: flows,
     }] : []),
   ],
 });

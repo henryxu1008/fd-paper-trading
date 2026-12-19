@@ -58,3 +58,17 @@
   .copy-row dl { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .copy-actions .outline { flex: 1; }
 }
+
+.trader-intro, .trader-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
+.trader-intro p { flex: 1 1 300px; font-size: 14px; }
+.trader-tools input { width: min(100%, 300px); padding: 9px 12px; font-size: 14px; }
+.community-grid article { display: flex; flex-direction: column; }
+.community-grid dl { margin-top: 18px; flex: 1; }
+.community-grid .demo-top { flex-wrap: wrap; }
+.community-grid h2, .copy-name { overflow-wrap: anywhere; }
+.demo-leaders .empty .primary { margin-top: 14px; }
+.copy-name { max-width: 260px; }
+@media (max-width: 770px) {
+  .demo-leaders .category-tabs { gap: 2px 12px; font-size: 14px; flex-wrap: wrap; }
+  .trader-tools input { flex: 1; }
+}

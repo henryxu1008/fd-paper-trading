@@ -70,7 +70,8 @@ async def export_csv(exchange: Exchange, section: str, leader: str | None, symbo
     columns = ("sequence", "time", "kind", "symbol", "product", "side", "quantity", "price", "fee",
                "realized_pnl", "amount", "balance", "funding_change", "funding_balance", "from_asset",
                "sent", "to_asset", "received", "leader", "copy_id", "copy_change", "copy_cash", "reason",
-               "budget", "plan_pnl", "flow", "id", "request_id", "administrative", "adjustment_id")
+               "budget", "plan_pnl", "flow", "id", "request_id", "administrative", "adjustment_id",
+               "origin", "template", "alias", "reward")
     writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
     before = None

@@ -7,6 +7,7 @@ from functools import lru_cache
 from ..execution.costs import CostModel
 from ..marketdata.provider import Bar
 from ..strategy.backtester import build_evaluator, replay
+from ..strategy.run_stats import headline_stats
 from ..strategy.spec import TemplateSpec
 from .catalogue import DAY, GRANT, SPOT_FEE, TIMEFRAMES
 from .tape import SYNTHETIC, Tape
@@ -25,36 +26,52 @@ STEP = TIMEFRAMES["4h"]
 WINDOW = 21 * DAY
 
 
-@lru_cache(maxsize=36)
-def _score(name: str, bars: tuple[Bar, ...]) -> dict:
-    symbol, template, params = EXAMPLES[name]
-    spec = TemplateSpec(kind="template", symbol=symbol, template=template, params=params)
+def score(spec: TemplateSpec, bars: tuple[Bar, ...], initial: Decimal) -> dict:
     run = asyncio.run(replay(
-        list(bars), build_evaluator(spec), GRANT, measure_from=len(bars) - WINDOW // STEP,
+        list(bars), build_evaluator(spec), initial, measure_from=len(bars) - WINDOW // STEP,
         costs=COSTS, asset_class="crypto", settlement_rule="T+0",
     ))
+    # The strategy runner normally measures from the first marked equity.
+    # Venue charts begin with funded cash, before even the first candle's fees.
+    equity = [initial, *(value for _, value in run.equity_points)]
+    stats = headline_stats(equity, initial, run.stats["trade_count"])
     return {
-        "id": name, "symbol": symbol, "template": template, "params": params,
-        "equity": [float(GRANT), *(float(value) for _, value in run.equity_points)],
-        "return_pct": round(run.stats["total_return"] * 100, 4),
-        "drawdown_pct": round(run.stats["max_drawdown"] * 100, 4),
+        "symbol": spec.symbol, "template": spec.template, "params": spec.params,
+        "equity": [float(value) for value in equity],
+        "return_pct": round(stats["total_return"] * 100, 4),
+        "drawdown_pct": round(stats["max_drawdown"] * 100, 4),
         "trades": run.stats["trade_count"], "position": str(run.ending_position),
         "delta": str(run.last_bar_delta), "end": bars[-1].ts + STEP,
     }
 
 
-async def example(tape: Tape, name: str, end: int) -> dict | None:
-    symbol, _, params = EXAMPLES[name]
-    # Align scheduled buys to UTC. A rolling 126-bar window alone would make
-    # every last candle a DCA buy (126 is divisible by six).
-    count = WINDOW // STEP + (end // STEP) % params.get("interval_bars", 1)
+async def completed_bars(tape: Tape, spec: TemplateSpec, end: int) -> tuple[Bar, ...] | None:
+    symbol = spec.symbol
+    # Seed the DCA counter from the UTC start of the measurement window.
+    # There are fewer warm-up bars than one interval, so no early buys.
+    count = WINDOW // STEP
+    count += (end // STEP - count) % spec.params.get("interval_bars", 1)
     rows = (await asyncio.to_thread(tape.completed, symbol, end, count) if tape is SYNTHETIC
             else tape.completed(symbol, end, count))
     if len(rows) != count or any(r["time"] != end - (count - i) * STEP for i, r in enumerate(rows)):
         return None
-    bars = tuple(Bar(ts=r["time"], open=Decimal(r["open"]), high=Decimal(r["high"]), low=Decimal(r["low"]),
+    return tuple(Bar(ts=r["time"], open=Decimal(r["open"]), high=Decimal(r["high"]), low=Decimal(r["low"]),
                      close=Decimal(r["close"]), volume=Decimal(str(r["volume"]))) for r in rows)
-    return await asyncio.to_thread(_score, name, bars)
+
+
+def _demo(name: str) -> TemplateSpec:
+    symbol, template, params = EXAMPLES[name]
+    return TemplateSpec(kind="template", symbol=symbol, template=template, params=params)
+
+
+@lru_cache(maxsize=36)
+def _score(name: str, bars: tuple[Bar, ...]) -> dict:
+    return {"id": name, **score(_demo(name), bars, GRANT)}
+
+
+async def example(tape: Tape, name: str, end: int) -> dict | None:
+    bars = await completed_bars(tape, _demo(name), end)
+    return await asyncio.to_thread(_score, name, bars) if bars else None
 
 
 async def leaderboard(now: int, tape: Tape = SYNTHETIC) -> dict:

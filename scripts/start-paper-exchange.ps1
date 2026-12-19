@@ -20,14 +20,14 @@ try {
 
   $sync = !(Test-Path -LiteralPath $Python)
   if (!$sync) {
-    & $Python -c 'import fd_paper_trading, asyncpg, numpy, uvicorn, websockets, yfinance' 2>$null
+    & $Python -c 'import fd_paper_trading, asyncpg, numpy, uvicorn, websockets, yfinance, helpdesk, psycopg, cryptography.fernet' 2>$null
     $sync = $LASTEXITCODE -ne 0
   }
   if ($sync -or $Rebuild) {
     if (Get-Command uv -ErrorAction SilentlyContinue) {
-      uv sync --locked --inexact --python 3.12
+      uv sync --locked --inexact --group paper-exchange --python 3.12
     } else {
-      py -m uv sync --locked --inexact --python 3.12
+      py -m uv sync --locked --inexact --group paper-exchange --python 3.12
     }
     if ($LASTEXITCODE) { throw 'Python setup failed. Install uv with py -m pip install uv, then retry.' }
   }

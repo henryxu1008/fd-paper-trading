@@ -20,7 +20,7 @@ class ReviewFilters(BaseModel):
     model_config = ConfigDict(extra="forbid")
     symbol: _Symbol | None = None
     product: Literal["spot", "futures", "options"] | None = None
-    source: Literal["manual", "copy"] | None = None
+    source: Literal["manual", "copy", "strategy", "trader"] | None = None
     start: int | None = Field(None, ge=0, le=2**63 - 1)
     end: int | None = Field(None, gt=0, le=2**63 - 1)
 

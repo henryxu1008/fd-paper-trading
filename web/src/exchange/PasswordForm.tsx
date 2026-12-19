@@ -62,6 +62,8 @@ export function PasswordForm(props: Props) {
       <h1>{t("找回密码", "Recover account")}</h1>
       <p>{t("使用在安全中心保存的一次性恢复码。重置后，恢复码、所有登录会话和 API 令牌都会失效。",
         "Use your saved recovery code. Resetting your password invalidates this code, all sessions and API tokens.")}</p>
+      <p>{t("已启用的验证器仍然有效。备用码不能用于重置密码。",
+        "Your authenticator stays enabled. Backup codes cannot reset your password.")}</p>
       <label>{t("邮箱", "Email")}
         <input type="email" name="email" required maxLength={320} autoComplete="username" defaultValue={props.email} />
       </label>

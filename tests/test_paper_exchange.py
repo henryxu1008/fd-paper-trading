@@ -46,6 +46,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
         assert set(ExchangeBase.metadata.tables) == {
             "exchange_messages", "exchange_alerts",
             "exchange_sessions", "exchange_recovery", "exchange_security_events", "exchange_audit",
+            "exchange_members", "exchange_contestants", "exchange_authenticators", "exchange_publications",
             "exchange_copy_plans", "exchange_balances", "exchange_equity",
             "exchange_quotes", "exchange_venue",
             "exchange_wallets", "exchange_holdings", "exchange_trades", "exchange_entries", "exchange_following",

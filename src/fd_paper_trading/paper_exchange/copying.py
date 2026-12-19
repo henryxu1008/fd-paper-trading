@@ -7,11 +7,12 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from ..api.errors import APIError
+from . import strategies
 from .catalogue import GRANT, PAIRS, QUANTITY_STEP
 from .leaders import EXAMPLES, STEP, example
 from .matching import buy_size, fill_facts, settle_spot, walk
 from .models import CopyPlan, Wallet
-from .rules import ZERO, cash, number
+from .rules import ZERO, cash, number, spot_amount
 from .tape import Frame
 
 if TYPE_CHECKING:
@@ -32,6 +33,7 @@ def value(plan: CopyPlan, frame: Frame) -> Decimal:
 def summary(plan: CopyPlan, frame: Frame) -> dict:
     equity = value(plan, frame)
     return {
+        **strategies.metadata(plan), **({"params": plan.spec["params"]} if plan.spec else {}),
         "id": str(plan.id), "leader": plan.leader, "symbol": plan.symbol, "status": plan.status,
         "budget": number(plan.budget), "cash": number(plan.cash), "quantity": number(plan.quantity),
         "avg_price": number(plan.avg_price), "mark": number(frame.mark), "fresh": frame.tradable,
@@ -54,7 +56,7 @@ class Copier:
             self.wallet, None, kind, change, self.now, leader=p.leader, copy_id=str(p.id),
             symbol=p.symbol, product="spot", source=self.exchange.tape.name,
             copy_cash=number(p.cash), copy_quantity=number(p.quantity), signal_at=p.last_bar,
-            budget=number(p.budget), reason=p.reason, **facts,
+            budget=number(p.budget), reason=p.reason, **(strategies.metadata(p) | facts),
         )
 
     def finish(self, p: CopyPlan):
@@ -67,13 +69,22 @@ class Copier:
             # The minimum applies to the requested budget, before subtracting
             # fees or rounding lots. A 1 USDT cap must still be executable.
             cap = min(p.cash, p.fixed or p.cash)
-            scaled = (target * p.budget / GRANT).quantize(QUANTITY_STEP, rounding="ROUND_DOWN")
+            scaled = target if p.spec else (target * p.budget / GRANT).quantize(QUANTITY_STEP, rounding="ROUND_DOWN")
             if cap < 1 or (not p.fixed and scaled * frame.quote.ask < 1):
                 p.reason = "TOO_SMALL"
                 return self.record(p, "COPY_SKIP")
-            size = buy_size(self.wallet, frame, cap)
-            if not p.fixed:
-                size = min(size, scaled)
+            if strategies.origin(p) == "strategy" and p.reason == "SIGNAL":
+                # A fixed-size template skips a lot it cannot afford, just
+                # like replay. Don't consume depth or publish a smaller buy.
+                probe = walk(Wallet(liquidity=self.wallet.liquidity), frame, True, target)
+                size = target if probe.filled_quantity == target else ZERO
+                if size and spot_amount(sum(px * qty for px, qty in probe.fills), True)[0] > cap:
+                    p.reason = "TOO_SMALL"
+                    return self.record(p, "COPY_SKIP")
+            else:
+                size = buy_size(self.wallet, frame, cap)
+                if not p.fixed:
+                    size = min(size, scaled)
             if not size:
                 p.reason = "NO_DEPTH"
                 return self.record(p, "COPY_SKIP")
@@ -91,6 +102,10 @@ class Copier:
         p.cash += change
         p.fees += fee
         p.fills += 1
+        if buy and strategies.origin(p) == "strategy":
+            # Publish only successful strategy buys, never a rejected signal,
+            # private manual fill, or the entire trading account's holdings.
+            p.spec = {**p.spec, "last_buy": p.last_bar}
         entry = self.record(p, "COPY_" + side, fee=fee, side=side, copy_change=number(change),
                             realized_pnl=None if buy else number(realized), sample=frame.at, **facts)
         if not buy and not p.quantity:
@@ -99,49 +114,81 @@ class Copier:
             p.status = "RUNNING"
         return entry
 
-    async def start(self, intent: dict):
+    async def _setup(self, intent: dict):
+        if intent["action"] == "strategy_start":
+            run = await strategies.backtest(self.exchange.tape, intent, self.end)
+            spec = {"origin": "strategy", "template": run["template"], "params": run["params"]}
+            return uuid4().hex, spec, run["symbol"], Decimal(run["position"])
+        if intent["action"] == "trader_copy":
+            source = await strategies.source(self.exchange.session, intent["id"])
+            if not source or source.user_id == self.exchange.user_id:
+                raise APIError("trader_unavailable", "Choose another active trader", 409)
+            spec = {"origin": "trader", "publication_id": source.id, "alias": source.alias,
+                    "template": source.spec["template"], "params": strategies.public_params(source.spec)}
+            # Follower size comes from their fixed USDT cap, not the publisher's quantity.
+            return source.id, spec, source.symbol, Decimal(source.holding)
         leader = intent["leader"]
         if leader not in EXAMPLES:
             raise APIError("not_found", "Unknown demo trader", 404)
+        signal = await example(self.exchange.tape, leader, self.end)
+        if not signal:
+            raise APIError("feed_stale", "Waiting for completed candles", 409)
+        return leader, None, EXAMPLES[leader][0], Decimal(signal["position"])
+
+    async def start(self, intent: dict):
         budget = Decimal(intent["budget"])
         fixed, stop, take = (Decimal(intent[k]) if k in intent else None
                              for k in ("fixed", "stop_pct", "take_pct"))
         if (budget < 10 or (fixed is not None and not 1 <= fixed <= budget)
                 or (stop is not None and not 0 < stop < 100) or (take is not None and take <= 0)):
             raise APIError("invalid_copy", "Check budget, buy size and protection percentages")
-        if any(p.leader == leader for p in await active(self.exchange)):
+        plans = await active(self.exchange)
+        if intent["action"] != "copy_start" and sum(p.spec is not None for p in plans) >= 10:
+            raise APIError("plan_limit", "Up to ten funded strategy or trader plans", 409)
+        leader, spec, symbol, position = await self._setup(intent)
+        if any(p.leader == leader for p in plans):
             raise APIError("already_copying", "An active plan already exists", 409)
-        symbol = EXAMPLES[leader][0]
-        signal = await example(self.exchange.tape, leader, self.end)
-        if not signal:
-            raise APIError("feed_stale", "Waiting for completed candles", 409)
         frame = self.exchange.frame(symbol, self.now).require()
-        p = CopyPlan(id=uuid4(), user_id=self.wallet.user_id, symbol=symbol, leader=leader,
+        p = CopyPlan(id=uuid4(), user_id=self.wallet.user_id, symbol=symbol, leader=leader, spec=spec,
                      status="RUNNING", budget=budget, cash=budget, fixed=fixed, stop_pct=stop,
                      take_pct=take, quantity=ZERO, avg_price=ZERO, cost_basis=ZERO,
                      realized_pnl=ZERO, fees=ZERO, fills=0, started_at=self.now, last_bar=self.end)
         self.exchange.session.add(p)
         entry = self.record(p, "COPY_START", -budget, fixed=number(fixed), stop_pct=number(stop),
                             take_pct=number(take), mirror=intent["mirror"])
-        position = Decimal(signal["position"])
         if intent["mirror"] and position > 0:
             p.reason = "MIRROR"
             self.fill(p, frame, True, position)
         return entry
+
+    async def _withdraw(self, plan: CopyPlan):
+        await self.exchange.session.delete(plan.publication)
+        return self.record(plan, "COPY_UNPUBLISH")
 
     async def control(self, intent: dict):
         plan = next((p for p in await active(self.exchange) if str(p.id) == intent["id"]), None)
         if not plan:
             raise APIError("not_found", "Unknown active plan", 404)
         operation = intent["operation"]
+        if operation == "publish":
+            fields = await strategies.publish(self.exchange.session, plan, intent["alias"], self.now)
+            return self.record(plan, "COPY_PUBLISH", **fields)
+        if operation == "unpublish" and plan.publication:
+            return await self._withdraw(plan)
         if operation == "pause" and plan.status == "RUNNING":
+            if plan.publication:
+                await self._withdraw(plan)
             plan.status, plan.reason = "PAUSED", None
             return self.record(plan, "COPY_PAUSE")
         if operation == "resume" and plan.status == "PAUSED":
+            if strategies.origin(plan) == "trader" and not await strategies.source(self.exchange.session, plan.leader):
+                raise APIError("trader_unavailable", "This trader withdrew their listing", 409)
             plan.status, plan.last_bar, plan.reason = "RUNNING", self.end, None
             return self.record(plan, "COPY_RESUME")
         if operation != "stop" or plan.status == "EXITING":
             raise APIError("copy_state", "The plan has changed", 409)
+        if plan.publication:
+            await self._withdraw(plan)
         plan.status, plan.reason = "EXITING", "MANUAL"
         if not plan.quantity:
             return self.finish(plan)
@@ -153,6 +200,17 @@ class Copier:
 
     async def advance(self, p: CopyPlan):
         """Run only on the worker. Never reconstruct missed trades at historical prices."""
+        source = None
+        if strategies.origin(p) == "trader" and p.status != "EXITING":
+            source = await strategies.source(self.exchange.session, p.leader)
+            if not source:
+                # Withdrawal supersedes pause and takes effect even on a stale
+                # market. Liquidate residuals only at a fresh executable quote.
+                p.status, p.reason = "EXITING", "SOURCE_ENDED"
+                if not p.quantity:
+                    self.finish(p)
+                    return
+                self.record(p, "COPY_EXIT")
         if p.status == "PAUSED" and not (p.stop_pct or p.take_pct):
             return
         if p.status == "RUNNING" and p.last_bar >= self.end and not (p.stop_pct or p.take_pct):
@@ -167,6 +225,8 @@ class Copier:
             elif p.take_pct and pnl * 100 >= p.take_pct * p.budget:
                 p.status, p.reason = "EXITING", "TAKE_PROFIT"
             if p.status == "EXITING":
+                if p.publication:
+                    await self._withdraw(p)
                 self.record(p, "COPY_EXIT")
         if p.status in ("EXITING", "SELLING"):
             if p.quantity:
@@ -176,14 +236,29 @@ class Copier:
             return
         if p.status != "RUNNING" or p.last_bar >= self.end:
             return
-        signal = await example(self.exchange.tape, p.leader, self.end)
-        if not signal:
-            return
+        if source:
+            if source.last_bar != self.end:
+                return
+            sell = not source.holding
+            delta = Decimal(source.spec.get("last_buy") == self.end and not sell)
+            dca = source.spec["template"] == "dca"
+        elif p.spec:
+            delta = await strategies.signal(self.exchange.tape, p, self.end)
+            if delta is None:
+                return
+            sell = delta < 0
+            dca = p.spec["template"] == "dca"
+        else:
+            signal = await example(self.exchange.tape, p.leader, self.end)
+            if not signal:
+                return
+            delta = Decimal(signal["delta"])
+            sell = Decimal(signal["position"]) == 0
+            dca = signal["template"] == "dca"
         p.last_bar = self.end
-        delta = Decimal(signal["delta"])
-        if p.quantity and Decimal(signal["position"]) == 0:
+        if p.quantity and sell:
             p.status, p.reason = "SELLING", "SIGNAL"
             self.fill(p, frame, False)
-        elif delta > 0 and (not p.quantity or signal["template"] == "dca"):
+        elif delta > 0 and (not p.quantity or dca):
             p.reason = "SIGNAL"
             self.fill(p, frame, True, delta)

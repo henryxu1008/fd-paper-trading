@@ -1,5 +1,6 @@
 """FastAPI application factory."""
 
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -198,7 +199,10 @@ def create_app(
                 from ..execution.service import RateLimiter
                 from ..paper_exchange.sweeper import ExchangeSweeper
                 from ..paper_exchange.tape import SYNTHETIC
-                from .routes import exchange_admin, exchange_review, exchange_security
+                from .routes import (
+                    exchange_admin, exchange_community, exchange_review, exchange_security, exchange_strategies,
+                    exchange_support,
+                )
                 from .routes import paper_exchange as exchange_routes
 
                 app.state.db.local_schemas += (ExchangeBase.metadata,)
@@ -211,12 +215,16 @@ def create_app(
                     app.state.db.exchange_source = app.state.exchange_tape.name
                 app.state.exchange_limiter = RateLimiter(rate=5, burst=15)
                 app.state.exchange_instance = uuid4()
+                app.state.exchange_factor_key = os.environ.get("PAPER_TOTP_KEY")
                 app.state.access_limiter = RateLimiter(rate=0.2, burst=10)
                 app.state.exchange_sweeper = ExchangeSweeper(app)
                 app.include_router(exchange_routes.router, prefix="/api/v1")
                 app.include_router(exchange_review.router, prefix="/api/v1")
                 app.include_router(exchange_security.router, prefix="/api/v1")
                 app.include_router(exchange_admin.router, prefix="/api/v1")
+                app.include_router(exchange_support.router, prefix="/api/v1")
+                app.include_router(exchange_strategies.router, prefix="/api/v1")
+                app.include_router(exchange_community.router, prefix="/api/v1")
         elif paper_exchange:
             raise ValueError("The practice exchange requires a dedicated loopback PostgreSQL database")
     if not paper_exchange:

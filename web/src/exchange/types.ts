@@ -103,6 +103,7 @@ export interface OpenTrade {
 }
 export type EventKind = "GRANT" | "HOLD" | "CANCEL" | "BUY" | "SELL" | "OPEN" | "CLOSED" | "LIQUIDATED" | "PREMIUM" | "EXPIRED"
   | "COPY_START" | "COPY_PAUSE" | "COPY_RESUME" | "COPY_EXIT" | "COPY_STOP" | "COPY_BUY" | "COPY_SELL" | "COPY_SKIP"
+  | "COPY_PUBLISH" | "COPY_UNPUBLISH"
   | "DEPOSIT" | "WITHDRAW" | "TRANSFER_IN" | "TRANSFER_OUT" | "CONVERT" | "RESET"
   | "PARTIAL_CLOSE" | "MARGIN" | "FUNDING" | "STOP_LOSS" | "TAKE_PROFIT" | "TRAILING" | "PROTECT";
 export type Protection = { take_profit?: string; stop_loss?: string; trail_pct?: string };
@@ -111,6 +112,9 @@ export type TradePlan = Protection & {
   oco?: boolean; exit?: EventKind;
 };
 export interface Execution {
+  origin?: Origin;
+  template?: Template;
+  alias?: string;
   leader?: string;
   copy_id?: string;
   plan_pnl?: string;
@@ -137,6 +141,7 @@ export interface Execution {
   sample?: number;
 }
 export interface Entry extends Execution {
+  reward?: "referral" | "first_fill" | "three_days";
   administrative?: boolean;
   adjustment_id?: string;
   sequence: number;
@@ -162,7 +167,20 @@ export interface Entry extends Execution {
   fee?: string | null;
 }
 export interface Ledger { entries: Entry[]; before: number | null }
+export type Origin = "copy" | "strategy" | "trader";
+export type Template = "sma_cross" | "rsi_reversion" | "macd_cross" | "bollinger_breakout" | "dca";
+export interface StrategySpec {
+  template: Template;
+  symbol: string;
+  params: Record<string, number>;
+  budget: string;
+}
 export interface CopyPlan {
+  origin?: Origin;
+  template?: Template;
+  params?: Record<string, number>;
+  alias?: string;
+  publication_id?: string;
   id: string; leader: string; symbol: string; status: "RUNNING" | "PAUSED" | "EXITING" | "SELLING";
   budget: string; cash: string; pnl: string; equity: string; quantity: string; avg_price: string; mark: string;
   stop_pct?: string; take_pct?: string; fixed?: string; fees: string; fills: number; reason?: string;
@@ -175,7 +193,7 @@ export type AssetRequest =
   | { operation: "reset"; expected_sequence: number; confirm: "RESET" };
 
 export interface Portfolio {
-  inbox?: { unread: number; latest_id: number; alerts: number; kind?: import("./messageFormat").Message["kind"] | null; symbol?: string | null };
+  inbox?: { unread: number; latest_id: number; alerts: number; kind?: import("./messageFormat").Message["kind"] | null; symbol?: string | null; origin?: Origin };
   copies?: CopyPlan[];
   currencies?: { asset: string; amount: string; value: string }[];
   copy_value?: string;
@@ -206,6 +224,10 @@ type Order = { symbol: string; quantity: string; quoted_at: number } & (
 );
 export type Action =
   | ({ action: "asset" } & AssetRequest)
+  | ({ action: "strategy_start"; quoted_at: number; mirror: boolean; stop_pct?: string; take_pct?: string } & StrategySpec)
+  | { action: "strategy_publish"; id: string; alias: string }
+  | { action: "strategy_unpublish"; id: string }
+  | { action: "trader_copy"; id: string; budget: string; fixed: string; stop_pct?: string; take_pct?: string; mirror: boolean; quoted_at: number }
   | { action: "copy_start"; leader: string; budget: string; fixed?: string; stop_pct?: string; take_pct?: string; mirror: boolean; quoted_at: number }
   | { action: "copy_control"; id: string; operation: "pause" | "resume" | "stop" }
   | { action: "place"; order: Order }

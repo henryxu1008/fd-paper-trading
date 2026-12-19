@@ -12,6 +12,7 @@ import { validAmount } from "./estimate";
 import { amount, fmt, pairName, routeFor, utc } from "./format";
 import { localError, productLabel, sideLabel, useT } from "./language";
 import { messageTitle, type Message } from "./messageFormat";
+import { templateName } from "./strategyLabels";
 import { AssetIcon, Change, Closed, Loading, Quote } from "./ui";
 import { Protected } from "./Wallet";
 import type { Market, Portfolio } from "./types";
@@ -28,7 +29,7 @@ function MessageRow({ item: m, market, read, pending }: {
   const t = useT();
   const Icon = icons[m.category];
   const price = (v: string) => amount(v) + (market ? " " + market.quote : "");
-  const heading = messageTitle(m.kind, t);
+  const heading = messageTitle(m.kind, t, m.origin);
   const ledger = "/wallet?tab=history&symbol=" + m.symbol +
     (m.leader ? "&section=copy&leader=" + encodeURIComponent(m.leader) : "");
   return <article className={"inbox-row" + (m.read ? "" : " unread")}>
@@ -42,7 +43,7 @@ function MessageRow({ item: m, market, read, pending }: {
         <Link to={routeFor(m.product, m.symbol)}>{market ? pairName(market) : m.symbol} <IconArrowUpRight size={13} /></Link>
         {m.category !== "price" && <span>{t(...productLabel[m.product])}</span>}
         {m.side && <span>{t(...sideLabel[m.side])}</span>}
-        {m.leader && <span>{m.leader}</span>}
+        {m.leader && <span>{m.alias || (m.template ? templateName(m.template, t) : m.leader)}</span>}
         {m.quantity && <span>{t("数量", "Size")} {amount(m.quantity)}</span>}
         {m.target && <span>{t("目标价", "Target price")} {price(m.target)}</span>}
         {m.price && <span>{t("价格", "Price")} {price(m.price)}</span>}

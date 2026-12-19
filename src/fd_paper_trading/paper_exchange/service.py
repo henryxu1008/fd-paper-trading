@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.errors import APIError
+from ..persistence.models import User
 from . import assets, inbox
 from .copying import Copier
 from .catalogue import FUTURES_FEE, GRANT, LEVERAGES, PAIRS, Pair
@@ -88,6 +89,12 @@ class Exchange:
     async def _lock(self) -> tuple[Wallet, int]:
         wallet = await self.session.get(Wallet, self.user_id, with_for_update=True, populate_existing=True)
         if wallet is None:
+            # Enrollment and account management lock the user before the wallet.
+            # Acquire the FK lock before competing for the new wallet's unique
+            # key, or a concurrent first visit can hold that key and wait on them.
+            await self.session.scalar(
+                select(User.id).where(User.id == self.user_id).with_for_update(read=True, key_share=True)
+            )
             await self.session.execute(
                 insert(Wallet).values(user_id=self.user_id, available=ZERO, sequence=0)
                 .on_conflict_do_nothing(index_elements=[Wallet.user_id])
@@ -481,10 +488,14 @@ class Exchange:
                 raise APIError("stale_price", "Refresh the price before trading", 409)
             if intent["action"] == "place":
                 entry = await self._place(wallet, intent, now)
-            elif intent["action"] == "copy_start":
+            elif intent["action"] in ("copy_start", "strategy_start", "trader_copy"):
                 entry = await Copier(self, wallet, now).start(intent)
             elif intent["action"] == "copy_control":
                 entry = await Copier(self, wallet, now).control(intent)
+            elif intent["action"] == "reward":
+                from .community import claim
+
+                entry = await claim(self, wallet, intent["reward"], now)
             elif intent["action"] == "asset":
                 entry = await assets.move(self, wallet, intent, now)
             else:

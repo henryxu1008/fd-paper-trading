@@ -2,8 +2,16 @@ import { useEffect, useRef } from "react";
 import { IconX } from "@tabler/icons-react";
 import { amount, pairName, tone, utc } from "./format";
 import { useExchange } from "./data";
-import { copyReason, eventLabel, productLabel, sideLabel, useT } from "./language";
+import { copyReason, productLabel, sideLabel, useT, type Translate } from "./language";
+import { automationEvent, templateName } from "./strategyLabels";
 import type { Entry } from "./types";
+
+export function entryLabel(e: Entry, t: Translate) {
+  if (e.reward === "referral") return t("模拟返佣", "Practice rebate");
+  if (e.reward === "first_fill") return t("首笔成交奖励", "First fill bonus");
+  if (e.reward === "three_days") return t("三日交易奖励", "Three-day bonus");
+  return automationEvent(e.kind, e.origin, t);
+}
 
 export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () => void }) {
   const t = useT();
@@ -18,7 +26,7 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
     <div>
       <button className="dialog-close icon-button" aria-label={t("关闭", "Close")} onClick={() => dialog.current?.close()}>
         <IconX size={19} /></button>
-      <h2 id="entry-title">{t(...eventLabel[e.kind])} · #{e.sequence}</h2>
+      <h2 id="entry-title">{entryLabel(e, t)} · #{e.sequence}</h2>
       <p>{utc(e.time, true)} UTC</p>
       <dl>
         {e.administrative && <><dt>{t("管理员调账", "Admin adjustment")}</dt><dd>{e.adjustment_id}</dd></>}
@@ -30,7 +38,8 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
           <dt>{t("收到", "Received")}</dt><dd>{amount(e.received)} {e.to_asset}</dd>
         </>}
         {e.leader && <>
-          <dt>{t("跟单交易员", "Demo trader")}</dt><dd>{e.leader}</dd>
+          {e.template && <><dt>{t("策略模板", "Template")}</dt><dd>{templateName(e.template, t)}</dd></>}
+          {e.origin !== "strategy" && <><dt>{t("跟单交易员", "Lead trader")}</dt><dd>{e.alias || e.leader}</dd></>}
           {e.signal_at && <><dt>{t("信号周期截止", "Bar close")}</dt><dd>{utc(e.signal_at, true)} UTC</dd></>}
           {e.budget && <><dt>{t("初始预算", "Budget")}</dt><dd>{money(e.budget)}</dd></>}
           {e.copy_change && <><dt>{t("计划现金变动", "Copy cash change")}</dt><dd>{money(e.copy_change)}</dd></>}

@@ -61,7 +61,7 @@ export function TradeReport({ report, wallet, children }: {
   const status = search.get("status") ?? "";
   const common = new URLSearchParams();
   if (/^[A-Z]{5,12}$/.test(symbol)) common.set("symbol", symbol);
-  if (["manual", "copy"].includes(source)) common.set("source", source);
+  if (["manual", "copy", "strategy", "trader"].includes(source)) common.set("source", source);
   if (Object.hasOwn(productLabel, product)) common.set("product", product);
   // Dates in the form are inclusive UTC calendar days. The API end is exclusive.
   const from = start ? Date.parse(start + "T00:00:00Z") / 1000 : undefined;
@@ -109,6 +109,8 @@ export function TradeReport({ report, wallet, children }: {
             <option value="">{t("全部来源", "All sources")}</option>
             <option value="manual">{t("自主交易", "Manual trades")}</option>
             <option value="copy">{t("自动跟单", "Auto copy")}</option>
+            <option value="strategy">{t("个人策略", "Personal strategy")}</option>
+            <option value="trader">{t("社区跟单", "Community copy")}</option>
           </select>
         </label>
         {orders && <label>{t("订单状态", "Order status")}

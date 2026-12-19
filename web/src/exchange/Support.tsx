@@ -1,0 +1,240 @@
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useSearchParams } from "react-router-dom";
+import { IconChevronLeft, IconHeadset, IconMessageCircle, IconPlus, IconSend } from "@tabler/icons-react";
+import { api } from "../api/client";
+import { utc } from "./format";
+import { localError, useT } from "./language";
+import { Loading } from "./ui";
+import { Protected } from "./Wallet";
+import "./support.css";
+
+const queues = {
+  trading: ["交易与订单", "Trading & orders"], account: ["账户与安全", "Account security"],
+  assets: ["资金与奖励", "Funds & rewards"], other: ["其他问题", "Other"],
+} satisfies Record<string, [string, string]>;
+const states = {
+  open: ["处理中", "Open"], resolved: ["已解决", "Resolved"], closed: ["已关闭", "Closed"],
+} satisfies Record<string, [string, string]>;
+type Ticket = {
+  id: number; title: string; category: keyof typeof queues; state: keyof typeof states;
+  updated: number; assigned: boolean; mine: boolean;
+};
+type Thread = Ticket & {
+  messages: { id: number; text: string; time: number; staff: boolean }[];
+  more: boolean; catchingUp?: boolean;
+};
+type List = { items: Ticket[]; more: boolean };
+const base = "/exchange/support";
+
+function latest(thread?: Thread) {
+  return thread?.messages[thread.messages.length - 1]?.id;
+}
+
+function append(current: Thread | undefined, page: Thread): Thread {
+  if (!current) return page;
+  // A poll and a reply can have the same starting cursor. Keep their overlap once.
+  const after = latest(current) ?? 0;
+  const incoming = page.messages.filter(post => post.id > after);
+  return { ...page, more: current.more, catchingUp: page.more,
+    messages: incoming.length ? [...current.messages, ...incoming] : current.messages };
+}
+
+function Desk({ uid, staff, admin }: { uid: string; staff: boolean; admin: boolean }) {
+  const t = useT();
+  const cache = useQueryClient();
+  const [view, setView] = useState(staff ? "open" : "all");
+  const [offset, setOffset] = useState(0);
+  const [selected, setSelected] = useState<number | "new">();
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const last = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const anchor = useRef<number>();
+  const retry = useRef<{ key: string; id: string }>();
+  const key = ["exchange", "portfolio", "support", uid, staff];
+  const list = useQuery({
+    queryKey: [...key, view, offset], refetchInterval: 8000, gcTime: 0, retry: 1,
+    queryFn: async ({ signal }) => (await api.get<List>(base, { signal, params: { staff, view, offset } })).data,
+  });
+  const threadKey = [...key, selected];
+  const thread = useQuery<Thread>({
+    queryKey: threadKey, enabled: typeof selected === "number", gcTime: 0,
+    refetchInterval: query => !query.state.error && query.state.data?.catchingUp ? 50 : 3000,
+    queryFn: async ({ signal }) => {
+      const current = cache.getQueryData<Thread>(threadKey);
+      const params = { staff, after: latest(current) };
+      const { data } = await api.get<Thread>(base + "/" + selected, { signal, params });
+      return append(current, data);
+    },
+  });
+  const ticket = thread.data;
+  useLayoutEffect(() => {
+    const log = last.current;
+    if (!log) return;
+    if (anchor.current !== undefined) {
+      log.scrollTop = log.scrollHeight - anchor.current;
+      anchor.current = undefined;
+    } else if (follow.current) log.scrollTop = log.scrollHeight;
+  }, [selected, ticket?.messages.length]);
+
+  function choose(value?: number | "new") {
+    if (busy) return;
+    setError("");
+    setDraft("");
+    setSelected(value);
+    follow.current = true;
+    anchor.current = undefined;
+    retry.current = undefined;
+  }
+
+  async function loadEarlier() {
+    if (busy || !ticket?.more) return;
+    setBusy(true);
+    setError("");
+    try {
+      const params = { staff, before: ticket.messages[0].id };
+      const { data } = await api.get<Thread>(base + "/" + selected, { params });
+      await cache.cancelQueries({ queryKey: threadKey });
+      const log = last.current;
+      if (log && data.messages.length) anchor.current = log.scrollHeight - log.scrollTop;
+      cache.setQueryData<Thread>(threadKey, current => current && {
+        ...current, more: data.more, messages: [...data.messages, ...current.messages],
+      });
+    } catch (err) {
+      setError(localError(err, t));
+    } finally { setBusy(false); }
+  }
+
+  async function send(action: string, form?: HTMLFormElement) {
+    if (busy) return;
+    const create = selected === "new";
+    const fields = form && new FormData(form);
+    const body = create
+      ? { title: String(fields?.get("title")).trim(), category: fields?.get("category"), text: draft.trim() }
+      : { action, text: ["reply", "resolve"].includes(action) ? draft.trim() : undefined };
+    const fingerprint = JSON.stringify([selected, body]);
+    if (retry.current?.key !== fingerprint) retry.current = { key: fingerprint, id: crypto.randomUUID() };
+    setBusy(true);
+    setError("");
+    try {
+      const params = { staff, after: latest(ticket) };
+      const { data } = await api.post<Thread>(create ? base : base + "/" + selected,
+        { ...body, request_id: retry.current.id }, { params, timeout: 20000 });
+      retry.current = undefined;
+      await cache.cancelQueries({ queryKey: [...key, data.id] });
+      follow.current = true;
+      cache.setQueryData<Thread>([...key, data.id], current => create ? data : append(current, data));
+      setSelected(data.id);
+      if (create || action === "reply" || action === "resolve") setDraft("");
+      setOffset(0);
+      if (create) setView("all");
+      void list.refetch();
+    } catch (err) {
+      setError(localError(err, t));
+      if (!create) void thread.refetch();
+    } finally { setBusy(false); }
+  }
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (draft.trim()) void send("reply", event.currentTarget);
+  }
+
+  const newTicket = <button className="primary" disabled={busy} onClick={() => choose("new")}>
+    <IconPlus size={17} />{t("新建工单", "New ticket")}
+  </button>;
+  return <div className="wallet support-page">
+    <div className="page-top"><h1><IconHeadset />{staff ? t("客服工作台", "Support desk") : t("在线客服", "Support")}</h1>
+      {admin && <Link className="outline" to={staff ? "/support" : "/support?staff=1"}>
+        {staff ? t("我的工单", "My tickets") : t("客服工作台", "Support desk")}</Link>}
+    </div>
+    <p>{t("站内会话由本机管理员回复。请勿发送密码、验证码或恢复码。",
+      "Local operators reply here. Never send passwords, verification codes or recovery codes.")}</p>
+    <div className={"panel support-layout" + (selected ? " selected" : "")}>
+      <aside>
+        <div className="desk-tools">
+          <select disabled={busy} value={view} aria-label={t("筛选工单", "Filter tickets")}
+            onChange={e => { setView(e.target.value); setOffset(0); choose(); }}>
+            <option value="all">{t("全部工单", "All tickets")}</option>
+            <option value="open">{t(...states.open)}</option>
+            <option value="done">{t("已处理", "Done")}</option>
+            {staff && <option value="mine">{t("我接手的", "Assigned to me")}</option>}
+          </select>
+          {!staff && newTicket}
+        </div>
+        {!list.data ? <Loading retry={list.isError ? () => void list.refetch() : undefined} /> :
+          !list.data.items.length ? <p className="empty">{t("暂无工单", "No tickets")}</p> :
+          list.data.items.map(item => <button className="ticket-row" key={item.id}
+            aria-pressed={selected === item.id} disabled={busy} onClick={() => choose(item.id)}>
+            <small>#{item.id} · {t(...queues[item.category])}<span>{t(...states[item.state])}</span></small>
+            <b>{item.title}</b><small>{utc(item.updated, true)} UTC</small>
+          </button>)}
+        {(offset > 0 || list.data?.more) && <div className="desk-tools">
+          <button disabled={!offset || busy} onClick={() => setOffset(offset - 20)}>{t("上一页", "Previous")}</button>
+          <button disabled={!list.data?.more || busy} onClick={() => setOffset(offset + 20)}>{t("下一页", "Next")}</button>
+        </div>}
+      </aside>
+      <section className="desk-thread">
+        <button className="desk-back" disabled={busy} onClick={() => choose()}>
+          <IconChevronLeft size={16}/>{t("工单列表", "Tickets")}</button>
+        {selected === "new" ? <form className="new-ticket" onSubmit={submit}>
+          <h2>{t("新建工单", "New ticket")}</h2>
+          <label>{t("问题分类", "Category")}<select name="category" disabled={busy}>
+            {Object.entries(queues).map(([id, label]) => <option key={id} value={id}>{t(...label)}</option>)}
+          </select></label>
+          <label>{t("工单标题", "Subject")}<input maxLength={100} disabled={busy} name="title" required pattern=".*\S.*" /></label>
+          <label>{t("问题描述", "Description")}<textarea rows={6} required maxLength={2000} disabled={busy}
+            value={draft} onChange={e => setDraft(e.target.value)} /></label>
+          <button disabled={busy || !draft.trim()} className="primary">{t("提交工单", "Submit ticket")}</button>
+        </form> : !selected ? <div className="desk-placeholder"><IconMessageCircle size={40} />
+          <b>{t("选择工单查看会话", "Select a conversation")}</b>
+          <small>{t("新回复将在对话中自动显示。", "Replies appear automatically.")}</small>
+        </div> : !ticket ? <Loading retry={thread.isError ? () => void thread.refetch() : undefined} /> : <>
+          <div className="desk-subject"><h2>#{ticket.id} · {ticket.title}</h2>
+            <small>{t(...queues[ticket.category])} · {t(...states[ticket.state])} · {ticket.mine
+              ? t("我接手的", "Assigned to me") : ticket.assigned ? t("已接单", "Assigned") : t("待接单", "Unassigned")}</small>
+          </div>
+          <div className="desk-log" role="log" ref={last} onScroll={({ currentTarget: log }) => {
+            follow.current = log.scrollHeight - log.scrollTop - log.clientHeight < 32;
+          }}>
+            {ticket.more && <button type="button" className="outline" disabled={busy} onClick={() => void loadEarlier()}>
+              {t("加载更早的消息", "Load earlier messages")}</button>}
+            {ticket.messages.map(post => <div key={post.id} className={post.staff === staff ? "outgoing" : ""}>
+              <small>{post.staff ? t("客服", "Support") : t("用户", "User")} · {utc(post.time, true)} UTC</small>
+              <div>{post.text || (post.staff ? t("客服更新了状态", "Support changed status") : t("用户更新了状态", "User changed status"))}</div>
+            </div>)}
+          </div>
+          {thread.isError && <p className="down">{t("正在重新连接…", "Reconnecting…")}</p>}
+          <form onSubmit={submit}>
+            {ticket.state !== "closed" && <textarea aria-label={t("回复内容", "Reply")} rows={3}
+              placeholder={t("输入回复…", "Write a reply…")} maxLength={2000} disabled={busy}
+              value={draft} onChange={e => setDraft(e.target.value)} />}
+            <div className="desk-actions">
+              {staff && !ticket.mine && ticket.state !== "closed" && <button className="outline" type="button"
+                disabled={busy} onClick={() => void send("assign")}>{t("接单", "Assign to me")}</button>}
+              {ticket.state !== "open" && <button className="outline" type="button"
+                disabled={busy} onClick={() => void send("reopen")}>{t("重开工单", "Reopen")}</button>}
+              {ticket.state !== "closed" && <>
+                <button className="outline" type="button" disabled={busy || !!draft.trim()}
+                  onClick={() => void send("close")}>{t("关闭工单", "Close ticket")}</button>
+                {staff && ticket.state === "open" && <button className="outline" type="button" disabled={busy || !draft.trim()}
+                  onClick={() => void send("resolve")}>{t("回复并解决", "Reply & resolve")}</button>}
+                <button className="primary" disabled={busy || !draft.trim()}><IconSend size={16}/>{t("发送", "Send")}</button>
+              </>}
+            </div>
+          </form>
+        </>}
+        {error && <p className="down" role="alert">{error}</p>}
+      </section>
+    </div>
+    <small>django-helpdesk · <a href="https://github.com/django-helpdesk/django-helpdesk" target="_blank" rel="noreferrer">BSD-3-Clause</a></small>
+  </div>;
+}
+
+export default function Support() {
+  const [params] = useSearchParams();
+  const staff = params.get("staff") === "1";
+  return <Protected>{({ user }) => <Desk key={user.id + String(staff)} uid={user.id}
+    admin={!!user.is_admin} staff={staff && !!user.is_admin} />}</Protected>;
+}

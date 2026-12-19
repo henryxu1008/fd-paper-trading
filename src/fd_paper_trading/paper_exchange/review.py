@@ -18,7 +18,7 @@ from .service import Exchange
 PAGE_SIZE = 30
 ORDER_COLUMNS = (
     "id", "sequence", "created_at", "updated_at", "symbol", "product", "side", "source", "leader",
-    "status", "quantity", "filled", "remaining", "limit_price", "price", "fee", "realized_pnl",
+    "status", "quantity", "filled", "remaining", "limit_price", "price", "fee", "realized_pnl", "template", "alias",
 )
 DAY_COLUMNS = ("time", "fills", "closed", "wins", "losses", "fees", "realized_pnl", "cumulative_pnl")
 
@@ -27,7 +27,9 @@ def _events(exchange: Exchange, *columns, symbol, product, source):
     # A copy plan is a cash sleeve. Only individual buy/sell executions represent orders.
     manual = Trade.id.is_not(None)
     copy = Entry.kind.in_(COPY_FILLS)
-    sources = {"manual": manual, "copy": copy, None: or_(manual, copy)}
+    origin = func.coalesce(Entry.detail["origin"].astext, "copy")
+    sources = {"manual": manual, None: or_(manual, copy),
+               **{kind: copy & (origin == kind) for kind in ("copy", "strategy", "trader")}}
     query = (
         select(*columns).select_from(Entry)
         .outerjoin(Trade, (Trade.id == Entry.trade_id) & (Trade.user_id == Entry.user_id))
@@ -101,7 +103,8 @@ def _order(order_id, status, entries):
         "id": order_id, "sequence": first["sequence"], "status": status,
         "created_at": first.get("created_at", first["time"]), "updated_at": max(e["time"] for e in entries),
         "symbol": first["symbol"], "product": first["product"], "side": first["side"],
-        "source": "copy" if first["kind"] in COPY_FILLS else "manual", "leader": first.get("leader"),
+        "source": first.get("origin", "copy") if first["kind"] in COPY_FILLS else "manual",
+        "leader": first.get("leader"), "template": first.get("template"), "alias": first.get("alias"),
         "quantity": number(filled + remaining), "filled": number(filled), "remaining": number(remaining),
         "price": number(price), "limit_price": first.get("limit_price"),
         "fee": number(sum((Decimal(e["fee"]) for e in entries if e["fee"]), ZERO)),

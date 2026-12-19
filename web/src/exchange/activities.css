@@ -1,0 +1,42 @@
+.activities { max-width: 1100px; display: grid; gap: 18px; grid-template-columns: minmax(0,1fr); }
+.activities h2 { display: flex; gap: 9px; align-items: center; font-size: 19px; }
+.activities h2 svg, .my-rank, .activity-note a { color: var(--gold); }
+.activities p { font-size: 14px; margin: 10px 0 0; line-height: 1.65; }
+.activities button { flex-shrink: 0; }
+.task-list, .invite { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
+.milestone, .contest, .invite-overview, .invite-stats { padding: 22px; }
+.milestone > div, .activity-note, .rebate, .contest-entry, .invite-address { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.milestone > div { margin: 20px 0 6px; }
+.milestone b, .rebate b { font-size: 24px; overflow-wrap: anywhere; }
+.milestone .outline:disabled { color: var(--sub); opacity: 1; }
+.milestone progress { display: block; margin-top: 16px; appearance: none; width: 100%; height: 5px; border: 0; border-radius: 4px; overflow: hidden; background: var(--line); }
+.milestone progress::-webkit-progress-bar { background: var(--line); }
+.milestone progress::-webkit-progress-value { background: var(--teal); }
+.milestone progress::-moz-progress-bar { background: var(--teal); }
+.activity-note { font-size: 14px; }
+.activity-note small { font-size: 13px; }
+.season-switch { padding: 3px; border-radius: 7px; background: var(--bg); }
+.season-switch button { border-radius: 5px; padding: 7px 14px; color: var(--sub); font-size: 14px; }
+.season-switch button[aria-pressed=true] { color: var(--text); background: var(--line); }
+.contest-entry { margin: 18px 0 24px; background: var(--raised); border-radius: 8px; padding: 18px; }
+.contest-entry > div { flex: 1 1 60%; }
+.contest-entry p { font-size: 13px; margin: 5px 0 0; }
+.contest h3 { margin-bottom: 12px; font-size: 16px; }
+.invite { gap: 0; }
+.invite-overview { border-right: 1px solid var(--line); }
+.invite-code { display: block; color: var(--gold); font-size: clamp(21px, 5vw, 32px); margin-top: 15px; letter-spacing: 0.06em; user-select: all; }
+.invite-address { margin-top: 20px; }
+.invite-address input { flex: 1; font-size: 14px; }
+.invite-stats { display: flex; flex-direction: column; gap: 20px; justify-content: space-between; }
+.invite-stats dl { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
+.invite-stats dt { font-size: 13px; }
+.invite-stats dd { margin-top: 4px; font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
+.rebate { border-top: 1px solid var(--line); padding-top: 14px; }
+.rebate b { display: block; color: var(--green); }
+@media (max-width: 740px) {
+  .task-list, .invite { grid-template-columns: minmax(0,1fr); }
+  .milestone, .contest, .invite-overview, .invite-stats { padding: 15px; }
+  .invite-overview { border: 0; border-bottom: 1px solid var(--line); }
+  .invite-address input { flex-basis: 100%; }
+  .milestone b, .rebate b { font-size: 20px; }
+}

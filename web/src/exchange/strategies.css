@@ -1,0 +1,51 @@
+.strategy-layout {
+  display: grid;
+  grid-template-columns: minmax(340px, 0.86fr) minmax(0, 1.55fr);
+  gap: 18px;
+  align-items: start;
+}
+.strategy-form, .strategy-result {
+  display: grid;
+  gap: 18px;
+  padding: 22px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.strategy-center h2 { font-size: 18px; }
+.strategy-market { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.strategy-market > :last-child { margin-left: auto; }
+.strategy-market strong { font-weight: 600; font-size: 27px; }
+.strategy-center p { font-size: 13px; line-height: 1.6; }
+.strategy-hint { margin-bottom: 18px; }
+.strategy-form label { display: grid; gap: 6px; font-size: 13px; color: var(--sub); min-width: 0; }
+.strategy-form input, .strategy-form select {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 10px;
+  font-size: 15px;
+  color: var(--text);
+}
+.strategy-form > p { margin-top: -8px; }
+.strategy-form .form-row { flex-wrap: wrap; }
+.strategy-parameters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.strategy-parameters label { grid-template-rows: 1fr auto; }
+.strategy-parameters label span { align-self: end; }
+.strategy-result > .strategy-market:first-child { padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.strategy-result [role="status"]:not(.ex-loading) { color: var(--gold); }
+.strategy-stats { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px; }
+.strategy-stats dt { font-size: 13px; }
+.strategy-stats dd { margin-top: 6px; font-weight: 600; }
+.strategy-equity { background: var(--bg); padding: 14px; border-radius: 8px; }
+.strategy-equity .form-row { flex-wrap: wrap; font-size: 12px; }
+.strategy-equity .demo-curve { height: 185px; margin-block: 10px; }
+.strategy-form > .outline, .strategy-result > .primary { min-height: 44px; }
+@media (max-width: 800px) {
+  .strategy-layout { grid-template-columns: minmax(0, 1fr); }
+  .strategy-form, .strategy-result { gap: 14px; padding: 16px; }
+  .strategy-result { scroll-margin-block-start: 16px; }
+  .strategy-center .page-top { gap: 8px; }
+  .strategy-parameters { gap: 10px; }
+  .strategy-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .strategy-market strong { font-size: 22px; }
+  .strategy-equity .demo-curve { height: 140px; }
+}

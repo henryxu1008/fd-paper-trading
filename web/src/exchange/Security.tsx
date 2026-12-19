@@ -8,6 +8,7 @@ import { localError, useT } from "./language";
 import { CurrentPassword, PasswordForm } from "./PasswordForm";
 import { Protected, Table } from "./Wallet";
 import { Loading } from "./ui";
+import { AuthenticatorPanel } from "./Authenticator";
 
 type Session = {
   id: string; device: string; current: boolean; created_at: number; last_seen: number; expires_at: number;
@@ -15,6 +16,8 @@ type Session = {
 type SecurityInfo = {
   sessions: Session[];
   recovery_enabled: boolean;
+  authenticator_enabled: boolean;
+  backup_count: number;
   events: { action: string; device: string; time: number }[];
 };
 const labels: Record<string, [string, string]> = {
@@ -22,6 +25,10 @@ const labels: Record<string, [string, string]> = {
   password_changed: ["已修改密码", "Password changed"], password_recovered: ["已重置密码", "Password reset"],
   recovery_created: ["已生成恢复码", "Recovery code generated"], session_revoked: ["已退出设备", "Session revoked"],
   others_revoked: ["已退出其他设备", "Other sessions revoked"],
+  authenticator_enabled: ["已启用验证器", "Authenticator enabled"],
+  authenticator_disabled: ["已停用验证器", "Authenticator disabled"],
+  backups_replaced: ["已更换备用码", "Backup codes replaced"],
+  backup_used: ["已使用备用码", "Backup code used"],
 };
 
 type Operation = { type: "recovery"; renew: boolean } | { type: "revoke"; session?: Session };
@@ -118,6 +125,8 @@ function SecurityCenter({ id, email }: { id: string; email: string }) {
         </button>
       </section>
     </div>
+    <AuthenticatorPanel email={email} enabled={info.data.authenticator_enabled}
+      count={info.data.backup_count} refresh={refresh} />
     <section className="panel">
       <div className="page-top">
         <h2><IconDevices />{t("登录设备", "Active sessions")} · {sessions.length}</h2>

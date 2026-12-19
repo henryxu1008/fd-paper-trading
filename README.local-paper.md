@@ -27,7 +27,7 @@ pwsh -NoProfile -File scripts/start-paper-exchange.ps1 -Rebuild
 - 如需查看控制台日志，在停止后用 `-Foreground` 启动。停止脚本接受 `-WhatIf` 预览或 `-KeepDatabaseRunning` 只停应用。停止不会删除容器或清空数据。
 - 数据库使用容器 `paper-trading-exchange-pg`，只绑定 `127.0.0.1:38982`。系统为当前 Windows 用户保存数据库凭据和后台日志，目录是 `%LOCALAPPDATA%\PaperTradingExchange`。请保留数据库容器和凭据文件。重启后需重新登录，历史数据仍在。
 - 发现名称、端口或凭据冲突时脚本会中止。先检查 Docker Desktop 和 `app.stderr.log`。请勿用删除容器、删除凭据或重置卷的办法排错。
-- 服务只监听本机回环地址。手机布局可以缩窄浏览器窗口检查。外部手机无法直接访问此地址。项目没有打包 APK、iOS 安装描述文件、在线客服或真实资金入口。
+- 服务只监听本机回环地址。手机布局可以缩窄浏览器窗口检查。外部手机无法直接访问此地址。项目没有打包 APK、iOS 安装描述文件或真实资金入口。
 
 ## V1.1 公开行情与回放
 
@@ -158,11 +158,25 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 每次写操作需输入管理员当前密码与 3 至 200 个字符的原因。请勿把密码、恢复码等写入原因。调账金额须大于零，单次最多 1,000,000 模拟 USDT，最多 8 位小数，禁止透支。调账按模拟充提进入资金流水，使用同一请求编号重试不会重复入账。目标账户能查看调账标记，只有管理员可以查看操作原因和操作者。审计与操作同事务提交，网页无修改或删除审计的入口。本机数据库所有者仍有直接写入权限。
 
+## V1.9 双重验证、在线客服与邀请返佣
+
+- 在[安全中心](http://127.0.0.1:38981/security)绑定验证器。启用时请保存 8 个一次性备用码，重置密码仍需通过双重验证。Windows 启动脚本为两个实例分别保存受 DPAPI 保护的验证器加密密钥。迁移或备份前请阅读[验证器与备用码](./docs/paper-exchange/authenticator.md)。
+- 在[在线客服](http://127.0.0.1:38981/support)选择分类、提交工单并跟进回复。按上节授权的本机管理员从[客服工作台](http://127.0.0.1:38981/support?staff=1)接单、回复或标为已解决。双方均可关闭和重开。会话在网页打开期间自动刷新，需要本机管理员在线回复。请勿发送密码、验证码或备用码。
+- 工单使用开源的 [django-helpdesk](https://github.com/django-helpdesk/django-helpdesk) 2.6.2。首次访问在当前实例数据库的 `fd_support` 模式中运行独立迁移。工单通过账号标识关联，只有当前用户和授权管理员可访问。未启用外部邮件、文件附件或第三方托管客服。备份时请包含此模式。
+- [邀请返佣](http://127.0.0.1:38981/invitations)提供邀请码和本机注册链接。新账户仅在注册时绑定一个邀请人。邀请人可领取直接受邀账户实际模拟成交手续费的 10%，页面仅显示汇总。重置练习金不会重复发放。模拟返佣和活动奖励均进入资金账户，可在资金流水核对，计入净入金，不计入交易收益。
+
+## V2.0 策略、社区跟单与模拟大赛
+
+- [策略中心](http://127.0.0.1:38981/strategies)复用 5 个内置模板，支持参数化回测、独立预算、止盈止损和模拟自动交易。回测与示例排行均以初始资金为收益起点，包含首笔手续费。参见[策略参数、发布与退出规则](./docs/paper-exchange/strategies.md)。
+- 在[社区交易员](http://127.0.0.1:38981/copy-trading?tab=traders)查看主动发布的策略。交易员使用公开昵称，跟随者自行设定预算。社区跟单只跟随发布后的策略成交，不同步手动委托。订单中心和复盘可按个人策略、社区跟单、示例跟单、手动交易筛选。
+- 在[活动中心](http://127.0.0.1:38981/activities)完成首次模拟成交可领取 5 模拟 USDT，累计 3 个不同 UTC 日期有成交可再领 20 模拟 USDT。每个账户每项限领一次。
+- 永续合约周赛每周一 00:00 UTC 开始，需每周主动报名。仅统计报名后在当周开仓并结算的永续仓位，按已实现净损益除以对应已释放保证金排名。部分平仓按本次分摊计入。榜单显示当周随机编号，支持查看本周和上周。未平仓浮亏不会扣分，周赛只供练习，无现金奖励。
+
 ## 代码与运行边界
 
 - `scripts/start-paper-exchange.ps1` 最终调用 `scripts/start-paper-local.ps1 -Exchange` 和 `python -m fd_paper_trading.local_paper --port 38981 --exchange`。只有显式本机模拟模式和指定的回环 PostgreSQL 数据库能挂载 `/api/v1/exchange`。本机入口不挂载实盘配置、自定义策略执行接口或 MCP。
 - [模拟行情与交易](./src/fd_paper_trading/paper_exchange/)复用仓库的模拟撮合、平均成本、逐仓计算和模板回测。NumPy 生成可重放的逐笔序列。钱包事务使用 PostgreSQL 行锁，同一账户的请求编号有唯一约束。本机表按运行模式单独注册，通用 Alembic 元数据不含练习表。
-- [页面入口](./web/src/exchange/main.tsx)通过 `paper-exchange` 模式单独构建到 `web/dist-exchange`。使用 React、TanStack Query、Zustand、TradingView Lightweight Charts、technicalindicators、decimal.js、Tabler Icons、cryptocurrency-icons 及 react-circular-progressbar。[许可证与声明](./web/public/third-party/)随构建提供。站内品牌和插图为 FD Paper 专用。
+- [页面入口](./web/src/exchange/main.tsx)通过 `paper-exchange` 模式单独构建到 `web/dist-exchange`。使用 React、TanStack Query、Zustand、TradingView Lightweight Charts、technicalindicators、decimal.js、Tabler Icons、cryptocurrency-icons、react-circular-progressbar 及 qrcode.react。[许可证与声明](./web/public/third-party/)随构建提供。站内品牌和插图为 FD Paper 专用。
 - [经典工作台](http://127.0.0.1:38981/classic/)沿用同一登录身份，保留原来的独立账户、BTC 场景和黄金练习数据。手动改价和自动撮合各用自己的账本，两边不转账。如果要使用原 `38581` 实例的数据，按照下一节启动原实例。
 - 交互参考 [GATAS](https://gatasexchange.com/)。不接入外部账户或下单接口。费率、时段、生成行情、跟单和结算均是本项目练习规则，不代表参考站内部规则。本机版本未做公网部署验收。
 
@@ -212,4 +226,4 @@ Pop-Location
 
 可选的 WebKit 触屏回归使用 Playwright 的 iPhone 13 设备参数。先在 `web` 目录执行 `npx playwright install webkit`，然后在项目目录设置 `$env:FD_EXCHANGE_WEBKIT = '1'`，再运行带 `-Browser` 的专项脚本。安装清单和离线重连使用 Chromium 检查，原生安装提示使用测试事件模拟。真机安装需要在目标设备确认。
 
-专项脚本使用回环随机端口和一次性 PostgreSQL 容器，结束时停止测试容器。测试覆盖并发、幂等、账户隔离、成本分摊、触价回放、强平、期权结算、跟单重复信号与断流分批退出、兑换、划转、流水导出、重置、到价回放、风险提示、已读隔离和新旧数据库模式隔离。重启测试会在发出任何账户请求前直接检查到期时刻和入账次数，避免读取钱包时的自动撮合掩盖后台故障。不要将 `FD_EXCHANGE_TEST_URL` 指向保存用户练习记录的数据库。完整 Linux 回归配置见 [CI](./.github/workflows/ci.yml)。
+专项脚本使用回环随机端口和一次性 PostgreSQL 容器，结束时停止测试容器。测试覆盖并发、幂等、账户隔离、成本分摊、触价回放、强平、期权结算、跟单重复信号与断流分批退出、兑换、划转、流水导出、重置、到价回放、风险提示、已读隔离、双重验证、工单权限、返佣与周赛、策略发布与社区跟单和新旧数据库模式隔离。重启测试会在发出任何账户请求前直接检查到期时刻和入账次数，避免读取钱包时的自动撮合掩盖后台故障。不要将 `FD_EXCHANGE_TEST_URL` 指向保存用户练习记录的数据库。完整 Linux 回归配置见 [CI](./.github/workflows/ci.yml)。

@@ -149,6 +149,7 @@ function AdminConsole({ admin }: { admin: Portfolio["user"] }) {
 
   return <div className="wallet operator-console">
     <div className="page-top"><h1>{t("管理后台", "Administration")}</h1>
+      <a className="outline" href="/support?staff=1">{t("客服工作台", "Support desk")}</a>
       <button className="outline" onClick={refresh} disabled={page.isFetching}>
         <IconRefresh size={16} />{t("刷新", "Refresh")}
       </button>

@@ -27,7 +27,9 @@ try {
     Start-Sleep -Seconds 1
   }
   if ($i -eq 30) { throw 'Test database did not start' }
-  & $Python -m pytest tests/test_paper_exchange.py tests/test_exchange_review.py tests/test_exchange_security.py tests/unit/test_exchange_market.py --tb=short -ra
+  & $Python -m pytest tests/test_paper_exchange.py tests/test_exchange_review.py tests/test_exchange_security.py `
+    tests/test_exchange_authenticator.py tests/test_exchange_strategies.py tests/test_exchange_support.py `
+    tests/test_exchange_community.py tests/unit/test_exchange_market.py --tb=short -ra
   if ($LASTEXITCODE) { throw 'Practice venue tests failed' }
   if ($Browser) {
     Push-Location -LiteralPath (Join-Path $Root 'web')

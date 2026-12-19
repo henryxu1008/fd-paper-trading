@@ -56,7 +56,7 @@ export function NewMessage() {
   }, [item]);
   if (!item?.kind || !owner || seen.current?.owner !== owner || pathname === "/messages") return null;
   return <div className="arrival" role="status">
-    <Link to="/messages"><IconBell size={17} />{item.symbol} · {messageTitle(item.kind, t)}</Link>
+    <Link to="/messages"><IconBell size={17} />{item.symbol} · {messageTitle(item.kind, t, item.origin)}</Link>
     <button aria-label={t("关闭", "Close")} onClick={() => setItem(undefined)}><IconX size={16} /></button>
   </div>;
 }

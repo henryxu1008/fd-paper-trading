@@ -148,7 +148,8 @@ main { padding: 24px 16px 48px; width: 100%; min-width: 0; }
 }
 .dropdown a, .dropdown button, .dropdown p { display: flex; align-items: center; justify-content: flex-start; padding: 10px 12px; gap: 9px; width: 100%; border-radius: 5px; }
 .dropdown a:hover, .dropdown button:hover, .results [aria-selected="true"] { background: #2d3540; color: var(--gold); }
-.user-menu .dropdown { max-height: calc(100dvh - 145px); overflow-y: auto; left: auto; right: 0; min-width: 210px; }
+.user-menu .dropdown, .more .dropdown { max-height: calc(100dvh - 145px); overflow-y: auto; }
+.user-menu .dropdown { left: auto; right: 0; min-width: 210px; }
 .user-menu p { white-space: normal; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); font-size: 13px; }
 .results { min-width: 300px; max-height: min(390px, 70vh); overflow: auto; }
 .results span:last-child { color: var(--sub); font-size: 12px; margin-left: auto; }

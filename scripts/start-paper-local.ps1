@@ -62,9 +62,40 @@ if ($existingApp.mode -eq 'local_paper' -and [bool]$existingApp.exchange -eq [bo
   return
 }
 if (Get-NetTCPConnection -LocalPort $AppPort -State Listen -ErrorAction SilentlyContinue) { throw "Local port $AppPort is already occupied." }
+$previousFactorKey = $env:PAPER_TOTP_KEY
+if ($Exchange) {
+  # One persistent key per venue, separate from both PostgreSQL and the rotating JWT secret.
+  $factorFile = Join-Path $State 'totp-key.xml'
+  if (!(Test-Path -LiteralPath $factorFile)) {
+    $table = docker exec $Container psql -U postgres -d paper_trading_local -Atc "SELECT to_regclass('public.exchange_authenticators') IS NOT NULL"
+    if ($LASTEXITCODE -or $table -notin @('t', 'f')) { throw 'Cannot check the authenticator database.' }
+    $enrolled = 'f'
+    if ($table -eq 't') {
+      $enrolled = docker exec $Container psql -U postgres -d paper_trading_local -Atc 'SELECT EXISTS (SELECT 1 FROM exchange_authenticators WHERE last_counter IS NOT NULL)'
+      if ($LASTEXITCODE -or $enrolled -notin @('t', 'f')) { throw 'Cannot check authenticator enrollment.' }
+    }
+    if ($enrolled -eq 'f') {
+      $key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).Replace('+','-').Replace('/','_')
+      (ConvertTo-SecureString $key -AsPlainText -Force) | Export-Clixml -LiteralPath $factorFile -NoClobber
+    }
+  }
+}
 $password = [System.Net.NetworkCredential]::new('', (Import-Clixml -LiteralPath $Stored)).Password
 $env:PAPER_DATABASE_URL = "postgresql+asyncpg://postgres:$password@127.0.0.1:$DbPort/paper_trading_local"
 try {
+  if ($Exchange) {
+    $env:PAPER_TOTP_KEY = $null
+    if (Test-Path -LiteralPath $factorFile) {
+      try {
+        $env:PAPER_TOTP_KEY = [System.Net.NetworkCredential]::new('', (Import-Clixml -LiteralPath $factorFile)).Password
+      } catch {
+        Write-Warning 'Cannot unlock the local authenticator key with this Windows identity.'
+      }
+    }
+    if (!$env:PAPER_TOTP_KEY) {
+      Write-Warning 'Authenticator key missing. Restore the original totp-key.xml. Enrolled accounts still require a backup code.'
+    }
+  }
   if ($Foreground) {
     Push-Location -LiteralPath $Root
     try { & $Python @AppArgs } finally { Pop-Location }
@@ -80,4 +111,5 @@ try {
   }
 } finally {
   $env:PAPER_DATABASE_URL = $previous
+  $env:PAPER_TOTP_KEY = $previousFactorKey
 }

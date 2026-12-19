@@ -31,6 +31,23 @@ function renderLogin() {
 }
 
 describe("Login", () => {
+  it("waits for a second factor and retains the login destination", async () => {
+    mocks.apiPost.mockRejectedValueOnce({ response: { data: { error: { code: "factor_required" } } } })
+      .mockResolvedValueOnce({ data: { access_token: "second-factor-session" } });
+    renderLogin();
+    fireEvent.change(screen.getByLabelText(/Email/i), { target: { value: "mfa@example.com" } });
+    fireEvent.change(screen.getByLabelText(/Password/i), { target: { value: "password" } });
+    fireEvent.click(screen.getByRole("button", { name: /Log in/i }));
+    const factor = await screen.findByLabelText("Authenticator or backup code");
+    expect(useAuth.getState().token).toBeNull();
+    fireEvent.change(factor, { target: { value: "012345" } });
+    fireEvent.click(screen.getByRole("button", { name: /Log in/i }));
+    expect(await screen.findByText("home")).toBeInTheDocument();
+    expect(mocks.apiPost).toHaveBeenLastCalledWith("/auth/login",
+      { email: "mfa@example.com", password: "password", factor: "012345" });
+    expect(useAuth.getState().token).toBe("second-factor-session");
+  });
+
   it("displays the API error and stays on the page on invalid credentials", async () => {
     mocks.apiPost.mockRejectedValue({
       response: { status: 401, data: { error: { message: "Invalid credentials" } } },
