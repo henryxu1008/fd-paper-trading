@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Response } from "@playwright/test";
 import type { Snapshot } from "../src/exchange/connectionOrders";
 
 // Ensure the browser sends all fixture traffic through Playwright, including in WebKit.
@@ -10,12 +10,47 @@ test("guard exchange test orders behind configuration and verify the external ve
   const password = crypto.randomUUID();
   const base = "/api/v1/exchange/connections";
   const calls: string[] = [];
-  let fixture: Snapshot | undefined;
+  // Keep registration, login and the first protected read on the real server.
+  await page.goto("/connections");
+  await page.getByRole("link", { name: "去注册" }).click();
+  await expect(page).toHaveURL(/\/register$/);
+  // BrowserRouter updates the URL before the transition has replaced the
+  // login form. Both forms have email and password fields.
+  const form = page.locator(".auth-form").filter({
+    has: page.getByRole("heading", { name: "注册账户", exact: true }),
+  });
+  await expect(form).toBeVisible();
+  const email = "simulate-" + crypto.randomUUID() + "@example.invalid";
+  await form.getByLabel("邮箱", { exact: true }).fill(email);
+  await form.getByLabel("密码", { exact: true }).fill(password);
+  await expect(form.getByLabel("邮箱", { exact: true })).toHaveValue(email);
+  const responses = new Map<string, Response>();
+  page.on("response", response => responses.set(new URL(response.url()).pathname, response));
+  await form.getByRole("button", { name: "注册", exact: true }).click();
+  await expect.poll(() => responses.get("/api/v1/auth/register")?.status()).toBe(201);
+  await expect.poll(() => responses.get("/api/v1/auth/login")?.status()).toBe(200);
+  await expect(page).toHaveURL(/\/connections$/);
+  const panel = page.locator(".connections-page");
+  const button = (name: string) => panel.getByRole("button", { name, exact: true });
+  const width = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(info.project.use.viewport!.width);
+  await expect.poll(() => responses.get(base)?.status()).toBe(200);
+  const user = await responses.get("/api/v1/auth/register")!.json();
+  await expect(panel.getByText("FD_SANDBOX_BINANCE_OWNER=" + user.id)).toBeVisible();
+  await expect(button("核对模拟委托")).toHaveCount(0);
+  await panel.getByRole("button", { name: /OKX Demo/ }).click();
+  await expect(panel.getByText("FD_SANDBOX_OKX_PASSPHRASE")).toBeVisible();
+  await width();
+
+  // Simulate a configured exchange within this browser only. No venue
+  // credentials or exchange network access are required for this flow.
+  const fixture: Snapshot = await responses.get(base)!.json();
+  const okx = fixture.connections.find(c => c.venue === "okx")!;
+  okx.configured = okx.enabled = true;
   await page.context().route(url => url.pathname.startsWith(base), route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.slice(base.length);
-    if (request.method() === "GET" && !path) return fixture ? route.fulfill({ json: fixture }) : route.continue();
-    if (!fixture) return route.abort();
+    if (request.method() === "GET" && !path) return route.fulfill({ json: fixture });
     calls.push(path);
     if (path === "/okx/check") return route.fulfill({ json: { ok: true } });
     const fields = request.postDataJSON();
@@ -28,29 +63,6 @@ test("guard exchange test orders behind configuration and verify the external ve
     else return route.abort();
     return route.fulfill({ json: fixture.orders[0] });
   });
-  await page.goto("/connections");
-  await page.getByRole("link", { name: "去注册" }).click();
-  await page.getByLabel("邮箱", { exact: true }).fill("simulate-" + crypto.randomUUID() + "@example.invalid");
-  await page.getByLabel("密码", { exact: true }).fill(password);
-  const overview = page.waitForResponse(r => r.url().endsWith(base));
-  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page).toHaveURL(/\/connections$/);
-  const snapshot: Snapshot = await (await overview).json();
-  const panel = page.locator(".connections-page");
-  const button = (name: string) => panel.getByRole("button", { name, exact: true });
-  const width = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth))
-    .toBeLessThanOrEqual(info.project.use.viewport!.width);
-  await expect(panel.getByText("FD_SANDBOX_BINANCE_OWNER=" + snapshot.owner_id)).toBeVisible();
-  await expect(button("核对模拟委托")).toHaveCount(0);
-  await panel.getByRole("button", { name: /OKX Demo/ }).click();
-  await expect(panel.getByText("FD_SANDBOX_OKX_PASSPHRASE")).toBeVisible();
-  await width();
-
-  // Simulate a configured exchange within this browser only. No venue
-  // credentials or exchange network access are required for this flow.
-  const okx = snapshot.connections.find(c => c.venue === "okx")!;
-  okx.configured = okx.enabled = true;
-  fixture = snapshot;
   await button("重新加载记录").click();
   await button("测试连接").click();
   await expect(panel.getByText(/模拟账户验证通过/)).toBeVisible();
@@ -80,7 +92,7 @@ test("guard exchange test orders behind configuration and verify the external ve
   await expect(orders).toContainText("撤单待确认");
   await button("核对状态").click();
   await expect(orders).toContainText("已撤销");
-  const id = "/okx/orders/" + snapshot.orders[0].request_id;
+  const id = "/okx/orders/" + fixture.orders[0].request_id;
   expect(calls).toEqual(["/okx/check", "/okx/orders", id + "/cancel", id + "/refresh"]);
   expect(errors).toEqual([]);
 });
