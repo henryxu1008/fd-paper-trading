@@ -254,7 +254,7 @@ async def test_cross_signal_buys_then_sells_both_isolated_positions(venue, monke
     owner = await command(v, "/strategies", quoted_at=NOW, symbol="BTCUSDT", budget="500",
                           template="sma_cross", params={"fast": 1, "slow": 2, "quantity": 0.001})
     alias = "Cross_" + uuid4().hex[:10]
-    listing = await command(v, "/strategies/" + owner["id"] + "/publish", alias=alias)
+    listing = await command(v, "/strategies/" + owner["id"] + "/publish", alias=alias, share_performance=True)
     path = "/traders/" + listing["execution"]["publication_id"] + "/copy"
     await command(v, path, auth=auth, quoted_at=NOW, budget="100", fixed="15")
     for fills, holding in [(1, True), (2, False)]:
@@ -267,6 +267,15 @@ async def test_cross_signal_buys_then_sells_both_isolated_positions(venue, monke
             assert (Decimal(plan["quantity"]) > 0) == holding
             if not holding:
                 assert Decimal(plan["realized_pnl"]) == Decimal(plan["pnl"])
+        response = await v.client.get(BASE + "/traders", headers=auth, params={"days": 7})
+        public = next(row for row in response.json()["items"] if row["alias"] == alias)
+        stats = public["performance"]
+        assert stats["fills"] == fills and stats["exits"] == int(not holding)
+        assert (stats["realized_pct"] is None) == holding
+        if not holding:
+            plan = (await wallet(v))["copies"][0]
+            assert stats["wins"] == int(Decimal(plan["realized_pnl"]) > 0)
+            assert abs(stats["realized_pct"]) < 100
     await command(v, "/copies/" + owner["id"], operation="stop")
     await v.app.state.exchange_sweeper.sweep()
 

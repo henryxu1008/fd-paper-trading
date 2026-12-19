@@ -14,6 +14,10 @@ async def upgrade(connection: AsyncConnection, source: str) -> None:
         "ALTER TABLE exchange_trades ADD COLUMN IF NOT EXISTS plan JSONB",
         "ALTER TABLE exchange_entries ADD COLUMN IF NOT EXISTS detail JSONB",
         "ALTER TABLE exchange_copy_plans ADD COLUMN IF NOT EXISTS spec JSONB",
+        "ALTER TABLE exchange_publications ADD COLUMN IF NOT EXISTS share_performance BOOLEAN NOT NULL DEFAULT FALSE",
+        """CREATE INDEX IF NOT EXISTS ix_exchange_public_fills ON exchange_entries
+           (occurred_at, (detail->>'publication_id')) WHERE kind IN ('COPY_BUY', 'COPY_SELL')
+           AND detail->>'origin' = 'strategy'""",
     ):
         await connection.execute(text(sql))
     await connection.execute(text("""

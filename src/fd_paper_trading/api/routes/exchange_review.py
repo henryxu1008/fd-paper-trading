@@ -1,17 +1,37 @@
 """Private paper exchange order history and performance review."""
 
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ...paper_exchange.catalogue import PAIRS
 from ...paper_exchange.review import orders, orders_csv, review, review_csv
 from ...paper_exchange.service import Exchange, resolve_pair
+from ...paper_exchange.stress import stress
 from .paper_exchange import _Symbol, _exchange
 
 router = APIRouter(prefix="/exchange", tags=["local paper exchange"])
 _PRIVATE = "private, no-store"
+_Shock = Annotated[str, Field(strict=True, pattern=r"^[+-]?(?:0|[1-9][0-9]?)(?:\.[0-9]{1,2})?$")]
+
+
+class Scenario(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shock_pct: _Shock
+    overrides: dict[_Symbol, _Shock] = Field(default_factory=dict, max_length=len(PAIRS))
+
+
+@router.post("/stress")
+async def stress_report(
+    payload: Scenario, response: Response, exchange: Exchange = Depends(_exchange),
+) -> dict:
+    """Revalue current inventory. Per-symbol shocks replace the common percentage."""
+    response.headers["Cache-Control"] = _PRIVATE
+    overrides = {resolve_pair(symbol).symbol: Decimal(pct) for symbol, pct in payload.overrides.items()}
+    return await stress(exchange, Decimal(payload.shock_pct), overrides)
 
 
 class ReviewFilters(BaseModel):
@@ -20,7 +40,7 @@ class ReviewFilters(BaseModel):
     model_config = ConfigDict(extra="forbid")
     symbol: _Symbol | None = None
     product: Literal["spot", "futures", "options"] | None = None
-    source: Literal["manual", "copy", "strategy", "trader"] | None = None
+    source: Literal["manual", "copy", "strategy", "trader", "bot"] | None = None
     start: int | None = Field(None, ge=0, le=2**63 - 1)
     end: int | None = Field(None, gt=0, le=2**63 - 1)
 

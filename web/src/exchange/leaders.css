@@ -65,6 +65,16 @@
 .community-grid article { display: flex; flex-direction: column; }
 .community-grid dl { margin-top: 18px; flex: 1; }
 .community-grid .demo-top { flex-wrap: wrap; }
+.trader-tools select { padding:9px; font-size:14px; min-width:0; max-width:100%; }
+.trader-rank { color:var(--gold); font-size:14px; }
+.rank-note { color:var(--sub); font-size:13px; margin:0 0 16px; }
+.community-grid .public-metrics { padding-bottom:0; }
+.community-grid .rank-note { margin:20px 0 0; }
+.community-grid .public-metrics div:first-child dd { font-size:19px; }
+@media (max-width:600px) {
+  .trader-tools input[type=search] { flex:1 1 100%; }
+  .trader-tools select { flex:1; }
+}
 .community-grid h2, .copy-name { overflow-wrap: anywhere; }
 .demo-leaders .empty .primary { margin-top: 14px; }
 .copy-name { max-width: 260px; }

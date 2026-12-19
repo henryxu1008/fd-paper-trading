@@ -5,11 +5,13 @@ import { IconArrowRight, IconChevronRight, IconSearch, IconStar } from "@tabler/
 import { useExchange } from "./data";
 import { categoryLabel, useT } from "./language";
 import { categories, type Category, type Market } from "./types";
-import { findMarkets, pairName, signed, tone } from "./format";
+import { pairName, signed, tone } from "./format";
+import { initialFilters, MarketMap, ScannerTools, screenMarkets } from "./MarketScanner";
 import { AssetIcon, Change, Closed, Loading, Quote, Star } from "./ui";
 
-export function CategoryTabs({ value, onChange, trading = false, favorites = false }: {
-  value: Category | "favorites";
+export function CategoryTabs({ value, onChange, trading = false, favorites = false, showAll }: {
+  value: Category | "favorites" | "all";
+  showAll?: () => void;
   onChange: (category: Category | "favorites") => void;
   trading?: boolean;
   favorites?: boolean;
@@ -17,6 +19,7 @@ export function CategoryTabs({ value, onChange, trading = false, favorites = fal
   const t = useT();
   const items: Category[] = trading ? ["commodities", "crypto", "stock", "forex"] : [...categories];
   return <div className="category-tabs" aria-label={t("行情分类", "Categories")}>
+    {showAll && <button aria-pressed={value === "all"} onClick={showAll}>{t("全部", "All")}</button>}
     {items.map(cat => <button key={cat} aria-pressed={cat === value}
       onClick={() => onChange(cat)}>{t(...categoryLabel[cat])}</button>)}
     {favorites && <button className="favorite-tab" aria-label={t("自选", "Favorites")}
@@ -49,34 +52,41 @@ function MarketRow({ market: m, home }: { market: Market; home: boolean }) {
 
 export function Markets({ home = false }: { home?: boolean }) {
   const t = useT();
-  const { snapshot, refresh, marketFailed } = useExchange();
+  const { snapshot, refresh, marketFailed, stale } = useExchange();
   const watch = useWatchGroup();
   const [params, setParams] = useSearchParams();
   const [term, setTerm] = useState("");
+  const [filters, setFilters] = useState(initialFilters);
   const cat = params.get("cat");
-  const selected = !home && cat === "favorites" ? cat : categories.find(c => c === cat) ?? "commodities";
+  const selected = !home && cat === "favorites" ? cat : categories.find(c => c === cat) ?? (home ? "commodities" : "all");
   const all = snapshot?.markets ?? [];
-  const matches = term.trim() ? findMarkets(all, term) :
+  const scope = selected === "all" ? all :
     all.filter(m => selected === "favorites" ? watch.symbols.includes(m.symbol) : m.category === selected);
+  const matches = screenMarkets(scope, term, filters, stale);
 
   return <section className={"panel market-overview " + (home ? "home-markets" : "all-markets")}>
     <div className="market-title">
       {home ? <div><h2>{t("市场行情", "Market overview")}</h2><p>{t("最新报价与 24 小时涨跌", "Quotes and 24h changes")}</p></div>
         : <><h1>{t("全部行情", "All markets")}</h1>
           <label className="filter-input"><IconSearch size={17} />
-            <input type="search" placeholder={t("搜索全部交易对", "Search all pairs")} aria-label={t("搜索全部交易对", "Search all pairs")}
+            <input type="search" placeholder={t("搜索当前分类", "Search category")} aria-label={t("搜索当前分类", "Search category")}
               value={term} onChange={e => setTerm(e.target.value)} />
           </label>
         </>}
     </div>
-    <CategoryTabs value={selected} favorites={!home} onChange={value => {
+    <CategoryTabs value={selected} favorites={!home} showAll={home ? undefined : () => {
+      setTerm("");
+      setParams({}, { preventScrollReset: true });
+    }} onChange={value => {
       setTerm("");
       setParams({ cat: value }, { preventScrollReset: true });
     }} />
     {selected === "favorites" && <WatchGroups markets={all} value={watch.name} select={watch.select} />}
+    {!home && snapshot && <ScannerTools filters={filters} set={setFilters} count={matches.length} stale={stale} />}
     {!snapshot ? <Loading retry={marketFailed ? refresh : undefined} /> :
+      matches.length && filters.view !== "list" ? <MarketMap items={matches} movers={filters.view === "moves"} stale={stale} /> :
       matches.length ? matches.map(m => <MarketRow key={m.symbol} market={m} home={home} />) :
-      <p className="empty">{term ? t("没有匹配的交易对", "No matches") : t("点击交易对旁的星标加入自选。", "Star a pair to add it here.")}</p>}
+      <p className="empty">{selected === "favorites" && !scope.length ? t("点击交易对旁的星标加入自选。", "Star a pair to add it here.") : t("没有匹配的交易对", "No matches")}</p>}
     {home ? <div className="view-all"><Link to={"/markets?cat=" + selected} className="outline">
       {t("查看全部行情", "View all markets")} <IconArrowRight size={15} /></Link></div> :
       <div className="market-note">{t("UTC 周末仅加密货币开放新仓", "Only crypto accepts new weekend positions (UTC)")}</div>}
@@ -85,8 +95,9 @@ export function Markets({ home = false }: { home?: boolean }) {
 
 export function Trending() {
   const t = useT();
-  const { snapshot } = useExchange();
-  const sorted = (snapshot?.markets ?? []).filter(m => m.observed_at).sort((a, b) => b.change_pct - a.change_pct).slice(0, 5);
+  const { snapshot, stale } = useExchange();
+  const sorted = screenMarkets(snapshot?.markets ?? [], "", { ...initialFilters, status: "open" }, stale)
+    .sort((a, b) => b.change_pct - a.change_pct).slice(0, 5);
   return <section className="trending">
     <div><h3>{t("热门交易对", "Trending pairs")}</h3><span>{t("24 小时涨幅领先", "Top 24h gainers")}</span></div>
     <div className="trend-cards">

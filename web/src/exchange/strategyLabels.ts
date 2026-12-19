@@ -23,7 +23,7 @@ export function strategySummary(template: Template, p: Record<string, number>, t
 }
 
 export function automationEvent(kind: EventKind, origin: Origin | undefined, t: Translate) {
-  if (origin === "strategy") {
+  if (origin === "strategy" || origin === "bot") {
     switch (kind) {
       case "COPY_START": return t("启动策略", "Start strategy");
       case "COPY_PAUSE": return t("暂停策略", "Pause strategy");

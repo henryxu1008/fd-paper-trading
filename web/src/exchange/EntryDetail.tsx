@@ -40,8 +40,15 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
         </>}
         {e.leader && <>
           {e.template && <><dt>{t("策略模板", "Template")}</dt><dd>{templateName(e.template, t)}</dd></>}
-          {e.origin !== "strategy" && <><dt>{t("跟单交易员", "Lead trader")}</dt><dd>{e.alias || e.leader}</dd></>}
-          {e.signal_at && <><dt>{t("信号周期截止", "Bar close")}</dt><dd>{utc(e.signal_at, true)} UTC</dd></>}
+          {e.bot && <><dt>{t("交易机器人", "Trading bots")}</dt>
+            <dd>{e.bot === "grid" ? t("现货网格", "Spot grid") : t("定额定投", "Recurring buy")}</dd></>}
+          {e.bot_settings?.bot === "grid" && <><dt>{t("网格数量", "Grid count")}</dt>
+            <dd>{e.bot_settings.count} · {amount(e.bot_settings.lower)} – {amount(e.bot_settings.upper)}</dd></>}
+          {e.bot_settings?.bot === "dca" && <><dt>{t("买入间隔", "Buy interval")}</dt>
+            <dd>{e.bot_settings.interval_bars * 4}h</dd></>}
+          {e.fixed && <><dt>{t("每笔上限", "Per buy")}</dt><dd>{money(e.fixed)}</dd></>}
+          {e.origin !== "strategy" && e.origin !== "bot" && <><dt>{t("跟单交易员", "Lead trader")}</dt><dd>{e.alias || e.leader}</dd></>}
+          {e.signal_at && e.bot !== "grid" && <><dt>{t("信号周期截止", "Bar close")}</dt><dd>{utc(e.signal_at, true)} UTC</dd></>}
           {e.budget && <><dt>{t("初始预算", "Budget")}</dt><dd>{money(e.budget)}</dd></>}
           {e.copy_change && <><dt>{t("计划现金变动", "Copy cash change")}</dt><dd>{money(e.copy_change)}</dd></>}
           {e.copy_cash && <><dt>{t("计划现金", "Copy cash")}</dt><dd>{money(e.copy_cash)}</dd></>}

@@ -592,7 +592,7 @@ class Exchange:
             guard = risk.summary(self, wallet, trades, now) if risk.cross_lots(trades) else None
             if intent["action"] == "place":
                 entry = await self._place(wallet, intent, now)
-            elif intent["action"] in ("copy_start", "strategy_start", "trader_copy"):
+            elif intent["action"] in ("copy_start", "strategy_start", "trader_copy", "bot_start"):
                 entry = await Copier(self, wallet, now).start(intent)
             elif intent["action"] == "copy_control":
                 entry = await Copier(self, wallet, now).control(intent)

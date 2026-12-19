@@ -7,11 +7,11 @@ from decimal import Decimal
 from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 
-from . import assets, copying, inbox, risk
-from .catalogue import DAY, GRANT, PAIRS
-from .models import Entry, EquityPoint, Holding, Trade, Wallet
-from .rules import ZERO, cash, futures_value, number, option_payout, threshold
-from .service import ACTIVE, Exchange
+from . import assets, copying, inbox, risk, valuation
+from .catalogue import DAY, GRANT
+from .models import Entry, EquityPoint, Trade, Wallet
+from .rules import number, threshold
+from .service import Exchange
 
 
 def entry_record(entry: Entry, trade: Trade | None) -> dict:
@@ -99,16 +99,12 @@ async def performance(exchange: Exchange) -> list[dict]:
     return [{"time": p.at, "equity": number(p.equity), "pnl": number(p.pnl)} for p in points]
 
 
-def _active(trade: Trade, mark: Decimal, fresh: bool) -> tuple[dict, Decimal]:
-    value = trade.collateral
+def _active(trade: Trade, mark: Decimal, fresh: bool, value: Decimal) -> dict:
     liquidation, pnl = None, None
     if trade.product == "futures" and trade.status == "ACTIVE":
-        value = futures_value(trade, mark)
         liquidation = threshold(trade)
         pnl = value - trade.collateral + Decimal((trade.plan or {}).get("cross_offset", "0"))
     elif trade.product == "options":
-        # Intrinsic value only, without estimating a secondary-market resale premium.
-        value = option_payout(trade, mark)
         pnl = value - trade.collateral
     return {
         "id": str(trade.id), "symbol": trade.symbol, "product": trade.product,
@@ -118,7 +114,7 @@ def _active(trade: Trade, mark: Decimal, fresh: bool) -> tuple[dict, Decimal]:
         "mark": number(mark), "leverage": trade.leverage, "liquidation_price": number(liquidation),
         "strike": number(trade.strike), "expires_at": trade.expires_at, "created_at": trade.created_at,
         "collateral": number(trade.collateral), "fee": number(trade.fee), "unrealized_pnl": number(pnl),
-    }, value
+    }
 
 
 async def observed_portfolio(exchange: Exchange) -> dict:
@@ -128,7 +124,7 @@ async def observed_portfolio(exchange: Exchange) -> dict:
     readers. Only commands and the settlement worker can advance trading.
     """
     session = exchange.session
-    wallet = await session.get(Wallet, exchange.user_id, with_for_update={"read": True}, populate_existing=True)
+    wallet = await valuation.read_wallet(exchange)
     if wallet is None:
         wallet, _ = await exchange._lock()
         await session.flush()
@@ -146,53 +142,32 @@ async def observed_portfolio(exchange: Exchange) -> dict:
 
 async def portfolio(exchange: Exchange, wallet: Wallet, now: int) -> dict:
     """Project committed balances, positions and risk without matching or writing."""
-    trades = list(await exchange.session.scalars(
-        select(Trade).where(Trade.user_id == exchange.user_id, Trade.status.in_(ACTIVE))
-        .order_by(Trade.created_at, Trade.id)
-    ))
-    metrics = risk.summary(exchange, wallet, trades, now)
-    holdings = (await exchange.session.scalars(
-        select(Holding).where(Holding.user_id == exchange.user_id, Holding.quantity > 0)
-        .order_by(Holding.symbol)
-    )).all()
+    book = await valuation.snapshot(exchange, wallet, now)
+    values = valuation.evaluate(book)
+    metrics = risk.summary(exchange, wallet, book.trades, now)
     positions, active = [], []
-    spot_value, reserved, futures, options = ZERO, ZERO, ZERO, ZERO
-    for holding in holdings:
-        pair = PAIRS[holding.symbol]
-        mark = exchange.frame(holding.symbol, now).mark
-        value = cash(holding.quantity * mark / pair.quote_per_usdt)
-        spot_value += value
+    for holding in book.holdings:
+        mark = values.marks[holding.symbol]
+        value = values.holdings[holding.symbol]
         positions.append({
             "symbol": holding.symbol, "quantity": number(holding.quantity),
             "available": number(holding.quantity - holding.locked), "avg_price": number(holding.avg_price),
             "mark": number(mark), "value": number(value), "unrealized_pnl": number(value - holding.cost_basis),
             "cost_basis": number(holding.cost_basis),
         })
-    for trade in reversed(trades):
-        frame = exchange.frame(trade.symbol, now)
-        item, value = _active(trade, frame.mark, frame.tradable)
+    for trade in reversed(book.trades):
+        frame = book.frames[trade.symbol]
+        item = _active(trade, frame.mark, frame.tradable, values.trades[trade.id])
         if trade.product == "futures":
             item.update(risk.position(trade, metrics))
         active.append(item)
-        if trade.status == "PENDING":
-            reserved += value
-        elif trade.product == "futures":
-            futures += value
-        else:
-            options += value
-    plans = [copying.summary(p, exchange.frame(p.symbol, now)) for p in await copying.active(exchange)]
-    copies = sum((Decimal(p["equity"]) for p in plans), ZERO)
-    currencies = await assets.balances(exchange)
-    converted = sum((Decimal(row["value"]) for row in currencies), ZERO)
-    equity = wallet.available + reserved + spot_value + futures + options + wallet.funding + converted + copies
-    net_pnl = equity - GRANT - wallet.net_flow
+    plans = [copying.summary(p, book.frames[p.symbol]) for p in book.plans]
+    net_pnl = values.equity - GRANT - wallet.net_flow
     return {
-        "risk": metrics, "time": now, "currency": "USDT", "available": number(wallet.available),
+        "risk": metrics, "time": now, "currency": "USDT", "equity": number(values.equity),
         "sequence": wallet.sequence, "source": exchange.tape.name,
-        "reserved": number(reserved), "spot": number(spot_value), "futures": number(futures),
-        "options": number(options), "equity": number(equity), "copy_value": number(copies),
-        "copies": plans, "currencies": currencies, "converted": number(converted),
-        "funding_account": number(wallet.funding), "net_flow": number(wallet.net_flow),
+        **{key: number(value) for key, value in values.buckets.items()},
+        "copies": plans, "currencies": book.currencies, "net_flow": number(wallet.net_flow),
         "pnl": number(net_pnl), "reset_at": wallet.reset_at,
         "inbox": await inbox.summary(exchange),
         "holdings": positions, "active": active, "history": await history(exchange),

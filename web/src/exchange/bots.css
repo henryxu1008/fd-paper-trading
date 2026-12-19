@@ -1,0 +1,15 @@
+.bot-center .strategy-form .primary { min-height: 44px; }
+.bot-center .strategy-market span { color: var(--sub); font-size: 13px; }
+.bot-center .form-row { gap: 8px; flex-wrap: wrap; }
+.bot-ladder { max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.bot-ladder table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.bot-ladder th, .bot-ladder td { text-align: right; padding: 10px 14px; }
+.bot-ladder th { position: sticky; top: 0; background: var(--bg); font-weight: 500; }
+.bot-ladder td { border-top: 1px solid var(--line); }
+.bot-levels { grid-column: 1 / -1; min-width: 0; }
+.bot-levels summary { color: var(--gold); font-size: 13px; cursor: pointer; }
+.bot-levels[open] summary { margin-bottom: 10px; }
+@media (max-width: 600px) {
+  .bot-ladder th, .bot-ladder td { font-size: 12px; padding: 9px 5px; }
+  .bot-center .page-top { flex-wrap: wrap; }
+}

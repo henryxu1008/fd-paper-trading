@@ -43,7 +43,8 @@ function MessageRow({ item: m, market, read, pending }: {
         <Link to={routeFor(m.product, m.symbol)}>{market ? pairName(market) : m.symbol} <IconArrowUpRight size={13} /></Link>
         {m.category !== "price" && <span>{t(...productLabel[m.product])}</span>}
         {m.side && <span>{t(...sideLabel[m.side])}</span>}
-        {m.leader && <span>{m.alias || (m.template ? templateName(m.template, t) : m.leader)}</span>}
+        {m.leader && <span>{m.origin === "bot" ? t("交易机器人", "Trading bots")
+          : m.alias || (m.template ? templateName(m.template, t) : m.leader)}</span>}
         {m.quantity && <span>{t("数量", "Size")} {amount(m.quantity)}</span>}
         {m.target && <span>{t("目标价", "Target price")} {price(m.target)}</span>}
         {m.price && <span>{t("价格", "Price")} {price(m.price)}</span>}

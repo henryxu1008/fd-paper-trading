@@ -1,0 +1,38 @@
+.scan-tools, .scan-filters, .scan-views, .scan-views button, .scan-name { display:flex; gap:8px; align-items:center; }
+.scan-tools, .scan-filters { flex-wrap:wrap; }
+.scan-tools { padding:16px 22px; border-bottom:1px solid var(--line); gap:12px; }
+.scan-tools small { color:var(--sub); flex:1 1 200px; text-align:right; }
+.scan-views { padding:3px; gap:2px; background:var(--bg); border-radius:8px; }
+.scan-views button { padding:7px 12px; font-size:14px; gap:5px; border-radius:5px; color:var(--sub); }
+.scan-views [aria-pressed=true] { color:var(--gold); background:var(--raised); }
+.scan-filters select { max-width:100%; font-size:14px; padding:8px; }
+.scan-filters .text-action { font-size:13px; padding:6px; }
+.heat-board { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr)); gap:5px; padding:14px; }
+@media(min-width:1040px) { .heat-board { grid-template-columns:repeat(5,minmax(0,1fr)); } }
+.heat-board small { color:#e6ebf0; }
+.heat-board .closed { color:var(--sub); }
+.heat-board a { display:grid; align-content:center; justify-items:start; padding:18px; min-height:128px; gap:5px; border-radius:6px; }
+.scan-name { font-size:14px; font-weight:600; }
+.heat-board strong { font-size:23px; color:white; }
+.heat-board a:hover,.move-board a:hover { outline:1px solid var(--text); outline-offset:-1px; }
+.move-board a { display:grid; align-items:center; grid-template-columns:36px minmax(120px,1fr) minmax(90px,1fr) 2fr 90px;
+  gap:16px; padding:14px 24px; border-bottom:1px solid var(--line); }
+.move-board i { background:var(--raised); border-radius:4px; height:7px; }
+.move-board i span { display:block; border-radius:4px; height:100%; }
+.move-board strong { text-align:right; }
+.move-board small,.move-rank { color:var(--sub); }
+@media(max-width:740px) {
+  .scan-tools { gap:10px; padding:12px; }
+  .scan-tools small { text-align:left; }
+  .scan-views,.scan-filters { width:100%; }
+  .scan-views button { flex:1; white-space:nowrap; justify-content:center; padding:8px 3px; font-size:13px; }
+  .scan-filters select { flex:1 1 90px; width:0; padding:8px 4px; }
+  .scan-filters .text-action { padding:5px 0; margin-left:auto; }
+  .heat-board { padding:9px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .heat-board a { padding:12px 8px; min-height:112px; }
+  .scan-name { font-size:13px; gap:5px; }
+  .move-board a { grid-template-columns:24px 1fr auto; padding:10px; gap:4px 8px; }
+  .move-board small { grid-column:2; }
+  .move-board strong { grid-column:3; grid-row:1; }
+  .move-board i { grid-column:3; grid-row:2; width:74px; }
+}

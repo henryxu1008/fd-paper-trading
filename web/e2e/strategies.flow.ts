@@ -50,6 +50,9 @@ test("backtest a private strategy, share its signals and unwind another user's c
   await follower.getByLabel("搜索别名或交易对").fill(alias);
   const card = follower.locator(".community-grid article").filter({ hasText: alias });
   await expect(card).toContainText("持仓中");
+  await follower.getByLabel("统计窗口").selectOption("7");
+  await follower.getByLabel("排行依据").selectOption("followers");
+  await expect(card.locator(".public-metrics")).toContainText("成交 / 卖出");
   await checkWidth(follower, info, "community");
   await card.getByRole("button", { name: "自动跟单" }).click();
   const copy = follower.getByRole("dialog");

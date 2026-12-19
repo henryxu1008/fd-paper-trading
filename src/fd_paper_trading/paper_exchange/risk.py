@@ -10,7 +10,7 @@ from decimal import Decimal
 from ..api.errors import APIError
 from .catalogue import MAINTENANCE, PAIRS
 from .models import Trade
-from .rules import CASH_STEP, FUNDING_RATE, ZERO, cash, futures_value, is_cross, number
+from .rules import CASH_STEP, FUNDING_RATE, ZERO, cash, futures_value, is_cross, number, threshold
 
 _TIERS = (
     (Decimal("50000"), 100, MAINTENANCE),
@@ -76,6 +76,17 @@ def maintenance(trade: Trade, mark: Decimal) -> Decimal:
         PAIRS[trade.symbol].quote_per_usdt)
 
 
+def isolated_breach(trade: Trade, mark: Decimal) -> bool:
+    """Use the same inclusive mark boundary for matching and read-only scenarios."""
+    edge = threshold(trade)
+    return edge is not None and (mark <= edge if trade.side == "LONG" else mark >= edge)
+
+
+def margin_warning(equity: Decimal, required: Decimal) -> bool:
+    """Maintenance consumes at least 80% of a position or pool's equity."""
+    return equity * 8 <= required * 10
+
+
 class Pool:
     """Value and maintain the pool using each symbol's last observed mark."""
 
@@ -132,7 +143,7 @@ def summary(exchange, wallet, trades, now: int) -> dict:
             blocked |= trade.plan.get("exit") == "LIQUIDATED"
         else:
             isolated_margin += trade.collateral
-            warning |= futures_value(trade, mark) * 8 <= mm * 10
+            warning |= margin_warning(futures_value(trade, mark), mm)
     pool = Pool(wallet.available, lots, marks)
     ratio = pool.ratio() if lots else None
     return {
@@ -141,7 +152,7 @@ def summary(exchange, wallet, trades, now: int) -> dict:
         "cross_ratio": number(ratio), "isolated_margin": number(isolated_margin), "cross_offset": number(pool.offset),
         "maintenance": number(cash(required, debit=True)), "notional": number(cash(notional)),
         "spendable": number(ZERO if stale or blocked else pool.free), "stale": stale,
-        "warning": warning or blocked or stale or (ratio is not None and ratio >= 80),
+        "warning": warning or blocked or stale or (ratio is not None and margin_warning(pool.equity, pool.maintenance)),
         "exposure": {key: number(cash(value, debit=True)) for key, value in per_symbol.items()},
         "edges": {key: number(value) for key, value in pool.edges.items()},
     }

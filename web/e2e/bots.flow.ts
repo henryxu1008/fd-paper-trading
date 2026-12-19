@@ -1,0 +1,44 @@
+import { expect, test } from "@playwright/test";
+
+test("preview, fund and control spot grid and recurring bots on the same wallet", async ({ page }, info) => {
+  await page.goto("/register");
+  await page.getByLabel("邮箱", { exact: true }).fill("bot-" + crypto.randomUUID() + "@example.invalid");
+  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
+  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
+  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await page.goto("/bots");
+  const table = page.locator(".bot-ladder tbody tr");
+  await expect(table).toHaveCount(6);
+  await page.getByLabel("网格数量").selectOption("4");
+  await expect(table).toHaveCount(4);
+  const start = page.getByRole("button", { name: "启动机器人" });
+  await expect(start).toBeEnabled();
+  const width = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(info.project.use.viewport!.width);
+  await width();
+  if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("bots.png"), fullPage: true });
+  await start.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "确认启动" }).click();
+  const plan = page.locator(".copy-row");
+  await expect(plan).toContainText("现货网格");
+  await plan.getByText("查看网格").click();
+  await expect(table).toHaveCount(4);
+  await plan.getByRole("button", { name: "暂停" }).click();
+  await expect(plan).toContainText("已暂停");
+  await page.reload();
+  await plan.getByRole("button", { name: "恢复" }).click();
+  await expect(plan).toContainText("运行中");
+  await plan.getByRole("button", { name: "结束策略" }).click();
+  await dialog.getByRole("button", { name: "确认结束策略" }).click();
+  await expect(plan).toHaveCount(0);
+  await page.getByRole("button", { name: "定额定投" }).click();
+  await page.getByLabel("买入间隔").selectOption("3");
+  await start.click();
+  await expect(dialog).toContainText("12h");
+  await dialog.getByRole("button", { name: "确认启动" }).click();
+  await expect(plan).toContainText("下次定投");
+  await width();
+  await plan.getByRole("link", { name: /策略流水/ }).click();
+  await expect(page.locator(".ledger-event").first()).toContainText("定额定投");
+});

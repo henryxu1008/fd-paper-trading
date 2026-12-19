@@ -135,6 +135,7 @@ class Publication(ExchangeBase):
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     plan_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_copy_plans.id"), unique=True)
     alias: Mapped[str] = mapped_column(String(20))
+    share_performance: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     started_at: Mapped[int] = mapped_column(BigInteger)
 
 

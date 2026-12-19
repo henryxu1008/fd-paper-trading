@@ -1,0 +1,96 @@
+import { Link } from "react-router-dom";
+import { IconLayoutGrid, IconList, IconArrowsSort } from "@tabler/icons-react";
+import { findMarkets, pairName, signed, tone } from "./format";
+import { useT } from "./language";
+import type { Market } from "./types";
+import { AssetIcon, Closed, Quote } from "./ui";
+import "./scanner.css";
+
+export type Filters = {
+  view: "list" | "heat" | "moves";
+  status: "all" | "open" | "closed";
+  direction: "all" | "gainers" | "losers";
+  threshold: number;
+};
+export const initialFilters: Filters = { view: "list", status: "all", direction: "all", threshold: 0 };
+
+// One projection of the existing quote stream for all three views. Unpriced
+// symbols have a zero placeholder which must never be treated as a flat quote.
+export function screenMarkets(markets: Market[], term: string, f: Filters, stale: boolean) {
+  const items = findMarkets(markets, term).filter(m => {
+    const current = !!m.observed_at && m.open && !stale;
+    if (f.view === "moves" && !current) return false;
+    if (f.status !== "all" && (f.status === "open") !== current) return false;
+    if (!m.observed_at) return f.direction === "all" && !f.threshold;
+    if (f.direction === "gainers" && m.change_pct <= 0) return false;
+    if (f.direction === "losers" && m.change_pct >= 0) return false;
+    return Math.abs(m.change_pct) >= f.threshold;
+  });
+  if (f.view !== "list") items.sort((a, b) =>
+    Number(!!b.observed_at) - Number(!!a.observed_at)
+    || Math.abs(b.change_pct) - Math.abs(a.change_pct) || a.symbol.localeCompare(b.symbol));
+  return items;
+}
+
+export function ScannerTools({ filters: f, set, count, stale }: {
+  filters: Filters; set: (f: Filters) => void; count: number; stale: boolean;
+}) {
+  const t = useT();
+  return <div className="scan-tools">
+    <div className="scan-views">
+      {([["list", IconList, t("列表", "List")], ["heat", IconLayoutGrid, t("热力图", "Heatmap")],
+        ["moves", IconArrowsSort, t("异动排行", "Movers")]] as const).map(([view, Icon, label]) =>
+        <button key={view} aria-pressed={f.view === view}
+          onClick={() => set({ ...f, view, status: view === "moves" ? "open" : f.status })}>
+          <Icon size={16} />{label}
+        </button>)}
+    </div>
+    <div className="scan-filters">
+      <select aria-label={t("交易状态", "Market status")} value={f.status} disabled={f.view === "moves"}
+        onChange={e => set({ ...f, status: e.target.value as Filters["status"] })}>
+        <option value="all">{t("全部状态", "All states")}</option>
+        <option value="open">{t("可交易", "Open")}</option>
+        <option value="closed">{t("休市或暂停", "Closed or paused")}</option>
+      </select>
+      <select aria-label={t("涨跌方向", "Direction")} value={f.direction}
+        onChange={e => set({ ...f, direction: e.target.value as Filters["direction"] })}>
+        <option value="all">{t("全部涨跌", "All moves")}</option>
+        <option value="gainers">{t("上涨", "Gainers")}</option>
+        <option value="losers">{t("下跌", "Losers")}</option>
+      </select>
+      <select aria-label={t("最小涨跌幅", "Minimum absolute move")} value={f.threshold}
+        onChange={e => set({ ...f, threshold: Number(e.target.value) })}>
+        <option value="0">{t("不限幅度", "Any size")}</option>
+        {[0.5, 1, 2, 5, 10].map(n => <option key={n} value={n}>≥ {n}%</option>)}
+      </select>
+      <button className="text-action" onClick={() => set({ ...initialFilters, view: f.view,
+        status: f.view === "moves" ? "open" : "all" })}>{t("重置筛选", "Reset filters")}</button>
+    </div>
+    <small>{count} {t("个交易对", "pairs")} · {f.view === "moves" ?
+      t("按可交易品种的 24 小时涨跌幅绝对值排序", "Open pairs ranked by absolute 24h move") :
+      f.view === "heat" ? t("24 小时涨跌幅，颜色越深变动越大，灰色为休市或暂停", "24h move · stronger color for larger moves, gray for closed or paused") :
+      t("24 小时涨跌幅", "24h change")}</small>
+    {stale && <span className="down">{t("行情已过期，等待更新", "Quotes are stale. Waiting for updates.")}</span>}
+  </div>;
+}
+
+export function MarketMap({ items, movers, stale }: { items: Market[]; movers: boolean; stale: boolean }) {
+  const t = useT();
+  return <div className={movers ? "move-board" : "heat-board"}>
+    {items.map((m, index) => {
+      const live = m.observed_at && m.open && !stale;
+      const move = m.change_pct;
+      const color = !live || !move ? "var(--raised)" : move > 0 ? "#06744e" : "#a52740";
+      const heat = Math.min(100, 16 + 13 * Math.abs(move)) + "%";
+      return <Link to={"/futures/" + m.symbol} key={m.symbol}
+        style={!movers ? { background: "color-mix(in srgb, " + color + " " + heat + ", var(--panel))" } : undefined}>
+        {movers && <span className="move-rank">{String(index + 1).padStart(2, "0")}</span>}
+        <span className="scan-name"><AssetIcon market={m} size={22} />{pairName(m)}</span>
+        <small><Quote market={m} /> {!m.open ? <Closed market={m} /> : stale && t("暂停", "Paused")}</small>
+        {movers && <i><span style={{ width: Math.abs(move) / (Math.abs(items[0].change_pct) || 1) * 100 + "%",
+          background: color }} /></i>}
+        <strong className={movers ? tone(move) : ""}>{m.observed_at ? signed(move) + "%" : "—"}</strong>
+      </Link>;
+    })}
+  </div>;
+}

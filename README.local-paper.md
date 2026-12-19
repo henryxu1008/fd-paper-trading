@@ -1,5 +1,7 @@
 # FD Paper 本机模拟交易
 
+[版本路线图与验收条件](./docs/paper-exchange/roadmap.md) · V2.3 策略工坊、网格与定投、行情中心 · V2.4 组合压力测试、跟单排行、运营后台
+
 在 Windows 上运行一个本地练习站。注册后首次打开钱包会自动记入 **10,000 模拟 USDT**。默认使用本地模拟行情。也可启动独立的公开行情实例，所有订单只在本机模拟成交，练习金无现金价值。请使用专用测试邮箱和密码。
 
 [首页](http://127.0.0.1:38981/) · [全部行情](http://127.0.0.1:38981/markets) · [BTC 现货](http://127.0.0.1:38981/trade/BTCUSDT) · [永续合约](http://127.0.0.1:38981/futures/BTCUSDT) · [期权](http://127.0.0.1:38981/options/BTCUSDT) · [模拟跟单](http://127.0.0.1:38981/copy-trading) · [我的钱包](http://127.0.0.1:38981/wallet) · [消息中心](http://127.0.0.1:38981/messages) · [订单中心](http://127.0.0.1:38981/orders) · [交易复盘](http://127.0.0.1:38981/review) · [安全中心](http://127.0.0.1:38981/security) · [安装应用](http://127.0.0.1:38981/#app) · [页面验收](./design-qa.md)
@@ -197,6 +199,18 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 - 后台任务与下单命令负责推进撮合。钱包读取使用共享锁，按需初始化钱包和每小时观察点，不再驱动成交。行情断开时不补造交易。
 - 公开行情的币对提供同一现货市场的备用 [WebSocket](https://github.com/binance/binance-spot-api-docs/blob/master/web-socket-streams.md) 与 [REST](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md) 读取线路。传输故障后重新接收盘口和报价，旧快照过期则停止撮合。主备线路依赖同一交易所，不能覆盖整个平台不可用的情况。参考股票、外汇和商品仍依赖原行情源。
 - Windows 继续使用原脚本。其他环境可单独指定前端目录、端口与受权限保护的验证器密钥文件，详见[本机运行配置](./docs/paper-exchange/runtime.md)。部署范围仍为回环地址。
+
+## V2.3 策略工坊、自动执行与行情中心
+
+- [行情中心](http://127.0.0.1:38981/markets)按品种分类、自选分组、名称、交易状态、方向和绝对涨跌幅筛选。列表和热力图可包含最后一次有效报价，暂停或休市的色块为灰色。异动排行仅显示可交易品种，按 24 小时涨跌幅的绝对值排序。点行情进入对应合约终端。
+- [策略工坊](http://127.0.0.1:38981/strategies?tab=workshop)一次比较 2–24 组同一模板的参数，共用最近 21 天已收盘的四小时 K 线。应用参数会重新回测，启动仍需确认。请参阅[回测口径与限制](./docs/paper-exchange/workshop.md)。
+- [网格与定投](http://127.0.0.1:38981/bots)按独立预算执行现货网格或定额买入。网格按有效盘口和剩余深度执行。定投按 UTC 时间调度。支持暂停、恢复、退出及查看订单和流水。请参阅[机器人规则](./docs/paper-exchange/bots.md)。
+
+## V2.4 组合分析、社区绩效与运营后台
+
+- [组合分析](http://127.0.0.1:38981/stress)支持统一或逐交易对冲击，查看假设权益、损益贡献和保证金风险。按同一份持仓快照重估，试算不推进撮合或结算。[估值规则](./docs/paper-exchange/stress.md)
+- [社区交易员](http://127.0.0.1:38981/copy-trading?tab=traders)可按近 7、30 或 90 天的模拟成交比较回报率、胜率和样本数，也可按当前跟单人数或发布时间排序。旧版已发布策略保持原有可见范围。[绩效口径与隐私](./docs/paper-exchange/strategies.md#社区绩效)
+- [管理后台](http://127.0.0.1:38981/admin)提供运行监控和操作审计筛选。CSV 导出复用当前筛选条件，须以本机管理员交互登录。[监控与审计导出](./docs/paper-exchange/operations.md)
 
 ## 代码与运行边界
 

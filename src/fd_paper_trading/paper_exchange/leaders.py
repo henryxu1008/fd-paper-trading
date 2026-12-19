@@ -26,11 +26,11 @@ STEP = TIMEFRAMES["4h"]
 WINDOW = 21 * DAY
 
 
-def score(spec: TemplateSpec, bars: tuple[Bar, ...], initial: Decimal) -> dict:
-    run = asyncio.run(replay(
+async def replay_score(spec: TemplateSpec, bars: tuple[Bar, ...], initial: Decimal) -> dict:
+    run = await replay(
         list(bars), build_evaluator(spec), initial, measure_from=len(bars) - WINDOW // STEP,
         costs=COSTS, asset_class="crypto", settlement_rule="T+0",
-    ))
+    )
     # The strategy runner normally measures from the first marked equity.
     # Venue charts begin with funded cash, before even the first candle's fees.
     equity = [initial, *(value for _, value in run.equity_points)]
@@ -41,16 +41,21 @@ def score(spec: TemplateSpec, bars: tuple[Bar, ...], initial: Decimal) -> dict:
         "return_pct": round(stats["total_return"] * 100, 4),
         "drawdown_pct": round(stats["max_drawdown"] * 100, 4),
         "trades": run.stats["trade_count"], "position": str(run.ending_position),
+        "fees": run.cost_summary["total"],
         "delta": str(run.last_bar_delta), "end": bars[-1].ts + STEP,
     }
 
 
-async def completed_bars(tape: Tape, spec: TemplateSpec, end: int) -> tuple[Bar, ...] | None:
-    symbol = spec.symbol
+def required_bars(spec: TemplateSpec, end: int) -> int:
     # Seed the DCA counter from the UTC start of the measurement window.
     # There are fewer warm-up bars than one interval, so no early buys.
     count = WINDOW // STEP
-    count += (end // STEP - count) % spec.params.get("interval_bars", 1)
+    return count + (end // STEP - count) % spec.params.get("interval_bars", 1)
+
+
+async def completed_bars(tape: Tape, spec: TemplateSpec, end: int) -> tuple[Bar, ...] | None:
+    symbol = spec.symbol
+    count = required_bars(spec, end)
     rows = (await asyncio.to_thread(tape.completed, symbol, end, count) if tape is SYNTHETIC
             else tape.completed(symbol, end, count))
     if len(rows) != count or any(r["time"] != end - (count - i) * STEP for i, r in enumerate(rows)):
@@ -66,7 +71,7 @@ def _demo(name: str) -> TemplateSpec:
 
 @lru_cache(maxsize=36)
 def _score(name: str, bars: tuple[Bar, ...]) -> dict:
-    return {"id": name, **score(_demo(name), bars, GRANT)}
+    return {"id": name, **asyncio.run(replay_score(_demo(name), bars, GRANT))}
 
 
 async def example(tape: Tape, name: str, end: int) -> dict | None:

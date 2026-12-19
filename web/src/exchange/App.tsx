@@ -22,6 +22,8 @@ const Security = lazy(() => import("./Security"));
 const Admin = lazy(() => import("./Admin"));
 const Recover = lazy(() => import("./Recover"));
 const Strategies = lazy(() => import("./Strategies"));
+const Bots = lazy(() => import("./Bots"));
+const Stress = lazy(() => import("./Stress"));
 const Activities = lazy(() => import("./Activities"));
 const Support = lazy(() => import("./Support"));
 const cache = new QueryClient({
@@ -51,6 +53,8 @@ export default function ExchangeApp() {
             <Route path="register" element={<Auth key="register" register />} />
             <Route path={pages.account} element={<ProfilePage />} />
             <Route path={pages.strategies} element={<Suspense fallback={<Loading />}><Strategies /></Suspense>} />
+            <Route path={pages.bots} element={<Suspense fallback={<Loading />}><Bots /></Suspense>} />
+            <Route path={pages.stress} element={<Suspense fallback={<Loading />}><Stress /></Suspense>} />
             <Route path={pages.support} element={<Suspense fallback={<Loading />}><Support /></Suspense>} />
             <Route path={pages.activities} element={<Suspense fallback={<Loading />}><Activities /></Suspense>} />
             <Route path={pages.invites} element={<Suspense fallback={<Loading />}><Activities invites /></Suspense>} />

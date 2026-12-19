@@ -192,9 +192,14 @@ class DcaEvaluator:
         self.quantity = params["quantity"]
         self._bars_seen = 0
 
+    @staticmethod
+    def due(bar_number: int, interval_bars: int) -> bool:
+        """One cadence for replay and UTC-aligned, fixed-budget practice buys."""
+        return bar_number % interval_bars == 0
+
     def on_bar(self, ctx: StrategyContext) -> None:
         self._bars_seen += 1
-        if self._bars_seen % self.interval_bars == 0:
+        if self.due(self._bars_seen, self.interval_bars):
             ctx.buy(self.quantity)
 
 

@@ -14,12 +14,14 @@ from ..strategy.ctx import StrategyContext
 from ..strategy.spec import TemplateSpec
 from ..strategy.templates import CATALOG, make_evaluator
 from .catalogue import DAY, PAIRS, QUANTITY_STEP, SPOT_FEE
-from .leaders import STEP, WINDOW, completed_bars, score
+from .leaders import STEP, WINDOW, completed_bars, replay_score, required_bars
 from .models import CopyPlan, Publication
+from .rankings import with_performance
 from .rules import ZERO, number
 from .tape import Tape
 
 SYMBOLS = tuple(s for s, pair in PAIRS.items() if pair.category == "crypto")
+SCAN_LIMIT = 24
 PARAM_LIMITS = {
     name: {
         key: {
@@ -36,6 +38,7 @@ def catalog() -> dict:
     return {
         "templates": [{"id": key, "params": params} for key, params in PARAM_LIMITS.items()],
         "symbols": list(SYMBOLS), "interval": STEP, "days": WINDOW // DAY, "fee": number(SPOT_FEE),
+        "scan_limit": SCAN_LIMIT,
     }
 
 
@@ -55,18 +58,31 @@ def validate(intent: dict) -> TemplateSpec:
     return spec
 
 
-async def backtest(tape: Tape, intent: dict, end: int) -> dict:
-    spec = validate(intent)
-    budget = Decimal(intent["budget"])
-    bars = await completed_bars(tape, spec, end)
+async def backtests(tape: Tape, specs: list[TemplateSpec], budget: Decimal, end: int) -> dict:
+    """Same symbol and closed window for all rows, including ordinary one-off tests."""
+    longest = max(specs, key=lambda spec: required_bars(spec, end))
+    bars = await completed_bars(tape, longest, end)
     if not bars:
         raise APIError("feed_stale", "Waiting for completed candles", 409)
-    size = Decimal(str(spec.params["quantity"])) * bars[-1].close
-    if size < 1 or size * (1 + SPOT_FEE) > budget:
-        raise APIError("invalid_strategy", "Choose a size worth at least 1 USDT within the budget including fees")
-    result = await asyncio.to_thread(score, spec, bars, budget)
-    return {**result, "start": end - WINDOW, "interval": STEP, "initial": number(budget),
-            "fee": number(SPOT_FEE), "source": tape.name}
+    for spec in specs:
+        size = Decimal(str(spec.params["quantity"])) * bars[-1].close
+        if size < 1 or size * (1 + SPOT_FEE) > budget:
+            raise APIError("invalid_strategy", "Choose a size worth at least 1 USDT within the budget including fees")
+
+    async def run():
+        # Extra DCA warm-up bars can generate purchases. Trim each slice to
+        # exactly the UTC-aligned prefix used by that individual replay.
+        return [await replay_score(spec, bars[-required_bars(spec, end):], budget) for spec in specs]
+
+    rows = await asyncio.to_thread(lambda: asyncio.run(run()))
+    return {"rows": rows, "start": end - WINDOW, "end": end, "interval": STEP,
+            "initial": number(budget), "fee": number(SPOT_FEE), "source": tape.name}
+
+
+async def backtest(tape: Tape, intent: dict, end: int) -> dict:
+    results = await backtests(tape, [validate(intent)], Decimal(intent["budget"]), end)
+    [row] = results.pop("rows")
+    return {**results, **row}
 
 
 async def signal(tape: Tape, plan: CopyPlan, end: int) -> Decimal | None:
@@ -100,7 +116,7 @@ def origin(plan: CopyPlan) -> str:
 def metadata(plan: CopyPlan) -> dict:
     if not plan.spec:
         return {"origin": "copy"}
-    data = {key: plan.spec[key] for key in ("origin", "template", "alias", "publication_id") if key in plan.spec}
+    data = {key: plan.spec[key] for key in ("origin", "template", "alias", "publication_id", "bot") if key in plan.spec}
     if plan.publication:
         data.update(alias=plan.publication.alias, publication_id=plan.publication.id)
     return data
@@ -120,18 +136,21 @@ def _published():
     ).where(User.is_active, CopyPlan.status.in_(("RUNNING", "SELLING")))
 
 
-async def traders(db: AsyncSession, viewer: UUID) -> dict:
+async def traders(db: AsyncSession, viewer: UUID, now: int, days: int | None = None) -> dict:
     # Only identifiers of public listings reach other users. Never return
     # account ids, private plan ids, position sizes, budgets or protection levels.
     counts = select(CopyPlan.leader, func.count().label("followers")).where(
         CopyPlan.status != "STOPPED", CopyPlan.spec["origin"].astext == "trader"
     ).group_by(CopyPlan.leader).subquery()
-    rows = await db.execute(_published().outerjoin(counts, counts.c.leader == Publication.id)
-                            .add_columns(counts.c.followers).order_by(Publication.started_at.desc(), Publication.id))
+    query = _published().outerjoin(counts, counts.c.leader == Publication.id).add_columns(counts.c.followers)
+    if days:
+        query = with_performance(query, now, days)
+    rows = await db.execute(query.order_by(Publication.started_at.desc(), Publication.id))
     return {"items": [
         {"id": r.id, "alias": r.alias, "symbol": r.symbol, "template": r.spec["template"],
          "params": public_params(r.spec), "started_at": r.started_at, "followers": r.followers or 0,
-         "mine": r.user_id == viewer, "holding": r.holding} for r in rows
+         "mine": r.user_id == viewer, "holding": r.holding,
+         **({"performance": r.performance} if days else {})} for r in rows
     ]}
 
 
@@ -142,12 +161,12 @@ async def source(db: AsyncSession, publication_id: str):
     return (await db.execute(query)).one_or_none()
 
 
-async def publish(db: AsyncSession, plan: CopyPlan, alias: str, now: int) -> dict:
+async def publish(db: AsyncSession, plan: CopyPlan, alias: str, now: int, *, share_performance=False) -> dict:
     if origin(plan) != "strategy" or plan.status != "RUNNING" or plan.publication:
         raise APIError("copy_state", "Only an unpublished, running personal strategy can be listed", 409)
     ident = uuid4().hex
     result = await db.execute(insert(Publication).values(
-        id=ident, alias=alias, plan_id=plan.id, started_at=now,
+        id=ident, alias=alias, plan_id=plan.id, started_at=now, share_performance=share_performance,
     ).on_conflict_do_nothing().returning(Publication.id))
     if result.scalar_one_or_none() is None:
         raise APIError("alias_taken", "Alias already in use", 409)

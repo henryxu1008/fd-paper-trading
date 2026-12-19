@@ -1,36 +1,28 @@
 import { useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import { IconArrowUpRight, IconChartAreaLine, IconPlayerPlay, IconRefresh } from "@tabler/icons-react";
 import Decimal from "decimal.js";
 import { api } from "../api/client";
 import { CopyPlans, CopySetup } from "./CopyPlans";
 import { useExchange } from "./data";
 import { EquityCurve } from "./EquityCurve";
-import { validAmount } from "./estimate";
 import { amount, fmt, pairName, period, signed, tone, utc } from "./format";
 import { localError, useT, type Translate } from "./language";
+import { labels, parseInputs, sample, type Definition, type Inputs } from "./strategyInputs";
 import { strategySummary, templateName } from "./strategyLabels";
 import { AssetIcon, Loading } from "./ui";
 import { Protected } from "./Wallet";
+import { Workshop, useScan } from "./Workshop";
 import type { Market, Portfolio, StrategySpec, Template } from "./types";
 import "./leaders.css";
 import "./strategies.css";
 
-type Parameter = { type: "integer" | "number"; minimum: number; maximum: number; default?: number };
-type Definition = { id: Template; params: Record<string, Parameter> };
-type Catalog = { templates: Definition[]; symbols: string[]; interval: number; days: number; fee: string };
+type Catalog = { templates: Definition[]; symbols: string[]; interval: number; days: number; fee: string; scan_limit: number };
 interface Result {
   initial: string; equity: number[]; return_pct: number; drawdown_pct: number; trades: number;
   position: string; start: number; end: number; interval: number; source: string;
 }
-
-const labels: Record<string, [string, string]> = {
-  fast: ["快线周期", "Fast period"], slow: ["慢线周期", "Slow period"], period: ["指标周期", "Period"],
-  signal: ["信号周期", "Signal period"], std_mult: ["标准差倍数", "Std. deviations"],
-  oversold: ["超卖阈值", "Oversold"], overbought: ["超买阈值", "Overbought"],
-  interval_bars: ["买入间隔（K 线数）", "Buy interval (bars)"], quantity: ["每次买入", "Buy size"],
-};
 
 function explanation(template: Template, t: Translate) {
   switch (template) {
@@ -53,19 +45,6 @@ function defaults(definition: Definition, market?: Market) {
     ? new Decimal(50).div(market.price).toDecimalPlaces(6, Decimal.ROUND_DOWN).toFixed() : "";
   return Object.fromEntries(Object.entries(definition.params).map(([key, rule]) =>
     [key, key === "quantity" ? size : String(rule.default ?? "")]));
-}
-
-function issue(definition: Definition, values: Record<string, string>, budget: string, t: Translate) {
-  for (const [key, rule] of Object.entries(definition.params)) {
-    const n = values[key];
-    if (!validAmount(n, rule.type === "integer" ? 0 : 6) || Number(n) < rule.minimum || Number(n) > rule.maximum) {
-      return t(...labels[key]) + " · " + amount(rule.minimum) + " – " + amount(rule.maximum)
-        + (rule.type === "integer" ? t("（整数）", " (whole number)") : "");
-    }
-  }
-  if (Number(values.fast) >= Number(values.slow)) return t("快线周期应小于慢线周期。", "Fast period must be shorter than slow.");
-  if (Number(values.oversold) >= Number(values.overbought)) return t("超卖阈值应小于超买阈值。", "Oversold must be below overbought.");
-  if (!validAmount(budget) || Number(budget) < 10) return t("策略预算至少为 10 USDT。", "Strategy budget must be at least 10 USDT.");
 }
 
 function Preview({ result, spec, start, disabled }: {
@@ -113,44 +92,65 @@ function Builder({ catalog, markets, wallet, started }: {
   catalog: Catalog; markets: Market[]; wallet: Portfolio; started: () => void;
 }) {
   const t = useT();
+  const [search, setSearch] = useSearchParams();
+  const workshop = search.get("tab") === "workshop";
   const [symbol, setSymbol] = useState(catalog.symbols.includes("BTCUSDT") ? "BTCUSDT" : catalog.symbols[0]);
   const [template, setTemplate] = useState(catalog.templates[0].id);
   const definition = catalog.templates.find(row => row.id === template)!;
   const market = markets.find(m => m.symbol === symbol);
-  const [values, setValues] = useState<Record<string, string>>(() => defaults(definition, market));
+  const [values, setValues] = useState<Inputs>(() => defaults(definition, market));
+  const [series, setSeries] = useState<Inputs>();
+  const fields = workshop ? series ?? sample(definition, values) : values;
   const [budget, setBudget] = useState("1000");
   const [setup, setSetup] = useState(false);
   const preview = useRef<HTMLElement>(null);
-  const params = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, Number(value)]));
+  const { params, grid, count, error } = parseInputs(definition, fields, budget, t, workshop ? {
+    limit: catalog.scan_limit,
+    repeat: t("同一参数的候选值不能重复。", "Use distinct candidates for each parameter."),
+    limits: t("请调整组合数量", "Adjust the combination count"),
+  } : undefined);
   const draft = { symbol, template, params, budget };
-  const error = issue(definition, values, budget, t);
+  const scan = useScan(wallet.user.id, workshop && !error ? { ...draft, grid } : undefined);
   // Keep the exact tested settings separate from edits. A pending response can
   // never authorize launching a different set of parameters.
-  const [spec, setSpec] = useState<StrategySpec | undefined>(() => error ? undefined : draft);
-  const changed = !!error || JSON.stringify(spec) !== JSON.stringify(draft);
+  const [spec, setSpec] = useState<StrategySpec | undefined>(() => error || workshop ? undefined : draft);
+  const [revision, setRevision] = useState(0);
+  const changed = !!error || hashKey([spec]) !== hashKey([draft]);
   const test = useQuery({
-    queryKey: ["exchange", "backtest", wallet.user.id, spec],
+    queryKey: ["exchange", "backtest", wallet.user.id, spec, revision],
     queryFn: async ({ signal }) => (await api.post<Result>("/exchange/strategies/backtest", spec, {
       signal, timeout: 20000,
     })).data,
-    enabled: !!spec, retry: false, refetchOnWindowFocus: false, staleTime: Infinity, gcTime: 0,
+    enabled: !!spec && !workshop, retry: false, refetchOnWindowFocus: false, staleTime: Infinity, gcTime: 0,
   });
+  const pending = workshop ? scan.query.isFetching : test.isFetching;
+  const apply = (candidate: StrategySpec["params"]) => {
+    const next = Object.fromEntries(Object.keys(definition.params).map(k => [k, candidate[k]]));
+    setValues(Object.fromEntries(Object.entries(next).map(([k, v]) => [k, String(v)])));
+    setSpec({ ...draft, params: next });
+    setRevision(r => r + 1); // Even an unchanged candidate needs the latest closed window.
+    setSetup(false);
+    setSearch({});
+    preview.current?.scrollIntoView?.({ block: "start" });
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (error || test.isFetching) return;
-    if (changed) setSpec(draft);
+    if (error || pending) return;
+    if (workshop) scan.submit();
+    else if (changed) setSpec(draft);
     else void test.refetch();
     if (window.matchMedia?.("(max-width: 800px)").matches) preview.current?.scrollIntoView({ block: "start" });
   };
   return <div className="strategy-layout">
-    <form className="panel strategy-form" onSubmit={submit}>
+    <form className={"panel strategy-form" + (workshop ? " strategy-scan" : "")} onSubmit={submit}>
       <div className="strategy-market"><h2>{t("策略参数", "Parameters")}</h2>
-        <button type="button" className="text-action" onClick={() => setValues(defaults(definition, market))}>
+        <button type="button" className="text-action" onClick={() => { setSeries(undefined); setValues(defaults(definition, market)); }}>
           <IconRefresh size={15} />{t("恢复默认参数", "Restore defaults")}</button></div>
       <label>{t("交易对", "Pair")}
         <select value={symbol} onChange={e => {
           const next = e.target.value;
           setSymbol(next);
+          setSeries(undefined);
           setValues({ ...values, quantity: defaults(definition, markets.find(m => m.symbol === next)).quantity });
         }}>
           {catalog.symbols.map(s => <option key={s} value={s}>{s}</option>)}
@@ -160,32 +160,40 @@ function Builder({ catalog, markets, wallet, started }: {
         <select value={template} onChange={e => {
           const row = catalog.templates.find(item => item.id === e.target.value)!;
           setTemplate(row.id);
+          setSeries(undefined);
           setValues({ ...defaults(row, market), quantity: values.quantity });
         }}>
           {catalog.templates.map(row => <option key={row.id} value={row.id}>{templateName(row.id, t)}</option>)}
         </select>
       </label>
       <p>{explanation(template, t)}</p>
+      {workshop && <p>{t("用逗号分隔候选值，例如 8, 10, 12。多个参数会交叉组合。",
+      "Separate candidates with commas, e.g. 8, 10, 12. Each combination is tested.")}</p>}
       <div className="strategy-parameters">
         {Object.entries(definition.params).map(([key, rule]) => <label key={key}>
           <span>{t(...labels[key])}{key === "quantity" && " · " + (market?.base ?? symbol)}</span>
-          <input type="text" inputMode={rule.type === "integer" ? "numeric" : "decimal"} value={values[key]} maxLength={16}
-            onChange={e => setValues({ ...values, [key]: e.target.value.trim() })} />
+          <input type="text" inputMode={workshop ? "text" : rule.type === "integer" ? "numeric" : "decimal"}
+            value={fields[key]} maxLength={workshop ? 420 : 16} onChange={e => {
+              if (workshop) setSeries({ ...fields, [key]: e.target.value });
+              else { setSeries(undefined); setValues({ ...values, [key]: e.target.value.trim() }); }
+            }} />
         </label>)}
         <label><span>{t("策略预算", "Strategy budget")} · USDT</span>
           <input inputMode="decimal" value={budget} maxLength={16} onChange={e => setBudget(e.target.value.trim())} />
         </label>
       </div>
       <div className="form-row">{t("交易可用", "Trading available")}<b>{amount((wallet.risk?.spendable ?? wallet.available))} USDT</b></div>
+      {workshop && <div className="form-row">{t("参数组合", "Combinations")}<b>{error ? "—" : count} / {catalog.scan_limit}</b></div>}
       {error && <p role="alert" className="down">{error}</p>}
-      <button className="outline" disabled={!!error || test.isFetching}>
-        <IconChartAreaLine size={18} />{test.isFetching ? t("回测中…", "Testing…") : t("运行回测", "Run backtest")}
+      <button className={workshop ? "primary" : "outline"} disabled={!!error || pending}>
+        <IconChartAreaLine size={18} />{workshop ? pending ? t("扫描中…", "Scanning…") : t("扫描参数", "Run scan")
+          : pending ? t("回测中…", "Testing…") : t("运行回测", "Run backtest")}
       </button>
     </form>
-    <section className="panel strategy-result" ref={preview} aria-busy={test.isFetching}>
-      <div className="strategy-market"><h2>{t("回测结果", "Backtest results")}</h2>
+    <section className="panel strategy-result" ref={preview} aria-busy={pending}>
+      <div className="strategy-market"><h2>{workshop ? t("对比回测", "Compare backtests") : t("回测结果", "Backtest results")}</h2>
         <small>{t("近 {days} 天", "Last {days} days").replace("{days}", String(catalog.days))} · {period(catalog.interval)} · {t("手续费", "Fee")} {amount(Number(catalog.fee) * 100)}%</small></div>
-      {test.isError ? <p className="down" role="alert">{localError(test.error, t)}</p>
+      {workshop ? <Workshop scan={scan} apply={apply} /> : test.isError ? <p className="down" role="alert">{localError(test.error, t)}</p>
         : test.data && spec ? <>
           <Preview result={test.data} spec={spec} disabled={changed || test.isFetching} start={() => setSetup(true)} />
           {setup && <CopySetup origin="strategy" position={test.data.position} spec={spec} expires={test.data.end + test.data.interval}
@@ -200,6 +208,7 @@ function Center({ wallet }: { wallet: Portfolio }) {
   const [params, setParams] = useSearchParams();
   const { snapshot, refresh, marketFailed } = useExchange();
   const mine = params.get("tab") === "mine";
+  const workshop = params.get("tab") === "workshop";
   const plans = wallet.copies?.filter(p => p.origin === "strategy") ?? [];
   const catalog = useQuery({
     queryKey: ["exchange", "portfolio", "strategies", wallet.user.id],
@@ -209,10 +218,14 @@ function Center({ wallet }: { wallet: Portfolio }) {
   return <section className="demo-leaders strategy-center">
     <div className="page-top">
       <h1>{t("策略中心", "Strategies")}</h1>
-      <Link className="outline" to="/copy-trading?tab=traders">{t("社区交易员", "Community traders")}<IconArrowUpRight size={16} /></Link>
+      <div className="strategy-links">
+        <Link className="outline" to="/bots">{t("网格与定投", "Grid & DCA")}<IconArrowUpRight size={16} /></Link>
+        <Link className="outline" to="/copy-trading?tab=traders">{t("社区交易员", "Community traders")}<IconArrowUpRight size={16} /></Link>
+      </div>
     </div>
     <div className="category-tabs">
-      <button aria-pressed={!mine} onClick={() => setParams({})}>{t("策略回测", "Backtest")}</button>
+      <button aria-pressed={!mine && !workshop} onClick={() => setParams({})}>{t("策略回测", "Backtest")}</button>
+      <button aria-pressed={workshop} onClick={() => setParams({ tab: "workshop" })}>{t("策略工坊", "Strategy lab")}</button>
       <button aria-pressed={mine} onClick={() => setParams({ tab: "mine" })}>{t("我的策略", "My strategies")} ({plans.length})</button>
     </div>
     {mine ? <>
