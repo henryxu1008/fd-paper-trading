@@ -5,7 +5,7 @@ import os
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -285,6 +285,47 @@ async def test_expiry_uses_exact_expiry_tick_and_shared_wallet(venue):
     assert all(Decimal(r["price"]) == price_at(BTC, NOW + 60) for r in expiry)
     assert sum(Decimal(r["amount"]) for r in expiry) == price_at(BTC, NOW) - price_at(BTC, NOW + 60)
     assert (await wallet(v))["available"] == final["available"]
+
+
+async def test_restart_settles_at_expiry_before_any_account_request(venue):
+    """Portfolio reads also run matching, so inspect the database before making one."""
+    from sqlalchemy import select
+
+    from fd_paper_trading.paper_exchange.models import Entry, Trade
+
+    v = venue
+    command = order(product="options", side="CALL", duration=60, quantity="0.02")
+    async with v.app.router.lifespan_context(v.app):
+        trade_id = UUID((await submit(v, command))["id"])
+    await v.app.state.db.engine.dispose()
+
+    restarted = create_app(
+        database_url=os.environ["FD_EXCHANGE_TEST_URL"], paper_exchange=True, paper_only=True,
+    )
+    restarted.state.exchange_clock = lambda: NOW + 120
+    try:
+        await init_db(restarted.state.db)
+        async with restarted.router.lifespan_context(restarted):
+            async with asyncio.timeout(10):
+                while True:
+                    async with restarted.state.db.session_factory() as session:
+                        trade = await session.get(Trade, trade_id)
+                        assert trade is not None
+                        if trade.status == "EXPIRED":
+                            assert trade.finished_at == NOW + 60
+                            assert trade.exit_price == price_at(BTC, NOW + 60)
+                            break
+                    await asyncio.sleep(0.05)
+            # Re-scanning an already recovered wallet must not create another cash movement.
+            await restarted.state.exchange_sweeper.sweep()
+            async with restarted.state.db.session_factory() as session:
+                events = (await session.scalars(
+                    select(Entry).where(Entry.trade_id == trade_id).order_by(Entry.sequence)
+                )).all()
+                assert [(e.kind, e.occurred_at) for e in events] == [("PREMIUM", NOW), ("EXPIRED", NOW + 60)]
+                assert sum(e.amount for e in events) == trade.realized_pnl
+    finally:
+        await restarted.state.db.engine.dispose()
 
 
 async def test_break_allows_only_reductions_and_crypto(venue):

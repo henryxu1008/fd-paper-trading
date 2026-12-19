@@ -82,6 +82,8 @@ pwsh -NoProfile -File scripts/start-paper-local.ps1
 
 合约一致性检查会逐字节比对两份源码。Windows 上如需新检出上游，使用 `git clone -c core.autocrlf=false https://github.com/FindDataTechnology/fd-quant.git ..\fd-quant` 保留 LF 换行。本仓库的 `.gitattributes` 已固定镜像文本的换行格式。不要为消除换行差异更新合约指纹。
 
+如果从旧分支直接切换过来，Git 可能保留原本的 CRLF 文件。用 `git ls-files --eol src/fd_paper_trading/_vendor` 检查。发现 `i/lf w/crlf` 时，可在目标版本上运行 `git worktree add --detach ..\fd-paper-clean HEAD`，在新目录执行安装和测试，保留原工作目录中的改动。
+
 ```powershell
 $env:FD_QUANT_REPO = (Resolve-Path ..\fd-quant).Path
 $env:FD_QUANT_ROOT = $env:FD_QUANT_REPO
@@ -100,4 +102,4 @@ npm run build:exchange
 Pop-Location
 ```
 
-专项脚本使用回环随机端口和一次性 PostgreSQL 容器，结束时停止测试容器。测试覆盖并发、幂等、账户隔离、成本分摊、触价回放、强平、期权结算、跟单和新旧数据库模式隔离。不要将 `FD_EXCHANGE_TEST_URL` 指向保存用户练习记录的数据库。完整 Linux 回归配置见 [CI](./.github/workflows/ci.yml)。
+专项脚本使用回环随机端口和一次性 PostgreSQL 容器，结束时停止测试容器。测试覆盖并发、幂等、账户隔离、成本分摊、触价回放、强平、期权结算、跟单和新旧数据库模式隔离。重启测试会在发出任何账户请求前直接检查到期时刻和入账次数，避免读取钱包时的自动撮合掩盖后台故障。不要将 `FD_EXCHANGE_TEST_URL` 指向保存用户练习记录的数据库。完整 Linux 回归配置见 [CI](./.github/workflows/ci.yml)。
