@@ -21,6 +21,7 @@ import StrategiesPage from "./pages/StrategiesPage";
 import StrategyDetailPage from "./pages/StrategyDetailPage";
 import TokensPage from "./pages/TokensPage";
 import MobileApp from "./mobile/MobileApp";
+import PaperMarketCenter from "./components/PaperMarketCenter";
 import { LOCAL_PAPER } from "./lib/localPaper";
 
 const queryClient = new QueryClient({
@@ -63,6 +64,7 @@ function AppContent() {
         <Route path="orders" element={<OrdersPage />} />
         <Route path="orders/:orderId" element={<OrderDetailPage />} />
         <Route path="instruments/:symbol" element={<InstrumentPage />} />
+        {LOCAL_PAPER && <Route path="markets" element={<PaperMarketCenter />} />}
         {!LOCAL_PAPER && <>
           <Route path="strategies" element={<StrategiesPage />} />
           <Route path="strategies/:strategyId" element={<StrategyDetailPage />} />

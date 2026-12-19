@@ -21,6 +21,10 @@ export interface PerpetualSnapshot {
     quantity_step: string;
     leverage_options: number[];
     fee_rate: string;
+    quote_state: "fresh" | "stale" | "unavailable";
+    observed_at: number | null;
+    market_state: "open";
+    source: "local_synthetic";
   };
   wallet: { currency: string; available: string; reserved: string; equity: string };
   position: null | {
@@ -78,6 +82,8 @@ const rejectionMessages: Record<string, string> = {
   position_in_other_account: "同一用户已有其他账户的模拟永续仓位，请切换到对应账户操作。",
   not_found: "当前账户已不可用，请切换模拟账户。",
   validation_error: "参数未通过校验，请检查后重试。",
+  quote_stale: "模拟报价已过期，请先选择情景更新标记价。",
+  quote_unavailable: "目前没有可用模拟报价，请先选择情景更新标记价。",
 };
 
 export function actionRejection(error: unknown): string | null {

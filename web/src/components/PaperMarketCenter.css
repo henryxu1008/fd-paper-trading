@@ -1,0 +1,36 @@
+.market-center { min-width:0; display:grid; gap:12px; }
+.market-center :is(h1,h2,p,dl,dd) { margin:0; }
+.market-center h2 { font-size:16px; }
+.market-center p, .market-center dt { color:var(--muted); font-size:13px; line-height:1.55; }
+.mc-panel { min-width:0; padding:14px; border:1px solid var(--border); border-radius:10px; background:var(--panel); }
+.mc-header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
+.mc-header h1 { font-size:clamp(23px,4vw,32px); }
+.mc-tag { color:#f6d095; border:1px solid #6c5030; background:#2e251c; font-size:12px; font-weight:700; border-radius:6px; padding:4px 8px; }
+.mc-grid { min-width:0; display:grid; grid-template-columns:minmax(210px,.35fr) minmax(0,1fr); gap:12px; align-items:start; }
+.mc-sidebar,.mc-detail { display:grid; gap:12px; }
+.mc-search { display:grid; gap:5px; }
+.mc-search input { width:100%; min-width:0; }
+.mc-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.mc-actions button { white-space:nowrap; }
+.mc-actions button[aria-pressed="true"], .mc-symbol[aria-pressed="true"] { background:#2e251c; border-color:#d3a76d; color:#f6d095; }
+.mc-symbols { list-style:none; padding:0; margin:0; display:grid; gap:6px; }
+.mc-symbols li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; }
+.mc-symbol { display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:4px 12px; text-align:left; min-width:0; }
+.mc-symbol span { overflow-wrap:anywhere; }
+.mc-asset-name { font-size:12px; opacity:.8; }
+.mc-symbol-price,.mc-quote dd { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.mc-favorite { min-width:36px; }
+.mc-favorite[aria-pressed="true"] { color:#ffd694; }
+.mc-quote { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.mc-quote dd { font-weight:700; }
+.mc-quote .mc-last { font-size:18px; }
+.mc-positive { color:#5be0a8; }
+.mc-negative { color:#ff9b96; }
+.mc-chart { width:100%; min-width:0; height:316px; }
+.mc-detail :is(button,a):focus-visible, .mc-sidebar :is(button,input):focus-visible { outline:2px solid #f4ca89; outline-offset:2px; }
+@media (max-width:640px) {
+  .mc-grid { grid-template-columns:minmax(0,1fr); }
+  .mc-panel { padding:12px; }
+  .mc-quote { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .mc-chart { height:235px; }
+}

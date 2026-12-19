@@ -49,10 +49,11 @@ export default function PaperPerpetual({ accountId }: { accountId: string }) {
   const [leverage, setLeverage] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const query = useQuery({ queryKey: ["paper-perpetual", accountId], queryFn: ({ signal }) => readPerpetual(accountId, signal), retry: false });
+  const query = useQuery({ queryKey: ["paper-perpetual", accountId], queryFn: ({ signal }) => readPerpetual(accountId, signal), retry: false, refetchInterval: 30000 });
   const data = query.data;
   const selectedLeverage = data?.market.leverage_options.includes(Number(leverage)) ? leverage : String(data?.market.leverage_options[0] ?? "");
   const disabled = busy || pending !== null || !data || query.isError || query.isFetching;
+  const quoteUsable = data?.market.quote_state === "fresh";
 
   async function execute(action: Action, recover = false) {
     if (inFlight.current) return;
@@ -105,7 +106,7 @@ export default function PaperPerpetual({ accountId }: { accountId: string }) {
 
   function open(event: FormEvent) {
     event.preventDefault();
-    if (disabled) return;
+    if (disabled || !quoteUsable) return;
     if (!isQuantity(quantity)) {
       setError("请输入大于零的 BTC 数量，最多 6 位小数，例如 0.02。");
       return;
@@ -160,19 +161,20 @@ export default function PaperPerpetual({ accountId }: { accountId: string }) {
         <section className="pt-quotes">
           <h2>模拟标记价</h2>
           <p className="pp-mark">{data.market.mark_price} USDT</p>
-          <p>当前：{scenarioLabel[data.market.scenario]}。变更情景会重估持仓，触及强平线会由系统执行模拟强平。</p>
+          <p>当前：{scenarioLabel[data.market.scenario]}。选择情景会更新标记价，触及强平线会由系统执行模拟强平。</p>
+          {!quoteUsable && <p role="status">报价已过期或不可用。可点击情景（含当前情景）更新，再开仓或平仓。</p>}
           <div className="pp-buttons" aria-label="标记价情景">
             {(["RESET", "UP", "DOWN"] as const).map(value => <button type="button" key={value}
-              disabled={disabled || value === data.market.scenario} onClick={() => scenario(value)}>{scenarioLabel[value]}</button>)}
+              disabled={disabled} aria-pressed={value === data.market.scenario} onClick={() => scenario(value)}>{scenarioLabel[value]}</button>)}
           </div>
         </section>
 
         <section className="pt-quotes">
           <h2>永续交易单</h2>
           {position ? <><p>按当前模拟标记价平掉整笔{sideLabel[position.side]}。</p>
-            <button className="primary" type="button" disabled={disabled} onClick={() => void execute({ kind: "close", position_id: position.id })}>平仓</button></>
+            <button className="primary" type="button" disabled={disabled || !quoteUsable} onClick={() => void execute({ kind: "close", position_id: position.id })}>平仓</button></>
             : <form className="pp-form" onSubmit={open}>
-              <fieldset disabled={disabled}>
+              <fieldset disabled={disabled || !quoteUsable}>
                 <legend>开仓方向</legend>
                 <div className="pp-buttons">
                   <label><input type="radio" name="perp-side" checked={side === "LONG"} onChange={() => setSide("LONG")} /> 做多</label>

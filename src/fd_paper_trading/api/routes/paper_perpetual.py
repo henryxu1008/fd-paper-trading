@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, StrictInt, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,10 +39,11 @@ class Scenario(Command):
 
 def _exercise(
     account_id: UUID,
+    request: Request,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> PaperPerpetual:
-    return PaperPerpetual(session, user.id, account_id)
+    return PaperPerpetual(session, user.id, account_id, clock=request.app.state.paper_market_clock)
 
 
 @router.get("")

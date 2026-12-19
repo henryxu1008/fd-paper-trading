@@ -9,11 +9,13 @@ import TradeTab from "./tabs/TradeTab";
 import PositionsTab from "./tabs/PositionsTab";
 import OrdersTab from "./tabs/OrdersTab";
 import StrategiesTab from "./tabs/StrategiesTab";
+import PaperMarketCenter from "../components/PaperMarketCenter";
 import { LOCAL_PAPER } from "../lib/localPaper";
 
-type TabKey = "watch" | "trade" | "positions" | "orders" | "strategies";
+type TabKey = "watch" | "markets" | "trade" | "positions" | "orders" | "strategies";
 
 const TABS: { key: TabKey; label: string; icon: string }[] = [
+  { key: "markets", label: "行情", icon: "" },
   { key: "watch", label: "Watch", icon: "👁" },
   { key: "trade", label: "Trade", icon: "📈" },
   { key: "positions", label: "Pos", icon: "💼" },
@@ -22,8 +24,9 @@ const TABS: { key: TabKey; label: string; icon: string }[] = [
 ];
 
 export default function MobileShell() {
-  const [params] = useSearchParams();
-  const [tab, setTab] = useState<TabKey>(() => LOCAL_PAPER && params.get("market") === "perpetual" ? "trade" : "watch");
+  const [params, setParams] = useSearchParams();
+  const [tab, setTab] = useState<TabKey>(() => LOCAL_PAPER && params.get("market") === "perpetual" ? "trade" :
+    LOCAL_PAPER && params.get("view") === "markets" ? "markets" : "watch");
   const activeAccountId = useUI((s) => s.activeAccountId);
   const { data: summary } = useAccountSummary(activeAccountId);
 
@@ -48,11 +51,15 @@ export default function MobileShell() {
 
       <div className="m-body">
         <nav className="m-tabbar">
-          {TABS.filter((t) => !LOCAL_PAPER || t.key !== "strategies").map((t) => (
+          {TABS.filter((t) => t.key !== (LOCAL_PAPER ? "strategies" : "markets")).map((t) => (
             <button
               key={t.key}
               className={`m-tab${tab === t.key ? " active" : ""}`}
-              onClick={() => setTab(t.key)}
+              onClick={() => {
+                if (LOCAL_PAPER && t.key === "markets") setParams({ view: "markets" });
+                else if (LOCAL_PAPER && (params.has("view") || (params.has("market") && t.key !== "trade"))) setParams({});
+                setTab(t.key);
+              }}
             >
               <span className="m-tab-icon">{t.icon}</span>
               <span>{t.label}</span>
@@ -61,6 +68,7 @@ export default function MobileShell() {
         </nav>
 
         <main className="m-content">
+          {LOCAL_PAPER && tab === "markets" && <PaperMarketCenter onOpenPerpetual={() => { setParams({ market: "perpetual" }); setTab("trade"); }} />}
           {tab === "watch" && <WatchTab onPickSymbol={() => setTab("trade")} />}
           {tab === "trade" && <TradeTab accountId={activeAccountId} />}
           {tab === "positions" && <PositionsTab accountId={activeAccountId} />}

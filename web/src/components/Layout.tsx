@@ -28,10 +28,11 @@ export default function Layout() {
       >
         <strong style={{ fontSize: 16 }}>{LOCAL_PAPER ? "Paper Trading" : "fd-paper-trading"}</strong>
         {LOCAL_PAPER && <span className="muted">模拟行情 · 虚拟资金</span>}
-        <nav style={{ display: "flex", gap: 12 }}>
+        <nav style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
           <NavLink to="/" end>
             Dashboard
           </NavLink>
+          {LOCAL_PAPER && <NavLink to="/markets">行情中心</NavLink>}
           {LOCAL_PAPER && <NavLink to="/instruments/BTC-USD">交易终端</NavLink>}
           <NavLink to="/orders">Orders</NavLink>
           {!LOCAL_PAPER && <NavLink to="/strategies">Strategies</NavLink>}
