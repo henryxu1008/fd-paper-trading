@@ -77,6 +77,8 @@ async def lifespan(app: FastAPI):
         if app.state.exchange_sweeper:
             await app.state.exchange_sweeper.stop()
             await app.state.exchange_feed.close()
+            await app.state.exchange_lab.close()
+            await app.state.exchange_workshop.drain()
             if app.state.public_quotes:
                 await app.state.exchange_tape.stop()
         await app.state.stop_sweeper.stop()
@@ -198,11 +200,12 @@ def create_app(
             app.include_router(paper_markets.router, prefix="/api/v1")
             if paper_exchange:
                 from ..execution.service import RateLimiter
+                from ..paper_exchange.laboratory import Laboratory
                 from ..paper_exchange.sweeper import ExchangeSweeper
                 from ..paper_exchange.tape import SYNTHETIC
                 from .routes import (
                     exchange_admin, exchange_bots, exchange_community, exchange_review, exchange_security, exchange_strategies,
-                    exchange_support,
+                    exchange_research, exchange_support,
                 )
                 from .routes import paper_exchange as exchange_routes
 
@@ -216,6 +219,7 @@ def create_app(
                     app.state.db.exchange_source = app.state.exchange_tape.name
                 app.state.exchange_limiter = RateLimiter(rate=5, burst=15)
                 app.state.exchange_workshop = exchange_strategies.Workshop()
+                app.state.exchange_lab = Laboratory(app.state.db.session_factory, app.state.exchange_tape)
                 app.state.exchange_instance = uuid4()
                 app.state.exchange_factor_key = os.environ.get("PAPER_TOTP_KEY")
                 app.state.access_limiter = RateLimiter(rate=0.2, burst=10)
@@ -227,6 +231,7 @@ def create_app(
                 app.include_router(exchange_admin.router, prefix="/api/v1")
                 app.include_router(exchange_support.router, prefix="/api/v1")
                 app.include_router(exchange_strategies.router, prefix="/api/v1")
+                app.include_router(exchange_research.router, prefix="/api/v1")
                 app.include_router(exchange_bots.router, prefix="/api/v1")
                 app.include_router(exchange_community.router, prefix="/api/v1")
         elif paper_exchange:

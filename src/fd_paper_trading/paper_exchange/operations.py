@@ -11,7 +11,7 @@ from sqlalchemy import func, or_, select
 from ..api.errors import APIError
 from ..persistence.models import User
 from .access import AdminAudit, Login, live
-from .catalogue import DAY, PAIRS
+from .catalogue import DAY
 from .models import CopyPlan, PriceAlert, Publication, Trade
 from .rules import number
 
@@ -95,7 +95,7 @@ async def overview(db, state) -> dict:
     for row in snapshot["markets"]:
         if row.get("source") == "unavailable":
             quotes["unavailable"] += 1
-        elif not PAIRS[row["symbol"]].is_open(now):
+        elif not row["session"]["open"]:
             quotes["closed"] += 1
         else:
             quotes["open" if row["open"] else "stale"] += 1

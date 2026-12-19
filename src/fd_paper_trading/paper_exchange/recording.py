@@ -11,8 +11,9 @@ from ..api.errors import APIError
 from ..marketdata.provider import Quote
 from .catalogue import PAIRS, TIMEFRAMES
 from .models import PriceAlert, RecordedQuote, Trade
-from .public_data import CRYPTO, REFERENCES, PublicData
+from .public_data import CRYPTO, REFERENCES, PublicData, ReferenceProvider
 from .rules import number
+from .sessions import public_session, warm_sessions
 from .tape import Frame
 
 log = logging.getLogger(__name__)
@@ -20,8 +21,10 @@ log = logging.getLogger(__name__)
 
 def executable(symbol: str, data: dict, now: int) -> bool:
     if symbol in CRYPTO:
-        return 0 <= now - data["received_at"] <= 5
-    return PAIRS[symbol].is_open(now) and 0 <= now - data["observed_at"] <= 180
+        return data["source"] == "binance_spot" and 0 <= now - data["received_at"] <= 5
+    ts = data["observed_at"]
+    return (0 <= now - ts <= 180 and public_session(symbol, now)["open"]
+            and public_session(symbol, ts)["open"])
 
 
 def unpack(symbol: str, at: int, data: dict, tradable: bool) -> Frame:
@@ -41,13 +44,15 @@ class RecordedTape:
             return []
         return [r for r in rows if r["time"] < end][-limit:]
 
-    def __init__(self):
-        self.data = PublicData()
+    def __init__(self, reference_provider: ReferenceProvider | None = None):
+        self.data = PublicData(reference_provider)
         self.latest = {}
         self.tasks = []
         self.ready = set()
 
     async def start(self, app):
+        await asyncio.to_thread(warm_sessions, app.state.exchange_clock())
+        self.ready.clear()
         factory = app.state.db.session_factory
         async with factory() as session:
             # Restore marks for valuation, never treat a pre-restart quote as executable.
@@ -56,7 +61,7 @@ class RecordedTape:
             self.latest = {row.symbol: (row.at, row.data) for row in rows}
         self.data.client = httpx.AsyncClient(timeout=6)
         self.tasks = [asyncio.create_task(coro) for coro in (
-            self.data.stream(), self.data.references_loop(), self._publish(app),
+            self.data.stream(), self.data.references_loop(), self.data.comparisons_loop(), self._publish(app),
         )]
 
     async def stop(self):
@@ -84,6 +89,10 @@ class RecordedTape:
         updates = {}
         for symbol, data in self.data.observations(now):
             old = self.latest.get(symbol)
+            # Keep pending orders tied to their original venue and instrument across restarts.
+            if old and (data["source"], data.get("reference")) != (old[1]["source"], old[1].get("reference")):
+                self.data.anomalies.add(symbol)
+                continue
             if old and (old[0] >= now or data["serial"] <= old[1]["serial"]):
                 continue
             # Closed reference bars may be shown, but must never trigger orders.
@@ -104,31 +113,59 @@ class RecordedTape:
         await session.commit()
         self.latest.update(updates)
         self.ready.update(updates)
+        self.data.anomalies.difference_update(updates)
+
+    def _quality(self, symbol: str, data: dict, now: int) -> tuple[str, bool]:
+        """Return trading status and whether the primary quote is fresh enough to compare."""
+        # A commit may finish after its socket has failed. Never reactivate that book.
+        current = (symbol in self.ready and data["executable"] and executable(symbol, data, now)
+                   and (symbol not in CRYPTO or data.get("connection") == self.data.connection))
+        if symbol in self.data.anomalies or (current and self.data.divergent(symbol, Decimal(data["price"]), now)):
+            return "anomaly", current
+        if current:
+            return "ok", True
+        return ("stale" if public_session(symbol, now)["open"] else "closed"), False
 
     def frame(self, symbol: str, now: int) -> Frame:
         if symbol not in self.latest:
             raise APIError("feed_stale", "Waiting for public data", 409)
         at, data = self.latest[symbol]
-        fresh = symbol in self.ready and data["executable"] and executable(symbol, data, now)
-        return unpack(symbol, at, data, fresh)
+        quality, _ = self._quality(symbol, data, now)
+        return unpack(symbol, at, data, quality == "ok")
 
     async def replay(self, session, symbol, after, until):
         rows = await session.scalars(select(RecordedQuote).where(
             RecordedQuote.symbol == symbol, RecordedQuote.at > after, RecordedQuote.at <= until,
         ).order_by(RecordedQuote.at))
-        return [unpack(symbol, row.at, row.data, True) for row in rows if row.data["executable"]]
+        return [unpack(symbol, row.at, row.data, True) for row in rows
+                if row.data["executable"] and executable(symbol, row.data, row.at)]
 
     def _summary(self, pair, now: int):
         symbol = pair.symbol
+        session = public_session(symbol, now)
+        compared_at, comparison = self.data.comparison(symbol, now)
+        reference = self.data.reference_provider.tickers.get(symbol)
         info = dict(symbol=symbol, base=pair.base, quote=pair.quote, category=pair.category,
                     name=pair.name, name_zh=pair.name_zh, unit=pair.unit, precision=pair.precision,
-                    quote_per_usdt=number(pair.quote_per_usdt), reference=REFERENCES.get(symbol))
+                    quote_per_usdt=number(pair.quote_per_usdt), reference=reference, session=session,
+                    comparison_at=compared_at, comparison_price=number(comparison), deviation_pct=None,
+                    index_price=None, index_source=None, last_price=None, mark_price=None, age_seconds=None)
         if symbol not in self.latest:
-            return dict(info, source="unavailable" if symbol == "XGUSD" else "waiting", open=False,
+            source = "waiting" if symbol in CRYPTO or (symbol in REFERENCES and reference) else "unavailable"
+            return dict(info, source=source, quality="anomaly" if symbol in self.data.anomalies else source, open=False,
                         observed_at=0, price="0", ask="0", bid="0", high="0", low="0", volume=0,
                         change="0", change_pct=0)
         ts, row = self.latest[symbol]
-        frame = self.frame(symbol, now)
+        quality, current = self._quality(symbol, row, now)
+        frame = unpack(symbol, ts, row, quality == "ok")
+        age = now - row.get("received_at", row["observed_at"])
+        info.update(reference=row.get("reference"), last_price=row.get("last_price", row["price"]),
+                    mark_price=number(frame.mark), age_seconds=max(0, age), quality=quality)
+        if comparison is not None and current:
+            info["deviation_pct"] = round(float((comparison / frame.mark - 1) * 100), 4)
+            if frame.tradable:
+                info.update(index_price=number(((frame.mark + comparison) / 2).normalize()),
+                            index_source="binance_okx")
         change = frame.mark - Decimal(row["open_price"])
         return dict(info, source=frame.source, observed_at=frame.quote.ts_event, sample=ts, transport=row.get("transport"),
                     price=number(frame.mark), bid=number(frame.quote.bid), ask=number(frame.quote.ask),

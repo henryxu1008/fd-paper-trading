@@ -68,6 +68,7 @@ export function Markets({ home = false }: { home?: boolean }) {
     <div className="market-title">
       {home ? <div><h2>{t("市场行情", "Market overview")}</h2><p>{t("最新报价与 24 小时涨跌", "Quotes and 24h changes")}</p></div>
         : <><h1>{t("全部行情", "All markets")}</h1>
+          <Link className="outline" to="/data-center">{t("数据中心", "Data center")} <IconArrowRight size={15} /></Link>
           <label className="filter-input"><IconSearch size={17} />
             <input type="search" placeholder={t("搜索当前分类", "Search category")} aria-label={t("搜索当前分类", "Search category")}
               value={term} onChange={e => setTerm(e.target.value)} />
@@ -89,7 +90,9 @@ export function Markets({ home = false }: { home?: boolean }) {
       <p className="empty">{selected === "favorites" && !scope.length ? t("点击交易对旁的星标加入自选。", "Star a pair to add it here.") : t("没有匹配的交易对", "No matches")}</p>}
     {home ? <div className="view-all"><Link to={"/markets?cat=" + selected} className="outline">
       {t("查看全部行情", "View all markets")} <IconArrowRight size={15} /></Link></div> :
-      <div className="market-note">{t("UTC 周末仅加密货币开放新仓", "Only crypto accepts new weekend positions (UTC)")}</div>}
+      <div className="market-note">{snapshot?.source === "public"
+        ? t("开市时间依交易日历而定，报价异常或过期时暂停交易。", "Sessions follow market calendars. Stale or anomalous quotes pause trading.")
+        : t("UTC 周末仅加密货币开放新仓", "Only crypto accepts new weekend positions (UTC)")}</div>}
   </section>;
 }
 

@@ -39,6 +39,14 @@ class Tape(Protocol):
     async def replay(self, session: AsyncSession, symbol: str, after: int, until: int) -> list[Frame]: ...
 
 
+def session_open(tape: Tape, pair: Pair, ts: int) -> bool:
+    if tape.name == "public":
+        from .sessions import public_session
+
+        return public_session(pair.symbol, ts)["open"]
+    return pair.is_open(ts)
+
+
 class SyntheticTape:
     """Keep the original 2-second grid and deterministic crossing history intact."""
 

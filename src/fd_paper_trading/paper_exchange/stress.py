@@ -8,6 +8,7 @@ from . import risk, valuation
 from .catalogue import PAIRS
 from .rules import ZERO, cash, is_cross, number
 from .service import Exchange
+from .tape import SYNTHETIC, Tape, session_open
 
 
 def _margin(lots, available, marks):
@@ -22,7 +23,8 @@ def _margin(lots, available, marks):
     }
 
 
-def project(book: valuation.Snapshot, now: int, shock: Decimal, overrides: dict[str, Decimal]) -> dict:
+def project(book: valuation.Snapshot, now: int, shock: Decimal, overrides: dict[str, Decimal],
+            tape: Tape = SYNTHETIC) -> dict:
     """Attribute changes to the same inventory, even when a margin threshold is crossed."""
     shocks = {symbol: overrides.get(symbol, shock) for symbol in book.frames}
     base = valuation.evaluate(book)
@@ -67,7 +69,7 @@ def project(book: valuation.Snapshot, now: int, shock: Decimal, overrides: dict[
         "rows": [{
             "symbol": symbol, "category": PAIRS[symbol].category,
             "mark": number(base.marks[symbol]), "projected": number(scenario.marks[symbol]),
-            "fresh": book.frames[symbol].tradable, "open": PAIRS[symbol].is_open(now),
+            "fresh": book.frames[symbol].tradable, "open": session_open(tape, PAIRS[symbol], now),
             "shock_pct": number(shocks[symbol]), "change": number(changes[symbol]),
             "breaches": breaches[symbol], "warnings": warnings[symbol],
             **{k: number(cash(v)) for k, v in exposure[symbol].items()},
@@ -83,4 +85,4 @@ async def stress(exchange: Exchange, shock: Decimal, overrides: dict[str, Decima
     now = exchange.clock()
     now -= now % exchange.tape.tick
     book = await valuation.snapshot(exchange, wallet, now)
-    return project(book, now, shock, overrides)
+    return project(book, now, shock, overrides, exchange.tape)

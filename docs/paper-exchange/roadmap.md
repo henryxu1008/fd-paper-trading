@@ -58,6 +58,8 @@
 
 - V2.3 对应[行情](http://127.0.0.1:38981/markets)、[参数扫描](./workshop.md)和[网格与定投](./bots.md)。
 - V2.4 对应[组合分析](./stress.md)、[社区绩效](./strategies.md#社区绩效)和[运营监控](./operations.md)。
+- V2.5 对应[报价来源与市场日历](./feeds.md)、[历史归档与下载](./archive.md)和[数据中心](http://127.0.0.1:38981/data-center)。
+- V2.6 对应[专业量化回测](http://127.0.0.1:38981/research)和[模拟成交、指标、报告与复算](./research.md)。
 - [本机验证脚本](../../scripts/test-paper-exchange.ps1)使用独立临时数据库。加上 `-Browser` 会构建并运行桌面和手机端浏览器测试。
 
 ## 架构与交付顺序

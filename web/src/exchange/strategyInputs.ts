@@ -1,12 +1,21 @@
+import Decimal from "decimal.js";
 import { validAmount } from "./estimate";
 import { amount } from "./format";
 import type { Translate } from "./language";
-import type { Template } from "./types";
+import type { Market, Template } from "./types";
 
 type Parameter = { type: "integer" | "number"; minimum: number; maximum: number; default?: number };
 export type Definition = { id: Template; params: Record<string, Parameter> };
 export type Inputs = Record<string, string>;
 export type Grid = Record<string, number[]>;
+
+export function defaults(definition: Definition, market?: Market): Inputs {
+  // Start with a modest lot and keep the user's size unchanged across price updates.
+  const size = market && Number(market.price) > 0
+    ? new Decimal(50).div(market.price).toDecimalPlaces(6, Decimal.ROUND_DOWN).toFixed() : "";
+  return Object.fromEntries(Object.entries(definition.params).map(([key, rule]) =>
+    [key, key === "quantity" ? size : String(rule.default ?? "")]));
+}
 
 export const labels: Record<string, [string, string]> = {
   fast: ["快线周期", "Fast period"], slow: ["慢线周期", "Slow period"], period: ["指标周期", "Period"],
