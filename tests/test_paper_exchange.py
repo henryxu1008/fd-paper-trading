@@ -71,7 +71,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
             "exchange_sessions", "exchange_recovery", "exchange_security_events", "exchange_audit",
             "exchange_members", "exchange_contestants", "exchange_authenticators", "exchange_publications",
             "exchange_copy_plans", "exchange_balances", "exchange_equity",
-            "exchange_quotes", "exchange_venue",
+            "exchange_quotes", "exchange_venue", "exchange_candles", "exchange_research_reports",
             "exchange_wallets", "exchange_holdings", "exchange_trades", "exchange_entries", "exchange_following",
         }
         assert len(LocalExerciseBase.metadata.tables) == 6
@@ -106,6 +106,7 @@ async def venue():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             yield SimpleNamespace(client=client, auth=await user(client), clock=clock, app=app)
     finally:
+        await app.state.exchange_lab.close()
         await app.state.db.engine.dispose()
 
 

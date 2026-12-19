@@ -6,6 +6,16 @@ export type Product = "spot" | "futures" | "options";
 export type Side = "BUY" | "SELL" | "LONG" | "SHORT" | "CALL" | "PUT";
 
 export interface Market {
+  last_price?: string | null;
+  mark_price?: string | null;
+  index_price?: string | null;
+  index_source?: "binance_okx" | null;
+  comparison_price?: string | null;
+  comparison_at?: number | null;
+  deviation_pct?: number | null;
+  age_seconds?: number | null;
+  quality?: "ok" | "closed" | "waiting" | "stale" | "unavailable" | "anomaly";
+  session?: { calendar: string; open: boolean; next_open: number | null; close: number | null };
   transport?: "primary" | "secondary" | null;
   source?: "binance_spot" | "yahoo_reference" | "waiting" | "unavailable";
   reference?: string;

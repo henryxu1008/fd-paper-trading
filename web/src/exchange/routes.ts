@@ -3,6 +3,8 @@ import type { Product } from "./types";
 
 export const pages = {
   markets: "/markets",
+  data: "/data-center",
+  research: "/research",
   leaders: "/copy-trading",
   wallet: "/wallet",
   account: "/account",

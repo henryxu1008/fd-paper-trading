@@ -23,7 +23,7 @@ ORDER_COLUMNS = (
 DAY_COLUMNS = ("time", "fills", "closed", "wins", "losses", "fees", "realized_pnl", "cumulative_pnl")
 
 
-def _events(exchange: Exchange, *columns, symbol, product, source):
+def ledger_events(exchange: Exchange, *columns, symbol, product, source):
     # A copy plan is a cash sleeve. Only individual buy/sell executions represent orders.
     manual = Trade.id.is_not(None)
     copy = Entry.kind.in_(COPY_FILLS)
@@ -47,7 +47,7 @@ def _order_query(exchange, limit, *, start, end, before, status, **filters):
     # the cancel endpoint. Group BEFORE paging so even late closes stay together.
     parent = Trade.plan["parent_id"].astext
     key = func.coalesce(parent, cast(Trade.id, String), literal("copy-") + cast(Entry.sequence, String))
-    links = _events(
+    links = ledger_events(
         exchange, Entry.sequence, key.label("order_id"), Trade.status,
         case((parent.is_(None), func.coalesce(Trade.created_at, Entry.occurred_at))).label("created_at"),
         case((parent.is_(None), Trade.status)).label("root"), **filters,
@@ -165,7 +165,7 @@ async def _daily(exchange, wallet, start, end, filters):
         case((Entry.kind.in_(("SELL", "CLOSED", "LIQUIDATED", "EXPIRED")), Trade.realized_pnl)),
     )
     day = Entry.occurred_at // DAY * DAY
-    query = _events(
+    query = ledger_events(
         exchange, day.label("time"), func.count().label("fills"), func.count(realized).label("closed"),
         func.count().filter(realized > 0).label("wins"), func.count().filter(realized < 0).label("losses"),
         func.coalesce(func.sum(Entry.fee), ZERO).label("fees"),

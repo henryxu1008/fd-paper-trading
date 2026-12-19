@@ -12,7 +12,7 @@ from .market import first_crossing
 from .matching import FILLS
 from .models import Entry, Message, PriceAlert, Trade, Wallet
 from .rules import number, threshold
-from .tape import SYNTHETIC, Frame
+from .tape import SYNTHETIC, Frame, session_open
 
 if TYPE_CHECKING:
     from .service import Exchange
@@ -54,7 +54,7 @@ def warn(exchange: "Exchange", trade: Trade, now: int, frame: Frame, *, edge=Non
         if not 0 < trade.expires_at - now <= lead:
             return
         _emit(exchange, "OPTION_DUE", "option", now, expires_at=trade.expires_at, **details)
-    elif trade.product == "futures" and frame.tradable and PAIRS[trade.symbol].is_open(now):
+    elif trade.product == "futures" and frame.tradable and session_open(exchange.tape, PAIRS[trade.symbol], now):
         edge = threshold(trade) if edge is None else edge
         if edge is None or abs(frame.mark - edge) * 100 > frame.mark * 2:
             return
@@ -83,7 +83,7 @@ async def alerts(exchange: "Exchange") -> list[dict]:
 async def create(exchange: "Exchange", pair: Pair, direction: str, target: Decimal) -> dict:
     _, now = await exchange._lock()
     frame = exchange.frame(pair.symbol, now).require()
-    if not pair.is_open(now):
+    if not session_open(exchange.tape, pair, now):
         raise APIError("market_closed", "Market is closed", 409)
     if (target <= 0 or target % pair.price_step or
             (target <= frame.mark if direction == "above" else target >= frame.mark)):

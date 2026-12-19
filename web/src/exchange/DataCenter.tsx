@@ -1,0 +1,206 @@
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { useMutation } from "@tanstack/react-query";
+import { IconActivity, IconArrowUpRight, IconDatabase, IconDownload, IconSearch } from "@tabler/icons-react";
+import { ColorType, createChart, type UTCTimestamp } from "lightweight-charts";
+import { api } from "../api/client";
+import { downloadBlob } from "./CsvButton";
+import { useExchange } from "./data";
+import { findMarkets, fmt, pairName, signed, utc } from "./format";
+import { coverage, csv, health, provider, qualityClass, type History } from "./historyData";
+import { localError, useT } from "./language";
+import { dateRange } from "./researchModel";
+import { intervals, type Interval, type Market, type Snapshot } from "./types";
+import { AssetIcon, Loading } from "./ui";
+import { Protected } from "./Wallet";
+import "./data-center.css";
+
+function Series({ data, digits }: { data: History; digits: number }) {
+  const t = useT();
+  const ref = useRef<HTMLDivElement>(null);
+  const [cursor, setCursor] = useState<number>();
+  const row = data.rows[cursor ?? data.rows.length - 1] ?? data.rows.at(-1)!;
+  useLayoutEffect(() => {
+    const node = ref.current!;
+    const chart = createChart(node, {
+      width: node.clientWidth, height: node.clientHeight, autoSize: true,
+      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: "#929dab", attributionLogo: false },
+      grid: { horzLines: { color: "#2a3037" }, vertLines: { visible: false } },
+      rightPriceScale: { borderVisible: false },
+      timeScale: { borderVisible: false, timeVisible: data.timeframe !== "1d", secondsVisible: false, minBarSpacing: 0.01 },
+      handleScroll: false, handleScale: false,
+    });
+    const series = chart.addCandlestickSeries({
+      upColor: "#0ecb81", downColor: "#ff6073", wickUpColor: "#0ecb81", wickDownColor: "#ff6073",
+      borderVisible: false, priceLineVisible: false, lastValueVisible: false,
+      priceFormat: { type: "price", precision: digits, minMove: 10 ** -digits },
+    });
+    const index = new Map(data.rows.map((r, i) => [r.time, i]));
+    // Explicit whitespace for gaps. Historical sessions never borrow a previous close.
+    series.setData([...data.rows.map(b => ({ time: b.time as UTCTimestamp, open: +b.open, high: +b.high,
+      low: +b.low, close: +b.close })), ...data.missing.map(ts => ({ time: ts as UTCTimestamp }))]
+      .sort((a, b) => a.time - b.time));
+    chart.subscribeCrosshairMove(e => setCursor(index.get(Number(e.time))));
+    chart.timeScale().fitContent();
+    return () => chart.remove();
+  }, [data, digits]);
+  return <>
+    <div className="archive-cursor">
+      <strong>{utc(row.time, true).slice(0, data.timeframe === "1d" ? 10 : 16)}</strong>
+      <span>O {fmt(row.open, digits)}</span><span>H {fmt(row.high, digits)}</span>
+      <span>L {fmt(row.low, digits)}</span><span>C {fmt(row.close, digits)}</span>
+      <span>{t("成交量", "Volume")} {fmt(row.volume, 6, true)}</span>
+    </div>
+    <div className="archive-chart" ref={ref} />
+  </>;
+}
+
+function ArchiveResult({ data, market }: { data: History; market: Market }) {
+  const t = useT();
+  const label = (ts: number) => utc(ts, true).slice(0, data.timeframe === "1d" ? 10 : 16);
+  return <div className="archive-results">
+    <div className="archive-stats">
+      <span>{t("覆盖率", "Coverage")} <b className={data.missing.length ? "down" : "up"}>{coverage(data)}</b></span>
+      <span>{t("已归档", "Archived")} <b>{data.rows.length} / {data.expected}</b></span>
+      <span>{t("复用缓存", "From cache")} <b>{data.cached}</b></span>
+      <span>{t("缺失", "Missing")} <b>{data.missing.length}</b></span>
+      <button className="outline" disabled={!data.rows.length} onClick={() =>
+        downloadBlob(new Blob([csv(data)], { type: "text/csv;charset=utf-8" }),
+          [data.source, data.symbol, data.timeframe, label(data.rows[0].time).slice(0, 10),
+            label(data.rows.at(-1)!.time).slice(0, 10)].join("-") + ".csv")}>
+        <IconDownload size={16} />{t("导出 CSV", "Export CSV")}
+      </button>
+    </div>
+    {!data.expected && <p>{t("区间内没有交易日。", "No trading sessions in this range.")}</p>}
+    {!!data.missing.length && <details className="archive-gaps">
+      <summary>{t("有缺口，无法用于回测。展开查看缺失时间。", "Incomplete history cannot be backtested. Show missing times.")}</summary>
+      <p>{data.missing.map(label).join(" · ")}</p>
+    </details>}
+    {!!data.rows.length && <Series data={data} digits={market.precision} />}
+    <details className="archive-hash"><summary>{provider(data.source, t)} {data.reference} · {pairName(market)} · {data.timeframe} · SHA-256</summary>
+      <code>{data.fingerprint}</code></details>
+  </div>;
+}
+
+function ArchiveForm({ market, snapshot }: { market: Market; snapshot: Snapshot }) {
+  const t = useT();
+  const daily = snapshot.source === "public" && market.category !== "crypto";
+  const [frame, setFrame] = useState<Interval>(daily ? "1d" : "4h");
+  const [dates, setDates] = useState(() => dateRange(snapshot.time, 90));
+  const yesterday = dateRange(snapshot.time, 1).end;
+  const query = useMutation({
+    mutationFn: async () => (await api.get<History>("/exchange/archive", {
+      params: { symbol: market.symbol, timeframe: frame, ...dates }, timeout: 150000,
+    })).data,
+  });
+  const days = (Date.parse(dates.end) - Date.parse(dates.start)) / 86400000 + 1;
+  const bad = days > 1096 || days < 1 || !Number.isFinite(days) || dates.end > yesterday ||
+    (market.category === "crypto" && days * ({ "1m": 1440, "5m": 288, "15m": 96, "1h": 24, "4h": 6, "1d": 1 }[frame]) > 10000);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!query.isPending && !bad) query.mutate();
+  };
+  return <section className="panel archive-form">
+    <div className="data-heading"><h2><IconDatabase size={20} />{t("历史数据", "Historical data")}</h2>
+      <b>{pairName(market)}</b></div>
+    {daily && !market.reference ? <p>{t("此品种暂无公开日线。", "No public daily series for this market.")}</p> : <>
+      <p>{daily ? t("参考日线按交易日标注，日期不代表实际开盘时间。", "Daily reference bars use session dates, not opening timestamps.")
+        : t("只收录截至昨天的完整 UTC 日期。", "Includes completed UTC dates through yesterday.")}</p>
+      <form onSubmit={submit}><fieldset disabled={query.isPending}>
+        <label>{t("周期", "Interval")}<select value={frame} onChange={e => {
+          setFrame(e.target.value as Interval);
+          query.reset();
+        }}>{(daily ? ["1d"] : intervals).map(i => <option key={i}>{i}</option>)}</select></label>
+        {(["start", "end"] as const).map(k => <label key={k}>
+          {k === "start" ? t("开始日期", "Start date") : t("结束日期", "End date")}
+          <input type="date" required min="2000-01-01" max={yesterday} value={dates[k]}
+            onChange={e => { setDates({ ...dates, [k]: e.target.value }); query.reset(); }} />
+        </label>)}
+        <button type="submit" className="primary" disabled={bad || query.isPending}>
+          {query.isPending ? t("正在归档…", "Archiving…") : t("查询并归档", "Load and archive")}</button>
+      </fieldset></form>
+      <div className="archive-presets">
+        {[5, 30, 90, 365, 1095].map(n => <button key={n} disabled={query.isPending} onClick={() => {
+          setDates(dateRange(snapshot.time, n)); query.reset();
+        }}>{n}{t("天", "d")}</button>)}
+      </div>
+      <p className={bad ? "down" : ""}>{t("最多 1,096 天、10,000 根 K 线。再次查询只补齐缺口。", "Up to 1,096 days and 10,000 bars. Repeat to fill gaps.")}</p>
+      {query.isError && <p role="alert" className="down">{(query.error as { response?: { status: number } }).response?.status === 400
+        ? t("请缩短区间或改用更大周期。", "Choose fewer days or a longer interval.") : localError(query.error, t)}</p>}
+      {query.data && <ArchiveResult data={query.data} market={market} />}
+    </>}
+  </section>;
+}
+
+function Metrics({ m, live, stale }: { m: Market; live: boolean; stale: boolean }) {
+  const t = useT();
+  const session = m.session;
+  const source = provider(live ? m.source : "local_synthetic", t);
+  const price = (v?: string | null) => fmt(v, m.precision);
+  return <section className="panel data-metrics">
+    <div className="data-heading"><h2><AssetIcon market={m} size={26} />{pairName(m)}</h2>
+      <Link to={"/futures/" + m.symbol}>{t("交易", "Trade")} <IconArrowUpRight size={15} /></Link></div>
+    <p>{source} {m.reference} {m.transport && "· " + (m.transport === "primary" ? t("主站", "Primary") : t("备用站", "Backup"))}</p>
+    <dl>
+      <div><dt>{t("最新价", "Last")}</dt><dd>{price(m.last_price)}</dd></div>
+      <div><dt>{t("标记价", "Mark")}</dt><dd>{price(m.mark_price)}</dd></div>
+      <div><dt>{t("指数价", "Index")}</dt><dd>{price(m.index_price)}</dd></div>
+      {live && m.category === "crypto" && <>
+        <div><dt>OKX · {m.comparison_at && utc(m.comparison_at)}</dt><dd>{price(m.comparison_price)}</dd></div>
+        <div><dt>{t("跨市场偏差", "Venue spread")}</dt><dd>{m.deviation_pct == null ? "—" : signed(m.deviation_pct, 4) + "%"}</dd></div>
+      </>}
+      <div><dt>{t("报价状态", "Feed status")}</dt><dd className={qualityClass(m, stale)}>{health(m, stale, t)}</dd></div>
+      <div><dt>{t("交易日历", "Calendar")}</dt><dd>{session?.calendar === "teaching_utc" ? t("教学时段", "Practice hours") : session?.calendar}</dd></div>
+      {session?.close && session.open && <div><dt>{t("收市", "Closes")}</dt><dd>{utc(session.close, true)}</dd></div>}
+      {session?.next_open && <div><dt>{t("下次开市", "Next open")}</dt><dd>{utc(session.next_open, true)}</dd></div>}
+      <div><dt>{t("报价时间", "Observed")} · UTC</dt><dd>{m.observed_at ? utc(m.observed_at, true) : "—"}</dd></div>
+    </dl>
+    <p>{live && m.category === "crypto"
+      ? t("指数取 Binance 标记价与 OKX 参考价的均值，仅供比较。偏差超过 3% 时暂停成交。", "The index averages the Binance mark and OKX reference for comparison. Spreads above 3% pause fills.")
+      : live ? t("参考行情仅用于本机模拟，可能存在延迟。", "Reference quotes are for simulation and may be delayed.")
+        : t("按本机逐笔行情生成，未接入外部指数。", "Generated from simulated trades. No external index.")}</p>
+  </section>;
+}
+
+function Dashboard({ snapshot, stale }: { snapshot: Snapshot; stale: boolean }) {
+  const t = useT();
+  const [symbol, select] = useState("BTCUSDT");
+  const [term, search] = useState("");
+  const { markets, source, time } = snapshot;
+  const live = source === "public";
+  const current = markets.find(m => m.symbol === symbol) ?? markets[0];
+  const matching = findMarkets(markets, term);
+  return <div className="data-center">
+    <header className="data-heading">
+      <h1>{t("数据中心", "Data center")}</h1>
+      <Link className="outline" to="/research">{t("量化回测", "Research")} <IconArrowUpRight size={16} /></Link>
+    </header>
+    <section className="panel data-monitor">
+      <div className="data-heading">
+        <h2><IconActivity size={20} />{t("行情质量", "Feed quality")}</h2>
+        <span>{t("正常", "Healthy")} <b className="up">{stale ? 0 : markets.filter(m => m.quality === "ok").length} / {markets.length}</b> · {utc(time)} UTC</span>
+        <label><IconSearch size={16} /><input type="search" aria-label={t("筛选品种", "Filter markets")}
+          placeholder={t("筛选品种", "Filter markets")} value={term} onChange={e => search(e.target.value)} /></label>
+      </div>
+      <div className="monitor-rows">
+        {matching.map(m => <button type="button" aria-pressed={symbol === m.symbol} key={m.symbol}
+          onClick={() => select(m.symbol)}>
+          <strong><AssetIcon market={m} size={21} />{pairName(m)}</strong>
+          <span>{provider(live ? m.source : "local_synthetic", t)} {m.reference}</span>
+          <span>{m.age_seconds == null ? "—" : fmt(m.age_seconds, 0) + " s"}</span>
+          <b className={qualityClass(m, stale)}>{health(m, stale, t)}</b>
+        </button>)}
+        {!matching.length && <p className="empty">{t("没有匹配的交易对", "No matches")}</p>}
+      </div>
+    </section>
+    <Metrics m={current} live={live} stale={stale} />
+    <ArchiveForm key={current.symbol} market={current} snapshot={snapshot} />
+  </div>;
+}
+
+export default function DataCenter() {
+  const { snapshot, stale, marketFailed, refresh } = useExchange();
+  return <Protected>{wallet => snapshot?.markets.length
+    ? <Dashboard key={wallet.user.id} snapshot={snapshot} stale={stale} />
+    : <Loading retry={marketFailed ? refresh : undefined} />}</Protected>;
+}

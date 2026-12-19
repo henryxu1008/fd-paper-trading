@@ -261,6 +261,8 @@ export function ProfilePage() {
       <Link className="outline" to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
       <Link className="outline" to="/messages">{t("消息中心", "Messages")}</Link>
       <Link className="outline" to="/strategies">{t("策略中心", "Strategies")}</Link>
+      <Link className="outline" to="/research">{t("量化回测", "Research")}</Link>
+      <Link className="outline" to="/data-center">{t("数据中心", "Data center")}</Link>
       <Link className="outline" to="/bots">{t("网格与定投", "Grid & DCA")}</Link>
       <Link className="outline" to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
       <Link className="outline" to="/activities">{t("活动中心", "Activities")}</Link>

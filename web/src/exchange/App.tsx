@@ -22,6 +22,8 @@ const Security = lazy(() => import("./Security"));
 const Admin = lazy(() => import("./Admin"));
 const Recover = lazy(() => import("./Recover"));
 const Strategies = lazy(() => import("./Strategies"));
+const DataCenter = lazy(() => import("./DataCenter"));
+const Research = lazy(() => import("./Research"));
 const Bots = lazy(() => import("./Bots"));
 const Stress = lazy(() => import("./Stress"));
 const Activities = lazy(() => import("./Activities"));
@@ -48,6 +50,8 @@ export default function ExchangeApp() {
           <Route element={<Shell />}>
             <Route index element={<Home />} />
             <Route path={pages.markets} element={<Markets />} />
+            <Route path={pages.data} element={<Suspense fallback={<Loading />}><DataCenter /></Suspense>} />
+            <Route path={pages.research} element={<Suspense fallback={<Loading />}><Research /></Suspense>} />
             <Route path={pages.leaders} element={<Suspense fallback={<Loading />}><Leaders /></Suspense>} />
             <Route path="login" element={<Auth key="login" />} />
             <Route path="register" element={<Auth key="register" register />} />

@@ -3,6 +3,14 @@ import { IconDownload } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { useT } from "./language";
 
+export function downloadBlob(data: Blob, name: string) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(data);
+  link.download = "fd-paper-" + name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 export function CsvButton({ report, params, name = report }: {
   report: "orders" | "review" | "history" | "admin/audit";
   params: Record<string, string | number | undefined>;
@@ -14,11 +22,7 @@ export function CsvButton({ report, params, name = report }: {
       const csv = await api.get<Blob>("/exchange/" + report + ".csv", {
         params, responseType: "blob", timeout: 30000,
       });
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(csv.data);
-      link.download = "fd-paper-" + name + ".csv";
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      downloadBlob(csv.data, name + ".csv");
     },
   });
   return <>

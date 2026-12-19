@@ -1,9 +1,9 @@
 """Pure-Python indicators over oldest-first series.
 
 One implementation shared by the template interpreter and the custom-code
-``ctx`` (design D11) so both tracks always agree. All functions take an
-oldest-first sequence of floats and return the value at the *last* bar, or
-``None`` when the series is too short for the requested window.
+``ctx`` (design D11) so both tracks always agree. Scalar functions return
+the last value. Series variants give one causal value per input close,
+including ``None`` during warm-up.
 """
 
 from __future__ import annotations
@@ -43,8 +43,13 @@ def ema(values: Sequence[float], n: int) -> float | None:
 
 def rsi(values: Sequence[float], n: int = 14) -> float | None:
     """Wilder's RSI over the last ``n`` periods (needs ``n + 1`` values)."""
+    return rsi_series(values, n)[-1] if len(values) else None
+
+
+def rsi_series(values: Sequence[float], n: int = 14) -> list[float | None]:
+    out: list[float | None] = [None] * len(values)
     if n < 1 or len(values) < n + 1:
-        return None
+        return out
     gains = 0.0
     losses = 0.0
     for i in range(1, n + 1):
@@ -55,16 +60,15 @@ def rsi(values: Sequence[float], n: int = 14) -> float | None:
             losses -= change
     avg_gain = gains / n
     avg_loss = losses / n
-    for i in range(n + 1, len(values)):
-        change = values[i] - values[i - 1]
-        gain = change if change > 0 else 0.0
-        loss = -change if change < 0 else 0.0
-        avg_gain = (avg_gain * (n - 1) + gain) / n
-        avg_loss = (avg_loss * (n - 1) + loss) / n
-    if avg_loss == 0:
-        return 100.0
-    rs = avg_gain / avg_loss
-    return 100.0 - 100.0 / (1.0 + rs)
+    for i in range(n, len(values)):
+        if i > n:
+            change = values[i] - values[i - 1]
+            gain = change if change > 0 else 0.0
+            loss = -change if change < 0 else 0.0
+            avg_gain = (avg_gain * (n - 1) + gain) / n
+            avg_loss = (avg_loss * (n - 1) + loss) / n
+        out[i] = 100.0 if avg_loss == 0 else 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+    return out
 
 
 def macd(
@@ -76,20 +80,22 @@ def macd(
     first ``signal`` defined MACD values (i.e. starting at bar
     ``slow + signal - 2``). Returns None when the series is too short.
     """
+    return macd_series(values, fast, slow, signal)[-1] if len(values) else None
+
+
+def macd_series(
+    values: Sequence[float], fast: int = 12, slow: int = 26, signal: int = 9
+) -> list[tuple[float, float, float] | None]:
     if not (1 <= fast < slow) or signal < 1 or len(values) < slow + signal - 1:
-        return None
+        return [None] * len(values)
     fast_series = _ema_series(values, fast)
     slow_series = _ema_series(values, slow)
-    macd_series: list[float] = []
-    for f, s in zip(fast_series, slow_series):
-        macd_series.append((f - s) if (f is not None and s is not None) else float("nan"))
-    defined = macd_series[slow - 1 :]
-    signal_series = _ema_series(defined, signal)
-    sig = signal_series[-1]
-    if sig is None:
-        return None
-    line = macd_series[-1]
-    return line, sig, line - sig
+    lines = [f - s for f, s in zip(fast_series, slow_series) if f is not None and s is not None]
+    signal_series = _ema_series(lines, signal)
+    return [None] * (slow - 1) + [
+        None if sig is None else (line, sig, line - sig)
+        for line, sig in zip(lines, signal_series)
+    ]
 
 
 def bollinger(

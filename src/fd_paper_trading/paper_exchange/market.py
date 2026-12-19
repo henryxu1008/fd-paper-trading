@@ -117,6 +117,15 @@ def candles(pair: Pair, ts: int, timeframe: str, limit: int) -> list[dict]:
         rows = _archive(pair, day, step)
 
 
+def _teaching_session(pair: Pair, ts: int) -> dict:
+    if pair.category == "crypto":
+        return dict(calendar="24/7", open=True, next_open=None, close=None)
+    monday = (ts // DAY - (ts // DAY + 3) % 7) * DAY
+    active = pair.is_open(ts)
+    return dict(calendar="teaching_utc", open=active, next_open=monday + 7 * DAY,
+                close=monday + 5 * DAY if active else None)
+
+
 def _summary(pair: Pair, ts: int) -> dict:
     observed = pair.last_tick(ts)
     mark = price_at(pair, observed)
@@ -130,11 +139,15 @@ def _summary(pair: Pair, ts: int) -> dict:
     low = min(prices.min() for _, prices, _ in slices)
     volume = sum(int(sizes.sum()) for _, _, sizes in slices)
     quote = quote_at(pair, observed)
+    session = _teaching_session(pair, ts)
     return {
         "symbol": pair.symbol, "base": pair.base, "quote": pair.quote,
         "category": pair.category, "name": pair.name, "name_zh": pair.name_zh,
         "precision": pair.precision, "unit": pair.unit, "quote_per_usdt": str(pair.quote_per_usdt),
-        "open": pair.is_open(ts), "observed_at": observed,
+        "open": session["open"], "observed_at": observed, "session": session,
+        "quality": "ok" if session["open"] else "closed", "age_seconds": ts - observed,
+        "last_price": str(mark), "mark_price": str(mark), "index_price": None, "index_source": None,
+        "comparison_price": None, "comparison_at": None, "deviation_pct": None,
         "price": str(mark), "bid": str(quote.bid), "ask": str(quote.ask),
         "change": str(mark - reference), "change_pct": round(float((mark / reference - 1) * 100), 3),
         "high": str(pair.price(high)), "low": str(pair.price(low)), "volume": volume / _LOTS,

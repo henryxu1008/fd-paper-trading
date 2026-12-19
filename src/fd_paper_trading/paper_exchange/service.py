@@ -23,7 +23,7 @@ from .rules import (
     FUNDING_INTERVAL, ZERO, cash, futures_payout, is_cross, margin_cost, number,
     option_payout, option_terms, spot_amount, spot_cost,
 )
-from .tape import SYNTHETIC, Frame, Tape
+from .tape import SYNTHETIC, Frame, Tape, session_open
 
 ACTIVE = ("PENDING", "ACTIVE")
 MAX_ACTIVE = 100
@@ -299,7 +299,7 @@ class Exchange:
         if qty <= 0:
             raise APIError("invalid_quantity", "Enter a positive quantity")
         frame = self.frame(pair.symbol, now).require()
-        if not pair.is_open(now) and side != "SELL":
+        if not session_open(self.tape, pair, now) and side != "SELL":
             raise APIError("market_closed", "Only sales and position closures during a break", 409)
         trade = Trade(
             id=uuid4(), user_id=self.user_id, symbol=pair.symbol, product=product, side=side,
@@ -347,7 +347,7 @@ class Exchange:
                 raise APIError("too_many_active", "Close or cancel a position first", 409)
             duration = intent["duration"]
             trade.expires_at = now + duration
-            if not pair.is_open(trade.expires_at):
+            if not session_open(self.tape, pair, trade.expires_at):
                 raise APIError("expiry_closed", "Expiry falls outside the practice session", 409)
             trade.status, trade.entry_price = "ACTIVE", basis
             trade.strike, trade.collateral = option_terms(pair, basis, qty, side, duration, intent["offset_ticks"])

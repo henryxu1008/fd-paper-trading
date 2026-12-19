@@ -13,6 +13,34 @@ _CASH = Numeric(30, 8)
 _PRICE = Numeric(28, 12)
 
 
+class CandleRecord(ExchangeBase):
+    """Closed bars, write once. Preserve decimal strings exactly across restarts."""
+
+    __tablename__ = "exchange_candles"
+    source: Mapped[str] = mapped_column(String(48), primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    timeframe: Mapped[str] = mapped_column(String(4), primary_key=True)
+    ts: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    ohlcv: Mapped[list[str]] = mapped_column(JSONB)
+
+
+class ResearchReport(ExchangeBase):
+    __tablename__ = "exchange_research_reports"
+    __table_args__ = (
+        UniqueConstraint("user_id", "version"),
+        UniqueConstraint("user_id", "request_id"),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id))
+    request_id: Mapped[UUID]
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    version: Mapped[int]
+    source: Mapped[str] = mapped_column(String(24))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    settings: Mapped[dict] = mapped_column(JSONB)
+    result: Mapped[dict] = mapped_column(JSONB)
+
+
 class Following(ExchangeBase):
     """Private watch list of public demo strategies. No account or order access."""
 

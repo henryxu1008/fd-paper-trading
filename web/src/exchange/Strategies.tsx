@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { hashKey, useQuery } from "@tanstack/react-query";
 import { IconArrowUpRight, IconChartAreaLine, IconPlayerPlay, IconRefresh } from "@tabler/icons-react";
 import Decimal from "decimal.js";
@@ -9,7 +9,8 @@ import { useExchange } from "./data";
 import { EquityCurve } from "./EquityCurve";
 import { amount, fmt, pairName, period, signed, tone, utc } from "./format";
 import { localError, useT, type Translate } from "./language";
-import { labels, parseInputs, sample, type Definition, type Inputs } from "./strategyInputs";
+import { defaults, labels, parseInputs, sample, type Inputs } from "./strategyInputs";
+import { type Catalog, useStrategyCatalog } from "./useStrategyCatalog";
 import { strategySummary, templateName } from "./strategyLabels";
 import { AssetIcon, Loading } from "./ui";
 import { Protected } from "./Wallet";
@@ -18,7 +19,6 @@ import type { Market, Portfolio, StrategySpec, Template } from "./types";
 import "./leaders.css";
 import "./strategies.css";
 
-type Catalog = { templates: Definition[]; symbols: string[]; interval: number; days: number; fee: string; scan_limit: number };
 interface Result {
   initial: string; equity: number[]; return_pct: number; drawdown_pct: number; trades: number;
   position: string; start: number; end: number; interval: number; source: string;
@@ -37,14 +37,6 @@ function explanation(template: Template, t: Translate) {
     case "dca": return t("每隔指定数量的 K 线买入固定数量，直到预算不足。此模板不发出卖出信号。",
       "Buy a fixed quantity every N bars until funds run low. This template has no sell signal.");
   }
-}
-
-function defaults(definition: Definition, market?: Market) {
-  // Start with a modest lot and keep the user's size unchanged across price updates.
-  const size = market && Number(market.price) > 0
-    ? new Decimal(50).div(market.price).toDecimalPlaces(6, Decimal.ROUND_DOWN).toFixed() : "";
-  return Object.fromEntries(Object.entries(definition.params).map(([key, rule]) =>
-    [key, key === "quantity" ? size : String(rule.default ?? "")]));
 }
 
 function Preview({ result, spec, start, disabled }: {
@@ -94,14 +86,23 @@ function Builder({ catalog, markets, wallet, started }: {
   const t = useT();
   const [search, setSearch] = useSearchParams();
   const workshop = search.get("tab") === "workshop";
-  const [symbol, setSymbol] = useState(catalog.symbols.includes("BTCUSDT") ? "BTCUSDT" : catalog.symbols[0]);
-  const [template, setTemplate] = useState(catalog.templates[0].id);
+  // A report can seed the form only. The ordinary validation, fresh 4h replay
+  // and explicit funding confirmation still apply to this single market.
+  const state = useLocation().state as { owner: string; research?: StrategySpec } | null;
+  const seed = state?.owner === wallet.user.id ? state.research : undefined;
+  const initial = seed && catalog.symbols.includes(seed.symbol) && catalog.templates.some(row =>
+    row.id === seed.template && Object.keys(row.params).every(k => Number.isFinite(seed.params?.[k])))
+    && typeof seed.budget === "string" ? seed : undefined;
+  const [symbol, setSymbol] = useState(initial?.symbol ?? (catalog.symbols.includes("BTCUSDT") ? "BTCUSDT" : catalog.symbols[0]));
+  const [template, setTemplate] = useState(initial?.template ?? catalog.templates[0].id);
   const definition = catalog.templates.find(row => row.id === template)!;
   const market = markets.find(m => m.symbol === symbol);
-  const [values, setValues] = useState<Inputs>(() => defaults(definition, market));
+  const [values, setValues] = useState<Inputs>(() => initial
+    ? Object.fromEntries(Object.keys(definition.params).map(k => [k, String(initial.params[k])]))
+    : defaults(definition, market));
   const [series, setSeries] = useState<Inputs>();
   const fields = workshop ? series ?? sample(definition, values) : values;
-  const [budget, setBudget] = useState("1000");
+  const [budget, setBudget] = useState(initial?.budget ?? "1000");
   const [setup, setSetup] = useState(false);
   const preview = useRef<HTMLElement>(null);
   const { params, grid, count, error } = parseInputs(definition, fields, budget, t, workshop ? {
@@ -210,15 +211,12 @@ function Center({ wallet }: { wallet: Portfolio }) {
   const mine = params.get("tab") === "mine";
   const workshop = params.get("tab") === "workshop";
   const plans = wallet.copies?.filter(p => p.origin === "strategy") ?? [];
-  const catalog = useQuery({
-    queryKey: ["exchange", "portfolio", "strategies", wallet.user.id],
-    queryFn: async ({ signal }) => (await api.get<Catalog>("/exchange/strategies", { signal, timeout: 10000 })).data,
-    enabled: !mine, staleTime: Infinity,
-  });
+  const catalog = useStrategyCatalog(wallet.user.id, !mine);
   return <section className="demo-leaders strategy-center">
     <div className="page-top">
       <h1>{t("策略中心", "Strategies")}</h1>
       <div className="strategy-links">
+        <Link className="outline" to="/research">{t("专业量化回测", "Advanced backtests")}<IconArrowUpRight size={16} /></Link>
         <Link className="outline" to="/bots">{t("网格与定投", "Grid & DCA")}<IconArrowUpRight size={16} /></Link>
         <Link className="outline" to="/copy-trading?tab=traders">{t("社区交易员", "Community traders")}<IconArrowUpRight size={16} /></Link>
       </div>
