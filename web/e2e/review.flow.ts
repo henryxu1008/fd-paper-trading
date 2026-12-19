@@ -16,15 +16,14 @@ test("trace a closed position from its filtered order to the daily review and ex
   const checkWidth = async () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
   };
-  await page.goto("/register");
+  // Use the real return path. A hard navigation after registration can abort
+  // the terminal's stylesheet or initial account requests in WebKit.
+  await page.goto("/futures/BTCUSDT#order");
+  await page.locator('#order a[href="/register"]').click();
   await page.getByLabel("邮箱").fill("review-" + crypto.randomUUID() + "@example.com");
   await page.getByLabel("密码").fill(crypto.randomUUID());
   await page.locator(".auth-form").getByRole("button", { name: "注册" }).click();
-  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
-  // The URL changes before the lazy terminal and stylesheet finish loading.
-  // A second document navigation during that fetch aborts the preload in WebKit.
-  await expect(page.locator("#order .place")).toBeVisible();
-  await page.goto("/futures/BTCUSDT");
+  await expect(page).toHaveURL(/\/futures\/BTCUSDT/);
   await expect(page.locator(".stream-on")).toHaveCount(1);
   const order = page.locator("#order");
   await order.getByRole("button", { name: "市价单" }).click();
@@ -35,7 +34,8 @@ test("trace a closed position from its filtered order to the daily review and ex
   await page.getByRole("dialog").getByRole("button", { name: "确认平仓" }).click();
   await expect(close).toHaveCount(0);
 
-  await page.goto("/orders");
+  await page.getByRole("button", { name: "账户菜单" }).click();
+  await page.locator(".user-menu").getByRole("link", { name: "订单中心" }).click();
   await page.getByRole("combobox", { name: "订单来源" }).selectOption("copy");
   await expect(page.locator(".order-list")).toContainText("暂无记录");
   await page.getByRole("combobox", { name: "订单来源" }).selectOption("manual");
