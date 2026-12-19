@@ -4,16 +4,17 @@ import { useExchange } from "./data";
 import { Dialog } from "./Dialog";
 import { EntryDetail } from "./EntryDetail";
 import { amount, utc } from "./format";
-import { eventLabel, productLabel, sideLabel, useT } from "./language";
+import { productLabel, sideLabel, useT } from "./language";
+import { automationEvent, templateName } from "./strategyLabels";
 import { dateLabel, net, statusLabel, TradeReport, useReport, type ReportParams } from "./TradeReport";
-import type { Entry, Portfolio, Product, Side } from "./types";
+import type { Entry, Origin, Portfolio, Product, Side, Template } from "./types";
 import { Loading } from "./ui";
 import { Pair, Protected, Table } from "./Wallet";
 
 interface Order {
   id: string; sequence: number; created_at: number; updated_at: number;
   symbol: string; product: Product; side: Side; status: keyof typeof statusLabel;
-  source: "manual" | "copy"; leader: string | null;
+  source: "manual" | Origin; leader: string | null; template?: Template; alias?: string;
   quantity: string; filled: string; remaining: string;
   price: string | null; limit_price: string | null; fee: string; realized_pnl: string | null;
   entries: Entry[];
@@ -35,7 +36,8 @@ function OrderDetail({ order, close }: { order: Order; close: () => void }) {
         </div>
         <dl>
           <dt>{t("订单编号", "Order ID")}</dt><dd>{order.id}</dd>
-          {order.leader && <><dt>{t("跟单交易员", "Lead trader")}</dt><dd>{order.leader}</dd></>}
+          {order.template && <><dt>{t("策略模板", "Template")}</dt><dd>{templateName(order.template, t)}</dd></>}
+          {order.leader && order.source !== "strategy" && <><dt>{t("跟单交易员", "Lead trader")}</dt><dd>{order.alias || order.leader}</dd></>}
           <dt>{t("委托时间 (UTC)", "Placed (UTC)")}</dt><dd>{utc(order.created_at, true)}</dd>
           <dt>{t("委托价格", "Limit price")}</dt><dd>{amount(order.limit_price)}</dd>
           <dt>{t("成交均价", "Avg. fill")}</dt><dd>{amount(order.price)}</dd>
@@ -47,7 +49,7 @@ function OrderDetail({ order, close }: { order: Order; close: () => void }) {
         </dl>
         <h3>{t("订单流水", "Order events")} · {order.entries.length}</h3>
         {order.entries.map(e => <button key={e.sequence} className="ledger-event" onClick={() => setEntry(e)}>
-          <span>{t(...eventLabel[e.kind])} <small>#{e.sequence}</small>
+          <span>{automationEvent(e.kind, e.origin, t)} <small>#{e.sequence}</small>
             <time>{utc(e.time, true)} UTC</time></span>
           <span>{e.fills?.length && e.price && e.quantity
             ? amount(e.quantity) + " × " + amount(e.price)
@@ -80,7 +82,8 @@ function OrderList({ wallet, params }: { wallet: Portfolio; params: ReportParams
       cells: [
         <div><Pair symbol={row.symbol} product={row.product} /><small>{t(...productLabel[row.product])}</small></div>,
         <time>{dateLabel(row.created_at)}<small>{utc(row.created_at)}</small></time>,
-        row.source === "copy" ? t("自动跟单", "Auto copy") : t("自主交易", "Manual trades"),
+        row.source === "strategy" ? t("个人策略", "Personal strategy") : row.source === "trader" ? t("社区跟单", "Community copy")
+          : row.source === "copy" ? t("自动跟单", "Auto copy") : t("自主交易", "Manual trades"),
         <span className={["LONG", "BUY", "CALL"].includes(row.side) ? "up" : "down"}>{t(...sideLabel[row.side])}</span>,
         <span className={"order-state " + row.status}>{t(...statusLabel[row.status])}</span>,
         <span>{amount(row.filled)} / {amount(row.quantity)}</span>,

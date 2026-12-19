@@ -77,6 +77,10 @@ function Profile() {
       {portfolio?.user.is_admin && <Link to="/admin">{t("管理后台", "Administration")}</Link>}
       <Link to="/orders">{t("订单中心", "Order center")}</Link>
       <Link to="/review">{t("交易复盘", "Trade review")}</Link>
+      <Link to="/strategies">{t("策略中心", "Strategies")}</Link>
+      <Link to="/activities">{t("活动中心", "Activities")}</Link>
+      <Link to="/invitations">{t("邀请返佣", "Invitations")}</Link>
+      <Link to="/support">{t("在线客服", "Support")}</Link>
       <Link to="/messages">{t("消息中心", "Messages")}</Link>
       <Link to="/wallet">{t("我的钱包", "Wallet")}</Link>
       <Link to="/wallet?tab=history">{t("资金流水", "Ledger")}</Link>
@@ -109,6 +113,11 @@ function Header({ onHelp }: { onHelp: () => void }) {
         </button>
         {open && <div className="dropdown" onClick={() => setOpen(false)}>
           <Link to="/copy-trading">{t("模拟跟单", "Demo traders")}</Link>
+          <Link to="/strategies">{t("策略中心", "Strategies")}</Link>
+          <Link to="/copy-trading?tab=traders">{t("社区交易员", "Community traders")}</Link>
+          <Link to="/activities">{t("活动与大赛", "Activities & contests")}</Link>
+          <Link to="/invitations">{t("邀请返佣", "Invitations")}</Link>
+          <Link to="/support">{t("在线客服", "Support")}</Link>
           <Link to="/#faq">{t("常见问题", "FAQ")}</Link>
           <Link to="/#app">{t("安装应用", "Install app")}</Link>
           <Link to="/wallet">{t("我的钱包", "Wallet")}</Link>
@@ -178,6 +187,7 @@ function Footer({ onHelp }: { onHelp: () => void }) {
         <a href="/classic/">{t("经典工作台", "Classic workspace")}</a>
       </section>
       <section><h4>{t("支持", "Support")}</h4>
+        <Link to="/support">{t("在线客服", "Support")}</Link>
         <button onClick={onHelp}>{t("帮助中心", "Help center")}</button>
         <Link to="/#faq">{t("常见问题", "FAQ")}</Link>
         <a href="/third-party/lightweight-charts-4.2.3/NOTICE">TradingView</a>
@@ -255,6 +265,9 @@ export default function Shell() {
     <dialog ref={help} className="help-dialog" onClick={e => { if (e.target === help.current) help.current?.close(); }}>
       <div>
         <button className="dialog-close icon-button" aria-label={t("关闭", "Close")} onClick={() => help.current?.close()}><IconX size={19} /></button>
+        <Link className="primary" to="/support" onClick={() => help.current?.close()}>
+          <IconHeadset size={18} />{t("在线客服与工单", "Support & tickets")}
+        </Link>
         <FAQ compact />
       </div>
     </dialog>

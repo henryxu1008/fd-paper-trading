@@ -7,14 +7,17 @@ import { IconArrowUpRight, IconCheck, IconUserPlus } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { useExchange } from "./data";
 import { amount, fmt, pairName, signed, tone, utc } from "./format";
-import { useT, type Translate } from "./language";
+import { useT } from "./language";
+import { Community } from "./Community";
+import { strategySummary } from "./strategyLabels";
+import type { Template } from "./types";
 import { AssetIcon, Loading } from "./ui";
 import "./leaders.css";
 
 interface Example {
   id: string;
   symbol: string;
-  template: "sma_cross" | "rsi_reversion" | "macd_cross" | "bollinger_breakout" | "dca";
+  template: Template;
   params: Record<string, number>;
   equity: number[];
   position: string;
@@ -33,27 +36,18 @@ interface Ranking {
   waiting?: string[];
 }
 
-function strategy({ template, params: p }: Example, t: Translate) {
-  switch (template) {
-    case "sma_cross": return t("均线交叉", "SMA cross") + " · " + p.fast + "/" + p.slow;
-    case "macd_cross": return t("MACD 交叉", "MACD cross") + " · " + [p.fast, p.slow, p.signal].join("/");
-    case "rsi_reversion": return t("RSI 回归", "RSI reversion") + " · " + [p.period, p.oversold, p.overbought].join("/");
-    case "bollinger_breakout": return t("布林带突破", "Bollinger breakout") + " · " + p.period + "/" + p.std_mult;
-    case "dca": return t("定期买入", "DCA") + " · " + p.interval_bars * 4 + "h";
-  }
-}
-
 export default function Leaders() {
   const t = useT();
   const { signedIn, portfolio, snapshot, walletFailed, refresh } = useExchange();
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const mine = params.get("tab") === "mine";
+  const traders = params.get("tab") === "traders";
   const owner = portfolio?.user.id;
-  const plans = portfolio?.copies ?? [];
+  const plans = portfolio?.copies?.filter(p => p.origin !== "strategy") ?? [];
   const [setup, setSetup] = useState<Example>();
   const board = useQuery<Ranking>({
-    queryKey: ["exchange", "leaders"], staleTime: 60_000, refetchInterval: query => query.state.data?.waiting?.length ? 5000 : 60_000,
+    queryKey: ["exchange", "leaders"], enabled: !traders, staleTime: 60_000, refetchInterval: query => query.state.data?.waiting?.length ? 5000 : 60_000,
     queryFn: async ({ signal }) => (await api.get<Ranking>("/exchange/leaders", { signal, timeout: 10000 })).data,
   });
   const key = ["exchange", "portfolio", "following", owner];
@@ -66,33 +60,42 @@ export default function Leaders() {
       api.put("/exchange/following/" + id, { enabled }, { timeout: 10000 }),
     onSettled: () => client.invalidateQueries({ queryKey: key }),
   });
-  if (mine && !signedIn) return <Navigate replace to="/login" state={{ from: "/copy-trading?tab=mine" }} />;
+  if ((mine || traders) && !signedIn) return <Navigate replace to="/login"
+    state={{ from: mine ? "/copy-trading?tab=mine" : "/copy-trading?tab=traders" }} />;
   const data = board.data;
   const tracked = follows.data ?? [];
+  const total = new Set([...tracked, ...plans.map(p => p.leader)]).size;
+  const tabs = <div className="category-tabs">
+    <button aria-pressed={!mine && !traders} onClick={() => setParams({})}>{t("交易员排行", "Leaderboard")}</button>
+    <button aria-pressed={traders} onClick={() => setParams({ tab: "traders" })}>{t("社区交易员", "Community traders")}</button>
+    <button aria-pressed={mine} onClick={() => setParams({ tab: "mine" })}>{t("我的跟单", "Following")}
+      {owner && " (" + total + ")"}</button>
+  </div>;
+  if (traders) return <section className="demo-leaders">
+    <h1>{t("社区交易员", "Community traders")}</h1>
+    {tabs}
+    {owner ? <Community key={owner} owner={owner} plans={plans.filter(p => p.origin === "trader")} />
+      : <Loading retry={walletFailed ? refresh : undefined} />}
+  </section>;
   if (!data || (signedIn && (!owner || !follows.data))) {
     const retry = board.isError || follows.isError || walletFailed;
-    return <>{plans.length > 0 && <CopyPlans plans={plans} />}<Loading retry={retry ? () => {
+    return <section className="demo-leaders">{tabs}{plans.length > 0 && <CopyPlans plans={plans} />}<Loading retry={retry ? () => {
       if (owner) void follows.refetch();
       void board.refetch();
       refresh();
-    } : undefined} /></>;
+    } : undefined} /></section>;
   }
   const list = data.leaders.filter(row => !mine || tracked.includes(row.id));
-  const total = new Set([...tracked, ...plans.map(p => p.leader)]).size;
   return <section className="demo-leaders">
     <h1>{t("模拟跟单", "Demo traders")}</h1>
     <p>{t("关注仅收藏交易员。启用自动跟单后，独立预算将跟随示例的现货成交信号。关闭浏览器后，本机服务仍会执行。",
       "Watch a trader or enable automatic spot copying with a separate budget. Copying continues while the local service runs.")}</p>
-    <div className="category-tabs">
-      <button aria-pressed={!mine} onClick={() => setParams({})}>{t("交易员排行", "Leaderboard")}</button>
-      <button aria-pressed={mine} onClick={() => setParams({ tab: "mine" })}>{t("我的跟单", "Following")}
-        {owner && " (" + total + ")"}</button>
-    </div>
+    {tabs}
     {(change.isError || follows.isError || board.isError) && <p role="alert" className="down">
       {t("更新失败，请重试。", "Could not update. Please retry.")}</p>}
     {plans.length > 0 && <CopyPlans plans={plans} />}
     {!!data.waiting?.length && <p role="status">{t("等待完整的收盘行情，暂不排行或开新计划", "Waiting for completed bars")} · {data.waiting.map(displayName).join(", ")}</p>}
-    {setup && <CopySetup leader={setup.id} symbol={setup.symbol} position={setup.position} close={() => setSetup(undefined)} />}
+    {setup && <CopySetup origin="copy" leader={setup.id} symbol={setup.symbol} position={setup.position} close={() => setSetup(undefined)} />}
     {!list.length && !plans.length && !data.waiting?.length && <div className="empty">
       <p>{t("你还没有关注演示交易员。", "You are not following any demo traders.")}</p>
       <button className="primary" onClick={() => setParams({})}>{t("查看排行", "View leaderboard")}</button>
@@ -106,7 +109,7 @@ export default function Leaders() {
         <div className="demo-top">
           {market && <AssetIcon market={market} size={40} />}
           <div><h2>{name} <small>#{data.leaders.indexOf(row) + 1}</small></h2>
-            <p>{strategy(row, t)}</p></div>
+            <p>{strategySummary(row.template, row.params, t)}</p></div>
           <Link to={"/trade/" + row.symbol}>{market ? pairName(market) : row.symbol}<IconArrowUpRight size={15} /></Link>
         </div>
         <div className="demo-performance">

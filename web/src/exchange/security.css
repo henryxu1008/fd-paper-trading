@@ -10,6 +10,31 @@
 .security-center .records td:not(:first-child) { min-width: 120px; }
 .security-center .records td:last-child { min-width: 110px; }
 
+.security-center .authenticator-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 20px;
+  font-size: 14px;
+}
+.authenticator-panel p { margin-top: 9px; }
+.authenticator-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.authenticator-qr { align-self: center; justify-self: center; max-width: 100%; height: auto; }
+.setup-key { padding: 10px; font-size: 14px; text-align: center; letter-spacing: 0.04em; }
+.backup-list {
+  padding: 10px 4px;
+  background: var(--bg);
+  border-radius: 8px;
+  text-align: center;
+  color: var(--gold);
+  font: 14px/1.8 monospace;
+  user-select: all;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .credential-form { font-size: 14px; overflow-wrap: anywhere; }
 .credential-form label { display: grid; gap: 7px; }
 .credential-form :is(input, select) { min-width: 0; width: 100%; min-height: 42px; text-align: left; }

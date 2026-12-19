@@ -4,7 +4,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Numeric, String, UniqueConstraint, text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
@@ -126,6 +126,18 @@ class VenueConfig(ExchangeBase):
     source: Mapped[str] = mapped_column(String(32))
 
 
+class Publication(ExchangeBase):
+    """Consent to share one funded template. A new opt-in gets a fresh public id."""
+
+    __tablename__ = "exchange_publications"
+    __table_args__ = (Index("uq_exchange_public_alias", text("lower(alias)"), unique=True),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    plan_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_copy_plans.id"), unique=True)
+    alias: Mapped[str] = mapped_column(String(20))
+    started_at: Mapped[int] = mapped_column(BigInteger)
+
+
 class CopyPlan(ExchangeBase):
     """One funded, long-only spot sleeve. Never borrows cash or manual inventory."""
 
@@ -157,6 +169,10 @@ class CopyPlan(ExchangeBase):
     started_at: Mapped[int] = mapped_column(BigInteger)
     last_bar: Mapped[int] = mapped_column(BigInteger)
     reason: Mapped[str | None] = mapped_column(String(24))
+    # Null on the original venue examples. Only template settings and signal
+    # cursors belong here, never custom source or another account's identity.
+    spec: Mapped[dict | None] = mapped_column(JSONB)
+    publication: Mapped[Publication | None] = relationship(lazy="joined")
 
 
 class Balance(ExchangeBase):

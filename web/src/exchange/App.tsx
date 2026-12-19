@@ -21,6 +21,9 @@ const Review = lazy(() => import("./Review"));
 const Security = lazy(() => import("./Security"));
 const Admin = lazy(() => import("./Admin"));
 const Recover = lazy(() => import("./Recover"));
+const Strategies = lazy(() => import("./Strategies"));
+const Activities = lazy(() => import("./Activities"));
+const Support = lazy(() => import("./Support"));
 const cache = new QueryClient({
   defaultOptions: { queries: {
     retry: (count, err) => count < 1 && !(isAxiosError(err) && err.response && err.response.status < 500),
@@ -47,6 +50,10 @@ export default function ExchangeApp() {
             <Route path="login" element={<Auth key="login" />} />
             <Route path="register" element={<Auth key="register" register />} />
             <Route path={pages.account} element={<ProfilePage />} />
+            <Route path={pages.strategies} element={<Suspense fallback={<Loading />}><Strategies /></Suspense>} />
+            <Route path={pages.support} element={<Suspense fallback={<Loading />}><Support /></Suspense>} />
+            <Route path={pages.activities} element={<Suspense fallback={<Loading />}><Activities /></Suspense>} />
+            <Route path={pages.invites} element={<Suspense fallback={<Loading />}><Activities invites /></Suspense>} />
             <Route path={pages.messages} element={<Suspense fallback={<Loading />}><Messages /></Suspense>} />
             <Route path={pages.orders} element={<Suspense fallback={<Loading />}><Orders /></Suspense>} />
             <Route path={pages.review} element={<Suspense fallback={<Loading />}><Review /></Suspense>} />

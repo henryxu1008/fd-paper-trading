@@ -28,7 +28,7 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
     [t("现货市值", "Spot"), w.spot, "#0ecb81"],
     [t("合约权益", "Perpetuals"), w.futures, "#ad92ef"],
     [t("期权内在价值", "Options"), w.options, "#ffa25c"],
-    [t("跟单权益", "Copy equity"), w.copy_value ?? "0", "#29c6de"],
+    [t("策略与跟单权益", "Strategies & copies"), w.copy_value ?? "0", "#29c6de"],
     [t("其他货币", "Currencies"), w.converted ?? "0", "#d68ccc"],
   ];
   const pnl = w.pnl ?? "0";
@@ -64,7 +64,8 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
     <div className="asset-links">
       <Link to="/trade/BTCUSDT">{t("现货交易", "Spot")}</Link><Link to="/futures/BTCUSDT">{t("永续合约", "Perpetuals")}</Link>
       <Link to="/options/BTCUSDT">{t("期权交易", "Options")}</Link>
-      <Link to="/copy-trading?tab=mine">{t("我的跟单", "Following")} ({w.copies?.length ?? 0})</Link>
+      <Link to="/strategies?tab=mine">{t("我的策略", "My strategies")} ({w.copies?.filter(p => p.origin === "strategy").length ?? 0})</Link>
+      <Link to="/copy-trading?tab=mine">{t("我的跟单", "Following")} ({w.copies?.filter(p => p.origin !== "strategy").length ?? 0})</Link>
     </div>
   </section>;
 }

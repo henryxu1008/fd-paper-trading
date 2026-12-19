@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...auth.dependencies import get_current_user, get_session
 from ...auth.security import hash_api_token, hash_exchange_password
-from ...paper_exchange import access
+from ...paper_exchange import access, authenticator
 from ...paper_exchange.access import Login, Recovery, SecurityEvent
 from ...persistence.models import User
 from ..errors import APIError
@@ -44,6 +44,15 @@ class PasswordChange(Verify):
     new_password: NewPassword
 
 
+class SetupCode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(pattern=r"^[0-9]{6}$", repr=False)
+
+
+class FactorChange(Verify):
+    code: str = Field(min_length=1, max_length=64, repr=False)
+
+
 class Recover(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: str = Field(min_length=1, max_length=320)
@@ -53,6 +62,8 @@ class Recover(BaseModel):
 
 @router.get("")
 async def overview(request: Request, db: DB, user: Owner) -> dict:
+    factor = await db.get(authenticator.Authenticator, user.id)
+    enabled = bool(factor and factor.enabled)
     sessions = await db.scalars(select(Login).where(
         Login.user_id == user.id, *access.live(request.app.state.exchange_instance)
     ).order_by(Login.last_seen.desc(), Login.id))
@@ -66,8 +77,33 @@ async def overview(request: Request, db: DB, user: Owner) -> dict:
              "expires_at": item.expires_at} for item in sessions
         ],
         "recovery_enabled": await db.get(Recovery, user.id) is not None,
+        "authenticator_enabled": enabled,
+        "backup_count": len(factor.backup_digests) if enabled else 0,
         "events": [{"action": e.action, "time": e.time, "device": e.device} for e in events],
     }
+
+
+@router.post("/authenticator/start")
+async def enrollment(data: Verify, request: Request, db: DB, user: Owner) -> dict:
+    await access.confirm(request, user, data.current_password)
+    return await authenticator.start(db, request, user)
+
+
+@router.post("/authenticator/enable")
+async def activate(data: SetupCode, request: Request, db: DB, user: Owner) -> dict:
+    return await authenticator.enable(db, request, user, data.code)
+
+
+@router.post("/authenticator/backups")
+async def new_backups(data: FactorChange, request: Request, db: DB, user: Owner) -> dict:
+    await access.confirm(request, user, data.current_password)
+    return await authenticator.manage(db, request, user, data.code, disable=False)
+
+
+@router.post("/authenticator/disable", status_code=204)
+async def deactivate(data: FactorChange, request: Request, db: DB, user: Owner) -> None:
+    await access.confirm(request, user, data.current_password)
+    await authenticator.manage(db, request, user, data.code, disable=True)
 
 
 @router.post("/logout", status_code=204)

@@ -11,6 +11,10 @@ export const pages = {
   review: "/review",
   security: "/security",
   admin: "/admin",
+  strategies: "/strategies",
+  support: "/support",
+  activities: "/activities",
+  invites: "/invitations",
 };
 export const products: Record<Product, string> = { spot: "/trade", futures: "/futures", options: "/options" };
 

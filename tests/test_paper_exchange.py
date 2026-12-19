@@ -22,6 +22,29 @@ BTC = PAIRS["BTCUSDT"]
 BASE = "/api/v1/exchange"
 
 
+async def test_stream_stops_before_refreshing_a_disconnected_subscription(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from starlette.websockets import WebSocket
+
+    from fd_paper_trading.api.routes import paper_exchange
+
+    # Some transports accept buffered sends even after the disconnect event.
+    updates = AsyncMock(side_effect=[{"time": NOW}, AssertionError("refreshed a closed subscription")])
+    monkeypatch.setattr(paper_exchange, "_snapshot", updates)
+    receive = AsyncMock(side_effect=[
+        {"type": "websocket.connect"},
+        {"type": "websocket.receive", "text": '{"type":"subscribe"}'},
+        {"type": "websocket.disconnect", "code": 1001},
+    ])
+    send = AsyncMock()
+    socket = WebSocket({"type": "websocket", "app": SimpleNamespace(state=None)}, receive, send)
+    await paper_exchange.stream(socket)
+    assert updates.await_count == 1
+    assert receive.await_count == 3
+    assert send.await_count == 2
+
+
 def test_exchange_cannot_attach_to_general_service_or_wrong_store():
     with pytest.raises(ValueError, match="paper-only"):
         create_app(database_url="sqlite+aiosqlite://", paper_exchange=True)
@@ -46,6 +69,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
         assert set(ExchangeBase.metadata.tables) == {
             "exchange_messages", "exchange_alerts",
             "exchange_sessions", "exchange_recovery", "exchange_security_events", "exchange_audit",
+            "exchange_members", "exchange_contestants", "exchange_authenticators", "exchange_publications",
             "exchange_copy_plans", "exchange_balances", "exchange_equity",
             "exchange_quotes", "exchange_venue",
             "exchange_wallets", "exchange_holdings", "exchange_trades", "exchange_entries", "exchange_following",

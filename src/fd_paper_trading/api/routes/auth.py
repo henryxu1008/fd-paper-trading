@@ -61,6 +61,12 @@ async def register(
     # Promote to admin if the email is in FD_ADMIN_EMAILS (design D7).
     if not exchange and payload.email.lower() in _admin_emails():
         user.is_admin = True
+    if payload.referral_code:
+        if not exchange:
+            raise APIError("invalid_referral", "Invites are for the local exchange only")
+        from ...paper_exchange.community import accept_invite
+
+        await accept_invite(session, user, payload.referral_code)
     # Assign the seeded default group if it exists (prod); in tests the group
     # is absent and group_config falls back to DEFAULT_GROUP_CONFIG.
     group = await UserGroupRepository(session).get_by_id(DEFAULT_GROUP_ID)
@@ -89,7 +95,12 @@ async def login(
         raise APIError("invalid_credentials", "Invalid email or password", 401)
     if not user.is_active:
         raise APIError("user_inactive", "User account is inactive", 403)
-    sid = await access.issue(session, user, request) if exchange else None
+    sid = None
+    if exchange:
+        from ...paper_exchange import authenticator
+
+        await authenticator.login(session, request, user, payload.factor)
+        sid = await access.issue(session, user, request)
     token = create_access_token(user.id, session_id=sid)
     response.headers["Cache-Control"] = "no-store"
     return TokenResponse(

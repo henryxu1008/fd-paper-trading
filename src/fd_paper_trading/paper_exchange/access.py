@@ -144,8 +144,11 @@ async def confirm(request: Request, user: User, password: str) -> None:
         raise APIError("incorrect_password", "Incorrect current password", 403)
 
 
-async def revoke_all(db: AsyncSession, uid: UUID, *, clear_recovery=False) -> None:
-    await db.execute(delete(Login).where(Login.user_id == uid))
+async def revoke_all(db: AsyncSession, uid: UUID, *, clear_recovery=False, keep_session: UUID | None = None) -> None:
+    logins = delete(Login).where(Login.user_id == uid)
+    if keep_session is not None:
+        logins = logins.where(Login.id != keep_session)
+    await db.execute(logins)
     await db.execute(update(ApiToken).where(ApiToken.user_id == uid, ApiToken.revoked_at.is_(None))
                      .values(revoked_at=datetime.now(UTC)))
     if clear_recovery:

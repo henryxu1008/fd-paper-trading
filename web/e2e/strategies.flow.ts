@@ -1,0 +1,77 @@
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+
+async function register(page: Page) {
+  await page.goto("/register");
+  await page.getByLabel("邮箱", { exact: true }).fill("strategy-" + crypto.randomUUID() + "@example.invalid");
+  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
+  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
+  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+}
+
+async function checkWidth(page: Page, info: TestInfo, name: string) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
+  if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath(name + ".png") });
+}
+
+test("backtest a private strategy, share its signals and unwind another user's copy", async ({ page, context }, info) => {
+  const errors: Error[] = [];
+  page.on("pageerror", error => errors.push(error));
+  await register(page);
+  await page.goto("/strategies");
+  const start = page.getByRole("button", { name: "启动模拟交易" });
+  await expect(start).toBeEnabled({ timeout: 12000 });
+  await page.getByLabel("策略模板").selectOption("dca");
+  await expect(start).toBeDisabled();
+  await page.getByLabel(/买入间隔/).fill("6");
+  await page.getByLabel(/每次买入/).fill("0.0005");
+  await page.getByLabel(/策略预算/).fill("3000");
+  await page.getByRole("button", { name: "运行回测" }).click();
+  await expect(start).toBeEnabled();
+  await expect(page.locator(".strategy-result")).toContainText("定期买入");
+  await expect(page.locator(".strategy-equity canvas").first()).toBeVisible();
+  await checkWidth(page, info, "strategies");
+  await start.click();
+  const modal = page.getByRole("dialog");
+  await modal.getByLabel(/同步已有持仓/).check();
+  await modal.getByRole("button", { name: "启用并模拟买入" }).click();
+  const plan = page.locator(".copy-row");
+  await expect(plan).toContainText("运行中");
+  await plan.getByRole("button", { name: "交易员入驻" }).click();
+  const alias = "test_" + crypto.randomUUID().slice(0, 8);
+  await modal.getByLabel("公开别名").fill(alias);
+  await modal.getByRole("button", { name: "确认公开策略" }).click();
+  await expect(plan).toContainText(alias);
+  await checkWidth(page, info, "published");
+
+  const follower = await context.newPage();
+  follower.on("pageerror", error => errors.push(error));
+  await register(follower);
+  await follower.goto("/copy-trading?tab=traders");
+  await follower.getByLabel("搜索别名或交易对").fill(alias);
+  const card = follower.locator(".community-grid article").filter({ hasText: alias });
+  await expect(card).toContainText("持仓中");
+  await checkWidth(follower, info, "community");
+  await card.getByRole("button", { name: "自动跟单" }).click();
+  const copy = follower.getByRole("dialog");
+  await copy.getByLabel(/跟单预算/).fill("300");
+  await copy.getByLabel(/每笔上限/).fill("50");
+  await copy.getByLabel(/同步已有持仓/).check();
+  await copy.getByRole("button", { name: "启用并模拟买入" }).click();
+  const following = follower.locator(".copy-row");
+  await expect(following).toContainText(alias);
+  await expect(following).toContainText("1 / ");
+  await follower.reload();
+  await expect(following).toContainText(alias);
+
+  await plan.getByRole("button", { name: "撤下策略" }).click();
+  await modal.getByRole("button", { name: "确认撤下" }).click();
+  await expect(plan).toContainText("私人策略");
+  await expect(following).toHaveCount(0, { timeout: 12000 });
+  await follower.goto("/wallet?tab=history&section=copy");
+  await expect(follower.locator(".ledger-event").filter({ hasText: "社区跟单卖出" })).toBeVisible();
+  await follower.close();
+  await plan.getByRole("button", { name: "结束策略" }).click();
+  await modal.getByRole("button", { name: "确认结束策略" }).click();
+  await expect(plan).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

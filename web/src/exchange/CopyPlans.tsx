@@ -6,16 +6,27 @@ import { validAmount } from "./estimate";
 import { amount, signed, tone, utc } from "./format";
 import { useT } from "./language";
 import { Dialog } from "./Dialog";
-import type { CopyPlan } from "./types";
+import { strategySummary } from "./strategyLabels";
+import type { CopyPlan, StrategySpec } from "./types";
 
 export const displayName = (id: string) => id.charAt(0).toUpperCase() + id.slice(1);
 
-export function CopySetup({ leader, symbol, position, close }: {
-  leader: string; symbol: string; position: string; close: () => void;
-}) {
+type Setup = { close: (started?: boolean) => void } & (
+  | { origin: "strategy"; spec: StrategySpec; position: string; expires: number }
+  | { origin: "trader"; id: string; alias: string; symbol: string; holding: boolean }
+  | { origin: "copy"; leader: string; symbol: string; position: string }
+);
+
+export function CopySetup(props: Setup) {
   const t = useT();
-  const { portfolio, snapshot, busy, stale, unavailable, run, actionError } = useExchange();
-  const [budget, setBudget] = useState("");
+  const { portfolio, snapshot, busy, checking, stale, unavailable, run, actionError } = useExchange();
+  const own = props.origin === "strategy";
+  const trader = props.origin === "trader";
+  const symbol = own ? props.spec.symbol : props.symbol;
+  const name = own ? strategySummary(props.spec.template, props.spec.params, t)
+    : trader ? props.alias : displayName(props.leader);
+  const holding = trader ? props.holding : Number(props.position) > 0;
+  const [budget, setBudget] = useState(own ? props.spec.budget : "");
   const [fixed, setFixed] = useState("");
   const [mode, setMode] = useState<"ratio" | "fixed">("ratio");
   const [stop, setStop] = useState("");
@@ -25,30 +36,38 @@ export function CopySetup({ leader, symbol, position, close }: {
   const market = snapshot?.markets.find(m => m.symbol === symbol);
   const available = portfolio?.available ?? "0";
   const validBudget = validAmount(budget) && new Decimal(budget).gte(10) && new Decimal(budget).lte(available);
-  const valid = validBudget && (mode === "ratio" || (validAmount(fixed) && new Decimal(fixed).gte(1) && new Decimal(fixed).lte(budget))) &&
+  const capped = trader || mode === "fixed";
+  const expired = own && snapshot && snapshot.time >= props.expires;
+  const valid = !expired && validBudget && (!capped || (validAmount(fixed) && new Decimal(fixed).gte(1) && new Decimal(fixed).lte(budget))) &&
     (!stop || (validAmount(stop) && Number(stop) < 100)) && (!take || validAmount(take));
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!valid || !snapshot || busy || unavailable || stale || !market?.open) return;
-    const ok = await run({ action: "copy_start", leader, budget, quoted_at: snapshot.time, mirror,
-      fixed: mode === "fixed" ? fixed : undefined, stop_pct: stop || undefined, take_pct: take || undefined });
-    if (ok) close();
+    const common = { budget, quoted_at: snapshot.time, mirror, stop_pct: stop || undefined, take_pct: take || undefined };
+    const ok = await run(own ? { action: "strategy_start", ...props.spec, ...common }
+      : trader ? { action: "trader_copy", id: props.id, fixed, ...common }
+      : { action: "copy_start", leader: props.leader, fixed: capped ? fixed : undefined, ...common });
+    if (ok) props.close(true);
     else setFailed(true);
   }
-  return <Dialog title={t("自动跟单", "Auto copy") + " · " + displayName(leader)} close={close}>
+  const title = own ? t("启动策略", "Start strategy") : t("自动跟单", "Auto copy");
+  return <Dialog title={title + " · " + name} close={() => props.close()} busy={busy && !checking}>
     <form className="money-form" onSubmit={submit}>
       <div className="form-row"><b>{symbol}</b><span>{t("可用", "Available")} {amount(available)} USDT</span></div>
-      <label className="input-row"><span>{t("跟单预算", "Budget")}</span>
+      {own ? <>
+        <div className="form-row">{t("策略预算", "Strategy budget")}<b>{amount(budget)} USDT</b></div>
+        <div className="form-row">{t("每次买入", "Buy size")}<b>{amount(props.spec.params.quantity)} {market?.base}</b></div>
+      </> : <label className="input-row"><span>{t("跟单预算", "Budget")}</span>
         <input inputMode="decimal" value={budget} placeholder={t("至少 10", "Min. 10")} maxLength={16}
-          onChange={e => setBudget(e.target.value.trim())} /><span>USDT</span></label>
-      <div className="money-switch">
+          onChange={e => setBudget(e.target.value.trim())} /><span>USDT</span></label>}
+      {props.origin === "copy" && <div className="money-switch">
         <button type="button" aria-pressed={mode === "ratio"} onClick={() => setMode("ratio")}>{t("按比例", "Proportional")}</button>
         <button type="button" aria-pressed={mode === "fixed"} onClick={() => setMode("fixed")}>{t("固定金额", "Fixed amount")}</button>
-      </div>
-      {mode === "fixed" ? <label className="input-row"><span>{t("每笔上限", "Per buy")}</span>
+      </div>}
+      {capped ? <label className="input-row"><span>{t("每笔上限", "Per buy")}</span>
         <input inputMode="decimal" value={fixed} maxLength={16} onChange={e => setFixed(e.target.value.trim())} />
         <span>USDT</span></label> :
-        <p>{t("跟随数量按预算占示例初始 10,000 USDT 的比例计算。", "Buy size scales with your share of the example’s 10,000 USDT starting equity.")}
+        !own && <p>{t("跟随数量按预算占示例初始 10,000 USDT 的比例计算。", "Buy size scales with your share of the example’s 10,000 USDT starting equity.")}
           {validBudget && <b> {amount(new Decimal(budget).div(100).toFixed())}%</b>}</p>}
       <div className="risk-pair">
         <label className="input-row"><span>{t("止损", "Loss cut")}</span>
@@ -56,16 +75,75 @@ export function CopySetup({ leader, symbol, position, close }: {
         <label className="input-row"><span>{t("止盈", "Profit")}</span>
           <input inputMode="decimal" placeholder={t("选填", "Optional")} value={take} onChange={e => setTake(e.target.value.trim())} /><span>%</span></label>
       </div>
-      <p>{t("按计划总盈亏占初始预算的比例触发退出。暂停跟单期间仍会执行保护。", "Exit at the selected gain or loss on the plan budget. Protection continues during a pause.")}</p>
-      {Number(position) > 0 && <label className="mirror"><input type="checkbox" checked={mirror} onChange={e => setMirror(e.target.checked)} />
-        {t("现在同步已有持仓", "Copy the current position now")} · {amount(position)} {market?.base} {t("（示例仓位）", "(leader size)")}</label>}
+      <p>{t("按计划总盈亏占初始预算的比例触发退出。暂停期间仍会执行保护。", "Exit at the selected gain or loss on the plan budget. Protection continues during a pause.")}</p>
+      {holding && <label className="mirror"><input type="checkbox" checked={mirror} onChange={e => setMirror(e.target.checked)} />
+        {t("现在同步已有持仓", "Copy the current position now")}
+        {!trader && <> · {amount(props.position)} {market?.base} {own ? t("（回测仓位）", "(backtest size)") : t("（示例仓位）", "(leader size)")}</>}</label>}
+      {trader && <p>{t("只跟随公开策略。交易员撤下策略、暂停、结束或账户停用后，跟单计划将按可用盘口退出。",
+        "Only this published strategy is copied. Withdrawing, pausing, ending or disabling its source triggers an exit at available quotes.")}</p>}
       <p>{t("启用后从交易账户划出预算，仅使用该计划资金按现货盘口模拟成交。每 4 小时跟随收盘信号，买入上限含手续费。",
         "Enabling sets aside this budget for simulated spot fills. Follow 4h closes. Buy limits include fees.")}</p>
-      {!!budget && !valid && <p className="down" role="alert">{t("预算至少 10 且不超过可用额，每笔至少 1 且不超过预算，止损比例须小于 100%。", "Check the budget, buy limit and positive percentages. Loss cut must be below 100%.")}</p>}
+      {expired ? <p className="down" role="alert">{t("已有新收盘价，请重新回测。", "A new bar has closed. Run the backtest again.")}</p>
+        : !!budget && (!capped || !!fixed) && !valid && <p className="down" role="alert">{t("预算至少 10 且不超过可用额，每笔至少 1 且不超过预算，止损比例须小于 100%。", "Check the budget, buy limit and positive percentages. Loss cut must be below 100%.")}</p>}
       {failed && <p className="down" role="alert">{actionError || t("操作未确认，请关闭窗口核对流水。", "Unconfirmed. Close to review the ledger.")}</p>}
       <button className="primary" disabled={!valid || busy || stale || unavailable || !market?.open}>
-        {mirror ? t("启用并模拟买入", "Enable and buy") : t("启用自动跟单", "Enable auto copy")}
+        {mirror ? t("启用并模拟买入", "Enable and buy") : own ? t("确认启动策略", "Confirm strategy") : t("启用自动跟单", "Enable auto copy")}
       </button>
+    </form>
+  </Dialog>;
+}
+
+type Operation = "publish" | "unpublish" | "pause" | "stop";
+
+function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Operation; close: () => void }) {
+  const t = useT();
+  const { busy, checking, unavailable, run, actionError } = useExchange();
+  const [alias, setAlias] = useState("");
+  const [failed, setFailed] = useState(false);
+  const own = plan.origin === "strategy";
+  const joining = operation === "publish";
+  const valid = !joining || /^[a-zA-Z0-9_]{3,20}$/.test(alias);
+  const titles = {
+    publish: t("交易员入驻", "Become a trader"), unpublish: t("撤下策略", "Unpublish"),
+    pause: t("暂停策略", "Pause strategy"), stop: own ? t("结束策略", "Stop strategy") : t("结束跟单", "Stop copying"),
+  };
+  const confirm = {
+    publish: t("确认公开策略", "Publish strategy"), unpublish: t("确认撤下", "Confirm removal"),
+    pause: t("确认暂停", "Confirm pause"), stop: own ? t("确认结束策略", "Confirm exit") : t("确认结束跟单", "Confirm exit"),
+  };
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!valid || busy || unavailable) return;
+    const id = plan.id;
+    const ok = await run(operation === "publish" ? { action: "strategy_publish", id, alias }
+      : operation === "unpublish" ? { action: "strategy_unpublish", id }
+      : { action: "copy_control", id, operation });
+    if (ok) close();
+    else setFailed(true);
+  }
+  return <Dialog title={titles[operation] + " · " + (plan.alias || (own ? plan.symbol : displayName(plan.leader)))}
+    busy={busy && !checking} close={close}>
+    <form className="money-form" onSubmit={submit}>
+      {own && plan.template && plan.params && <strong>{strategySummary(plan.template, plan.params, t)} · {plan.symbol}</strong>}
+      {joining && <>
+        <p>{t("发布后，本机其他用户可按此策略的信号自动跟单。只公开别名、交易对、指标参数、运行时间、是否持仓和跟单人数。",
+          "Local users can copy this strategy’s signals. Only your alias, market, indicator settings, start time, position status and follower count are public.")}</p>
+        <label className="input-row"><span>{t("公开别名", "Public alias")}</span>
+          <input autoComplete="off" value={alias} maxLength={20} onChange={e => setAlias(e.target.value.trim())} />
+        </label>
+        <p>{t("使用 3 至 20 个字母、数字或下划线。不要填写真实身份信息。",
+          "Use 3–20 letters, digits or underscores. Do not enter identifying information.")}</p>
+      </>}
+      {operation === "unpublish" && <p>{t("你自己的策略会继续运行。", "Your own strategy will keep running.")}</p>}
+      {own && (joining || plan.publication_id) && <p>{t("撤下、暂停或结束公开策略会让所有跟单计划退出。恢复策略后需重新发布。",
+        "Removing, pausing or ending a published strategy makes all followers exit. Publish again after resuming.")}</p>}
+      {operation === "stop" && <>
+        <p>{t("停止跟随新信号。系统将按盘口卖出本计划持仓，全部成交后把剩余资金转回交易账户。报价过期或深度不足时会等待下一次有效报价。",
+          "Stop new signals, sell only this plan’s inventory and return cash after all fills. Stale or insufficient depth delays settlement.")}</p>
+        <div className="form-row">{t("当前计划权益", "Plan equity")}<b>{amount(plan.equity)} USDT</b></div>
+      </>}
+      {failed && <p className="down" role="alert">{actionError || t("操作未确认，请关闭窗口核对流水。", "Unconfirmed. Close to review the ledger.")}</p>}
+      <button disabled={!valid || busy || unavailable} className="primary">{confirm[operation]}</button>
     </form>
   </Dialog>;
 }
@@ -73,48 +151,54 @@ export function CopySetup({ leader, symbol, position, close }: {
 export function CopyPlans({ plans }: { plans: CopyPlan[] }) {
   const t = useT();
   const { busy, run, unavailable } = useExchange();
-  const [exit, setExit] = useState<string>();
-  const current = plans.find(p => p.id === exit);
+  const [selected, setSelected] = useState<{ id: string; operation: Operation }>();
+  const current = plans.find(p => p.id === selected?.id);
   const states = { RUNNING: t("跟单中", "Running"), PAUSED: t("已暂停", "Paused"),
     SELLING: t("卖出中", "Selling"), EXITING: t("结算中", "Exiting") };
   return <div className="copy-plans">
-    {plans.map(p => <article key={p.id} className="panel copy-row">
-      <div className="copy-name">
-        <Link to={"/trade/" + p.symbol}>{displayName(p.leader)} · {p.symbol}</Link>
-        <span className={p.status === "RUNNING" ? "up" : ""}>{states[p.status]}</span>
-        <small>{p.fixed ? t("每笔上限 ", "Per buy ") + amount(p.fixed) : t("按比例", "Proportional")}
-          {p.stop_pct && " · SL " + amount(p.stop_pct) + "%"}{p.take_pct && " · TP " + amount(p.take_pct) + "%"}</small>
-      </div>
-      <dl>
-        <div><dt>{t("计划权益 / 预算", "Equity / budget")}</dt><dd>{amount(p.equity)} / {amount(p.budget)}</dd></div>
-        <div><dt>{t("净损益", "Net P&L")}</dt><dd className={tone(p.pnl)}>{signed(p.pnl, 4)}</dd></div>
-        <div><dt>{t("持仓量 / 均价", "Size / avg.")}</dt><dd>{amount(p.quantity)} / {amount(p.avg_price)}</dd></div>
-        <div><dt>{t("剩余资金", "Cash")}</dt><dd>{amount(p.cash)}</dd></div>
-        <div><dt>{t("成交 / 手续费", "Fills / fees")}</dt><dd>{p.fills} / {amount(p.fees)}</dd></div>
-      </dl>
-      <div className="copy-actions">
-        {["RUNNING", "PAUSED"].includes(p.status) && <button className="outline" disabled={busy || unavailable}
-          onClick={() => void run({ action: "copy_control", id: p.id, operation: p.status === "RUNNING" ? "pause" : "resume" })}>
-          {p.status === "RUNNING" ? t("暂停", "Pause") : t("恢复", "Resume")}</button>}
-        {p.status !== "EXITING" && <button disabled={busy || unavailable} className="outline down"
-          onClick={() => setExit(p.id)}>{t("结束跟单", "Stop copying")}</button>}
-      </div>
-      <div className="copy-foot"><small>{t("已处理至", "Processed through")} {utc(p.last_bar, true)} UTC
-        {!p.fresh && t(" · 等待新报价", " · Waiting for a quote")}
-        {p.reason === "TOO_SMALL" && t(" · 余额或下单量不足", " · Insufficient balance or size")}
-        {p.reason === "NO_DEPTH" && t(" · 深度不足", " · Insufficient depth")}</small>
-        <Link to={"/wallet?tab=history&section=copy&leader=" + p.leader}>{t("跟单流水", "View fills")} →</Link>
-      </div>
-    </article>)}
-    {current && <Dialog title={t("结束跟单", "Stop copying") + " · " + displayName(current.leader)} close={() => setExit(undefined)}>
-      <div className="money-form">
-        <p>{t("停止跟随新信号。系统将按盘口卖出本计划持仓，全部成交后把剩余资金转回交易账户。报价过期或深度不足时会等待下一次有效报价。",
-          "Stop new signals, sell only this plan’s inventory and return cash after all fills. Stale or insufficient depth delays settlement.")}</p>
-        <div className="form-row">{t("当前计划权益", "Plan equity")}<b>{amount(current.equity)} USDT</b></div>
-        <button disabled={busy || unavailable} className="primary" onClick={async () => {
-          if (await run({ action: "copy_control", id: current.id, operation: "stop" })) setExit(undefined);
-        }}>{t("确认结束跟单", "Confirm exit")}</button>
-      </div>
-    </Dialog>}
+    {plans.map(p => {
+      const own = p.origin === "strategy";
+      const name = own ? (p.alias || t("私人策略", "Private strategy")) : p.alias || displayName(p.leader);
+      const manage = (operation: Operation) => setSelected({ id: p.id, operation });
+      const running = p.status === "RUNNING";
+      return <article key={p.id} className="panel copy-row">
+        <div className="copy-name">
+          <Link to={"/trade/" + p.symbol}>{name} · {p.symbol}</Link>
+          <span className={running ? "up" : ""}>{running && own ? t("运行中", "Running") : states[p.status]}
+            {own && p.publication_id && " · " + t("已公开", "Published")}</span>
+          {p.template && p.params && <small>{strategySummary(p.template, p.params, t)}</small>}
+          <small>{own ? t("每次买入", "Buy size") + " " + amount(p.params?.quantity)
+            : p.fixed ? t("每笔上限 ", "Per buy ") + amount(p.fixed) : t("按比例", "Proportional")}
+            {p.stop_pct && " · SL " + amount(p.stop_pct) + "%"}{p.take_pct && " · TP " + amount(p.take_pct) + "%"}</small>
+        </div>
+        <dl>
+          <div><dt>{t("计划权益 / 预算", "Equity / budget")}</dt><dd>{amount(p.equity)} / {amount(p.budget)}</dd></div>
+          <div><dt>{t("净损益", "Net P&L")}</dt><dd className={tone(p.pnl)}>{signed(p.pnl, 4)}</dd></div>
+          <div><dt>{t("持仓量 / 均价", "Size / avg.")}</dt><dd>{amount(p.quantity)} / {amount(p.avg_price)}</dd></div>
+          <div><dt>{t("剩余资金", "Cash")}</dt><dd>{amount(p.cash)}</dd></div>
+          <div><dt>{t("成交 / 手续费", "Fills / fees")}</dt><dd>{p.fills} / {amount(p.fees)}</dd></div>
+        </dl>
+        <div className="copy-actions">
+          {own && running && <button className="outline" disabled={busy || unavailable}
+            onClick={() => manage(p.publication_id ? "unpublish" : "publish")}>
+            {p.publication_id ? t("撤下策略", "Unpublish") : t("交易员入驻", "Become a trader")}</button>}
+          {(running || p.status === "PAUSED") && <button className="outline" disabled={busy || unavailable}
+            onClick={() => own && running && p.publication_id ? manage("pause") :
+              void run({ action: "copy_control", id: p.id, operation: running ? "pause" : "resume" })}>
+            {running ? t("暂停", "Pause") : t("恢复", "Resume")}</button>}
+          {p.status !== "EXITING" && <button disabled={busy || unavailable} className="outline down"
+            onClick={() => manage("stop")}>{own ? t("结束策略", "Stop strategy") : t("结束跟单", "Stop copying")}</button>}
+        </div>
+        <div className="copy-foot"><small>{t("已处理至", "Processed through")} {utc(p.last_bar, true)} UTC
+          {!p.fresh && t(" · 等待新报价", " · Waiting for a quote")}
+          {p.reason === "TOO_SMALL" && t(" · 余额或下单量不足", " · Insufficient balance or size")}
+          {p.reason === "NO_DEPTH" && t(" · 深度不足", " · Insufficient depth")}
+          {p.reason === "SOURCE_ENDED" && t(" · 来源策略已结束", " · Source ended")}</small>
+          <Link to={"/wallet?tab=history&section=copy&leader=" + encodeURIComponent(p.leader)}>
+            {own ? t("策略流水", "Strategy ledger") : t("跟单流水", "View fills")} →</Link>
+        </div>
+      </article>;
+    })}
+    {current && selected && <ManagePlan plan={current} operation={selected.operation} close={() => setSelected(undefined)} />}
   </div>;
 }

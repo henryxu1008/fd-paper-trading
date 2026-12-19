@@ -54,7 +54,16 @@ live = ["nautilus_trader==1.231.0"]
 fd-paper-trading = "fd_paper_trading.main:main"
 
 [dependency-groups]
+# Only the local paper exchange mounts the helpdesk and authenticator.
+paper-exchange = [
+    "django-helpdesk==2.6.2",
+    "django>=5.2,<5.3",
+    "psycopg[binary]>=3.2,<4",
+    "cryptography>=46",
+    "asgiref>=3.8,<4",
+]
 dev = [
+    { include-group = "paper-exchange" },
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "httpx>=0.27",

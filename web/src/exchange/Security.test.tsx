@@ -100,6 +100,30 @@ it("displays a recovery code once and keeps all credentials out of browser stora
   expect(cache.getMutationCache().getAll()).toHaveLength(0);
 });
 
+it("enrolls locally and discards the setup seed and backup codes after the one-time view", async () => {
+  const setup = { secret: "test-setup-secret", uri: "otpauth://totp/Example?secret=test" };
+  const codes = ["test-backup-code"];
+  api.post.mockResolvedValueOnce({ data: setup }).mockResolvedValueOnce({ data: { codes } });
+  openPage("/security");
+  fireEvent.click(await screen.findByRole("button", { name: "绑定验证器" }));
+  fill("当前密码", pwd);
+  click("获取二维码");
+  expect(await screen.findByText(setup.secret)).toBeVisible();
+  expect(screen.queryByLabelText("当前密码")).toBeNull();
+  fill("六位动态验证码", "001234");
+  click("确认绑定");
+  expect(await screen.findByText(codes[0])).toBeVisible();
+  expect(screen.queryByText(setup.secret)).toBeNull();
+  expect(screen.getByRole("button", { name: "关闭" })).toBeDisabled();
+  expect(api.post).toHaveBeenLastCalledWith("/exchange/security/authenticator/enable",
+    { code: "001234" }, expect.anything());
+  click("我已保存");
+  expect(screen.queryByText(codes[0])).toBeNull();
+  const stored = JSON.stringify([sessionStorage, localStorage, cache.getQueriesData({})]);
+  for (const value of [setup.secret, setup.uri, ...codes, pwd]) expect(stored).not.toContain(value);
+  expect(cache.getMutationCache().getAll()).toHaveLength(0);
+});
+
 it("confirms revocation, never offers self revocation, and reloads the sessions", async () => {
   openPage("/security");
   fireEvent.click(await screen.findByRole("button", { name: "退出此设备" }));

@@ -6,7 +6,8 @@ import { IconRefresh, IconX } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { backoffDelay } from "../realtime/useRealtime";
 import { useAuth } from "../store/auth";
-import { eventLabel, localError, useT } from "./language";
+import { localError, useT } from "./language";
+import { automationEvent } from "./strategyLabels";
 import { intervals, type Action, type Interval, type Portfolio, type Result, type Snapshot } from "./types";
 
 const base = "/exchange";
@@ -43,13 +44,18 @@ function readPending(owner: string): Pending | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(pendingKey + owner) || "null");
     if (value?.request_id && value.owner === owner &&
-      ["place", "close", "cancel", "protect", "margin", "asset", "copy_start", "copy_control"].includes(value.action?.action)) return value;
+      ["place", "close", "cancel", "protect", "margin", "asset", "copy_start", "copy_control",
+        "strategy_start", "strategy_publish", "strategy_unpublish", "trader_copy"].includes(value.action?.action)) return value;
   } catch { /* An invalid record cannot be sent. */ }
   return null;
 }
 
 async function send({ request_id, action }: Pending) {
   const url = action.action === "asset" ? "/assets" :
+    action.action === "strategy_start" ? "/strategies" :
+    action.action === "strategy_publish" ? "/strategies/" + encodeURIComponent(action.id) + "/publish" :
+    action.action === "strategy_unpublish" ? "/strategies/" + encodeURIComponent(action.id) + "/unpublish" :
+    action.action === "trader_copy" ? "/traders/" + encodeURIComponent(action.id) + "/copy" :
     action.action === "copy_start" ? "/copies" : action.action === "copy_control" ? "/copies/" + encodeURIComponent(action.id) :
     action.action === "place" ? "/orders" : "/orders/" + encodeURIComponent(action.id) + "/" + action.action;
   const payload = action.action === "place" ? action.order :
@@ -203,7 +209,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
       if (useAuth.getState().token === token) {
         if (command.action.action === "place") setPlaced(result);
         const message = result.replayed ? t("已核实原记录", "Original order confirmed") :
-          t(...eventLabel[result.event]) + t("成功", " · Done");
+          automationEvent(result.event, result.execution?.origin, t) + t("成功", " · Done");
         const rest = result.execution?.remaining;
         const extra = rest && Number(rest) > 0 ? " · " + (result.execution?.resting ? t("剩余挂单 ", "Resting ") :
           result.event === "PARTIAL_CLOSE" ? t("剩余持仓 ", "Still open ") : t("未成交已取消 ", "Unfilled, cancelled ")) + rest : "";

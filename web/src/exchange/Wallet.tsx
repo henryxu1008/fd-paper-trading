@@ -7,13 +7,14 @@ import "./terminal-responsive.css";
 import { api, signOut } from "../api/client";
 import { useExchange } from "./data";
 import { amount, pairName, routeFor, signed, tone, utc } from "./format";
-import { eventLabel, sideLabel, useT } from "./language";
+import { sideLabel, useT } from "./language";
+import { templateName } from "./strategyLabels";
 import { LanguageSelect } from "./LanguageSelect";
 import { InstallButton } from "./Install";
 import { AssetIcon, Loading } from "./ui";
 import { AssetOverview } from "./AssetOverview";
 import { CsvButton } from "./CsvButton";
-import { EntryDetail } from "./EntryDetail";
+import { EntryDetail, entryLabel } from "./EntryDetail";
 import { PositionDialog, RiskSummary, type PositionAction } from "./Protection";
 import type { Entry, Ledger, Portfolio, Product } from "./types";
 
@@ -76,7 +77,7 @@ function LedgerTable({ wallet }: { wallet: Portfolio }) {
         <option value="all">{t("全部流水", "All events")}</option>
         <option value="assets">{t("资金与兑换", "Funding & conversions")}</option>
         <option value="trading">{t("自主交易", "Manual trades")}</option>
-        <option value="copy">{t("自动跟单", "Auto copy")}</option>
+        <option value="copy">{t("策略与跟单", "Strategies & copying")}</option>
       </select>
       <select aria-label={t("交易对筛选", "Market filter")} value={symbol} onChange={e => {
         setSymbol(e.target.value); setPages([]);
@@ -94,8 +95,8 @@ function LedgerTable({ wallet }: { wallet: Portfolio }) {
     ]} rows={data.entries.map(e => ({
       key: e.sequence,
       cells: [<time dateTime={new Date(e.time * 1000).toISOString()}>{utc(e.time, true)}</time>,
-        <button className="ledger-event" onClick={() => setSelected(e)}>{e.from_asset ? t("货币兑换", "Conversion") : t(...eventLabel[e.kind])}
-          {e.leader && <small>· {e.leader}</small>}
+        <button className="ledger-event" onClick={() => setSelected(e)}>{e.from_asset ? t("货币兑换", "Conversion") : entryLabel(e, t)}
+          {e.leader && <small>· {e.alias || (e.template ? templateName(e.template, t) : e.leader)}</small>}
           {e.side && !e.leader && !["BUY", "SELL"].includes(e.kind) && <small>· {t(...sideLabel[e.side])}</small>}
           <IconChevronRight size={14} /></button>,
         e.symbol ? <Pair symbol={e.symbol} product={e.product} /> : e.from_asset ? e.from_asset + " → " + e.to_asset : "—",
@@ -249,6 +250,11 @@ export function ProfilePage() {
       {wallet.user.is_admin && <Link className="outline" to="/admin">{t("管理后台", "Administration")}</Link>}
       <Link className="outline" to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
       <Link className="outline" to="/messages">{t("消息中心", "Messages")}</Link>
+      <Link className="outline" to="/strategies">{t("策略中心", "Strategies")}</Link>
+      <Link className="outline" to="/activities">{t("活动中心", "Activities")}</Link>
+      <Link className="outline" to="/invitations">{t("邀请返佣", "Invitations")}</Link>
+      <Link className="outline" to="/support">{t("在线客服", "Support")}</Link>
+      {wallet.user.is_admin && <Link className="outline" to="/support?staff=1">{t("客服工作台", "Support desk")}</Link>}
     </div>
     <InstallButton />
     <a href="/classic/" className="outline">{t("经典工作台 · 独立资金账户", "Classic workspace · Separate balances")}</a>

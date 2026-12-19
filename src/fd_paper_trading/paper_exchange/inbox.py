@@ -29,7 +29,8 @@ def on_entry(exchange: "Exchange", entry: Entry, trade: Trade | None) -> None:
         return
     facts = entry.detail
     category = "risk" if entry.kind == "LIQUIDATED" else "option" if entry.kind == "EXPIRED" else "trade"
-    fields = {k: facts[k] for k in ("quantity", "price", "leader", "copy_id") if k in facts}
+    fields = {k: facts[k] for k in ("quantity", "price", "leader", "copy_id", "origin", "alias", "template")
+              if k in facts}
     if trade:
         fields.update(symbol=trade.symbol, product=trade.product, side=trade.side, trade_id=str(trade.id))
         if trade.expires_at:
@@ -143,14 +144,19 @@ async def summary(exchange: "Exchange") -> dict:
     unread = select(func.count()).select_from(Message).where(
         Message.user_id == user, Message.read_at.is_(None)).scalar_subquery()
     count = select(func.count()).select_from(PriceAlert).where(PriceAlert.user_id == user).scalar_subquery()
-    last = select(Message.id, Message.kind, Message.detail["symbol"].astext.label("symbol")).where(
+    last = select(Message.id, Message.kind, Message.detail["symbol"].astext.label("symbol"),
+                  Message.detail["origin"].astext.label("origin")).where(
         Message.user_id == user).order_by(Message.id.desc()).limit(1).cte()
     row = (await exchange.session.execute(select(
         unread.label("unread"), count.label("alerts"),
         func.coalesce(select(last.c.id).scalar_subquery(), 0).label("latest_id"),
         select(last.c.kind).scalar_subquery().label("kind"), select(last.c.symbol).scalar_subquery().label("symbol"),
+        select(last.c.origin).scalar_subquery().label("origin"),
     ))).mappings().one()
-    return dict(row)
+    result = dict(row)
+    if result.get("origin") is None:
+        result.pop("origin", None)
+    return result
 
 
 async def messages(exchange: "Exchange", category: str, unread: bool, before: int | None) -> dict:

@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, apiErrorMessage } from "../api/client";
 import { useAuth } from "../store/auth";
 import type { TokenResponse } from "../api/types";
+import { FactorInput, useLoginFactor } from "../components/FactorInput";
 
 export default function Login() {
   const setToken = useAuth((s) => s.setToken);
@@ -14,17 +15,18 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const factor = useLoginFactor();
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const r = await api.post<TokenResponse>("/auth/login", { email, password });
+      const r = await api.post<TokenResponse>("/auth/login", { email, password, ...factor.fields() });
       setToken(r.data.access_token);
       navigate(from, { replace: true });
     } catch (err) {
-      setError(apiErrorMessage(err));
+      if (!factor.requested(err)) setError(apiErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -36,12 +38,13 @@ export default function Login() {
         <h2 style={{ margin: 0 }}>Log in</h2>
         <label className="col">
           <span className="muted" style={{ fontSize: 12 }}>Email</span>
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          <input type="email" value={email} onChange={(e) => { factor.reset(); setEmail(e.target.value); }} required />
         </label>
         <label className="col">
           <span className="muted" style={{ fontSize: 12 }}>Password</span>
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
         </label>
+        <FactorInput factor={factor} label="Authenticator or backup code" />
         {error && <div className="error-text">{error}</div>}
         <button type="submit" disabled={busy}>
           {busy ? "Logging in…" : "Log in"}

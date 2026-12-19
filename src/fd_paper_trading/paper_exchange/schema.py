@@ -13,6 +13,7 @@ async def upgrade(connection: AsyncConnection, source: str) -> None:
         "ALTER TABLE exchange_wallets ADD COLUMN IF NOT EXISTS reset_at BIGINT NOT NULL DEFAULT 0",
         "ALTER TABLE exchange_trades ADD COLUMN IF NOT EXISTS plan JSONB",
         "ALTER TABLE exchange_entries ADD COLUMN IF NOT EXISTS detail JSONB",
+        "ALTER TABLE exchange_copy_plans ADD COLUMN IF NOT EXISTS spec JSONB",
     ):
         await connection.execute(text(sql))
     await connection.execute(text("""

@@ -13,6 +13,7 @@ from ...paper_exchange.access import AdminAudit, Login
 from ...paper_exchange.models import Wallet
 from ...paper_exchange.rules import number
 from ...paper_exchange.service import Exchange
+from ...paper_exchange.strategies import withdraw_all
 from ...persistence.models import User
 from ..errors import APIError
 from .exchange_security import DB, Principal, private
@@ -95,6 +96,8 @@ async def manage(user_id: UUID, data: Operation, request: Request, db: DB, admin
         target.is_active = active
     if data.action in ("disable", "revoke"):
         await access.revoke_all(db, target.id)
+    if data.action == "disable":
+        await withdraw_all(db, target.id)
     if money:
         state = request.app.state
         exchange = Exchange(db, target.id, state.exchange_clock, state.exchange_tape)
