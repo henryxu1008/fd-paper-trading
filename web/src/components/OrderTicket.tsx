@@ -30,7 +30,8 @@ export default function OrderTicket({ symbol, accountId }: Props) {
   const cash = summary?.cash_balance ?? "0";
   const ask = quote ? quote.ask : null;
   const result = validateOrder(form, cash, ask);
-  const canSubmit = result.valid && (!result.warning || confirmOverwrite) && !placeOrder.isPending;
+  const canSubmit = !!accountId && !!summary && result.valid &&
+    (!result.warning || confirmOverwrite) && !placeOrder.isPending;
 
   function update<K extends keyof OrderFormState>(key: K, value: OrderFormState[K]) {
     setSuccess(null);

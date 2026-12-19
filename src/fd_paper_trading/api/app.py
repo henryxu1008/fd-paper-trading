@@ -50,13 +50,14 @@ async def lifespan(app: FastAPI):
     await app.state.realtime.start()
     # Resume live paper runs that were active when the process last exited
     # (design D8 recovery); their tasks poll for new daily bars.
-    await app.state.strategy_runner.recover()
+    if not app.state.paper_only:
+        await app.state.strategy_runner.recover()
     # A resting stop's trigger point is "a new quote arrives"; a manually traded
     # account produces none on its own, so the sweeper supplies that tick.
     await app.state.stop_sweeper.start()
     # Global kill switch: engaged at boot, no live order may rest. Paper is
     # untouched (the sweep filters execution_mode == "live").
-    if getattr(app.state.settings, "live_kill_switch", False):
+    if not app.state.paper_only and getattr(app.state.settings, "live_kill_switch", False):
         from ..live.reconcile import cancel_resting_live_orders
 
         async with app.state.db.session_factory() as session:
@@ -76,6 +77,8 @@ def create_app(
     database_url: str | None = None,
     market_data_provider: MarketDataProvider | None = None,
     web_dist_dir: Path | None = None,
+    *,
+    paper_only: bool = False,
 ) -> FastAPI:
     """Build the FastAPI app.
 
@@ -97,15 +100,16 @@ def create_app(
     # fdt_ 凭据服务，registry 探针永远 401——工具面快照靠启动自报。state 挂在
     # FastMCP 对象上；/health 首请求触发上报（loop 已在跑），未配置=零行为。
     surface_mcp = None
-    try:
-        from ..mcp.server import mcp as _mcp
+    if not paper_only:
+        try:
+            from ..mcp.server import mcp as _mcp
 
-        mcp_asgi = _mcp.http_app(path="/")
-        mcp_lifespan = mcp_asgi.lifespan
-        surface_mcp = _mcp
-        surface_mcp._surface_report = "not_configured"
-    except Exception:  # pragma: no cover - MCP is optional for API-only use
-        pass
+            mcp_asgi = _mcp.http_app(path="/")
+            mcp_lifespan = mcp_asgi.lifespan
+            surface_mcp = _mcp
+            surface_mcp._surface_report = "not_configured"
+        except Exception:  # pragma: no cover - MCP is optional for API-only use
+            pass
 
     @asynccontextmanager
     async def combined_lifespan(a: FastAPI):
@@ -123,10 +127,11 @@ def create_app(
         url, pool_size=settings.db_pool_size, max_overflow=settings.db_max_overflow
     )
     app.state.settings = settings
-    if market_data_provider is not None:
+    app.state.paper_only = paper_only
+    if market_data_provider is not None and not paper_only:
         provider = market_data_provider
     else:
-        provider = build_market_data_provider(settings)
+        provider = build_market_data_provider(settings, force_simulated=paper_only)
     app.state.market_data_provider = provider
     app.state.execution_service = PaperExecutionService(
         provider=provider,
@@ -135,7 +140,7 @@ def create_app(
     )
     from ..reference.live import build_reference_provider
 
-    reference_provider = build_reference_provider(
+    reference_provider = None if paper_only else build_reference_provider(
         settings.fd_open_data_mcp_url,
         settings.fd_open_data_mcp_token,
         settings.fd_business_mcp_url,
@@ -158,7 +163,9 @@ def create_app(
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(accounts.router, prefix="/api/v1")
     app.include_router(orders.router, prefix="/api/v1")
-    app.include_router(strategies.router, prefix="/api/v1")
+    if not paper_only:
+        app.include_router(accounts.live_router, prefix="/api/v1")
+        app.include_router(strategies.router, prefix="/api/v1")
     app.include_router(groups.router, prefix="/api/v1")
     app.include_router(instruments.router, prefix="/api/v1")
     app.include_router(ws_route.router)  # mounts /ws at root
@@ -175,13 +182,16 @@ def create_app(
                     return {"status": "ok", "last_surface_report": state}
             except Exception:  # noqa: BLE001 — 自报态绝不影响健康面本体
                 pass
+        if paper_only:
+            return {"status": "ok", "mode": "local_paper"}
         return {"status": "ok"}
 
     # ---- Line self-description (converge-line-identity-and-keys 1.4) ----
     # MUST be registered before the SPA catch-all below: FastAPI matches in
     # registration order, and a later route loses to /{full_path:path} — the
     # production pod currently answers this path with index.html (fake green).
-    register_well_known(app)
+    if not paper_only:
+        register_well_known(app)
 
     # ---- MCP surface (streamable HTTP, same process/port) ----
     # Mounted before the SPA fallback so /mcp is not shadowed. Local stdio
@@ -201,6 +211,8 @@ def create_app(
         async def spa_fallback(full_path: str):
             # Never let the SPA fallback shadow the API or WebSocket surface.
             if full_path.startswith(("api/", "ws")) or full_path == "health":
+                raise HTTPException(status_code=404)
+            if paper_only and full_path.split("/", 1)[0] in {"mcp", ".well-known"}:
                 raise HTTPException(status_code=404)
             candidate = (dist / full_path).resolve()
             try:

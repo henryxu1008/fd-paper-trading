@@ -115,7 +115,9 @@ class AccountRepository:
         if eager:
             stmt = stmt.options(selectinload(Account.positions), selectinload(Account.orders))
         if for_update:
-            stmt = stmt.with_for_update()
+            # A session may already hold this object (e.g. strategy or post-fill read).
+            # Acquiring the row lock alone does not refresh the identity map.
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         res = await self.session.execute(stmt)
         return res.scalar_one_or_none()
 

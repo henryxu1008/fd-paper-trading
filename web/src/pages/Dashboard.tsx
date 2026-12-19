@@ -9,6 +9,7 @@ import Watchlist from "../components/Watchlist";
 import OrderPanel from "../components/OrderPanel";
 import PriceChart from "../components/PriceChart";
 import DailyPnl from "../components/DailyPnl";
+import { LOCAL_PAPER } from "../lib/localPaper";
 import { SelectedSymbolProvider, useSelectedSymbol } from "../store/selectedSymbol";
 
 export default function Dashboard() {
@@ -78,7 +79,7 @@ function DashboardContent({ accountId }: { accountId: string }) {
 
       <div className="card row gap8">
         <label className="row gap8">
-          <span className="muted" style={{ fontSize: 12 }}>Deposit / withdraw</span>
+          <span className="muted" style={{ fontSize: 12 }}>{LOCAL_PAPER ? "Add virtual cash" : "Deposit / withdraw"}</span>
           <input
             style={{ width: 120 }}
             inputMode="decimal"

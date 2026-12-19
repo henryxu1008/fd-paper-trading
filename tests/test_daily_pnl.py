@@ -118,7 +118,7 @@ async def _settle_lots_today(session, account_id) -> None:
 
     from fd_paper_trading.persistence.models import PositionLot
 
-    yesterday = date.today() - timedelta(days=1)
+    yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
     lots = (await session.execute(
         select(PositionLot).where(PositionLot.account_id == account_id)
     )).scalars().all()
@@ -175,7 +175,7 @@ async def test_lifetime_realized_does_not_leak_into_today(
     assert fill.realized_pnl == _net_realized(Decimal("400"), Decimal("5"), Decimal("180")), "5 股 ×(180-100) 扣卖出费"
     await _backdate(app, fill.id, datetime.now(timezone.utc) - timedelta(days=1))
 
-    scripted.bars["AAPL"] = [_bar(date.today() - timedelta(days=1), "100")]
+    scripted.bars["AAPL"] = [_bar(datetime.now(timezone.utc).date() - timedelta(days=1), "100")]
     scripted.quotes["AAPL"] = _quote("100")
     body = await _get(client, headers, account_id)
 
@@ -196,7 +196,7 @@ async def test_unrealized_uses_previous_close_not_entry_price(
     headers, account_id = await _setup(
         app, client, auth_headers, create_account, place_order, scripted, qty="10"
     )
-    scripted.bars["AAPL"] = [_bar(date.today() - timedelta(days=1), "110")]
+    scripted.bars["AAPL"] = [_bar(datetime.now(timezone.utc).date() - timedelta(days=1), "110")]
     scripted.quotes["AAPL"] = _quote("120")
 
     body = await _get(client, headers, account_id)
@@ -215,7 +215,7 @@ async def test_missing_previous_close_is_reported_not_substituted(
         app, client, auth_headers, create_account, place_order, scripted
     )
     # 只有今天这根（盘中最新），没有更早的 ⇒ 无法确定"昨收"
-    scripted.bars["AAPL"] = [_bar(date.today(), "130")]
+    scripted.bars["AAPL"] = [_bar(datetime.now(timezone.utc).date(), "130")]
     scripted.quotes["AAPL"] = _quote("120")
 
     body = await _get(client, headers, account_id)
@@ -234,7 +234,7 @@ class _FrozenDatetime(datetime):
     [00:00, 09:00)，不再依赖跑测试的时刻。
     """
 
-    pinned = datetime.combine(date.today(), datetime.min.time(), timezone.utc) + timedelta(hours=12)
+    pinned = datetime.combine(datetime.now(timezone.utc).date(), datetime.min.time(), timezone.utc) + timedelta(hours=12)
 
     @classmethod
     def now(cls, tz=None):
@@ -261,8 +261,8 @@ async def test_configured_day_boundary_is_applied(
     headers, account_id = await _setup(
         app, client, auth_headers, create_account, place_order, scripted
     )
-    scripted.bars["AAPL"] = [_bar(date.today() - timedelta(days=1), "100")]
-    base = datetime.combine(date.today(), datetime.min.time(), timezone.utc)
+    scripted.bars["AAPL"] = [_bar(datetime.now(timezone.utc).date() - timedelta(days=1), "100")]
+    base = datetime.combine(datetime.now(timezone.utc).date(), datetime.min.time(), timezone.utc)
 
     early = await _sell(client, app, headers, account_id, place_order, scripted, price="180")
     assert early.realized_pnl == _net_realized(Decimal("400"), Decimal("5"), Decimal("180"))
@@ -316,7 +316,7 @@ async def test_legacy_fill_without_attribution_is_reported_not_counted_as_zero(
         legacy.realized_pnl = None  # 模拟升级前写入的历史成交
         await session.commit()
 
-    scripted.bars["AAPL"] = [_bar(date.today() - timedelta(days=1), "100")]
+    scripted.bars["AAPL"] = [_bar(datetime.now(timezone.utc).date() - timedelta(days=1), "100")]
     scripted.quotes["AAPL"] = _quote("100")  # 现价=昨收 ⇒ 未实现为 0，看的只是归属
     body = await _get(client, headers, account_id)
 

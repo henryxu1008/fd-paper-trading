@@ -119,7 +119,9 @@ class StopSweeper:
             async with db.session_factory() as session:
                 # FOR UPDATE serializes with a concurrent placement on the same
                 # account: both paths read-modify-write cash/positions.
-                account = await session.get(Account, account_id, with_for_update=True)
+                account = await session.get(
+                    Account, account_id, with_for_update=True, populate_existing=True,
+                )
                 if account is None:
                     continue
                 try:

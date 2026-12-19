@@ -2,6 +2,7 @@ import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../store/auth";
 import AccountSwitcher from "./AccountSwitcher";
 import SymbolSearch from "./SymbolSearch";
+import { LOCAL_PAPER } from "../lib/localPaper";
 
 export default function Layout() {
   const logout = useAuth((s) => s.logout);
@@ -25,13 +26,15 @@ export default function Layout() {
           flexWrap: "wrap",
         }}
       >
-        <strong style={{ fontSize: 16 }}>fd-paper-trading</strong>
+        <strong style={{ fontSize: 16 }}>{LOCAL_PAPER ? "Paper Trading" : "fd-paper-trading"}</strong>
+        {LOCAL_PAPER && <span className="muted">模拟行情 · 虚拟资金</span>}
         <nav style={{ display: "flex", gap: 12 }}>
           <NavLink to="/" end>
             Dashboard
           </NavLink>
+          {LOCAL_PAPER && <NavLink to="/instruments/BTC-USD">交易终端</NavLink>}
           <NavLink to="/orders">Orders</NavLink>
-          <NavLink to="/strategies">Strategies</NavLink>
+          {!LOCAL_PAPER && <NavLink to="/strategies">Strategies</NavLink>}
           <NavLink to="/settings/tokens">API tokens</NavLink>
         </nav>
         <div style={{ flex: 1, minWidth: 220, maxWidth: 360 }}>
@@ -45,7 +48,7 @@ export default function Layout() {
           Log out
         </button>
       </header>
-      <main style={{ padding: 16, maxWidth: 1200, margin: "0 auto" }}>
+      <main style={{ padding: 16, maxWidth: LOCAL_PAPER ? 1500 : 1200, margin: "0 auto" }}>
         <Outlet />
       </main>
     </div>
