@@ -17,6 +17,7 @@ from .persistence.base import init_db
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=38581)
+    parser.add_argument("--exchange", action="store_true", help="Enable the local multi-market paper venue")
     args = parser.parse_args()
 
     dsn = os.environ.get("PAPER_DATABASE_URL", "")
@@ -33,9 +34,10 @@ def main() -> None:
         parser.error("Use an explicit loopback PostgreSQL DSN for paper_trading_local")
 
     root = Path(__file__).resolve().parents[2]
-    dist = root / "web" / "dist"
+    dist = root / "web" / ("dist-exchange" if args.exchange else "dist")
     if not (dist / "index.html").is_file():
-        parser.error("Build web first: npm run build -- --mode local-paper")
+        mode = "paper-exchange" if args.exchange else "local-paper"
+        parser.error(f"Build web first: npm run build -- --mode {mode}")
     # Neither the upstream .env nor inherited admin/issuer settings belongs here.
     os.environ["FD_ADMIN_EMAILS"] = ""
     os.environ["JWT_SECRET"] = secrets.token_urlsafe(48)
@@ -43,7 +45,7 @@ def main() -> None:
     os.environ["JWT_ISSUER"] = "fd-paper-trading-local"
     os.environ["ACCOUNT_CURRENCY"] = "USD"
     get_settings.cache_clear()
-    app = create_app(database_url=dsn, web_dist_dir=dist, paper_only=True)
+    app = create_app(database_url=dsn, web_dist_dir=dist, paper_only=True, paper_exchange=args.exchange)
 
     async def run() -> None:
         try:

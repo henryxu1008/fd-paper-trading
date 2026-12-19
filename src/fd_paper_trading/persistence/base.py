@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from sqlalchemy import MetaData
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -12,7 +13,15 @@ from sqlalchemy.orm import DeclarativeBase
 
 
 class Base(DeclarativeBase):
-    """Declarative base for all ORM models."""
+    """Only the common tables managed by Alembic belong to this metadata."""
+
+
+class LocalExerciseBase(DeclarativeBase):
+    """Classic loopback-only scenario tables."""
+
+
+class ExchangeBase(DeclarativeBase):
+    """Automatic loopback-only exchange, independent of the classic exercise."""
 
 
 @dataclass
@@ -21,6 +30,7 @@ class Database:
 
     engine: AsyncEngine
     session_factory: async_sessionmaker[AsyncSession]
+    local_schemas: tuple[MetaData, ...] = ()
 
 
 def create_database(
@@ -59,6 +69,8 @@ def create_database(
 
 
 async def init_db(database: Database) -> None:
-    """Create all tables. Used for SQLite/tests and first-run bootstrapping."""
+    """Bootstrap shared tables first, then the local schemas explicitly enabled for this DB."""
     async with database.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        for schema in database.local_schemas:
+            await conn.run_sync(schema.create_all)

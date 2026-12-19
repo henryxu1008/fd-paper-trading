@@ -60,6 +60,9 @@ PRICING_PATH = (
     "fd_paper_trading.execution",
     "fd_paper_trading.strategy.backtester",
     "fd_paper_trading.strategy.sandbox_worker",
+    "fd_paper_trading.paper_exchange.market",
+    "fd_paper_trading.paper_exchange.service",
+    "fd_paper_trading.paper_exchange.leaders",
 )
 
 
