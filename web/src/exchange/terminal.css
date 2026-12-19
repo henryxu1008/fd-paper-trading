@@ -158,6 +158,8 @@ button.depth-row:hover { background: #ffffff14; }
 .form-row a, .form-row b, .estimate dd, .form-row select { color: var(--text); font-weight: 500; }
 .form-row a:hover { color: var(--gold); }
 .form-row select { padding: 5px 10px; }
+.order-ticket .spot-execution select { max-width: 73%; min-height: 36px; text-overflow: ellipsis; }
+.order-ticket .spot-execution + .risk-check { margin-top: -4px; min-height: 26px; }
 .form-row .order-kinds { gap: 9px; }
 .input-row { border-radius: 6px; border: 1px solid var(--line); background: var(--bg); padding: 0 11px; }
 .input-row:focus-within { border-color: var(--gold); }

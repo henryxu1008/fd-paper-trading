@@ -63,6 +63,7 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
     {!!w.currencies?.length && <div className="currency-list">{w.currencies.map(row =>
       <span key={row.asset}><b>{row.asset}</b> {amount(row.amount)} <small>≈ {amount(row.value)} USDT</small></span>)}</div>}
     <div className="asset-links">
+      <Link to="/accounting">{t("资金对账", "Reconciliation")}</Link>
       <Link to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
       <Link to="/trade/BTCUSDT">{t("现货交易", "Spot")}</Link><Link to="/futures/BTCUSDT">{t("永续合约", "Perpetuals")}</Link>
       <Link to="/options/BTCUSDT">{t("期权交易", "Options")}</Link>

@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI):
         if app.state.public_quotes:
             await app.state.exchange_tape.start(app)
         app.state.exchange_sweeper.start()
+        app.state.exchange_accounting.start()
     # Global kill switch: engaged at boot, no live order may rest. Paper is
     # untouched (the sweep filters execution_mode == "live").
     if not app.state.paper_only and getattr(app.state.settings, "live_kill_switch", False):
@@ -76,6 +77,7 @@ async def lifespan(app: FastAPI):
         # recover() resumes them.
         if app.state.exchange_sweeper:
             await app.state.exchange_sweeper.stop()
+            await app.state.exchange_accounting.stop()
             await app.state.exchange_feed.close()
             await app.state.exchange_lab.close()
             await app.state.exchange_workshop.drain()
@@ -200,12 +202,13 @@ def create_app(
             app.include_router(paper_markets.router, prefix="/api/v1")
             if paper_exchange:
                 from ..execution.service import RateLimiter
+                from ..paper_exchange.accounting import Accounting
                 from ..paper_exchange.laboratory import Laboratory
                 from ..paper_exchange.sweeper import ExchangeSweeper
                 from ..paper_exchange.tape import SYNTHETIC
                 from .routes import (
-                    exchange_admin, exchange_bots, exchange_community, exchange_review, exchange_security, exchange_strategies,
-                    exchange_research, exchange_support,
+                    exchange_accounting, exchange_admin, exchange_bots, exchange_community, exchange_research,
+                    exchange_review, exchange_security, exchange_strategies, exchange_support,
                 )
                 from .routes import paper_exchange as exchange_routes
 
@@ -224,8 +227,10 @@ def create_app(
                 app.state.exchange_factor_key = os.environ.get("PAPER_TOTP_KEY")
                 app.state.access_limiter = RateLimiter(rate=0.2, burst=10)
                 app.state.exchange_sweeper = ExchangeSweeper(app)
+                app.state.exchange_accounting = Accounting(app)
                 app.state.exchange_feed = exchange_routes.ExchangeFeed(app.state)
                 app.include_router(exchange_routes.router, prefix="/api/v1")
+                app.include_router(exchange_accounting.router, prefix="/api/v1")
                 app.include_router(exchange_review.router, prefix="/api/v1")
                 app.include_router(exchange_security.router, prefix="/api/v1")
                 app.include_router(exchange_admin.router, prefix="/api/v1")

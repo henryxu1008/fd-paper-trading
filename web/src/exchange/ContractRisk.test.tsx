@@ -156,11 +156,12 @@ describe("paper margin controls and estimates", () => {
     for (const value of ["全仓", "单向", "2.5%", "0.05%", "-0.05 USDT"]) expect(screen.getByText(value)).toBeVisible();
   });
 
-  it("preserves the other exit and trailing percent when confirming a dragged TP line", () => {
+  it("preserves the other exit and trailing percent when confirming a dragged TP line", async () => {
     account = { ...account, active: [active] };
     render(<PositionDialog id={active.id} initial="protect" close={vi.fn()} suggested={{ take_profit: "55000" }} />);
     expect(screen.queryByRole("button", { name: "追加保证金" })).toBeNull();
     click("保存设置");
+    expect(await screen.findByText(/请求未完成/)).toBeVisible();
     expect(run).toHaveBeenCalledWith(expect.objectContaining({
       id: active.id, action: "protect", stop_loss: "48000", take_profit: "55000", trail_pct: "3",
     }));
@@ -204,10 +205,11 @@ describe("spot OCO", () => {
     click("100%");
     click("模拟OCO 卖出 BTC");
     expect(run.mock.calls[0][0].order).toMatchObject({ side: "SELL", quantity: "0.01", oco: true });
+    expect(run.mock.calls[0][0].order).not.toHaveProperty("time_in_force");
     click("市价单");
     click("模拟卖出 BTC");
     expect(run.mock.calls[1][0].order).toEqual({
-      side: "SELL", symbol: btc.symbol, product: "spot", quantity: "0.01", quoted_at: snapshot.time,
+      side: "SELL", symbol: btc.symbol, product: "spot", quantity: "0.01", quoted_at: snapshot.time, time_in_force: "IOC",
     });
   });
 });

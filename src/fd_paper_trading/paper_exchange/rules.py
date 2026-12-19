@@ -9,6 +9,7 @@ from .catalogue import FUTURES_FEE, LEVERAGES, MAINTENANCE, PAIRS, SPOT_FEE, Pai
 from .models import Trade
 
 ZERO = Decimal(0)
+ACTIVE = ("PENDING", "ACTIVE")
 FUNDING_INTERVAL = 8 * 3600
 FUNDING_RATE = Decimal("0.0001")  # One basis point for the synthetic funding schedule.
 CASH_STEP = Decimal("0.00000001")
@@ -32,6 +33,15 @@ def spot_amount(notional: Decimal, buy: bool) -> tuple[Decimal, Decimal]:
     fee = cash(notional * SPOT_FEE, debit=True)
     net = cash(notional + fee, debit=True) if buy else cash(notional - fee)
     return net, fee
+
+
+def order_reserve(trade: Trade, price: Decimal, size: Decimal) -> Decimal:
+    """Cash required for a pending order or fill, shared by matching and journal replay."""
+    pair = PAIRS[trade.symbol]
+    if trade.product == "spot":
+        return spot_cost(pair, price, size, True)[0] if trade.side == "BUY" else ZERO
+    value = size * price / pair.quote_per_usdt
+    return cash(value / trade.leverage, debit=True) + cash(value * FUTURES_FEE, debit=True)
 
 
 def _position(side: str, size: Decimal, price: Decimal, leverage: int, maintenance=MAINTENANCE) -> IsolatedPosition:

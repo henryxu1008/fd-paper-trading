@@ -12,20 +12,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.errors import APIError
 from ..persistence.models import User
-from . import assets, inbox, risk
+from . import advanced, assets, inbox, risk
 from .copying import Copier
 from .cross_replay import CrossReplay
-from .catalogue import FUTURES_FEE, GRANT, LEVERAGES, PAIRS, Pair
+from .catalogue import GRANT, LEVERAGES, PAIRS, Pair
 from .events import PROTECTION, check, synthetic_event
-from .matching import fill_facts, settle_spot, walk
+from .matching import fill_facts, quote_depth, settle_spot, walk
 from .models import Entry, Holding, Trade, Wallet
 from .rules import (
-    FUNDING_INTERVAL, ZERO, cash, futures_payout, is_cross, margin_cost, number,
-    option_payout, option_terms, spot_amount, spot_cost,
+    ACTIVE, FUNDING_INTERVAL, ZERO, cash, futures_payout, is_cross, margin_cost, number,
+    option_payout, option_terms, order_reserve, spot_amount,
 )
 from .tape import SYNTHETIC, Frame, Tape, session_open
 
-ACTIVE = ("PENDING", "ACTIVE")
 MAX_ACTIVE = 100
 
 
@@ -60,14 +59,6 @@ def _protection(trade: Trade, intent: dict, mark: Decimal) -> dict:
                 raise APIError("invalid_protection", "Check the direction of your protective prices")
         plan[field] = intent[field]
     return plan
-
-
-def _reserve(trade: Trade, price: Decimal, size: Decimal) -> Decimal:
-    pair = PAIRS[trade.symbol]
-    if trade.product == "spot":
-        return spot_cost(pair, price, size, True)[0] if trade.side == "BUY" else ZERO
-    value = size * price / pair.quote_per_usdt
-    return cash(value / trade.leverage, debit=True) + cash(value * FUTURES_FEE, debit=True)
 
 
 def _next_funding(ts: int) -> int:
@@ -116,7 +107,10 @@ class Exchange:
             raise APIError("insufficient_usdt", "Insufficient virtual USDT")
         wallet.available += amount
         wallet.sequence += 1
+        # A delayed replay can execute on yesterday's quote but enter today's journal.
+        facts["booked_at"] = self.clock()
         if trade:
+            facts.update(symbol=trade.symbol, product=trade.product, side=trade.side)
             facts.setdefault("quantity", number(trade.quantity))
             facts.setdefault("entry_price", number(trade.entry_price))
             facts.setdefault("collateral", number(trade.collateral) if trade.product != "spot" else None)
@@ -172,8 +166,9 @@ class Exchange:
             price = trade.limit_price or Decimal(trade.plan["stop_price"])
             if trade.plan.get("oco") and trade.side == "BUY":
                 price = max(price, Decimal(trade.plan["stop_price"]))
-            trade.collateral = _reserve(trade, price, trade.quantity)
-        return self._book(wallet, trade, "HOLD", -trade.collateral, ts, price=number(trade.limit_price))
+            trade.collateral = order_reserve(trade, price, trade.quantity)
+        return self._book(wallet, trade, "HOLD", -trade.collateral, ts, price=number(trade.limit_price),
+                          reserved=number(trade.collateral))
 
     async def _cancel(self, wallet, trade, now, reason=None):
         if trade.status != "PENDING":
@@ -185,45 +180,50 @@ class Exchange:
         trade.collateral = ZERO
         trade.status, trade.finished_at = "CANCELLED", now
         self.active_count -= 1
-        return self._book(wallet, trade, "CANCEL", release, now, price=number(trade.limit_price), reason=reason)
+        return self._book(wallet, trade, "CANCEL", release, now, price=number(trade.limit_price),
+                          released=number(release), reason=reason)
 
     async def _match(self, wallet, trade, frame, ts):
         """GTC limits keep their unfilled reservation. Market remainders are IOC."""
         pending = trade.status == "PENDING"
         buy = trade.side in ("BUY", "LONG")
-        original = wallet.liquidity
+        if pending:
+            advanced.release(trade, ts)
+            advanced.consume_queue(wallet, trade, self.trades, frame)
         plan = trade.plan or {}
         # Keep the submitted limit on the immutable order record. A triggered
         # stop uses an IOC market execution, never that limit.
         limit = None if plan.get("oco_leg") == "stop" else trade.limit_price
-        result = walk(wallet, frame, buy, trade.quantity, limit)
+        size = Decimal(plan["visible_quantity"]) if "visible_quantity" in plan else trade.quantity
+        result, liquidity = quote_depth(wallet, frame, buy, size, limit)
+        tif = plan.get("time_in_force")
+        if tif == "FOK" and result.filled_quantity != trade.quantity:
+            raise APIError("fok_unfilled", "Not enough eligible depth for the entire order", 409)
         if not result.filled_quantity:
             if pending:
                 if not limit and (not plan.get("oco") or plan.get("oco_leg")):
                     return await self._cancel(wallet, trade, ts, "no_depth")
                 return None
-            if trade.limit_price:
+            if trade.limit_price and tif != "IOC":
                 return await self._hold(wallet, trade, ts)
             raise APIError("no_depth", "No remaining quantity at the displayed prices", 409)
         filled = result.filled_quantity
         remaining = trade.quantity - filled
         protective = plan.get("oco") and not plan.get("oco_limit")
-        keep = remaining > 0 and bool(limit or protective)
+        keep = remaining > 0 and bool(limit or protective) and tif != "IOC"
         release = trade.collateral if pending else ZERO
-        reserve = _reserve(trade, trade.limit_price, remaining) if keep else ZERO
-        cost = _reserve(trade, result.avg_fill_price, filled)
+        reserve = order_reserve(trade, trade.limit_price, remaining) if keep else ZERO
+        cost = order_reserve(trade, result.avg_fill_price, filled)
         if trade.side == "BUY":
             gross = sum(p * q for p, q in result.fills)
             cost = spot_amount(gross / PAIRS[trade.symbol].quote_per_usdt, True)[0]
         if pending and release + wallet.available < cost + reserve:
             # Stops and short limit entries can gap beyond the reservation.
-            wallet.liquidity = original
             return await self._cancel(wallet, trade, ts, "insufficient_usdt")
         if pending and cost + reserve > release and self.monitor:
             # A stop can gap through its reservation while other cross positions
             # need cash. Do not use the additional cash pledged to those lots.
             if cost + reserve - release > self.monitor.spendable(wallet.available, self.trades, ts):
-                wallet.liquidity = original
                 return await self._cancel(wallet, trade, ts, "cross_margin")
         if trade.product == "futures":
             gross = result.avg_fill_price * filled + (trade.limit_price * remaining if keep else ZERO)
@@ -232,11 +232,11 @@ class Exchange:
             except APIError as error:
                 if not pending:
                     raise
-                wallet.liquidity = original
                 return await self._cancel(wallet, trade, ts, error.code)
         if pending and keep and trade.product == "futures" and self.active_count >= MAX_ACTIVE:
-            wallet.liquidity = original
             return await self._cancel(wallet, trade, ts, "too_many_active")
+        wallet.liquidity = liquidity
+        advanced.after_fill(trade, filled, remaining, ts, wallet.sequence + 1)
         if pending and trade.side == "SELL":
             holding = await self._holding(trade.symbol)
             holding.locked -= filled if keep else trade.quantity
@@ -244,7 +244,8 @@ class Exchange:
             # A quote touching the limit is insufficient. An earlier order may
             # have exhausted this frame's depth, leaving the stop in force.
             trade.plan = {**plan, "oco_leg": "limit", "triggered_at": ts}
-        facts = dict(fill_facts(result), remaining=number(remaining), resting=keep, sample=frame.at)
+        facts = dict(fill_facts(result), remaining=number(remaining), resting=keep,
+                     reserved=number(reserve), sample=frame.at)
         if keep:
             # A partial perpetual entry creates its own lot. Its parent
             # keeps the original id so cancellation affects only the unfilled size.
@@ -339,6 +340,8 @@ class Exchange:
             trade.plan.update(_protection(trade, intent, frame.mark), oco=True)
         if product == "options":
             basis = frame.mark
+        if product == "spot":
+            advanced.configure(trade, intent, frame, wallet, self.trades, basis)
         if side != "SELL" and basis * qty / pair.quote_per_usdt < 1:
             raise APIError("minimum_order", "Minimum notional is 1 virtual USDT")
         self.session.add(trade)
@@ -495,7 +498,7 @@ class Exchange:
                 event = synthetic_event(t, now)
                 if event:
                     ts, reason = event
-                    heapq.heappush(queue, (ts, priority(t), t, self.tape.frame(t.symbol, ts), reason))
+                    heapq.heappush(queue, (ts, priority(t, ts, reason), t, self.tape.frame(t.symbol, ts), reason))
                 elif is_cross(t) or now - t.checked_at >= 60 or (t.plan or {}).get("trail_pct"):
                     t.checked_at = now
             else:
@@ -503,12 +506,12 @@ class Exchange:
                     if frame.at > t.checked_at:
                         reason = check(t, frame)
                         if reason:
-                            heapq.heappush(queue, (frame.at, priority(t), t, frame, reason))
+                            heapq.heappush(queue, (frame.at, priority(t, frame.at, reason), t, frame, reason))
                             return
                 t.checked_at = max(t.checked_at, self.frames[t.symbol].at)
 
-        def priority(t):
-            return t.created_at, (t.plan or {}).get("queued_at_sequence", 0), next(serial)
+        def priority(t, ts, reason):
+            return (*advanced.priority(t, ts, reason), next(serial))
 
         for trade in trades:
             schedule(trade)
@@ -615,5 +618,7 @@ class Exchange:
             entry.request_id, entry.intent = request_id, intent
         await self.session.commit()
         reference = entry.trade_id or (entry.detail or {}).get("copy_id") or entry.request_id
+        if (entry.detail or {}).get("parent_id") and (entry.detail.get("plan") or {}).get("time_in_force"):
+            reference = entry.detail["parent_id"]
         return {"replayed": bool(previous), "id": str(reference), "event": entry.kind,
                 "execution": entry.detail}

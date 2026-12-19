@@ -21,6 +21,7 @@ vi.mock("lightweight-charts", () => ({
 }));
 
 const day = 86400;
+const showModal = HTMLDialogElement.prototype.showModal;
 const today = Math.floor(wallet.time / day) * day;
 const order = {
   id: "parent", sequence: 10, created_at: today, symbol: btc.symbol, product: "spot", side: "BUY",
@@ -67,6 +68,7 @@ beforeEach(() => {
   api.post.mockResolvedValue({ data: { event: "CANCEL", id: order.id } });
 });
 afterEach(() => {
+  HTMLDialogElement.prototype.showModal = showModal;
   cleanup();
   cache.clear();
   useAuth.getState().logout();
@@ -95,6 +97,47 @@ it("exports the full filtered range, clears the cursor on filter change and canc
   expect(api.get).toHaveBeenCalledWith("/exchange/orders", expect.objectContaining({ params: { ...params, status: "PARTIAL" } }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/orders/parent/cancel",
     { request_id: expect.any(String) }, expect.anything()));
+});
+
+it("keeps partial IOC fills visible without exposing a cancel action on the discarded remainder", async () => {
+  const get = api.get.getMockImplementation()!;
+  api.get.mockImplementation((path: string, params: unknown) => path.endsWith("/orders")
+    ? Promise.resolve({ data: { items: [{ ...order, plan: { time_in_force: "IOC" } }] } })
+    : get(path, params));
+  renderPage("/orders");
+  const table = await screen.findByRole("table");
+  expect(table).toHaveTextContent("部分成交");
+  expect(table).toHaveTextContent("IOC");
+  expect(within(table).queryByRole("button", { name: "撤单" })).toBeNull();
+});
+
+it("applies queue updates from the same account sequence to the order center", async () => {
+  renderPage("/orders");
+  const table = await screen.findByRole("table");
+  cache.setQueryData(["exchange", "portfolio"], { ...wallet,
+    active: [{ id: order.id, plan: { time_in_force: "GTC", post_only: true, queue: true, queue_ahead: "0.032" } }] });
+  await waitFor(() => expect(table).toHaveTextContent("前方排队量 0.032"));
+  expect(table).toHaveTextContent("Post Only");
+  expect(api.get.mock.calls.filter(([path]) => path.endsWith("/orders"))).toHaveLength(1);
+});
+
+it("keeps historical slice progress and delayed booking time without advertising a cancelled release", async () => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  const get = api.get.getMockImplementation()!;
+  const plan = { time_in_force: "GTC", twap_slices: 5, twap_interval: 30, released_slices: 2, next_at: today + 60 };
+  const event = { kind: "CANCEL", sequence: 12, plan, time: today + 35, booked_at: today + 48, amount: "2", balance: "650" };
+  api.get.mockImplementation((path: string, params: unknown) => path.endsWith("/orders")
+    ? Promise.resolve({ data: { items: [{ ...order, status: "CANCELLED", plan, entries: [event] }] } })
+    : get(path, params));
+  renderPage("/orders");
+  const table = await screen.findByRole("table");
+  expect(table).toHaveTextContent("2/5");
+  fireEvent.click(within(table).getByRole("button", { name: "详情" }));
+  expect(screen.getByText("2 / 5")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /#12/ }));
+  expect(screen.getByText("入账时间 (UTC)")).toBeVisible();
+  expect(screen.getByText(/00:00:48/)).toBeVisible();
+  expect(screen.queryByText(/下次释放/)).toBeNull();
 });
 
 it("rejects invalid dates before fetching or exporting, then restores the UTC 30-day range", async () => {

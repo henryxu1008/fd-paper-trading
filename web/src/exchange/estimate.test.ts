@@ -36,6 +36,49 @@ describe("decimal order sizing", () => {
     expect(validAmount("0.000001")).toBe(true);
     expect(validAmount("999999999.999999")).toBe(true);
   });
+  it("cancels the residual for IOC and prices a rejected FOK at zero exposure", () => {
+    const levels = [
+      { price: btc.ask, quantity: 0.004, total: 0.004 },
+      { price: "50010", quantity: 0.006, total: 0.01 },
+    ];
+    const ioc = preview({ limit: btc.ask, levels, execution: { time_in_force: "IOC" } });
+    expect(ioc.pending).toBe(false);
+    expect(ioc.notional.toFixed()).toBe("200.005");
+    expect(ioc.cash.toFixed()).toBe("200.205005");
+    expect(ioc.left.toFixed()).toBe("0.006");
+    expect(ioc.depthLimit).toBe(0.004);
+    expect(ioc.orderValue.toFixed()).toBe("500.0125");
+    expect(ioc.sizeFor("1000", 100)).toBe("0.004");
+    const fok = preview({ limit: btc.ask, levels, execution: { time_in_force: "FOK" } });
+    expect(fok.pending).toBe(false);
+    expect(fok.filled.isZero() && fok.cash.isZero() && fok.fee.isZero()).toBe(true);
+    expect(fok.left.toFixed()).toBe("0.01");
+    const full = preview({ levels, execution: { time_in_force: "FOK" } });
+    expect(full.filled.toFixed()).toBe("0.01");
+    const post = preview({ limit: btc.ask, levels, execution: { time_in_force: "GTC", post_only: true } });
+    expect(post.rejected).toBe(true);
+    expect(post.pending).toBe(false);
+    expect(post.filled.isZero() && post.fee.isZero() && post.cash.isZero()).toBe(true);
+    const empty = preview({ levels: [], execution: { time_in_force: "FOK" } });
+    expect(empty.rejected && empty.filled.isZero()).toBe(true);
+  });
+  it("crosses only the released slice and reserves every remaining lot at the limit", () => {
+    const levels = [{ price: btc.ask, quantity: 1, total: 1 }];
+    const ice = preview({ limit: "60000", levels, execution: { display_quantity: "0.003" } });
+    expect(ice.filled.toFixed()).toBe("0.003");
+    expect(ice.left.toFixed()).toBe("0.007");
+    expect(ice.cash.toFixed()).toBe("570.57375375");
+    const twap = preview({ limit: "60000", levels, execution: { twap_slices: 3 } });
+    expect(twap.visible.toFixed()).toBe("0.003333");
+    expect(twap.left.toFixed()).toBe("0.006667");
+    expect(twap.pending).toBe(true);
+    for (const policy of [{ display_quantity: "0.003" }, { twap_slices: 3 }]) {
+      const spec = { limit: "60000", levels, execution: policy };
+      const q = preview(spec).sizeFor("200", 100);
+      expect(preview(spec, q).cash.lte("200")).toBe(true);
+      expect(preview(spec, new Decimal(q).plus(rules.quantity_step).toFixed()).cash.gt("200")).toBe(true);
+    }
+  });
   it("separates the executable price and pending reserve", () => {
     expect(preview({}).notional.toFixed()).toBe("500.0125");
     expect(preview({}).cash.toFixed()).toBe("500.5125125");

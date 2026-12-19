@@ -110,6 +110,12 @@ class Spot(ProtectiveOrder):
     product: Literal["spot"]
     side: Literal["BUY", "SELL"]
     oco: StrictBool | None = None
+    time_in_force: Literal["IOC", "FOK", "GTC"] | None = None
+    post_only: StrictBool | None = None
+    queue: StrictBool | None = None
+    display_quantity: _Amount | None = None
+    twap_slices: StrictInt | None = None
+    twap_interval: StrictInt | None = None
 
 
 class Futures(ProtectiveOrder):

@@ -8,6 +8,9 @@ test("inspect venue status and reuse a closed interval for CSV", async ({ page }
   await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
   const errors: Error[] = [];
   page.on("pageerror", error => errors.push(error));
+  // Let the lazy login destination load before navigating away. WebKit
+  // reports aborted stylesheet requests as page errors.
+  await expect(page.locator("#order")).toBeVisible();
   await page.goto("/markets");
   await page.locator(".market-title").getByRole("link", { name: "数据中心" }).click();
   const monitor = page.locator(".monitor-rows");

@@ -223,6 +223,14 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 [回测页](http://127.0.0.1:38981/research)支持 1–4 个加密现货品种，按日或日内周期模拟费用、滑点、成交量和延迟，比较参数、滚动样本外表现、基准与历史成交偏差。报告按账户保存，可对比版本和导出。带入单个品种后，策略中心会用持续模拟的 4 小时规则重新预览，启动仍需确认。详见[回测与复算](./docs/paper-exchange/research.md)。
 
+## V2.7 高级订单与撮合引擎
+
+[现货终端](http://127.0.0.1:38981/trade/BTCUSDT)支持 IOC、FOK、Post Only、冰山、TWAP 及限价排队模拟。可在[订单中心](http://127.0.0.1:38981/orders)跟踪母单的已成交量、展示量、排队和释放进度，撤销未成交部分。详见[成交规则与验证方法](./docs/paper-exchange/advanced.md)。
+
+## V2.8 资金与账务体系
+
+在钱包打开[资金对账](http://127.0.0.1:38981/accounting)，检查余额、冻结、持仓和资金流水差异，查看 UTC 日结及账户快照，或手动全量复核。详见[账务口径和异常定位](./docs/paper-exchange/accounting.md)。Windows 管理员可按[本机备份与恢复](./docs/paper-exchange/recovery.md)创建加密归档并在临时 PostgreSQL 中验证。默认恢复命令只演练，切换数据库需要停机并确认。
+
 ## 代码与运行边界
 
 - `scripts/start-paper-exchange.ps1` 最终调用 `scripts/start-paper-local.ps1 -Exchange` 和 `python -m fd_paper_trading.local_paper --port 38981 --exchange`。只有显式本机模拟模式和指定的回环 PostgreSQL 数据库能挂载 `/api/v1/exchange`。本机入口不挂载实盘配置、自定义策略执行接口或 MCP。

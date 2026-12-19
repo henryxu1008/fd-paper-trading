@@ -44,3 +44,8 @@ node_modules/
 # -A` from publishing it to this *public* repo. (The internal `paas` repo tracks
 # its graph deliberately; if that is wanted here too, drop this line.)
 graphify-out/
+
+# Local practice exchange archives and host-only secrets
+*.fdbackup
+backup-key.xml
+totp-key.xml
