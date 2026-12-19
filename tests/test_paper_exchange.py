@@ -83,6 +83,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
             "exchange_reconciliations", "exchange_statements",
             "exchange_social_profiles", "exchange_social_items", "exchange_social_saves",
             "exchange_social_reports", "exchange_social_requests",
+            "exchange_assignments", "exchange_operations", "exchange_bulletins", "exchange_activity_members",
             "exchange_wallets", "exchange_holdings", "exchange_trades", "exchange_entries", "exchange_following",
         }
         assert len(LocalExerciseBase.metadata.tables) == 6
@@ -92,6 +93,16 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
         async with other.state.db.engine.connect() as conn:
             tables = await conn.run_sync(lambda db: inspect(db).get_table_names())
         assert set(tables) == set(Base.metadata.tables)
+        # Neither the classic local simulator nor a general store mounts the
+        # assistant, staff permissions, or venue analytics.
+        for app in (classic, other):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                for path in ("/assistant", "/community/portal", "/admin/analytics"):
+                    assert (await client.get(BASE + path)).status_code == 404
+                # The optional built SPA has a catch-all GET route that returns
+                # method-not-allowed for POST. Without that build there is no route.
+                response = await client.post(BASE + "/assistant", json={"question": "Explain the current market"})
+                assert response.status_code in (404, 405)
     finally:
         for app in (venue, classic, other):
             await app.state.db.engine.dispose()

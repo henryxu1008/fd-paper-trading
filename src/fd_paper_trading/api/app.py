@@ -3,7 +3,6 @@
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
-from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -14,7 +13,7 @@ from ..config import get_settings
 from ..execution import PaperExecutionService
 from ..execution.stop_sweeper import StopSweeper
 from ..marketdata import MarketDataProvider, build_market_data_provider
-from ..persistence.base import Database, ExchangeBase, LocalExerciseBase, create_database
+from ..persistence.base import Database, LocalExerciseBase, create_database
 from ..realtime import ConnectionManager
 from ..strategy.runner import PaperRunSupervisor
 from ..wellknown import register as register_well_known
@@ -60,14 +59,9 @@ async def lifespan(app: FastAPI):
         await state.stop_sweeper.start()
         cleanup.push_async_callback(state.stop_sweeper.stop)
         if state.exchange_sweeper:
-            # Release already acquired resources even if the database refuses
-            # a duplicate scheduler or the public collector cannot start.
-            cleanup.callback(state.telemetry.provider.shutdown)
-            cleanup.push_async_callback(state.exchange_workshop.drain)
-            cleanup.push_async_callback(state.exchange_lab.close)
-            cleanup.push_async_callback(state.exchange_feed.close)
-            await state.exchange_runtime.start()
-            cleanup.push_async_callback(state.exchange_runtime.stop)
+            from .venue import start_venue
+
+            await start_venue(state, cleanup)
         if not state.paper_only and getattr(state.settings, "live_kill_switch", False):
             from ..live.reconcile import cancel_resting_live_orders
 
@@ -190,54 +184,9 @@ def create_app(
             app.include_router(paper_perpetual.router, prefix="/api/v1")
             app.include_router(paper_markets.router, prefix="/api/v1")
             if paper_exchange:
-                from ..execution.service import RateLimiter
-                from ..paper_exchange.accounting import Accounting
-                from ..paper_exchange.feed import ExchangeFeed
-                from ..paper_exchange.laboratory import Laboratory
-                from ..paper_exchange.runtime import Runtime
-                from ..paper_exchange.sweeper import ExchangeSweeper
-                from ..paper_exchange.tape import SYNTHETIC
-                from ..paper_exchange.telemetry import Telemetry, TraceRequests
-                from .routes import (
-                    exchange_accounting, exchange_admin, exchange_bots, exchange_community, exchange_research,
-                    exchange_review, exchange_security, exchange_social, exchange_strategies, exchange_support,
-                )
-                from .routes import paper_exchange as exchange_routes
+                from .venue import attach_venue
 
-                app.state.db.local_schemas += (ExchangeBase.metadata,)
-                app.state.exchange_clock = lambda: int(app.state.paper_market_clock().timestamp())
-                app.state.public_quotes = public_quotes
-                app.state.exchange_tape = SYNTHETIC
-                if public_quotes:
-                    from ..paper_exchange.recording import RecordedTape
-                    app.state.exchange_tape = RecordedTape()
-                    app.state.db.exchange_source = app.state.exchange_tape.name
-                app.state.exchange_limiter = RateLimiter(rate=5, burst=15)
-                app.state.social_limiter = RateLimiter(rate=1, burst=12)
-                app.state.bot_preview_limiter = RateLimiter(rate=5, burst=15)
-                app.state.telemetry = Telemetry()
-                app.state.exchange_workshop = exchange_strategies.Workshop(app.state.telemetry)
-                app.state.exchange_lab = Laboratory(app.state.db.session_factory, app.state.exchange_tape,
-                                                    app.state.telemetry)
-                app.state.exchange_instance = uuid4()
-                app.state.exchange_factor_key = os.environ.get("PAPER_TOTP_KEY")
-                app.state.access_limiter = RateLimiter(rate=0.2, burst=10)
-                app.state.exchange_sweeper = ExchangeSweeper(app)
-                app.state.exchange_accounting = Accounting(app)
-                app.state.exchange_feed = ExchangeFeed(app.state)
-                app.state.exchange_runtime = Runtime(app)
-                app.add_middleware(TraceRequests, telemetry=app.state.telemetry)
-                app.include_router(exchange_routes.router, prefix="/api/v1")
-                app.include_router(exchange_social.router, prefix="/api/v1")
-                app.include_router(exchange_accounting.router, prefix="/api/v1")
-                app.include_router(exchange_review.router, prefix="/api/v1")
-                app.include_router(exchange_security.router, prefix="/api/v1")
-                app.include_router(exchange_admin.router, prefix="/api/v1")
-                app.include_router(exchange_support.router, prefix="/api/v1")
-                app.include_router(exchange_strategies.router, prefix="/api/v1")
-                app.include_router(exchange_research.router, prefix="/api/v1")
-                app.include_router(exchange_bots.router, prefix="/api/v1")
-                app.include_router(exchange_community.router, prefix="/api/v1")
+                attach_venue(app, public_quotes=public_quotes)
         elif paper_exchange:
             raise ValueError("The practice exchange requires a dedicated loopback PostgreSQL database")
     if not paper_exchange:

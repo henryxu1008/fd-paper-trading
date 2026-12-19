@@ -161,7 +161,7 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 授权或收回权限都会记入审计并撤销该账户的会话、API 令牌和恢复码。重新登录后从账户中心进入[管理后台](http://127.0.0.1:38981/admin)。管理员可按邮箱搜索、查看启用状态及会话数、停用或恢复账户、撤销登录和 API 令牌、调整资金账户的模拟 USDT。管理员账户不能在网页中被操作。停用会阻止登录并撤销凭据，已有委托和仓位仍按模拟撮合规则执行和结算。
 
-每次写操作需输入管理员当前密码与 3 至 200 个字符的原因。请勿把密码、恢复码等写入原因。调账金额须大于零，单次最多 1,000,000 模拟 USDT，最多 8 位小数，禁止透支。调账按模拟充提进入资金流水，使用同一请求编号重试不会重复入账。目标账户能查看调账标记，只有管理员可以查看操作原因和操作者。审计与操作同事务提交，网页无修改或删除审计的入口。本机数据库所有者仍有直接写入权限。
+每次写操作需输入管理员当前密码与 3 至 200 个字符的原因。请勿把密码、恢复码等写入原因。调账金额须大于零，单次最多 1,000,000 模拟 USDT，最多 8 位小数，禁止透支。调账按模拟充提进入资金流水，使用同一请求编号重试不会重复入账。目标账户能查看调账标记，只有管理员和已授权的审计员可以查看操作原因和操作者。审计与操作同事务提交，网页无修改或删除审计的入口。本机数据库所有者仍有直接写入权限。
 
 ## V1.9 双重验证、在线客服与邀请返佣
 
@@ -238,6 +238,16 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 ## V3.0 平台架构
 
 周期任务由 APScheduler 统一调度，行情采集、账户结算、对账与计算各自限制并发。[管理后台](http://127.0.0.1:38981/admin)可查看任务和告警、追踪请求、导出 Prometheus 指标。详见[运行边界与并发验证](./docs/paper-exchange/platform.md)。Windows 仍可使用原脚本，也可以按[容器部署指南](./docs/paper-exchange/containers.md)在独立端口和数据库启动 Docker Compose 实例。
+
+## V3.1 AI 交易助手
+
+登录后从「更多」打开 [AI 交易助手](http://127.0.0.1:38981/assistant)。可提问“分析我的持仓风险”“复盘最近 7 天交易”，也可选择品种后输入“生成双均线 5/20 策略，预算 1000 USDT”。助手列出引用、数据时点与参数，带入策略中心后先回测，启动需单独确认。
+
+默认使用 [scikit-learn](https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html) 在本机分类，不需要模型密钥。可选用 [Ollama 结构化输出](https://docs.ollama.com/capabilities/structured-outputs)识别意图，使用条件和数据范围见[助手说明](./docs/paper-exchange/assistant.md)。
+
+## V3.2 专业运营后台
+
+由[本机管理员](#本机管理员授权)在[管理后台](http://127.0.0.1:38981/admin)分配运营、经营分析、审计、社区审核或客服角色。使用 [PyCasbin](https://github.com/apache/casbin-pycasbin) 分别授权页面操作与导出。角色变更会撤销该用户的现有凭据。访问[活动中心](http://127.0.0.1:38981/activities)查看生效中的公告与活动。详见[角色矩阵、经营口径与变更审计](./docs/paper-exchange/governance.md)。
 
 ## 代码与运行边界
 

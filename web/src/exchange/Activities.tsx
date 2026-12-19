@@ -5,9 +5,11 @@ import { IconAward, IconCopy, IconFlag, IconGift, IconTrophy, IconUsers } from "
 import { api } from "../api/client";
 import { amount, signed, tone, utc } from "./format";
 import { localError, useT } from "./language";
+import { portalKey, usePortal, type Publication } from "./portal";
 import { Loading } from "./ui";
 import { Protected, Table } from "./Wallet";
 import "./activities.css";
+import "./governance.css";
 
 interface Membership {
   code: string; invited: number; active: number; earned: string; claimed: string; available: string; rate: string;
@@ -18,7 +20,7 @@ interface Board { week: number; end: number; participants: number; leaders: Play
 const base = "/exchange/community";
 const keys = (uid: string) => ["exchange", "portfolio", "community", uid];
 
-function Contest({ uid }: { uid: string }) {
+function Contest({ uid, enrollment }: { uid: string; enrollment: boolean }) {
   const t = useT();
   const [previous, setPrevious] = useState(false);
   const result = useQuery({
@@ -51,7 +53,7 @@ function Contest({ uid }: { uid: string }) {
         </div>
         {mine ? <strong className="my-rank">{mine.rank ? "#" + mine.rank + " · " + signed(mine.score!, 4) + "%"
           : t("暂无排名", "Unranked")}</strong> :
-          !previous && <button className="primary" disabled={enroll.isPending} onClick={() => enroll.mutate(board.week)}>
+          !previous && <button className="primary" disabled={!enrollment || enroll.isPending} onClick={() => enroll.mutate(board.week)}>
             <IconFlag size={16}/>{t("报名参赛", "Enter contest")}</button>}
       </div>
       {enroll.isError && !previous && <p className="down" role="alert">{localError(enroll.error, t)}</p>}
@@ -65,7 +67,7 @@ function Contest({ uid }: { uid: string }) {
   </section>;
 }
 
-function Rewards({ invites, uid }: { invites: boolean; uid: string }) {
+function Rewards({ invites, uid, claims }: { invites: boolean; uid: string; claims: boolean }) {
   const t = useT();
   const cache = useQueryClient();
   const [copy, setCopy] = useState("");
@@ -110,7 +112,7 @@ function Rewards({ invites, uid }: { invites: boolean; uid: string }) {
         </dl>
         <div className="rebate"><div><small>{t("可领取", "Available")} · USDT</small>
           <b>{amount(data.available)}</b></div>
-          <button className="primary" disabled={claim.isPending || Number(data.available) <= 0}
+          <button className="primary" disabled={!claims || claim.isPending || Number(data.available) <= 0}
             onClick={() => claim.mutate("referral")}>{t("领取返佣", "Claim rebate")}</button>
         </div>
       </div>
@@ -121,7 +123,7 @@ function Rewards({ invites, uid }: { invites: boolean; uid: string }) {
         <p>{task.id === "first_fill" ? t("完成首笔模拟成交", "Complete your first fill") :
           t("累计 3 个 UTC 日期有成交", "Trade on three distinct UTC days")}</p>
         <div><b>+{amount(task.reward)} USDT</b>
-          <button className={task.available ? "primary" : "outline"} disabled={!task.available || claim.isPending}
+          <button className={task.available ? "primary" : "outline"} disabled={!claims || !task.available || claim.isPending}
             onClick={() => claim.mutate(task.id)}>{task.claimed ? t("已领取", "Claimed") :
               task.available ? t("领取奖励", "Claim bonus") : Math.min(data.days, task.goal) + " / " + task.goal}</button>
         </div>
@@ -138,6 +140,77 @@ function Rewards({ invites, uid }: { invites: boolean; uid: string }) {
   </>;
 }
 
+function EventEntry({ uid, item }: { uid: string; item: Publication }) {
+  const t = useT();
+  const cache = useQueryClient();
+  const [requestId] = useState(() => crypto.randomUUID());
+  const join = useMutation({
+    mutationFn: async () => api.post(base + "/activities/" + item.id + "/join",
+      { request_id: requestId, revision: item.revision }, { timeout: 10000 }),
+    onSettled: () => cache.invalidateQueries({ queryKey: portalKey(uid) }),
+  });
+  return <article className="gov-row">
+    <div>
+      <h3>{item.title}</h3>
+      <small>{utc(item.start, true)} – {utc(item.end, true)} UTC · {t("报名人数", "Sign-ups")} {item.participants}</small>
+      <p>{item.body}</p>
+      {join.isError && !item.joined && <p className="down" role="alert">{localError(join.error, t)}</p>}
+    </div>
+    <button className={item.joined ? "outline" : "primary"} disabled={join.isPending || item.joined}
+      onClick={() => join.mutate()}>{item.joined ? t("已报名", "Joined") : t("报名活动", "Join event")}</button>
+  </article>;
+}
+
+function Published({ uid, kind, first, cursor }: {
+  uid: string; kind: Publication["kind"]; first: Publication[]; cursor: number | null;
+}) {
+  const t = useT();
+  const [pages, setPages] = useState<number[]>([]);
+  const before = pages.at(-1);
+  const page = useQuery({
+    queryKey: [...portalKey(uid), kind, before], enabled: !!before, gcTime: 0, retry: false, refetchInterval: 30000,
+    queryFn: async ({ signal }) => (await api.get<{ items: Publication[]; before: number | null }>(
+      base + "/content", { params: { kind, before }, signal, timeout: 10000 })).data,
+  });
+  const data = before ? page.isError ? undefined : page.data : { items: first, before: cursor };
+  if (!first.length && !before) return null;
+  const events = kind === "activity";
+  return <section className="panel gov-published">
+    <h2>{events ? t("限时活动", "Current events") : t("平台公告", "Announcements")}</h2>
+    {events && <p>{t("报名仅记录参与，不会自动发放奖励或交易。", "Joining records participation only. It creates no rewards or trades.")}</p>}
+    {!data ? <Loading retry={page.isError ? () => void page.refetch() : undefined} />
+      : !data.items.length ? <p className="empty">{t("暂无记录", "No records yet")}</p>
+      : data.items.map(item => events
+        ? <EventEntry key={item.id + "-" + item.revision} item={item} uid={uid} />
+        : <details key={item.id}>
+          <summary>{item.title}</summary>
+          <small>{utc(item.start, true)} – {utc(item.end, true)} UTC</small>
+          <p>{item.body}</p>
+        </details>)}
+    {(!!before || !!data?.before) && <div className="gov-nav">
+      {!!before && <button className="outline" onClick={() => setPages(pages.slice(0, -1))}>{t("上一页", "Previous")}</button>}
+      {!!data?.before && <button className="outline" onClick={() => setPages([...pages, data.before!])}>{t("下一页", "Next")}</button>}
+    </div>}
+  </section>;
+}
+
+function Program({ uid, invites }: { uid: string; invites: boolean }) {
+  const t = useT();
+  const { data, retry } = usePortal(uid);
+  if (!data) return <Loading retry={retry} />;
+  const { announcements, activities, settings } = data;
+  return <>
+    {!invites && <>
+      <Published uid={uid} kind="announcement" first={announcements} cursor={data.announcements_before} />
+      <Published uid={uid} kind="activity" first={activities} cursor={data.activities_before} />
+    </>}
+    {!settings.claims_open && <p role="status">{t("奖励和返佣领取已暂停。", "Bonus and rebate claims are paused.")}</p>}
+    <Rewards uid={uid} invites={invites} claims={settings.claims_open} />
+    {!invites && !settings.enrollment_open && <p role="status">{t("周赛报名已暂停。", "Contest entry is paused.")}</p>}
+    {!invites && <Contest uid={uid} enrollment={settings.enrollment_open} />}
+  </>;
+}
+
 export default function Activities({ invites = false }: { invites?: boolean }) {
   const t = useT();
   const title = t("活动中心", "Activities");
@@ -146,7 +219,6 @@ export default function Activities({ invites = false }: { invites?: boolean }) {
     <div className="page-top"><h1>{invites ? invite : title}</h1>
       <Link className="outline" to={invites ? "/activities" : "/invitations"}>{invites ? title : invite} →</Link>
     </div>
-    <Rewards key={user.id + String(invites)} uid={user.id} invites={invites} />
-    {!invites && <Contest uid={user.id} />}
+    <Program key={user.id + String(invites)} uid={user.id} invites={invites} />
   </div>}</Protected>;
 }

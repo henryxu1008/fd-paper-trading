@@ -86,10 +86,10 @@ function Builder({ catalog, markets, wallet, started }: {
   const t = useT();
   const [search, setSearch] = useSearchParams();
   const workshop = search.get("tab") === "workshop";
-  // A report can seed the form only. The ordinary validation, fresh 4h replay
+  // Research and the assistant can seed the form only. Validation, fresh 4h replay
   // and explicit funding confirmation still apply to this single market.
-  const state = useLocation().state as { owner: string; research?: StrategySpec } | null;
-  const seed = state?.owner === wallet.user.id ? state.research : undefined;
+  const state = useLocation().state as { owner: string; draft?: StrategySpec } | null;
+  const seed = state?.owner === wallet.user.id ? state.draft : undefined;
   const initial = seed && catalog.symbols.includes(seed.symbol) && catalog.templates.some(row =>
     row.id === seed.template && Object.keys(row.params).every(k => Number.isFinite(seed.params?.[k])))
     && typeof seed.budget === "string" ? seed : undefined;

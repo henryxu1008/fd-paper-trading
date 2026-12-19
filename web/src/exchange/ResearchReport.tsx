@@ -127,7 +127,7 @@ function Transfer({ report, owner }: { report: Report; owner: string }) {
       {Object.entries(spec.params).map(([k, v]) => <div key={k}><dt>{t(...labels[k])}</dt><dd>{amount(v)}</dd></div>)}
       <div><dt>{t("策略预算", "Strategy budget")}</dt><dd>{spec.budget} USDT</dd></div>
     </dl>
-    <Link to="/strategies" state={{ owner, research: spec }} className="primary">
+    <Link to="/strategies" state={{ owner, draft: spec }} className="primary">
       {t("带入策略中心", "Open in Strategies")}<IconArrowUpRight size={16} />
     </Link>
   </section>;

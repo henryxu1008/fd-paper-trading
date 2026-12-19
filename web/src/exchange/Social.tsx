@@ -1,3 +1,4 @@
+import { usePortal } from "./portal";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -263,10 +264,11 @@ function Reports({ owner }: { owner: string }) {
 function Center({ wallet }: { wallet: Portfolio }) {
   const t = useT();
   const [params, setParams] = useSearchParams();
+  const { permissions } = usePortal(wallet.user.id);
   const tabs = {
     all: t("最新动态", "Latest"), saved: t("我的收藏", "Saved"), mine: t("我的动态", "My posts"),
     ranking: t("绩效排行", "Performance"),
-    ...(wallet.user.is_admin && { reports: t("社区举报", "Reports") }),
+    ...((wallet.user.is_admin || permissions.includes("moderation")) && { reports: t("社区举报", "Reports") }),
   };
   const requested = params.get("tab") ?? "";
   const author = params.get("trader") || undefined;

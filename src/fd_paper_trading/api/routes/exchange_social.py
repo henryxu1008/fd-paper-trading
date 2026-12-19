@@ -7,7 +7,7 @@ from pydantic import Field, StrictBool
 
 from ...paper_exchange import access, social
 from ..errors import APIError
-from .exchange_admin import Admin
+from .exchange_admin import Moderator
 from .exchange_security import DB, Owner, Principal, private
 from .exchange_strategies import Venue
 from .paper_exchange import Command
@@ -70,7 +70,7 @@ async def comments(exchange: Venue, post_id: Identifier, before: Before = None) 
 
 
 @router.get("/reports")
-async def reports(db: DB, admin: Admin, view: Literal["open", "closed"] = "open", before: Before = None) -> dict:
+async def reports(db: DB, admin: Moderator, view: Literal["open", "closed"] = "open", before: Before = None) -> dict:
     return await social.reports(db, view, before)
 
 
@@ -105,6 +105,6 @@ async def report(item_id: Identifier, data: Flag, db: DB, owner: Owner) -> dict:
 
 
 @router.post("/reports/{report_id}/resolve", dependencies=_writes)
-async def resolve(report_id: Identifier, data: Resolve, db: DB, admin: Admin, request: Request) -> dict:
+async def resolve(report_id: Identifier, data: Resolve, db: DB, admin: Moderator, request: Request) -> dict:
     await access.confirm(request, admin, data.password)
     return await _write(db, admin, data, "resolve", report_id)

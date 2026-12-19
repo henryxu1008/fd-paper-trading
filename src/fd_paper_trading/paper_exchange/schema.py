@@ -7,6 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 async def upgrade(connection: AsyncConnection, source: str) -> None:
     # The V1 tables have no source column. They always used the synthetic tape.
     for sql in (
+        "ALTER TABLE exchange_audit ADD COLUMN IF NOT EXISTS intent JSONB",
+        """INSERT INTO exchange_operations (id, enrollment_open, claims_open, revision)
+           VALUES (1, TRUE, TRUE, 1) ON CONFLICT DO NOTHING""",
+        """CREATE INDEX IF NOT EXISTS ix_exchange_entries_time ON exchange_entries (occurred_at)""",
         "ALTER TABLE exchange_wallets ADD COLUMN IF NOT EXISTS liquidity JSONB",
         "ALTER TABLE exchange_wallets ADD COLUMN IF NOT EXISTS funding NUMERIC(30,8) NOT NULL DEFAULT 0",
         "ALTER TABLE exchange_wallets ADD COLUMN IF NOT EXISTS net_flow NUMERIC(30,8) NOT NULL DEFAULT 0",

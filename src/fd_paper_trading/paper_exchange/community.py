@@ -14,6 +14,7 @@ from ..persistence.base import ExchangeBase
 from ..persistence.models import User
 from . import assets
 from .catalogue import DAY
+from .governance import switches
 from .matching import FILLS
 from .models import Entry
 from .rules import ZERO, cash, number
@@ -95,6 +96,8 @@ async def overview(exchange) -> dict:
 async def claim(exchange, wallet, key: str, now: int) -> Entry:
     # Exchange.execute holds the same wallet lock used by trading, and records
     # request_id plus intent. A retry can never spend the same entitlement twice.
+    if not (await switches(exchange.session)).claims_open:
+        raise APIError("claims_closed", "Reward claims are paused", 409)
     status = await rewards(exchange.session, exchange.user_id)
     amount = status["available"] if key == "referral" else next(
         (t["reward"] for t in status["tasks"] if t["id"] == key and t["available"]), "0",
@@ -113,6 +116,8 @@ def week_start(ts: int) -> int:
 
 async def enroll(exchange, expected_week: int) -> None:
     wallet, now, _ = await exchange.synchronize()
+    if not (await switches(exchange.session)).enrollment_open:
+        raise APIError("enrollment_closed", "New weekly enrollments are paused", 409)
     if expected_week != week_start(now):
         raise APIError("season_changed", "Refresh the new season", 409)
     await exchange.session.execute(insert(Contestant).values(

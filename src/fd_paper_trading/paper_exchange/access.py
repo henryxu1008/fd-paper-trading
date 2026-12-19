@@ -15,7 +15,7 @@ from ..api.errors import APIError
 from ..auth.security import verify_password
 from ..config import get_settings
 from ..persistence.base import ExchangeBase
-from ..persistence.models import ApiToken, User
+from ..persistence.models import JSONB, ApiToken, User
 
 
 def now() -> int:
@@ -62,6 +62,8 @@ class AdminAudit(ExchangeBase):
     target: Mapped[str] = mapped_column(String(320))
     action: Mapped[str] = mapped_column(String(40))
     reason: Mapped[str] = mapped_column(String(200))
+    # Normalized governance changes only, never a password or entire request.
+    intent: Mapped[dict | None] = mapped_column(JSONB)
     amount: Mapped[Decimal | None] = mapped_column(Numeric(30, 8))
     time: Mapped[int] = mapped_column(BigInteger, default=now)
 
@@ -126,15 +128,13 @@ async def issue(db: AsyncSession, user: User, request: Request) -> UUID:
     return sid
 
 
-async def interactive(db: AsyncSession, user: User, request: Request, *, admin=False) -> User:
+async def interactive(db: AsyncSession, user: User, request: Request) -> User:
     sid = getattr(request.state, "exchange_session_id", None)
     if not sid:
         raise APIError("forbidden", "Sign in with an interactive session", 403)
     fresh = await locked_user(db, user.id)
     if not fresh or not fresh.is_active or not await valid(db, request.app.state.exchange_instance, user.id, sid):
         raise APIError("unauthorized", "Session expired", 401)
-    if admin and not fresh.is_admin:
-        raise APIError("forbidden", "Admin access required", 403)
     return fresh
 
 
@@ -157,12 +157,16 @@ async def revoke_all(db: AsyncSession, uid: UUID, *, clear_recovery=False, keep_
 
 async def set_admin(db: AsyncSession, email: str, grant: bool) -> None:
     """Out-of-band only. The local operator must identify an existing account."""
+    from .permissions import Assignment
+
     user = await db.scalar(select(User).where(User.email == email).options(lazyload("*")).with_for_update())
     if not user or (grant and not user.is_active):
         raise ValueError("An existing, active practice account is required")
     if user.is_admin == grant:
         raise ValueError("Account already has the requested role")
     user.is_admin = grant
+    # A later demotion must not reactivate a forgotten delegated role.
+    await db.execute(delete(Assignment).where(Assignment.user_id == user.id))
     await revoke_all(db, user.id, clear_recovery=True)
     db.add(AdminAudit(actor="local-cli", target=user.email, action="grant_admin" if grant else "revoke_admin",
                       reason="Local operator"))

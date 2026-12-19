@@ -9,6 +9,7 @@ import { LanguageSelect } from "./LanguageSelect";
 import { Bell, MobileDock, NewMessage } from "./Navigation";
 import { AssetIcon, Brand, Change, Closed, Quote, usePopover } from "./ui";
 import { FAQ } from "./help";
+import { usePortal } from "./portal";
 
 function Search() {
   const { snapshot } = useExchange();
@@ -63,6 +64,7 @@ function Search() {
 
 function Profile() {
   const { portfolio } = useExchange();
+  const portal = usePortal(portfolio?.user.id);
   const t = useT();
   const { open, setOpen, root } = usePopover();
   const navigate = useNavigate();
@@ -74,7 +76,8 @@ function Profile() {
       <p>{portfolio?.user.email}</p>
       <Link to="/account">{t("账户中心", "Account")}</Link>
       <Link to="/security">{t("安全中心", "Security")}</Link>
-      {portfolio?.user.is_admin && <Link to="/admin">{t("管理后台", "Administration")}</Link>}
+      {(portfolio?.user.is_admin || portal.permissions.length > 0) && <Link to="/admin">{t("管理后台", "Administration")}</Link>}
+      <Link to="/assistant">{t("AI 交易助手", "AI assistant")}</Link>
       <Link to="/orders">{t("订单中心", "Order center")}</Link>
       <Link to="/review">{t("交易复盘", "Trade review")}</Link>
       <Link to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
@@ -84,7 +87,9 @@ function Profile() {
       <Link to="/research">{t("量化回测", "Research")}</Link>
       <Link to="/social">{t("交易社区", "Community")}</Link>
       <Link to="/data-center">{t("数据中心", "Data center")}</Link>
-      <Link to="/activities">{t("活动中心", "Activities")}</Link>
+      <Link to="/activities">{t("活动中心", "Activities")}
+        {!!portal.data?.announcements.length && <small>{t("公告", "Notices")} · {portal.data.announcements.length}</small>}
+      </Link>
       <Link to="/invitations">{t("邀请返佣", "Invitations")}</Link>
       <Link to="/support">{t("在线客服", "Support")}</Link>
       <Link to="/messages">{t("消息中心", "Messages")}</Link>
@@ -118,6 +123,7 @@ function Header({ onHelp }: { onHelp: () => void }) {
           {t("更多", "More")}<IconChevronDown size={13} />
         </button>
         {open && <div className="dropdown" onClick={() => setOpen(false)}>
+          <Link to={"/assistant" + (symbol ? "?symbol=" + symbol : "")}>{t("AI 交易助手", "AI assistant")}</Link>
           <Link to="/copy-trading">{t("模拟跟单", "Demo traders")}</Link>
           <Link to="/strategies">{t("策略中心", "Strategies")}</Link>
           <Link to="/research">{t("量化回测", "Research")}</Link>

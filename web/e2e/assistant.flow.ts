@@ -1,0 +1,42 @@
+import { expect, test } from "@playwright/test";
+
+test("inspect a private analysis and replay an assistant draft without funding it", async ({ page }, info) => {
+  await page.goto("/assistant?symbol=ETHUSDT");
+  await expect(page).toHaveURL(/\/login/);
+  await page.goto("/register");
+  await page.getByLabel("邮箱", { exact: true }).fill("ai-" + crypto.randomUUID() + "@example.invalid");
+  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
+  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
+  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await page.goto("/assistant?symbol=ETHUSDT");
+  const root = page.locator(".assistant-page");
+  const answer = root.locator(".ai-answer");
+  await expect(root.getByLabel("默认品种")).toHaveValue("ETHUSDT");
+  await root.getByRole("button", { name: /行情解读/ }).click();
+  await expect(answer.getByText("标记价", { exact: true })).toBeVisible({ timeout: 20000 });
+  await expect(answer.locator(".ai-refs a")).toHaveAttribute("href", "/trade/ETHUSDT");
+  await root.getByRole("button", { name: "新问题" }).click();
+  await root.getByRole("button", { name: /分析我的持仓风险/ }).click();
+  await expect(answer).toContainText("目前没有持仓");
+  await root.getByLabel("你的问题").fill("复盘最近 7 天交易");
+  await root.getByRole("button", { name: "提问", exact: true }).click();
+  await expect(answer).toContainText("这段时间没有成交");
+  await root.getByRole("button", { name: "清空记录" }).click();
+  await expect(root.locator(".ai-history")).toHaveCount(0);
+  await root.getByLabel("你的问题").fill("生成双均线 5/20 策略，预算 750 USDT");
+  await root.getByRole("button", { name: "提问", exact: true }).click();
+  await expect(answer.getByRole("heading", { name: /均线交叉/ })).toBeVisible();
+  await expect(answer).toContainText("750 USDT");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
+  if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("assistant.png"), fullPage: true });
+
+  const replay = page.waitForResponse(r => r.url().endsWith("/exchange/strategies/backtest") && r.status() === 200);
+  await answer.getByRole("link", { name: "带入策略中心回测" }).click();
+  await replay;
+  await expect(page.getByRole("combobox", { name: "交易对", exact: true })).toHaveValue("ETHUSDT");
+  await expect(page.getByLabel(/策略预算/)).toHaveValue("750");
+  await expect(page.getByLabel(/^快线周期/)).toHaveValue("5");
+  await expect(page.getByLabel(/^慢线周期/)).toHaveValue("20");
+  await page.getByRole("button", { name: /我的策略/ }).click();
+  await expect(page.getByText("还没有运行中的策略。")).toBeVisible();
+});

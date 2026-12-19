@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Dialog } from "./Dialog";
+import { useExchange } from "./data";
 import { useT } from "./language";
 import { useSocialWrite, type Comment, type Report } from "./socialData";
 import type { CopyPlan } from "./types";
@@ -80,6 +81,7 @@ type Task = { item: Comment; action: "withdraw" | "report" } | { item: Report; a
 
 export function ReviewDialog({ owner, close, task }: Props & { task: Task }) {
   const t = useT();
+  const { portfolio } = useExchange();
   const { busy, error, write } = useSocialWrite(owner);
   const [reason, setReason] = useState("");
   const [password, setPassword] = useState("");
@@ -112,7 +114,8 @@ export function ReviewDialog({ owner, close, task }: Props & { task: Task }) {
         <TextEntry label={moderation ? t("处理原因", "Decision reason") : t("举报原因", "Report reason")}
           value={reason} change={setReason} max={200} />
         <small>{t("请至少填写 3 个字符。", "Enter at least 3 characters.")}</small>
-        {moderation && <label className="social-field">{t("管理员密码", "Administrator password")}
+        {moderation && <label className="social-field">{portfolio?.user.is_admin
+          ? t("管理员密码", "Administrator password") : t("当前密码", "Current password")}
           <input type="password" required maxLength={128} autoComplete="current-password" value={password}
             onChange={e => setPassword(e.target.value)} /></label>}
       </fieldset>}
