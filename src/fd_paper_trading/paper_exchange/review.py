@@ -29,7 +29,7 @@ def _events(exchange: Exchange, *columns, symbol, product, source):
     copy = Entry.kind.in_(COPY_FILLS)
     origin = func.coalesce(Entry.detail["origin"].astext, "copy")
     sources = {"manual": manual, None: or_(manual, copy),
-               **{kind: copy & (origin == kind) for kind in ("copy", "strategy", "trader")}}
+               **{kind: copy & (origin == kind) for kind in ("copy", "strategy", "trader", "bot")}}
     query = (
         select(*columns).select_from(Entry)
         .outerjoin(Trade, (Trade.id == Entry.trade_id) & (Trade.user_id == Entry.user_id))
@@ -86,7 +86,7 @@ def _order(order_id, status, entries):
     fills = [e for e in entries if e["kind"] in ORDER_FILLS]
     filled = sum((Decimal(e["quantity"]) for e in fills), ZERO)
     remaining = Decimal(fills[-1].get("remaining", "0") if fills else first["quantity"])
-    if first["kind"] == "COPY_SELL":
+    if first["kind"] == "COPY_SELL" and "remaining" not in first:
         # A copy exit requests the whole position. A thin book can leave a
         # residual for a later attempt, recorded as a separate execution.
         remaining = Decimal(first["copy_quantity"])

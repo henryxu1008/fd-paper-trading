@@ -45,7 +45,7 @@ function readPending(owner: string): Pending | null {
     const value = JSON.parse(sessionStorage.getItem(pendingKey + owner) || "null");
     if (value?.request_id && value.owner === owner &&
       ["place", "close", "cancel", "protect", "margin", "asset", "copy_start", "copy_control",
-        "strategy_start", "strategy_publish", "strategy_unpublish", "trader_copy"].includes(value.action?.action)) return value;
+        "strategy_start", "strategy_publish", "strategy_unpublish", "trader_copy", "bot_start"].includes(value.action?.action)) return value;
   } catch { /* An invalid record cannot be sent. */ }
   return null;
 }
@@ -53,6 +53,7 @@ function readPending(owner: string): Pending | null {
 async function send({ request_id, action }: Pending) {
   const url = action.action === "asset" ? "/assets" :
     action.action === "strategy_start" ? "/strategies" :
+    action.action === "bot_start" ? "/bots" :
     action.action === "strategy_publish" ? "/strategies/" + encodeURIComponent(action.id) + "/publish" :
     action.action === "strategy_unpublish" ? "/strategies/" + encodeURIComponent(action.id) + "/unpublish" :
     action.action === "trader_copy" ? "/traders/" + encodeURIComponent(action.id) + "/copy" :

@@ -29,7 +29,9 @@ try {
   if ($i -eq 30) { throw 'Test database did not start' }
   & $Python -m pytest tests/test_paper_exchange.py tests/test_exchange_review.py tests/test_exchange_security.py `
     tests/test_exchange_authenticator.py tests/test_exchange_strategies.py tests/test_exchange_support.py `
-    tests/test_exchange_community.py tests/test_exchange_risk.py tests/test_exchange_terminal.py tests/unit/test_exchange_market.py --tb=short -ra
+    tests/test_exchange_community.py tests/test_exchange_risk.py tests/test_exchange_terminal.py tests/unit/test_exchange_market.py `
+    tests/test_exchange_operations.py tests/test_exchange_bots.py tests/test_exchange_stress.py tests/test_exchange_workshop.py `
+    tests/unit/test_exchange_valuation.py --tb=short -ra
   if ($LASTEXITCODE) { throw 'Practice venue tests failed' }
   if ($Browser) {
     Push-Location -LiteralPath (Join-Path $Root 'web')

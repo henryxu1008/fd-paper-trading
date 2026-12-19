@@ -1,0 +1,24 @@
+.ops-monitor { padding:20px; }
+.ops-monitor > div:first-child, .ops-tools,.ops-tools form { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.ops-monitor small,.ops-tools small { font-size:13px; color:var(--sub); }
+.ops-groups { display:grid; gap:14px; margin-top:20px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.ops-groups section { padding:18px; background:var(--raised); border-radius:8px; }
+.ops-groups h2 { font-size:17px; margin-bottom:14px; }
+.ops-groups dl > div { display:flex; justify-content:space-between; gap:12px; margin-top:10px; font-size:14px; }
+.ops-groups dt,.ops-tools label { color:var(--sub); }
+.ops-groups dd { font-weight:600; }
+.ops-tools { padding:16px; align-items:end; }
+.ops-tools form { min-width:0; align-items:end; }
+.ops-tools input,.ops-tools select { display:block; padding:9px; height:42px; width:100%; min-width:0; font-size:14px; }
+.ops-tools form > :is(input,select) { flex:1 1 160px; width:200px; }
+.ops-tools label { min-width:0; font-size:12px; }
+.ops-tools small { align-self:end; margin-bottom:10px; }
+@media (max-width:730px) {
+  .ops-monitor { padding:12px; }
+  .ops-groups { grid-template-columns:1fr; }
+  .ops-tools form { display:grid; flex:1 1 100%; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .ops-tools form button { grid-column:1/-1; }
+  .ops-tools form > :is(input,select) { width:100%; grid-column:1/-1; }
+  .ops-tools input, .ops-tools select { font-size:16px; }
+  .ops-tools input[type=date] { padding:4px; font-size:14px; }
+}

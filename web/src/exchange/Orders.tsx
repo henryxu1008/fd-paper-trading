@@ -37,7 +37,8 @@ function OrderDetail({ order, close }: { order: Order; close: () => void }) {
         <dl>
           <dt>{t("订单编号", "Order ID")}</dt><dd>{order.id}</dd>
           {order.template && <><dt>{t("策略模板", "Template")}</dt><dd>{templateName(order.template, t)}</dd></>}
-          {order.leader && order.source !== "strategy" && <><dt>{t("跟单交易员", "Lead trader")}</dt><dd>{order.alias || order.leader}</dd></>}
+          {order.source === "bot" && <><dt>{t("订单来源", "Order source")}</dt><dd>{t("交易机器人", "Trading bots")}</dd></>}
+          {order.leader && order.source !== "strategy" && order.source !== "bot" && <><dt>{t("跟单交易员", "Lead trader")}</dt><dd>{order.alias || order.leader}</dd></>}
           <dt>{t("委托时间 (UTC)", "Placed (UTC)")}</dt><dd>{utc(order.created_at, true)}</dd>
           <dt>{t("委托价格", "Limit price")}</dt><dd>{amount(order.limit_price)}</dd>
           <dt>{t("成交均价", "Avg. fill")}</dt><dd>{amount(order.price)}</dd>
@@ -82,7 +83,8 @@ function OrderList({ wallet, params }: { wallet: Portfolio; params: ReportParams
       cells: [
         <div><Pair symbol={row.symbol} product={row.product} /><small>{t(...productLabel[row.product])}</small></div>,
         <time>{dateLabel(row.created_at)}<small>{utc(row.created_at)}</small></time>,
-        row.source === "strategy" ? t("个人策略", "Personal strategy") : row.source === "trader" ? t("社区跟单", "Community copy")
+        row.source === "bot" ? t("交易机器人", "Trading bots")
+          : row.source === "strategy" ? t("个人策略", "Personal strategy") : row.source === "trader" ? t("社区跟单", "Community copy")
           : row.source === "copy" ? t("自动跟单", "Auto copy") : t("自主交易", "Manual trades"),
         <span className={["LONG", "BUY", "CALL"].includes(row.side) ? "up" : "down"}>{t(...sideLabel[row.side])}</span>,
         <span className={"order-state " + row.status}>{t(...statusLabel[row.status])}</span>,

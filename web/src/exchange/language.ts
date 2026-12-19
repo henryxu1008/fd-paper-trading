@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { Category, EventKind, Product, Side } from "./types";
-import japanese from "./locales/ja.json";
+import japanese from "./locales/catalog";
 import { traditional } from "./locales/traditional";
 
 export const languages = { zh: "简体中文", "zh-TW": "繁體中文", en: "English", ja: "日本語" };

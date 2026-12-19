@@ -4,7 +4,7 @@ import { api } from "../api/client";
 import { useT } from "./language";
 
 export function CsvButton({ report, params, name = report }: {
-  report: "orders" | "review" | "history";
+  report: "orders" | "review" | "history" | "admin/audit";
   params: Record<string, string | number | undefined>;
   name?: string;
 }) {

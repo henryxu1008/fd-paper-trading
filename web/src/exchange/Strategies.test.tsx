@@ -134,7 +134,7 @@ it("publishes by plan ID and requires confirmation when pausing a published stra
   fireEvent.click(screen.getByRole("button", { name: "确认公开策略" }));
   await screen.findByText("撤下策略");
   expect(api.post).toHaveBeenCalledWith("/exchange/strategies/abc/publish",
-    { alias: "Alice", request_id: expect.any(String) }, expect.anything());
+    { alias: "Alice", share_performance: true, request_id: expect.any(String) }, expect.anything());
   const pause = screen.getByRole("button", { name: "暂停" });
   await waitFor(() => expect(pause).toBeEnabled());
   fireEvent.click(pause);

@@ -8,6 +8,7 @@ from . import market
 from .catalogue import PAIRS, TICK
 from .matching import ENGINE
 from .models import Trade
+from .risk import isolated_breach
 from .rules import FUNDING_INTERVAL, number, threshold
 from .tape import Frame
 
@@ -40,8 +41,7 @@ def check(trade: Trade, frame: Frame) -> str | None:
     if trade.product == "futures":
         if plan.get("exit"):
             return plan["exit"]
-        edge = threshold(trade)
-        if edge is not None and (frame.mark <= edge if long else frame.mark >= edge):
+        if isolated_breach(trade, frame.mark):
             return "LIQUIDATED"
         if plan.get("next_funding") and frame.at >= plan["next_funding"]:
             return "FUNDING"

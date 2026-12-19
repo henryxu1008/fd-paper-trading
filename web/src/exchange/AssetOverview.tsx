@@ -63,10 +63,12 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
     {!!w.currencies?.length && <div className="currency-list">{w.currencies.map(row =>
       <span key={row.asset}><b>{row.asset}</b> {amount(row.amount)} <small>≈ {amount(row.value)} USDT</small></span>)}</div>}
     <div className="asset-links">
+      <Link to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
       <Link to="/trade/BTCUSDT">{t("现货交易", "Spot")}</Link><Link to="/futures/BTCUSDT">{t("永续合约", "Perpetuals")}</Link>
       <Link to="/options/BTCUSDT">{t("期权交易", "Options")}</Link>
       <Link to="/strategies?tab=mine">{t("我的策略", "My strategies")} ({w.copies?.filter(p => p.origin === "strategy").length ?? 0})</Link>
-      <Link to="/copy-trading?tab=mine">{t("我的跟单", "Following")} ({w.copies?.filter(p => p.origin !== "strategy").length ?? 0})</Link>
+      <Link to="/bots?tab=mine">{t("我的机器人", "My bots")} ({w.copies?.filter(p => p.origin === "bot").length ?? 0})</Link>
+      <Link to="/copy-trading?tab=mine">{t("我的跟单", "Following")} ({w.copies?.filter(p => p.origin !== "strategy" && p.origin !== "bot").length ?? 0})</Link>
     </div>
   </section>;
 }

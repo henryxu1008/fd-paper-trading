@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { IconChevronLeft, IconChevronRight, IconHistory, IconRefresh, IconUsers } from "@tabler/icons-react";
+import { IconActivity, IconChevronLeft, IconChevronRight, IconHistory, IconRefresh, IconUsers } from "@tabler/icons-react";
+import { AuditControls, Monitor, type Overview, type AuditParams } from "./Operations";
 import Decimal from "decimal.js";
 import { api } from "../api/client";
 import { validAssetAmount } from "./AssetActions";
@@ -122,7 +123,8 @@ function ManageUser({ admin, user, close, success }: {
 
 function AdminConsole({ admin }: { admin: Portfolio["user"] }) {
   const t = useT();
-  const [audit, setAudit] = useState(false);
+  const [tab, setTab] = useState<"users" | "audit" | "overview">("users");
+  const [filters, setFilters] = useState<AuditParams>({});
   const [term, setTerm] = useState("");
   const [q, setQuery] = useState("");
   const [pages, setPages] = useState<number[]>([]);
@@ -130,22 +132,26 @@ function AdminConsole({ admin }: { admin: Portfolio["user"] }) {
   const [notice, setNotice] = useState("");
   const cursor = pages[pages.length - 1];
   const page = useQuery({
-    queryKey: ["exchange", "portfolio", "admin", admin.id, audit, q, cursor],
+    queryKey: ["exchange", "portfolio", "admin", admin.id, tab, tab === "audit" ? filters : q, cursor],
+    refetchInterval: tab === "overview" ? 10000 : false,
     gcTime: 0, retry: false,
     queryFn: async ({ signal }) => {
       const config = { signal, timeout: 10000 };
-      if (audit) return (await api.get<Audits>("/exchange/admin/audit", { ...config, params: { before: cursor } })).data;
+      if (tab === "overview") return (await api.get<Overview>("/exchange/admin/overview", config)).data;
+      if (tab === "audit") return (await api.get<Audits>("/exchange/admin/audit", {
+        ...config, params: { ...filters, before: cursor },
+      })).data;
       return (await api.get<Users>("/exchange/admin/users", { ...config, params: { q: q || undefined, offset: cursor } })).data;
     },
   });
   const refresh = () => void page.refetch();
-  const changeTab = (next: boolean) => {
-    setAudit(next);
+  const changeTab = (next: typeof tab) => {
+    setTab(next);
     setPages([]);
     setNotice("");
   };
   const data = page.data;
-  const next = data && ("users" in data ? data.next : data.before);
+  const next = data && ("users" in data ? data.next : "items" in data ? data.before : null);
 
   return <div className="wallet operator-console">
     <div className="page-top"><h1>{t("管理后台", "Administration")}</h1>
@@ -156,10 +162,14 @@ function AdminConsole({ admin }: { admin: Portfolio["user"] }) {
     </div>
     <section className="panel activity">
       <div className="category-tabs">
-        <button aria-pressed={!audit} onClick={() => changeTab(false)}><IconUsers size={17} />{t("用户管理", "Users")}</button>
-        <button aria-pressed={audit} onClick={() => changeTab(true)}><IconHistory size={17} />{t("操作审计", "Audit log")}</button>
+        <button aria-pressed={tab === "users"} onClick={() => changeTab("users")}><IconUsers size={17} />{t("用户管理", "Users")}</button>
+        <button aria-pressed={tab === "audit"} onClick={() => changeTab("audit")}><IconHistory size={17} />{t("操作审计", "Audit log")}</button>
+        <button aria-pressed={tab === "overview"} onClick={() => changeTab("overview")}><IconActivity size={17} />{t("运行监控", "Monitor")}</button>
       </div>
-      {!audit && <div className="page-top operator-tools">
+      {tab === "audit" && <AuditControls labels={labels} params={filters}
+        ready={!page.isError && !!data && "items" in data && data.items.length > 0}
+        search={values => { setPages([]); setFilters(values); }} />}
+      {tab === "users" && <div className="page-top operator-tools">
         <form onSubmit={event => {
           event.preventDefault();
           setNotice("");
@@ -177,7 +187,7 @@ function AdminConsole({ admin }: { admin: Portfolio["user"] }) {
       {page.isError ? <div className="operator-error">
         <p role="alert" className="down">{localError(page.error, t)}</p>
         <button className="outline" onClick={refresh}>{t("重试", "Retry")}</button>
-      </div> : !data ? <Loading /> : "users" in data ? <Table
+      </div> : !data ? <Loading /> : "worker" in data ? <Monitor value={data} /> : "users" in data ? <Table
         columns={[t("用户", "User"), t("状态", "Status"), t("活跃会话", "Sessions"), t("注册日期", "Registered") + " (UTC)",
           t("交易账户余额", "Trading cash") + " (USDT)", t("资金账户", "Funding") + " (USDT)"]}
         rows={data.users.map(user => ({ key: user.id, cells: [

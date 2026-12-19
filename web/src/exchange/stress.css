@@ -1,0 +1,81 @@
+.stress {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 14px;
+}
+.stress h2 { font-size: 18px; }
+.stress :is(p, small, dt, .stress-asof) { font-size: 13px; overflow-wrap: anywhere; }
+.stress-control, .stress-margin, .stress-end, .stress-isolated {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  align-items: center;
+}
+.stress-control, .stress-impact, .stress-exposures > header, .stress-margin { padding: 20px 24px; }
+.stress-control label { display: inline-flex; align-items: center; gap: 10px; color: var(--sub); margin-left: auto; }
+.stress input { padding: 8px 10px; height: 37px; width: 94px; color: var(--text); text-align: right; }
+.stress-control p { width: 100%; }
+.stress-presets { display: flex; gap: 3px; align-items: stretch; padding: 3px; background: var(--bg); border-radius: 7px; }
+.stress-presets button { min-width: 54px; min-height: 32px; border-radius: 5px; color: var(--sub); font-weight: 600; }
+.stress-presets button:hover { color: var(--text); }
+.stress-presets button[aria-pressed="true"] { background: var(--line); color: var(--gold); }
+.stress-impact {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: center;
+}
+.stress-asof { color: var(--sub); margin-bottom: 16px; }
+.stress-impact dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.stress-impact dd {
+  overflow-wrap: anywhere; font-weight: 600; font-size: clamp(18px, 2vw, 25px);
+  margin-top: 4px; letter-spacing: -.025em;
+}
+.stress-impact dd small { display: block; font-size: 14px; letter-spacing: normal; color: inherit; }
+.stress-attribution { border-left: 1px solid var(--line); padding-left: 24px; }
+.stress-attribution h3 { font-size: 14px; margin-bottom: 12px; }
+.stress-attribution > div { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 10px; align-items: center; }
+.stress-attribution > div + div { margin-top: 7px; }
+.stress-attribution b { overflow-wrap: anywhere; text-align: right; font-weight: 500; }
+.stress-attribution span { color: var(--sub); font-size: 13px; }
+.stress-track { background: var(--line); height: 6px; border-radius: 3px; position: relative; }
+.stress-track i { position: absolute; height: 100%; background-color: currentColor; border-radius: 3px; }
+.stress-track i.up { left: 50%; }
+.stress-track i.down { right: 50%; }
+.stress-track::after { content: ""; position: absolute; left: 50%; top: -3px; height: 12px; border-left: 1px solid var(--sub); }
+.stress-margin { justify-content: space-between; }
+.stress-margin span { color: var(--sub); overflow-wrap: anywhere; }
+.stress-margin b { color: var(--text); margin-left: 6px; }
+.stress-exposures { overflow: hidden; }
+.stress-exposures > header p { margin-top: 5px; }
+.stress-exposures :is(td, th) { padding-inline: 12px; }
+.stress-name small { display: block; font-size: 12px; }
+.stress-end { justify-content: space-between; }
+@media (max-width: 990px) {
+  .stress-impact { grid-template-columns: minmax(0, 1fr); }
+  .stress-attribution { border-left: 0; border-top: 1px solid var(--line); padding: 16px 0 0; }
+  .stress-control label { margin-left: 0; }
+}
+@media (max-width: 700px) {
+  .stress { gap: 12px; }
+  .stress-control, .stress-impact, .stress-exposures > header, .stress-margin { padding: 16px 14px; }
+  .stress-control { gap: 12px 8px; }
+  .stress-presets { width: 100%; }
+  .stress-presets button { min-width: 0; flex: 1; min-height: 36px; }
+  .stress label { flex: 1; justify-content: space-between; gap: 5px; font-size: 13px; }
+  .stress input { width: 82px; font-size: 16px; height: 40px; }
+  .stress .primary { padding-inline: 11px; min-height: 40px; }
+  .stress-impact dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stress-impact dl > div:last-child { grid-column: 1 / -1; }
+  .stress-impact dd small { display: inline; margin-left: 10px; }
+  .stress-asof { margin-bottom: 10px; font-size: 12px; }
+  .stress-attribution > div { grid-template-columns: 1fr 1fr 1.2fr; }
+  .stress-attribution b { font-size: 13px; }
+  .stress-exposures .records td { padding: 5px 0; white-space: normal; overflow-wrap: anywhere; }
+  .stress-exposures .records td::before { flex: 0 0 34%; }
+  .stress-exposures .records td:first-child { text-align: right; }
+  .stress-exposures .records tr { border-top: 1px solid var(--line); border-bottom: 0; }
+  .stress-name { font-size: 15px; }
+  .stress-end button { width: 100%; }
+}

@@ -6,6 +6,7 @@ import { validAmount } from "./estimate";
 import { amount, signed, tone, utc } from "./format";
 import { useT } from "./language";
 import { Dialog } from "./Dialog";
+import { BotLadder } from "./BotLadder";
 import { strategySummary } from "./strategyLabels";
 import type { CopyPlan, StrategySpec } from "./types";
 
@@ -100,7 +101,7 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
   const { busy, checking, unavailable, run, actionError } = useExchange();
   const [alias, setAlias] = useState("");
   const [failed, setFailed] = useState(false);
-  const own = plan.origin === "strategy";
+  const own = plan.origin === "strategy" || plan.origin === "bot";
   const joining = operation === "publish";
   const valid = !joining || /^[a-zA-Z0-9_]{3,20}$/.test(alias);
   const titles = {
@@ -115,7 +116,7 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
     event.preventDefault();
     if (!valid || busy || unavailable) return;
     const id = plan.id;
-    const ok = await run(operation === "publish" ? { action: "strategy_publish", id, alias }
+    const ok = await run(operation === "publish" ? { action: "strategy_publish", id, alias, share_performance: true }
       : operation === "unpublish" ? { action: "strategy_unpublish", id }
       : { action: "copy_control", id, operation });
     if (ok) close();
@@ -126,8 +127,10 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
     <form className="money-form" onSubmit={submit}>
       {own && plan.template && plan.params && <strong>{strategySummary(plan.template, plan.params, t)} · {plan.symbol}</strong>}
       {joining && <>
-        <p>{t("发布后，本机其他用户可按此策略的信号自动跟单。只公开别名、交易对、指标参数、运行时间、是否持仓和跟单人数。",
-          "Local users can copy this strategy’s signals. Only your alias, market, indicator settings, start time, position status and follower count are public.")}</p>
+        <p>{t("本机其他用户可以跟单，并查看别名、交易对、指标参数、运行时间、是否持仓和跟单人数。",
+          "Local users can copy this strategy and see your alias, market, indicators, start time, position status and follower count.")}</p>
+        <p>{t("发布期间的模拟成交会公开已实现回报率、胜率和成交次数，不公开金额。",
+          "Realized return, win rate and fill count for simulated trades during publication are public. Amounts stay private.")}</p>
         <label className="input-row"><span>{t("公开别名", "Public alias")}</span>
           <input autoComplete="off" value={alias} maxLength={20} onChange={e => setAlias(e.target.value.trim())} />
         </label>
@@ -158,15 +161,20 @@ export function CopyPlans({ plans }: { plans: CopyPlan[] }) {
   return <div className="copy-plans">
     {plans.map(p => {
       const own = p.origin === "strategy";
-      const name = own ? (p.alias || t("私人策略", "Private strategy")) : p.alias || displayName(p.leader);
+      const bot = p.bot_settings;
+      const name = bot ? (bot.bot === "grid" ? t("现货网格", "Spot grid") : t("定额定投", "Recurring buy"))
+        : own ? (p.alias || t("私人策略", "Private strategy")) : p.alias || displayName(p.leader);
       const manage = (operation: Operation) => setSelected({ id: p.id, operation });
       const running = p.status === "RUNNING";
       return <article key={p.id} className="panel copy-row">
         <div className="copy-name">
           <Link to={"/trade/" + p.symbol}>{name} · {p.symbol}</Link>
-          <span className={running ? "up" : ""}>{running && own ? t("运行中", "Running") : states[p.status]}
+          <span className={running ? "up" : ""}>{running && (own || bot) ? t("运行中", "Running") : states[p.status]}
             {own && p.publication_id && " · " + t("已公开", "Published")}</span>
           {p.template && p.params && <small>{strategySummary(p.template, p.params, t)}</small>}
+          {bot && <small>{bot.bot === "grid"
+            ? amount(bot.lower) + " – " + amount(bot.upper) + " · " + bot.count + " " + t("格", "grids")
+            : t("买入间隔", "Buy interval") + " " + bot.interval_bars * 4 + "h"}</small>}
           <small>{own ? t("每次买入", "Buy size") + " " + amount(p.params?.quantity)
             : p.fixed ? t("每笔上限 ", "Per buy ") + amount(p.fixed) : t("按比例", "Proportional")}
             {p.stop_pct && " · SL " + amount(p.stop_pct) + "%"}{p.take_pct && " · TP " + amount(p.take_pct) + "%"}</small>
@@ -187,15 +195,19 @@ export function CopyPlans({ plans }: { plans: CopyPlan[] }) {
               void run({ action: "copy_control", id: p.id, operation: running ? "pause" : "resume" })}>
             {running ? t("暂停", "Pause") : t("恢复", "Resume")}</button>}
           {p.status !== "EXITING" && <button disabled={busy || unavailable} className="outline down"
-            onClick={() => manage("stop")}>{own ? t("结束策略", "Stop strategy") : t("结束跟单", "Stop copying")}</button>}
+            onClick={() => manage("stop")}>{own || bot ? t("结束策略", "Stop strategy") : t("结束跟单", "Stop copying")}</button>}
         </div>
-        <div className="copy-foot"><small>{t("已处理至", "Processed through")} {utc(p.last_bar, true)} UTC
+        {!!p.grid?.length && <details className="bot-levels">
+          <summary>{t("查看网格", "View grid")}</summary><BotLadder rows={p.grid} />
+        </details>}
+        <div className="copy-foot"><small>{p.next_at ? t("下次定投", "Next buy") + " " + utc(p.next_at, true) :
+          bot ? t("启动时间", "Started") + " " + utc(p.started_at, true) : t("已处理至", "Processed through") + " " + utc(p.last_bar, true)} UTC
           {!p.fresh && t(" · 等待新报价", " · Waiting for a quote")}
           {p.reason === "TOO_SMALL" && t(" · 余额或下单量不足", " · Insufficient balance or size")}
           {p.reason === "NO_DEPTH" && t(" · 深度不足", " · Insufficient depth")}
           {p.reason === "SOURCE_ENDED" && t(" · 来源策略已结束", " · Source ended")}</small>
           <Link to={"/wallet?tab=history&section=copy&leader=" + encodeURIComponent(p.leader)}>
-            {own ? t("策略流水", "Strategy ledger") : t("跟单流水", "View fills")} →</Link>
+            {own || bot ? t("策略流水", "Strategy ledger") : t("跟单流水", "View fills")} →</Link>
         </div>
       </article>;
     })}

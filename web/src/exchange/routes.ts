@@ -12,6 +12,8 @@ export const pages = {
   security: "/security",
   admin: "/admin",
   strategies: "/strategies",
+  bots: "/bots",
+  stress: "/stress",
   support: "/support",
   activities: "/activities",
   invites: "/invitations",

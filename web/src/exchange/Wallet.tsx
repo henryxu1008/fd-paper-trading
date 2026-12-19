@@ -97,7 +97,8 @@ function LedgerTable({ wallet }: { wallet: Portfolio }) {
       key: e.sequence,
       cells: [<time dateTime={new Date(e.time * 1000).toISOString()}>{utc(e.time, true)}</time>,
         <button className="ledger-event" onClick={() => setSelected(e)}>{e.from_asset ? t("货币兑换", "Conversion") : entryLabel(e, t)}
-          {e.leader && <small>· {e.alias || (e.template ? templateName(e.template, t) : e.leader)}</small>}
+          {e.leader && <small>· {e.bot ? (e.bot === "grid" ? t("现货网格", "Spot grid") : t("定额定投", "Recurring buy"))
+            : e.alias || (e.template ? templateName(e.template, t) : e.leader)}</small>}
           {e.side && !e.leader && !["BUY", "SELL"].includes(e.kind) && <small>· {t(...sideLabel[e.side])}</small>}
           <IconChevronRight size={14} /></button>,
         e.symbol ? <Pair symbol={e.symbol} product={e.product} /> : e.from_asset ? e.from_asset + " → " + e.to_asset : "—",
@@ -260,6 +261,8 @@ export function ProfilePage() {
       <Link className="outline" to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
       <Link className="outline" to="/messages">{t("消息中心", "Messages")}</Link>
       <Link className="outline" to="/strategies">{t("策略中心", "Strategies")}</Link>
+      <Link className="outline" to="/bots">{t("网格与定投", "Grid & DCA")}</Link>
+      <Link className="outline" to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
       <Link className="outline" to="/activities">{t("活动中心", "Activities")}</Link>
       <Link className="outline" to="/invitations">{t("邀请返佣", "Invitations")}</Link>
       <Link className="outline" to="/support">{t("在线客服", "Support")}</Link>

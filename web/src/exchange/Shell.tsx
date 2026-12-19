@@ -77,6 +77,8 @@ function Profile() {
       {portfolio?.user.is_admin && <Link to="/admin">{t("管理后台", "Administration")}</Link>}
       <Link to="/orders">{t("订单中心", "Order center")}</Link>
       <Link to="/review">{t("交易复盘", "Trade review")}</Link>
+      <Link to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
+      <Link to="/bots">{t("网格与定投", "Grid & DCA")}</Link>
       <Link to="/strategies">{t("策略中心", "Strategies")}</Link>
       <Link to="/activities">{t("活动中心", "Activities")}</Link>
       <Link to="/invitations">{t("邀请返佣", "Invitations")}</Link>
@@ -114,6 +116,8 @@ function Header({ onHelp }: { onHelp: () => void }) {
         {open && <div className="dropdown" onClick={() => setOpen(false)}>
           <Link to="/copy-trading">{t("模拟跟单", "Demo traders")}</Link>
           <Link to="/strategies">{t("策略中心", "Strategies")}</Link>
+          <Link to="/bots">{t("网格与定投", "Grid & DCA")}</Link>
+          <Link to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
           <Link to="/copy-trading?tab=traders">{t("社区交易员", "Community traders")}</Link>
           <Link to="/activities">{t("活动与大赛", "Activities & contests")}</Link>
           <Link to="/invitations">{t("邀请返佣", "Invitations")}</Link>

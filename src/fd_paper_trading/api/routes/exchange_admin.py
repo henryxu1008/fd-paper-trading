@@ -4,13 +4,14 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import Field, StringConstraints
 from sqlalchemy import func, select
 
 from ...paper_exchange import access
 from ...paper_exchange.access import AdminAudit, Login
 from ...paper_exchange.models import Wallet
+from ...paper_exchange.operations import AuditFilters, AuditPage, audit_csv, overview
 from ...paper_exchange.rules import number
 from ...paper_exchange.service import Exchange
 from ...paper_exchange.strategies import withdraw_all
@@ -109,12 +110,24 @@ async def manage(user_id: UUID, data: Operation, request: Request, db: DB, admin
     return {"replayed": False, "id": audit.id}
 
 
+@router.get("/overview")
+async def monitor(db: DB, admin: Admin, request: Request) -> dict:
+    return await overview(db, request.app.state)
+
+
+@router.get("/audit.csv")
+async def download_audit(db: DB, admin: Admin, filters: Annotated[AuditFilters, Query()]) -> Response:
+    return Response(await audit_csv(db, filters), media_type="text/csv", headers={
+        "Content-Disposition": 'attachment; filename="fd-paper-audit.csv"', "Cache-Control": "no-store",
+    })
+
+
 @router.get("/audit")
-async def audit_page(db: DB, admin: Admin, before: int | None = Query(None, gt=0, le=2**63 - 1)) -> dict:
-    query = select(AdminAudit)
-    if before is not None:
-        query = query.where(AdminAudit.id < before)
-    rows = (await db.scalars(query.order_by(AdminAudit.id.desc()).limit(PAGE_SIZE + 1))).all()
+async def audit_page(db: DB, admin: Admin, filters: Annotated[AuditPage, Query()]) -> dict:
+    query = filters.statement()
+    if filters.before is not None:
+        query = query.where(AdminAudit.id < filters.before)
+    rows = (await db.scalars(query.limit(PAGE_SIZE + 1))).all()
     return {
         "items": [{"id": r.id, "actor": r.actor, "target": r.target, "action": r.action, "reason": r.reason,
                    "amount": number(r.amount) if r.amount is not None else None, "time": r.time}

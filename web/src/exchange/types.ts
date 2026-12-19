@@ -129,6 +129,9 @@ export type TradePlan = Protection & {
   margin_mode?: MarginMode; position_mode?: PositionMode; maintenance_rate?: string; cross_offset?: string;
 };
 export interface Execution {
+  bot?: BotSettings["bot"];
+  bot_settings?: BotSettings;
+  fixed?: string | null;
   funding_rate?: string;
   origin?: Origin;
   template?: Template;
@@ -185,7 +188,13 @@ export interface Entry extends Execution {
   fee?: string | null;
 }
 export interface Ledger { entries: Entry[]; before: number | null }
-export type Origin = "copy" | "strategy" | "trader";
+export type Origin = "copy" | "strategy" | "trader" | "bot";
+export type BotSettings =
+  | { bot: "grid"; lower: string; upper: string; count: number }
+  | { bot: "dca"; interval_bars: number };
+export type BotRequest = BotSettings & {
+  symbol: string; budget: string; fixed: string; stop_pct?: string; take_pct?: string;
+};
 export type Template = "sma_cross" | "rsi_reversion" | "macd_cross" | "bollinger_breakout" | "dca";
 export interface StrategySpec {
   template: Template;
@@ -194,6 +203,9 @@ export interface StrategySpec {
   budget: string;
 }
 export interface CopyPlan {
+  bot_settings?: BotSettings;
+  grid?: { buy: string; sell: string; quantity: string; armed: boolean }[];
+  next_at?: number | null;
   origin?: Origin;
   template?: Template;
   params?: Record<string, number>;
@@ -243,9 +255,10 @@ type Order = { symbol: string; quantity: string; quoted_at: number } & (
   | { product: "options"; side: "CALL" | "PUT"; duration: number; offset_ticks: number }
 );
 export type Action =
+  | ({ action: "bot_start"; quoted_at: number } & BotRequest)
   | ({ action: "asset" } & AssetRequest)
   | ({ action: "strategy_start"; quoted_at: number; mirror: boolean; stop_pct?: string; take_pct?: string } & StrategySpec)
-  | { action: "strategy_publish"; id: string; alias: string }
+  | { action: "strategy_publish"; id: string; alias: string; share_performance?: boolean }
   | { action: "strategy_unpublish"; id: string }
   | { action: "trader_copy"; id: string; budget: string; fixed: string; stop_pct?: string; take_pct?: string; mirror: boolean; quoted_at: number }
   | { action: "copy_start"; leader: string; budget: string; fixed?: string; stop_pct?: string; take_pct?: string; mirror: boolean; quoted_at: number }

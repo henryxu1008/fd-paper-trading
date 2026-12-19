@@ -6,7 +6,7 @@ import { LanguageSelect } from "./LanguageSelect";
 import { htmlLang, localError, translate, useLanguage, useT } from "./language";
 import { findMarkets } from "./format";
 import { btc } from "./fixtures.testdata";
-import ja from "./locales/ja.json";
+import ja from "./locales/catalog";
 
 afterEach(() => {
   cleanup();

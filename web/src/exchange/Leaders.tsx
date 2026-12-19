@@ -44,7 +44,7 @@ export default function Leaders() {
   const mine = params.get("tab") === "mine";
   const traders = params.get("tab") === "traders";
   const owner = portfolio?.user.id;
-  const plans = portfolio?.copies?.filter(p => p.origin !== "strategy") ?? [];
+  const plans = portfolio?.copies?.filter(p => p.origin !== "strategy" && p.origin !== "bot") ?? [];
   const [setup, setSetup] = useState<Example>();
   const board = useQuery<Ranking>({
     queryKey: ["exchange", "leaders"], enabled: !traders, staleTime: 60_000, refetchInterval: query => query.state.data?.waiting?.length ? 5000 : 60_000,

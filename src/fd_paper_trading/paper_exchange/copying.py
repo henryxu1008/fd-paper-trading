@@ -7,7 +7,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from ..api.errors import APIError
-from . import strategies
+from . import bots, strategies
 from .catalogue import GRANT, PAIRS, QUANTITY_STEP
 from .leaders import EXAMPLES, STEP, example
 from .matching import buy_size, fill_facts, settle_spot, walk
@@ -30,10 +30,26 @@ def value(plan: CopyPlan, frame: Frame) -> Decimal:
     return plan.cash + cash(frame.mark * plan.quantity)
 
 
+def funding(intent: dict):
+    """Validate the same plan budget for previews and funded commands."""
+    budget = Decimal(intent["budget"])
+    fixed, stop, take = (Decimal(intent[k]) if k in intent else None
+                         for k in ("fixed", "stop_pct", "take_pct"))
+    if (budget < 10 or (fixed is not None and not 1 <= fixed <= budget)
+            or (stop is not None and not 0 < stop < 100) or (take is not None and take <= 0)):
+        raise APIError("invalid_copy", "Check budget, buy size and protection percentages")
+    return budget, fixed, stop, take
+
+
 def summary(plan: CopyPlan, frame: Frame) -> dict:
     equity = value(plan, frame)
+    settings = {}
+    if strategies.origin(plan) == "bot":
+        settings = bots.summary(plan.spec, plan.last_bar, plan.status)
+    elif plan.spec:
+        settings = {"params": plan.spec["params"]}
     return {
-        **strategies.metadata(plan), **({"params": plan.spec["params"]} if plan.spec else {}),
+        **strategies.metadata(plan), **settings,
         "id": str(plan.id), "leader": plan.leader, "symbol": plan.symbol, "status": plan.status,
         "budget": number(plan.budget), "cash": number(plan.cash), "quantity": number(plan.quantity),
         "avg_price": number(plan.avg_price), "mark": number(frame.mark), "fresh": frame.tradable,
@@ -64,7 +80,7 @@ class Copier:
         p.status = "STOPPED"
         return self.record(p, "COPY_STOP", proceeds, plan_pnl=number(proceeds - p.budget))
 
-    def fill(self, p: CopyPlan, frame: Frame, buy: bool, target=ZERO):
+    def fill(self, p: CopyPlan, frame: Frame, buy: bool, target=ZERO, *, limit=None):
         if buy:
             # The minimum applies to the requested budget, before subtracting
             # fees or rounding lots. A 1 USDT cap must still be executable.
@@ -72,6 +88,8 @@ class Copier:
             scaled = target if p.spec else (target * p.budget / GRANT).quantize(QUANTITY_STEP, rounding="ROUND_DOWN")
             if cap < 1 or (not p.fixed and scaled * frame.quote.ask < 1):
                 p.reason = "TOO_SMALL"
+                if limit is not None:
+                    return None
                 return self.record(p, "COPY_SKIP")
             if strategies.origin(p) == "strategy" and p.reason == "SIGNAL":
                 # A fixed-size template skips a lot it cannot afford, just
@@ -87,17 +105,26 @@ class Copier:
                     size = min(size, scaled)
             if not size:
                 p.reason = "NO_DEPTH"
+                if limit is not None:
+                    return None
                 return self.record(p, "COPY_SKIP")
         else:
-            size = p.quantity
-        result = walk(self.wallet, frame, buy, size)
+            size = target if limit is not None else p.quantity
+        result = walk(self.wallet, frame, buy, size, limit)
         if not result.filled_quantity:
+            if limit is not None:
+                p.reason = "NO_DEPTH"
+                return None
             if buy:
                 p.reason = "NO_DEPTH"
                 return self.record(p, "COPY_SKIP")
             return None
         side = "BUY" if buy else "SELL"
         facts = fill_facts(result)
+        if limit is not None:
+            facts["limit_price"] = number(limit)
+            if not buy:
+                facts["remaining"] = number(size - result.filled_quantity)
         change, fee, realized = settle_spot(p, PAIRS[p.symbol], side, facts)
         p.cash += change
         p.fees += fee
@@ -115,6 +142,8 @@ class Copier:
         return entry
 
     async def _setup(self, intent: dict):
+        if intent["action"] == "bot_start":
+            return uuid4().hex, bots.setup(intent, self.exchange, self.now), intent["symbol"], ZERO
         if intent["action"] == "strategy_start":
             run = await strategies.backtest(self.exchange.tape, intent, self.end)
             spec = {"origin": "strategy", "template": run["template"], "params": run["params"]}
@@ -136,12 +165,7 @@ class Copier:
         return leader, None, EXAMPLES[leader][0], Decimal(signal["position"])
 
     async def start(self, intent: dict):
-        budget = Decimal(intent["budget"])
-        fixed, stop, take = (Decimal(intent[k]) if k in intent else None
-                             for k in ("fixed", "stop_pct", "take_pct"))
-        if (budget < 10 or (fixed is not None and not 1 <= fixed <= budget)
-                or (stop is not None and not 0 < stop < 100) or (take is not None and take <= 0)):
-            raise APIError("invalid_copy", "Check budget, buy size and protection percentages")
+        budget, fixed, stop, take = funding(intent)
         plans = await active(self.exchange)
         if intent["action"] != "copy_start" and sum(p.spec is not None for p in plans) >= 10:
             raise APIError("plan_limit", "Up to ten funded strategy or trader plans", 409)
@@ -154,8 +178,13 @@ class Copier:
                      take_pct=take, quantity=ZERO, avg_price=ZERO, cost_basis=ZERO,
                      realized_pnl=ZERO, fees=ZERO, fills=0, started_at=self.now, last_bar=self.end)
         self.exchange.session.add(p)
+        metadata = {}
+        if spec and spec.get("bot") == "grid":
+            p.last_bar = self.now
+        if strategies.origin(p) == "bot":
+            metadata["bot_settings"] = bots.summary(spec, p.last_bar)["bot_settings"]
         entry = self.record(p, "COPY_START", -budget, fixed=number(fixed), stop_pct=number(stop),
-                            take_pct=number(take), mirror=intent["mirror"])
+                            take_pct=number(take), mirror=intent["mirror"], **metadata)
         if intent["mirror"] and position > 0:
             p.reason = "MIRROR"
             self.fill(p, frame, True, position)
@@ -171,7 +200,8 @@ class Copier:
             raise APIError("not_found", "Unknown active plan", 404)
         operation = intent["operation"]
         if operation == "publish":
-            fields = await strategies.publish(self.exchange.session, plan, intent["alias"], self.now)
+            fields = await strategies.publish(self.exchange.session, plan, intent["alias"], self.now,
+                                              share_performance=intent.get("share_performance", False))
             return self.record(plan, "COPY_PUBLISH", **fields)
         if operation == "unpublish" and plan.publication:
             return await self._withdraw(plan)
@@ -184,6 +214,8 @@ class Copier:
             if strategies.origin(plan) == "trader" and not await strategies.source(self.exchange.session, plan.leader):
                 raise APIError("trader_unavailable", "This trader withdrew their listing", 409)
             plan.status, plan.last_bar, plan.reason = "RUNNING", self.end, None
+            if plan.spec and plan.spec.get("bot") == "grid":
+                bots.resume(plan, self.exchange.frame(plan.symbol, self.now), self.now)
             return self.record(plan, "COPY_RESUME")
         if operation != "stop" or plan.status == "EXITING":
             raise APIError("copy_state", "The plan has changed", 409)
@@ -213,7 +245,8 @@ class Copier:
                 self.record(p, "COPY_EXIT")
         if p.status == "PAUSED" and not (p.stop_pct or p.take_pct):
             return
-        if p.status == "RUNNING" and p.last_bar >= self.end and not (p.stop_pct or p.take_pct):
+        grid = p.spec and p.spec.get("bot") == "grid"
+        if p.status == "RUNNING" and not grid and p.last_bar >= self.end and not (p.stop_pct or p.take_pct):
             return
         frame = self.exchange.frame(p.symbol, self.now)
         if not frame.tradable:
@@ -233,6 +266,9 @@ class Copier:
                 self.fill(p, frame, False)
             else:
                 self.finish(p)
+            return
+        if p.status == "RUNNING" and strategies.origin(p) == "bot":
+            bots.advance(self, p, frame)
             return
         if p.status != "RUNNING" or p.last_bar >= self.end:
             return
