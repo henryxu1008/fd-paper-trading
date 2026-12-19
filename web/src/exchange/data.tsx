@@ -4,6 +4,7 @@ import { useLocation, useSearchParams } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { IconRefresh, IconX } from "@tabler/icons-react";
 import { api } from "../api/client";
+import { backoffDelay } from "../realtime/useRealtime";
 import { useAuth } from "../store/auth";
 import { eventLabel, localError, useT } from "./language";
 import { intervals, type Action, type Interval, type Portfolio, type Result, type Snapshot } from "./types";
@@ -13,6 +14,7 @@ const walletKey = ["exchange", "portfolio"];
 const pendingKey = "fd-exchange-pending-v1";
 type Pending = { request_id: string; owner: string; action: Action };
 interface ExchangeData {
+  streaming: boolean;
   snapshot?: Snapshot;
   timeframe: Interval;
   portfolio?: Portfolio;
@@ -39,15 +41,87 @@ export function useExchange() {
 function readPending(owner: string): Pending | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(pendingKey + owner) || "null");
-    if (value?.request_id && value.owner === owner && ["place", "close", "cancel"].includes(value.action?.action)) return value;
+    if (value?.request_id && value.owner === owner && ["place", "close", "cancel", "protect", "margin"].includes(value.action?.action)) return value;
   } catch { /* An invalid record cannot be sent. */ }
   return null;
 }
 
 async function send({ request_id, action }: Pending) {
   const url = action.action === "place" ? "" : "/" + encodeURIComponent(action.id) + "/" + action.action;
-  const payload = action.action === "place" ? action.order : action.action === "close" ? { quoted_at: action.quoted_at } : {};
+  const payload = action.action === "place" ? action.order :
+    Object.fromEntries(Object.entries(action).filter(([k]) => k !== "action" && k !== "id"));
   return (await api.post<Result>(base + "/orders" + url, { ...payload, request_id }, { timeout: 10000 })).data;
+}
+
+function latestAccount(current: Portfolio | undefined, next: Portfolio) {
+  if (!current || next.user.id !== current.user.id) return next;
+  const diff = (next.sequence ?? 0) - (current.sequence ?? 0);
+  return diff < 0 || (!diff && next.time < current.time) ? current : next;
+}
+
+function useStream(symbol: string | undefined, timeframe: Interval, token: string | null) {
+  const [streaming, setStreaming] = useState(false);
+  const cache = useQueryClient();
+  useEffect(() => {
+    setStreaming(false);
+    if (typeof WebSocket === "undefined") return;
+    const url = new URL("/api/v1/exchange/stream", window.location.href);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("timeframe", timeframe);
+    if (symbol) url.searchParams.set("symbol", symbol);
+    let socket: WebSocket | undefined;
+    let retry: number | undefined;
+    let watchdog: number | undefined;
+    let attempts = 0;
+    let disposed = false;
+    const connect = () => {
+      const ws = new WebSocket(url);
+      socket = ws;
+      function heartbeat() {
+        window.clearTimeout(watchdog);
+        watchdog = window.setTimeout(() => {
+          setStreaming(false);
+          ws.close();
+        }, 6000);
+      }
+      heartbeat();
+      ws.onopen = () => ws.send(JSON.stringify({ type: "subscribe", token }));
+      ws.onmessage = ({ data }) => {
+        if (disposed || useAuth.getState().token !== token) return;
+        let frame: { market: Snapshot; account?: Portfolio };
+        try { frame = JSON.parse(data); } catch { ws.close(); return; }
+        if (!frame.market || frame.market.detail?.symbol !== symbol ||
+          (symbol && frame.market.detail?.timeframe !== timeframe) || (token && !frame.account)) return;
+        heartbeat();
+        attempts = 0;
+        cache.setQueryData<Snapshot>(["exchange", "markets", symbol, timeframe],
+          old => old && old.time > frame.market.time ? old : frame.market);
+        if (token && frame.account) {
+          const account = frame.account;
+          cache.setQueryData<Portfolio>(walletKey, old => latestAccount(old, account));
+        }
+        setStreaming(true);
+      };
+      ws.onclose = event => {
+        if (disposed) return;
+        setStreaming(false);
+        window.clearTimeout(watchdog);
+        if (event.code === 4401) {
+          void cache.invalidateQueries({ queryKey: walletKey });
+        } else if (event.code !== 4400) {
+          retry = window.setTimeout(connect, backoffDelay(attempts++));
+        }
+      };
+    };
+    connect();
+    return () => {
+      disposed = true;
+      window.clearTimeout(retry);
+      window.clearTimeout(watchdog);
+      socket?.close();
+    };
+  }, [cache, symbol, timeframe, token]);
+  return streaming;
 }
 
 export function ExchangeProvider({ children }: { children: ReactNode }) {
@@ -58,17 +132,21 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const symbol = /^\/(?:trade|futures|options)\/([a-z]{5,12})\/?$/i.exec(pathname)?.[1].toUpperCase();
   const timeframe: Interval = intervals.find(tf => tf === params.get("tf")) ?? "1m";
+  const streaming = useStream(symbol, timeframe, token);
   const market = useQuery({
     queryKey: ["exchange", "markets", symbol, timeframe],
     queryFn: async ({ signal }) => (await api.get<Snapshot>(base + "/markets", {
       signal, params: { symbol, timeframe }, timeout: 9000,
     })).data,
     placeholderData: keepPreviousData, gcTime: 60000,
-    refetchInterval: query => isAxiosError(query.state.error) && query.state.error.response?.status === 404 ? false : 2000,
+    refetchInterval: query => streaming || (isAxiosError(query.state.error) && query.state.error.response?.status === 404) ? false : 2000,
   });
   const account = useQuery({
-    queryKey: walletKey, enabled: !!token, refetchInterval: 3000,
-    queryFn: async ({ signal }) => (await api.get<Portfolio>(base + "/portfolio", { signal, timeout: 9000 })).data,
+    queryKey: walletKey, enabled: !!token, refetchInterval: streaming ? false : 3000,
+    queryFn: async ({ signal }) => {
+      const next = (await api.get<Portfolio>(base + "/portfolio", { signal, timeout: 9000 })).data;
+      return latestAccount(client.getQueryData<Portfolio>(walletKey), next);
+    },
   });
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
@@ -122,7 +200,10 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
         if (command.action.action === "place") setPlaced(result);
         const message = result.replayed ? t("已核实原记录", "Original order confirmed") :
           t(...eventLabel[result.event]) + t("成功", " · Done");
-        setNotice({ text: message, error: false });
+        const rest = result.execution?.remaining;
+        const extra = rest && Number(rest) > 0 ? " · " + (result.execution?.resting ? t("剩余挂单 ", "Resting ") :
+          result.event === "PARTIAL_CLOSE" ? t("剩余持仓 ", "Still open ") : t("未成交已取消 ", "Unfilled, cancelled ")) + rest : "";
+        setNotice({ text: message + extra, error: false });
         await client.invalidateQueries({ queryKey: walletKey });
       }
       return true;
@@ -150,7 +231,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   return <Context.Provider value={{
     snapshot: market.data, timeframe, portfolio: token ? account.data : undefined, signedIn: !!token,
     busy: busy || unknown, checking: unknown && !busy, placed,
-    stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,
+    streaming, stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,
   }}>
     {children}
     {unknown && pending && <div className="ex-alert" role="alert">

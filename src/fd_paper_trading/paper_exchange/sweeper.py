@@ -6,7 +6,6 @@ from contextlib import suppress
 
 from sqlalchemy import select
 
-from .catalogue import TICK
 from .models import Trade
 from .service import ACTIVE, Exchange
 
@@ -33,14 +32,19 @@ class ExchangeSweeper:
             owners = (await session.scalars(
                 select(Trade.user_id).where(Trade.status.in_(ACTIVE)).distinct()
             )).all()
-        for owner in owners:
+        # Bound write concurrency independently of the number of active wallets.
+        slots = asyncio.Semaphore(4)
+
+        async def settle(owner):
             try:
-                async with factory() as session:
-                    exchange = Exchange(session, owner, self.app.state.exchange_clock)
+                async with slots, factory() as session:
+                    exchange = Exchange(session, owner, self.app.state.exchange_clock, self.app.state.exchange_tape)
                     await exchange.synchronize()
                     await session.commit()
             except Exception:
                 log.exception("Could not settle a local exchange wallet")
+
+        await asyncio.gather(*(settle(owner) for owner in owners))
 
     async def _run(self) -> None:
         while True:
@@ -48,4 +52,4 @@ class ExchangeSweeper:
                 await self.sweep()
             except Exception:
                 log.exception("Could not read outstanding paper orders")
-            await asyncio.sleep(TICK)
+            await asyncio.sleep(self.app.state.exchange_tape.tick)

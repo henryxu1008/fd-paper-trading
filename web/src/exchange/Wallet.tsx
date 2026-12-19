@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { IconArrowRight, IconChevronLeft, IconChevronRight, IconLogout } from "@tabler/icons-react";
+import "./terminal.css";
+import "./terminal-responsive.css";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { useExchange } from "./data";
@@ -9,6 +11,7 @@ import { amount, fmt, pairName, routeFor, signed, tone, utc } from "./format";
 import { eventLabel, productLabel, sideLabel, useLanguage, useT } from "./language";
 import { AssetIcon, Loading } from "./ui";
 import { EntryDetail } from "./EntryDetail";
+import { PositionDialog, RiskSummary, type PositionAction } from "./Protection";
 import type { Entry, Ledger, Portfolio, Product } from "./types";
 
 const tabs = ["holdings", "orders", "futures", "options", "history"] as const;
@@ -76,6 +79,7 @@ function LedgerTable({ wallet }: { wallet: Portfolio }) {
 }
 
 function Positions({ wallet, tab }: { wallet: Portfolio; tab: Tab }) {
+  const [manage, setManage] = useState<{ id: string; initial: PositionAction }>();
   const { stale, busy, unavailable, run, snapshot } = useExchange();
   const t = useT();
   const active = wallet.active;
@@ -93,23 +97,33 @@ function Positions({ wallet, tab }: { wallet: Portfolio; tab: Tab }) {
             : t("已冻结", "Locked"),
         ] }))} />;
     case "orders":
-      return <Table columns={[pair, side, t("委托价格", "Limit"), quantity, mark, t("冻结", "Reserved"), t("委托时间 (UTC)", "Placed (UTC)"), action]}
-        rows={active.filter(r => r.product === "spot").map(r => ({ key: r.id, cells: [
-          <Pair symbol={r.symbol} />, t(...sideLabel[r.side]), amount(r.limit_price), amount(r.quantity), amount(r.mark),
-          r.side === "BUY" ? amount(r.collateral) + " USDT" : amount(r.quantity) + " " + r.symbol.replace(/(USDT?|JPY)$/, ""),
+      return <Table columns={[pair, side, t("委托条件", "Conditions"), t("剩余数量", "Remaining"), mark, t("冻结", "Reserved"), t("委托时间 (UTC)", "Placed (UTC)"), action]}
+        rows={active.filter(r => r.status === "PENDING").map(r => ({ key: r.id, cells: [
+          <Pair symbol={r.symbol} product={r.product} />, <>{t(...sideLabel[r.side])} {r.leverage && r.leverage + "×"}</>,
+          <div>{r.limit_price && amount(r.limit_price)}
+            {r.plan?.stop_price && <small>{r.plan.triggered_at ? t("已触发", "Triggered") : t("触发价", "Stop")} {amount(r.plan.stop_price)}</small>}
+            <RiskSummary trade={r} /></div>, amount(r.quantity), amount(r.mark),
+          r.side !== "SELL" ? amount(r.collateral) + " USDT" : amount(r.quantity) + " " + r.symbol.replace(/(USDT?|JPY)$/, ""),
           utc(r.created_at, true),
           <button className="text-action" disabled={pending} onClick={() => void run({ action: "cancel", id: r.id })}>{t("撤单", "Cancel")}</button>,
         ] }))} />;
     case "futures":
-      return <Table columns={[pair, side, quantity, t("开仓价", "Entry"), mark, t("强平价", "Liquidation"), t("保证金", "Margin"), value, action]}
-        rows={active.filter(r => r.product === "futures").map(r => ({ key: r.id, cells: [
+      return <><Table columns={[pair, side, quantity, t("开仓价", "Entry"), mark, t("强平价", "Liquidation"), t("保证金", "Margin"), value, action]}
+        rows={active.filter(r => r.product === "futures" && r.status === "ACTIVE").map(r => ({ key: r.id, cells: [
           <Pair symbol={r.symbol} product={r.product} />,
           <span className={r.side === "LONG" ? "up" : "down"}>{t(...sideLabel[r.side])} {r.leverage}×</span>,
-          amount(r.quantity), amount(r.entry_price), amount(r.mark), amount(r.liquidation_price), amount(r.collateral), pnl(r.unrealized_pnl),
-          <button className="text-action" disabled={pending || stale} onClick={() => snapshot && void run({
-            action: "close", id: r.id, quoted_at: snapshot.time,
-          })}>{t("平仓", "Close")}</button>,
-        ] }))} />;
+          amount(r.quantity), <>{amount(r.entry_price)}<RiskSummary trade={r} /></>, amount(r.mark), amount(r.liquidation_price),
+          <>{amount(r.collateral)}{r.plan?.funding && <small>{t("资金费 ", "Funding ")}{amount(r.plan.funding)}</small>}</>, pnl(r.unrealized_pnl),
+          <div className="position-actions">
+            {r.plan?.exit && <small>{t("自动平仓中", "Closing")}</small>}
+            <button className="text-action" disabled={pending || stale || r.fresh === false} onClick={() => setManage({ id: r.id, initial: "close" })}>
+              {t("平仓", "Close")}</button>
+            <button className="text-action" disabled={pending || stale || r.fresh === false || !!r.plan?.exit} onClick={() => setManage({ id: r.id, initial: "protect" })}>
+              {t("止盈止损", "TP / SL")}</button>
+            <button className="text-action" disabled={pending || stale || r.fresh === false || !!r.plan?.exit} onClick={() => setManage({ id: r.id, initial: "margin" })}>
+              {t("追加保证金", "Add margin")}</button>
+          </div>,
+        ] }))} />{manage && <PositionDialog {...manage} close={() => setManage(undefined)} />}</>;
     case "options":
       return <Table columns={[pair, side, quantity, t("行权价", "Strike"), mark, t("权利金", "Premium"), t("按现价到期损益", "P&L at current mark"),
         t("到期 (UTC)", "Expiry (UTC)"), t("剩余时间", "Time left")]}
@@ -133,15 +147,15 @@ export function Activity({ product }: { product?: Product }) {
   useEffect(() => {
     if (placed && placed !== last.current && product) {
       last.current = placed;
-      setLocal(product === "spot" ? placed.event === "HOLD" ? "orders" : "holdings" : product);
+      setLocal(placed.event === "HOLD" || placed.execution?.resting ? "orders" : product === "spot" ? "holdings" : product);
     }
   }, [placed, product]);
   if (!wallet) return null;
   const tab = product ? local : tabs.find(id => id === params.get("tab")) ?? "holdings";
-  const count = (product: Product) => wallet.active.filter(r => r.product === product).length;
+  const count = (product: Product) => wallet.active.filter(r => r.product === product && r.status === "ACTIVE").length;
   const options: Record<Tab, [string, number?]> = {
     holdings: [t("现货持仓", "Spot"), wallet.holdings.length],
-    orders: [t("当前委托", "Open orders"), count("spot")],
+    orders: [t("当前委托", "Open orders"), wallet.active.filter(r => r.status === "PENDING").length],
     futures: [t("合约持仓", "Perpetuals"), count("futures")],
     options: [t("期权持仓", "Options"), count("options")],
     history: [t("资金流水", "Ledger")],
@@ -186,8 +200,8 @@ export function Wallet() {
         <Link key={p} className={p === "spot" ? "primary" : "outline"} to={routeFor(p, "BTCUSDT")}>{t(...productLabel[p])}</Link>)}</nav>
     </section>
     <Activity />
-    <p className="wallet-note">{t("权益按模拟标记价格计算，未扣预计平仓费用。期权仅按内在价值计价。练习金无现金价值。",
-      "Equity uses synthetic marks before closing fees. Options are valued at intrinsic value. All funds are virtual.")}</p>
+    <p className="wallet-note">{t("权益按最近标记价格计算，未扣预计平仓费用。期权仅按内在价值计价。练习金无现金价值。",
+      "Equity uses the last marks before closing fees. Options are valued at intrinsic value. All funds are virtual.")}</p>
   </div>}</Protected>;
 }
 

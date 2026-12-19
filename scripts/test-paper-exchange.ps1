@@ -1,4 +1,5 @@
 #requires -Version 7.2
+param([switch]$Browser)
 # Use a disposable database for matching, concurrent wallet writes and settlement tests.
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -28,6 +29,15 @@ try {
   if ($i -eq 30) { throw 'Test database did not start' }
   & $Python -m pytest tests/test_paper_exchange.py tests/unit/test_exchange_market.py --tb=short -ra
   if ($LASTEXITCODE) { throw 'Practice venue tests failed' }
+  if ($Browser) {
+    Push-Location -LiteralPath (Join-Path $Root 'web')
+    try {
+      npm run build:exchange
+      if ($LASTEXITCODE) { throw 'Exchange build failed' }
+      npx playwright test --config playwright.exchange.config.ts
+      if ($LASTEXITCODE) { throw 'Practice venue browser checks failed' }
+    } finally { Pop-Location }
+  }
 } finally {
   $env:POSTGRES_PASSWORD = $OriginalPassword
   $env:FD_EXCHANGE_TEST_URL = $Original

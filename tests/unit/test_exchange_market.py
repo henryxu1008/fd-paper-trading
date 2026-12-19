@@ -72,3 +72,51 @@ def test_trigger_replays_first_inclusive_price_crossing_even_between_polls(below
     expected = next(ts for ts, price in prices if price == edge)
     assert first_crossing(pair, NOW, NOW + 7199, edge, below=below) == expected
     assert first_crossing(pair, NOW, expected - 1, edge, below=below) is None
+
+
+def test_combined_stream_validates_depth_and_preserves_kline_range():
+    from fd_paper_trading.paper_exchange.public_data import PublicData, parse_book
+
+    with pytest.raises(ValueError, match="Crossed"):
+        parse_book({"asks": [["12", "1"]], "bids": [["12", "1"]]})
+    with pytest.raises(ValueError, match="Unsorted"):
+        parse_book({"asks": [["12", "1"], ["11", "1"]], "bids": [["10", "1"]]})
+    feed = PublicData()
+    pair = PAIRS["BTCUSDT"]
+    feed.accept({"stream": "btcusdt@depth20", "data": {
+        "lastUpdateId": 1, "asks": [["101", "1.1234569"]], "bids": [["99", "2"]],
+    }}, NOW)
+    assert not list(feed.observations(NOW))
+    ticker = {"E": NOW * 1000, "c": "100", "h": "108", "l": "92", "o": "94", "v": "134"}
+    feed.accept({"stream": "btcusdt@ticker", "data": ticker}, NOW)
+    row = dict(feed.observations(NOW))[pair.symbol]
+    assert row["book"]["asks"][0]["quantity"] == 1.123456
+    assert not list(feed.observations(NOW + 7))
+    k = {"t": NOW // 60 * 60000, "i": "1m", "o": "97", "h": "108", "l": "92", "c": "100", "v": "14"}
+    for ts, high in [(NOW, "108"), (NOW - 1, "104")]:
+        feed.accept({"stream": "btcusdt@kline_1m", "data": {"E": ts * 1000, "k": dict(k, h=high)}}, NOW)
+    assert feed.candles(pair, "1m", 3)[-1]["high"] == "108"
+
+
+async def test_public_bars_do_not_block_an_executable_snapshot():
+    import asyncio
+    import httpx
+    from fd_paper_trading.paper_exchange.recording import RecordedTape
+
+    tape = RecordedTape()
+    pair = PAIRS["BTCUSDT"]
+    release = asyncio.Event()
+
+    async def seed(request):
+        await release.wait()
+        return httpx.Response(200, json=[[NOW * 1000, "50", "55", "45", "52", "100"]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(seed)) as client:
+        tape.data.client = client
+        snapshot = await asyncio.wait_for(tape.snapshot(NOW, pair, "1m", 30), timeout=1)
+        assert snapshot["detail"]["candles"] == []
+        assert not next(m for m in snapshot["markets"] if m["symbol"] == pair.symbol)["open"]
+        assert next(m for m in snapshot["markets"] if m["symbol"] == "XGUSD")["source"] == "unavailable"
+        release.set()
+        await asyncio.gather(*tape.data.loading.values())
+        assert tape.data.candles(pair, "1m", 30)[-1]["close"] == "52"

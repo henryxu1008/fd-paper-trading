@@ -9,6 +9,25 @@ const ticket: Ticket = { market: btc, product: "spot", positive: true, rules, le
 const preview = (options: Partial<Ticket>, qty = "0.01") => estimate({ ...ticket, ...options }, qty);
 
 describe("decimal order sizing", () => {
+  it("sweeps the ladder, respects limit prices and distinguishes resting size from IOC", () => {
+    const levels = [
+      { price: "50001.25", quantity: 0.004, total: 0.004 },
+      { price: "50002.25", quantity: 0.006, total: 0.01 },
+    ];
+    const market = preview({ levels }, "0.02");
+    expect(market.price.toFixed()).toBe("50001.85");
+    expect(market.notional.toFixed()).toBe("500.0185");
+    expect(market.left.toFixed()).toBe("0.01");
+    expect(market.pending).toBe(false);
+    const limit = preview({ levels, limit: "50001.25" });
+    expect(limit.left.toFixed()).toBe("0.006");
+    expect(limit.pending).toBe(true);
+    expect(limit.notional.toFixed()).toBe("500.0125");
+    const stop = preview({ levels, stop: "51000", product: "futures" });
+    expect(stop.filled.isZero()).toBe(true);
+    expect(stop.cash.toFixed()).toBe("102.204");
+    expect(stop.sizeFor("102", 100, true)).toBe("0.01");
+  });
   it("rejects noncanonical numbers and excess precision", () => {
     for (const input of ["01", "0.0", "0", "", "1e3", " NaN", "-3", ".1", "0.0000001", "1000000000", "2."])
       expect(validAmount(input)).toBe(false);

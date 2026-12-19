@@ -1,6 +1,6 @@
 """Cash calculations for the shared practice wallet, in virtual USDT."""
 
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
 from typing import Literal, cast
 
 from ..api.errors import APIError
@@ -9,6 +9,8 @@ from .catalogue import FUTURES_FEE, LEVERAGES, MAINTENANCE, PAIRS, SPOT_FEE, Pai
 from .models import Trade
 
 ZERO = Decimal(0)
+FUNDING_INTERVAL = 8 * 3600
+FUNDING_RATE = Decimal("0.0001")  # positive classroom rate: longs pay shorts
 CASH_STEP = Decimal("0.00000001")
 # Fixed classroom tariffs, not an option pricing model or a market premium.
 PREMIUM_RATES = {60: Decimal(".0005"), 300: Decimal(".001"), 900: Decimal(".002"), 3600: Decimal(".004")}
@@ -23,7 +25,10 @@ def number(value: Decimal | None) -> str | None:
 
 
 def spot_cost(pair: Pair, price: Decimal, quantity: Decimal, buy: bool) -> tuple[Decimal, Decimal]:
-    notional = price * quantity / pair.quote_per_usdt
+    return spot_amount(price * quantity / pair.quote_per_usdt, buy)
+
+
+def spot_amount(notional: Decimal, buy: bool) -> tuple[Decimal, Decimal]:
     fee = cash(notional * SPOT_FEE, debit=True)
     net = cash(notional + fee, debit=True) if buy else cash(notional - fee)
     return net, fee
@@ -37,9 +42,24 @@ def _position(side: str, size: Decimal, price: Decimal, leverage: int) -> Isolat
     )
 
 
-def contract(trade: Trade) -> IsolatedPosition:
+def contract(trade: Trade, size: Decimal | None = None) -> IsolatedPosition:
     assert trade.entry_price is not None and trade.leverage is not None
-    return _position(trade.side, trade.quantity, trade.entry_price, trade.leverage)
+    return _position(trade.side, size if size is not None else trade.quantity, trade.entry_price, trade.leverage)
+
+
+def threshold(trade: Trade) -> Decimal | None:
+    """Recompute the isolated threshold after a top-up or funding transfer."""
+    position = contract(trade)
+    if not (trade.plan or {}).get("adjusted"):
+        return liquidation_price(position)
+    with localcontext() as context:
+        context.prec = 64
+        margin = trade.collateral * PAIRS[trade.symbol].quote_per_usdt / trade.quantity
+        if trade.side == "SHORT":
+            return (trade.entry_price + margin) / (1 + MAINTENANCE)
+        if trade.entry_price > margin:
+            return (trade.entry_price - margin) / (1 - MAINTENANCE)
+    return None
 
 
 def liquidation_preview(bid: Decimal, ask: Decimal) -> dict:
@@ -64,10 +84,10 @@ def futures_value(trade: Trade, mark: Decimal) -> Decimal:
     return max(ZERO, cash(trade.collateral + movement))
 
 
-def futures_payout(trade: Trade, price: Decimal) -> tuple[Decimal, Decimal]:
+def futures_payout(trade: Trade, price: Decimal, size: Decimal, margin: Decimal) -> tuple[Decimal, Decimal]:
     rate = PAIRS[trade.symbol].quote_per_usdt
-    amounts = closing_pnl(contract(trade), price, close_fee_rate=FUTURES_FEE)
-    proceeds = max(ZERO, cash(trade.collateral + amounts.gross_pnl / rate))
+    amounts = closing_pnl(contract(trade, size), price, close_fee_rate=FUTURES_FEE)
+    proceeds = max(ZERO, cash(margin + amounts.gross_pnl / rate))
     fee = min(proceeds, cash(amounts.close_fee / rate, debit=True))
     return proceeds - fee, fee
 

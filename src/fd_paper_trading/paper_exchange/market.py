@@ -144,9 +144,10 @@ def summaries(ts: int) -> list[dict]:
     return [_summary(pair, ts) for pair in PAIRS.values()]
 
 
-def _book(pair: Pair, ts: int) -> dict:
-    mark = price_at(pair, ts)
-    sizes = _rng(pair, ts, 2).lognormal(0, 1.15, (2, 12)) * (2_000 / float(pair.anchor))
+def _book(pair: Pair, ts: int, mark: Decimal | None = None) -> dict:
+    if mark is None:
+        mark = price_at(pair, ts)
+    sizes = _rng(pair, ts, 2).lognormal(0, 1.15, (2, 12)) * (2_000 * float(pair.quote_per_usdt) / float(mark))
     result = {}
     for i, (name, direction) in enumerate((("asks", 1), ("bids", -1))):
         total = 0

@@ -24,13 +24,20 @@ export const sideLabel: Record<Side, Words> = {
   CALL: ["看涨", "Call"], PUT: ["看跌", "Put"],
 };
 export const eventLabel: Record<EventKind, Words> = {
-  GRANT: ["初始练习金", "Practice credit"], HOLD: ["限价挂单", "Limit placed"],
+  GRANT: ["初始练习金", "Practice credit"], HOLD: ["挂单冻结", "Order placed"],
+  MARGIN: ["追加保证金", "Margin added"], PARTIAL_CLOSE: ["部分平仓", "Partial close"],
+  FUNDING: ["资金费结算", "Funding"], PROTECT: ["调整止盈止损", "Protection updated"],
+  TRAILING: ["移动止损", "Trailing stop"], TAKE_PROFIT: ["止盈平仓", "Take profit"], STOP_LOSS: ["止损平仓", "Stop loss"],
   CANCEL: ["撤单解冻", "Cancelled"], BUY: ["现货买入", "Spot buy"], SELL: ["现货卖出", "Spot sell"],
   OPEN: ["合约开仓", "Opened"], CLOSED: ["合约平仓", "Closed"], LIQUIDATED: ["强制平仓", "Liquidated"],
   PREMIUM: ["买入期权", "Option bought"], EXPIRED: ["到期结算", "Expired"],
 };
 
 const errors: Record<string, Words> = {
+  invalid_protection: ["请核对止盈、止损方向和移动比例。", "Check protective prices and trailing percentage."],
+  feed_stale: ["行情过期，已暂停交易。仍可撤单。", "Trading paused for stale data. You can still cancel orders."],
+  no_depth: ["本档盘口已用尽，请等待新报价。", "Depth exhausted. Wait for a fresh quote."],
+  invalid_trigger: ["买入触发价需高于卖一，卖出触发价需低于买一。", "Buy stops must exceed the ask and sell stops must be below the bid."],
   invalid_credentials: ["邮箱或密码错误。", "Incorrect email or password."],
   email_exists: ["该邮箱已注册，请登录。", "Email already registered. Please log in."],
   user_inactive: ["账户已停用。", "Account disabled."],

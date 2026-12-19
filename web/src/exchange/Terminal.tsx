@@ -48,17 +48,19 @@ function PairHeader({ market: m, product, choose }: { market: Market; product: P
         <Star market={m} />
       </h1>
       <div className="headline-price">
-        <strong className={tone(m.change_pct)}>{fmt(m.price, m.precision)}</strong>
+        <strong className={tone(m.change_pct)}>{m.observed_at ? fmt(m.price, m.precision) : "—"}</strong>
         {m.quote} <Change market={m} />
       </div>
     </div>
     <dl className="pair-stats">
-      <div><dt>{t("24h 最高价", "24h high")}</dt><dd>{fmt(m.high, m.precision)}</dd></div>
-      <div><dt>{t("24h 最低价", "24h low")}</dt><dd>{fmt(m.low, m.precision)}</dd></div>
-      <div><dt>{t("24h 成交量", "24h volume")}</dt><dd>{fmt(m.volume, 0)}</dd></div>
+      <div><dt>{t("24h 最高价", "24h high")}</dt><dd>{m.observed_at ? fmt(m.high, m.precision) : "—"}</dd></div>
+      <div><dt>{t("24h 最低价", "24h low")}</dt><dd>{m.observed_at ? fmt(m.low, m.precision) : "—"}</dd></div>
+      <div><dt>{t("24h 成交量", "24h volume")}</dt><dd>{m.observed_at ? fmt(m.volume, 0) : "—"}</dd></div>
     </dl>
     <div className="pair-related">
-      <span>{t("模拟行情", "Synthetic")} · {utc(m.observed_at)} UTC</span>
+      <span>{m.source === "binance_spot" ? "Binance Spot" : m.source === "yahoo_reference" ? m.reference :
+        m.source ? t("无报价", "No quote") : t("模拟行情", "Synthetic")}
+        {!!m.observed_at && " · " + utc(m.observed_at) + " UTC"}</span>
       <Link to={routeFor(next, m.symbol)}>{t(...productLabel[next])} <IconArrowRight size={14} /></Link>
     </div>
   </div>;
@@ -96,7 +98,7 @@ function OrderBook({ market, detail, choose }: { market: Market; detail: Detail;
         <span>{t("累计", "Total")}</span>
       </div>
       <Depth levels={book.asks} asks {...props} />
-      <div className={"depth-mark " + (up ? "up" : "down")}>{fmt(market.price, market.precision)}
+      <div className={"depth-mark " + (up ? "up" : "down")}>{market.observed_at ? fmt(market.price, market.precision) : "—"}
         {up ? <IconArrowUp size={17} /> : <IconArrowDown size={17} />}
         <span>{market.quote}</span>
       </div>
@@ -109,7 +111,8 @@ function OrderBook({ market, detail, choose }: { market: Market; detail: Detail;
         <span>{t("时间", "Time")} (UTC)</span>
       </div>
       <div className="prints">
-        {trades.map(r => <div className="depth-row" key={r.time}>
+        {!trades.length && <p className="empty">{t("暂无逐笔成交", "No recent prints")}</p>}
+        {trades.map(r => <div className="depth-row" key={r.serial ?? r.time}>
           <span className={r.side === "BUY" ? "up" : "down"}>{fmt(r.price, market.precision)}</span>
           <span>{fmt(r.quantity, 4)}</span><span>{utc(r.time)}</span>
         </div>)}
@@ -157,12 +160,16 @@ function Workspace(props: Props) {
       <Sidebar {...props} onChoose={() => setCurrent("order")} />
       <div className="trade-center">
         <PairHeader market={market} product={product} choose={() => setCurrent("markets")} />
-        <TradingChart detail={detail} market={market} option={options} />
+        {market.source === "yahoo_reference" && <p className="feed-note">{market.reference} · {t("延迟参考价，模拟盘口", "Delayed reference, simulated depth")} · {utc(market.observed_at, true)} UTC</p>}
+        {snapshot.source === "public" && !detail.candles.length ? <p className="empty">
+          {market.source === "unavailable" ? t("此指数仅在离线练习场提供。", "Index available in offline mode only.") :
+            t("等待外部行情，暂不显示 K 线。", "Waiting for public candles.")}
+        </p> : <TradingChart detail={detail} market={market} option={options} />}
         {!sideTicket && ticket}
       </div>
       <div className="trade-right">
         {sideTicket && ticket}
-        {!options && <OrderBook market={market} detail={detail} choose={product === "spot" && signedIn ? pickPrice : undefined} />}
+        {!options && <OrderBook market={market} detail={detail} choose={signedIn ? pickPrice : undefined} />}
       </div>
     </div>
     {signedIn && <Activity key={hash} product={product} />}
