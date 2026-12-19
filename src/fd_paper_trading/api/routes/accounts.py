@@ -28,6 +28,7 @@ from ..schemas import DailyPnlGap, DailyPnlOut, OrderOut, PositionOut
 from ...live.gate import LiveGateError, disable as live_disable, enable as live_enable, status as live_status
 
 router = APIRouter(tags=["accounts"])
+live_router = APIRouter(tags=["live execution"])
 
 
 async def _get_owned_account(
@@ -226,7 +227,7 @@ async def list_orders(
     )
 
 
-@router.get("/accounts/{account_id}/live", response_model=LiveExecutionOut)
+@live_router.get("/accounts/{account_id}/live", response_model=LiveExecutionOut)
 async def get_live_execution(
     account_id: uuid.UUID,
     user: User = Depends(get_current_user),
@@ -236,7 +237,7 @@ async def get_live_execution(
     return live_status(account).as_dict()
 
 
-@router.put("/accounts/{account_id}/live", response_model=LiveExecutionOut)
+@live_router.put("/accounts/{account_id}/live", response_model=LiveExecutionOut)
 async def set_live_execution(
     account_id: uuid.UUID,
     payload: LiveExecutionUpdate,
@@ -263,7 +264,7 @@ async def set_live_execution(
     return state.as_dict()
 
 
-@router.delete("/accounts/{account_id}/live", response_model=LiveExecutionOut)
+@live_router.delete("/accounts/{account_id}/live", response_model=LiveExecutionOut)
 async def kill_live_execution(
     account_id: uuid.UUID,
     user: User = Depends(get_current_user),

@@ -21,6 +21,7 @@ import StrategiesPage from "./pages/StrategiesPage";
 import StrategyDetailPage from "./pages/StrategyDetailPage";
 import TokensPage from "./pages/TokensPage";
 import MobileApp from "./mobile/MobileApp";
+import { LOCAL_PAPER } from "./lib/localPaper";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
@@ -62,8 +63,10 @@ function AppContent() {
         <Route path="orders" element={<OrdersPage />} />
         <Route path="orders/:orderId" element={<OrderDetailPage />} />
         <Route path="instruments/:symbol" element={<InstrumentPage />} />
-        <Route path="strategies" element={<StrategiesPage />} />
-        <Route path="strategies/:strategyId" element={<StrategyDetailPage />} />
+        {!LOCAL_PAPER && <>
+          <Route path="strategies" element={<StrategiesPage />} />
+          <Route path="strategies/:strategyId" element={<StrategyDetailPage />} />
+        </>}
         <Route path="settings/tokens" element={<TokensPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

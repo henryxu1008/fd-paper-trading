@@ -53,6 +53,8 @@ async def place_order(
     )
     if account is None:
         raise APIError("not_found", "Account not found", 404)
+    if request.app.state.paper_only and payload.execution_mode != "paper":
+        raise APIError("paper_only", "Only simulated orders are available", 400)
     if payload.execution_mode == "live":
         settings = getattr(request.app.state, "settings", None)
         if getattr(settings, "live_kill_switch", False):
@@ -154,6 +156,8 @@ async def modify_order(
     )
     if account is None:
         raise APIError("not_found", "Account not found", 404)
+    if request.app.state.paper_only and payload.execution_mode != "paper":
+        raise APIError("paper_only", "Only simulated orders are available", 400)
     if payload.execution_mode == "live":
         settings = getattr(request.app.state, "settings", None)
         if getattr(settings, "live_kill_switch", False):

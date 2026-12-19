@@ -11,6 +11,7 @@ from functools import lru_cache
 
 from .provider import (
     AssetClass,
+    SettlementRule,
     Bar,
     TradingCalendar,
     DEFAULT_BAR_LIMIT,
@@ -45,6 +46,8 @@ _INSTRUMENT_UNIVERSE: list[tuple[str, str]] = [
     ("JPM", "JPMorgan Chase & Co."),
     ("V", "Visa Inc."),
     ("MA", "Mastercard Inc."),
+    ("BTC-USD", "Bitcoin (simulated)"),
+    ("ETH-USD", "Ethereum (simulated)"),
 ]
 
 _PRICE_Q = Decimal("0.01")
@@ -69,9 +72,13 @@ _SYMBOL_RE = re.compile(
 )
 
 
+_SPOT_PRICES = {"BTC-USD": Decimal("50000"), "ETH-USD": Decimal("3000")}
+
+
 def is_known_symbol(symbol: str) -> bool:
     """True when `symbol` has a shape this provider can claim to know."""
-    return bool(_SYMBOL_RE.match((symbol or "").strip()))
+    normalized = (symbol or "").strip().upper()
+    return normalized in _SPOT_PRICES or bool(_SYMBOL_RE.fullmatch(normalized))
 
 
 class SimulatedMarketDataProvider(MarketDataProvider):
@@ -102,6 +109,13 @@ class SimulatedMarketDataProvider(MarketDataProvider):
         name = next(
             (n for s, n in _INSTRUMENT_UNIVERSE if s == symbol.upper()), symbol.upper()
         )
+        if symbol.upper() in _SPOT_PRICES:
+            return Instrument(
+                symbol=symbol.upper(), symbol_id=f"{symbol.upper()}.{SIM_VENUE}",
+                venue=SIM_VENUE, name=name, asset_class=AssetClass.CRYPTO_SPOT,
+                trading_calendar=TradingCalendar.CONTINUOUS, settlement_rule=SettlementRule.T0,
+                size_increment=Decimal("0.000001"),
+            )
         return Instrument(
             symbol=symbol.upper(),
             symbol_id=f"{symbol.upper()}.{SIM_VENUE}",
@@ -127,7 +141,8 @@ class SimulatedMarketDataProvider(MarketDataProvider):
         return [
             InstrumentSearchResult(
                 symbol=sym, name=name, venue=SIM_VENUE,
-                asset_class="us_equity", quote_currency="USD",
+                asset_class=(AssetClass.CRYPTO_SPOT if sym in _SPOT_PRICES else AssetClass.US_EQUITY).value,
+                quote_currency="USD",
             )
             for sym, name in _INSTRUMENT_UNIVERSE
             if needle in sym.lower() or needle in name.lower()
@@ -176,5 +191,7 @@ class SimulatedMarketDataProvider(MarketDataProvider):
 
     @staticmethod
     def _base_price(symbol: str) -> Decimal:
+        if symbol.upper() in _SPOT_PRICES:
+            return _SPOT_PRICES[symbol.upper()]
         h = int(hashlib.sha256(symbol.encode("utf-8")).hexdigest()[:8], 16)
         return Decimal(50 + (h % 450))  # 50 .. 499

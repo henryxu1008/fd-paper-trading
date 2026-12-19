@@ -9,6 +9,7 @@ import TradeTab from "./tabs/TradeTab";
 import PositionsTab from "./tabs/PositionsTab";
 import OrdersTab from "./tabs/OrdersTab";
 import StrategiesTab from "./tabs/StrategiesTab";
+import { LOCAL_PAPER } from "../lib/localPaper";
 
 type TabKey = "watch" | "trade" | "positions" | "orders" | "strategies";
 
@@ -28,7 +29,7 @@ export default function MobileShell() {
   return (
     <div className="m-shell">
       <header className="m-topbar">
-        <span className="m-brand">fd-paper-trading</span>
+        <span className="m-brand">{LOCAL_PAPER ? "模拟交易" : "fd-paper-trading"}</span>
         <span className="m-account">
           <AccountSwitcher />
         </span>
@@ -46,7 +47,7 @@ export default function MobileShell() {
 
       <div className="m-body">
         <nav className="m-tabbar">
-          {TABS.map((t) => (
+          {TABS.filter((t) => !LOCAL_PAPER || t.key !== "strategies").map((t) => (
             <button
               key={t.key}
               className={`m-tab${tab === t.key ? " active" : ""}`}
@@ -63,7 +64,7 @@ export default function MobileShell() {
           {tab === "trade" && <TradeTab accountId={activeAccountId} />}
           {tab === "positions" && <PositionsTab accountId={activeAccountId} />}
           {tab === "orders" && <OrdersTab accountId={activeAccountId} />}
-          {tab === "strategies" && <StrategiesTab accountId={activeAccountId} />}
+          {!LOCAL_PAPER && tab === "strategies" && <StrategiesTab accountId={activeAccountId} />}
         </main>
       </div>
     </div>
