@@ -12,7 +12,8 @@ from . import inbox
 from .copying import Copier, active
 from .leaders import STEP
 from .models import CopyPlan, PriceAlert, Publication, Trade
-from .service import ACTIVE, Exchange
+from .rules import ACTIVE
+from .service import Exchange
 from .strategies import origin
 
 log = logging.getLogger(__name__)

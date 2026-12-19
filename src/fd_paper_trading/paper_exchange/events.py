@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import numpy as np
 
-from . import market
+from . import advanced, market
 from .catalogue import PAIRS, TICK
 from .matching import ENGINE
 from .models import Trade
@@ -27,6 +27,10 @@ def check(trade: Trade, frame: Frame) -> str | None:
             return "OCO_LIMIT" if not plan.get("oco_leg") else "MATCH"
         return None
     if trade.status == "PENDING" and not plan.get("oco"):
+        if plan.get("next_at") and frame.at >= plan["next_at"]:
+            return "SLICE"
+        if "visible_quantity" in plan and not Decimal(plan["visible_quantity"]):
+            return None
         buy = trade.side in ("LONG", "BUY")
         if plan.get("stop_price") and not plan.get("triggered_at"):
             if not ENGINE.trigger_condition_met(frame.quote, "BUY" if buy else "SELL", Decimal(plan["stop_price"])):
@@ -106,14 +110,18 @@ def synthetic_event(trade: Trade, now: int) -> tuple[int, str] | None:
             return stop, "OCO_STOP"
         return (limit, "OCO_LIMIT") if limit else None
     if trade.status == "PENDING" and not plan.get("oco"):
+        due = advanced.next_release(trade, now)
+        release = (due, "SLICE") if due else None
+        if "visible_quantity" in plan and not Decimal(plan["visible_quantity"]):
+            return release
         buy = trade.side in ("BUY", "LONG")
         stop = plan.get("stop_price") and not plan.get("triggered_at")
         price = Decimal(plan["stop_price"]) if stop else trade.limit_price
         if price is None:
             return after + TICK, "MATCH"
         edge = price + pair.price(pair.spread_ticks) * (-1 if buy else 1)
-        when = market.first_crossing(pair, after, now, edge, below=not buy if stop else buy)
-        return (when, "TRIGGER" if stop else "MATCH") if when else None
+        when = market.first_crossing(pair, after, due or now, edge, below=not buy if stop else buy)
+        return (when, "TRIGGER" if stop else "MATCH") if when else release
 
     long = trade.side != "SHORT"
     funding = plan.get("next_funding")

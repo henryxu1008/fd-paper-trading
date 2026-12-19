@@ -10,8 +10,8 @@ from ..api.errors import APIError
 from . import assets, copying
 from .catalogue import PAIRS
 from .models import CopyPlan, Holding, Trade, Wallet
-from .rules import ZERO, cash, futures_value, option_payout
-from .service import ACTIVE, Exchange
+from .rules import ACTIVE, ZERO, cash, futures_value, option_payout
+from .service import Exchange
 from .tape import Frame
 
 

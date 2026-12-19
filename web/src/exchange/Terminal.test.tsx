@@ -174,7 +174,7 @@ describe("local trading experience", () => {
     await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
     expect(mock.post.mock.calls[0][1]).toEqual({
       request_id: expect.any(String), product: "spot", side: "SELL", symbol: "BTCUSDT",
-      quantity: "0.01", quoted_at: quotes.time,
+      quantity: "0.01", quoted_at: quotes.time, time_in_force: "IOC",
     });
   });
   it("shows price improvement without replacing the submitted limit or bypassing the minimum", async () => {
@@ -191,7 +191,88 @@ describe("local trading experience", () => {
     expect(screen.getByText("500.5125125 USDT")).toBeVisible();
     click("模拟买入 BTC");
     await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
-    expect(mock.post.mock.calls[0][1]).toMatchObject({ quantity: "0.01", limit_price: "2000000" });
+    expect(mock.post.mock.calls[0][1]).toMatchObject({ quantity: "0.01", limit_price: "2000000", time_in_force: "GTC" });
+  });
+  it("rejects crossing Post Only, tracks queue opt-in and resets policy on switching kinds", async () => {
+    app();
+    const buy = await screen.findByRole("button", { name: "模拟买入 BTC" });
+    click("限价单");
+    fireEvent.change(screen.getByRole("combobox", { name: "执行方式" }), { target: { value: "post_only" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "模拟盘口排队" }));
+    enter("数量 BTC", "0.01");
+    enter("委托价格 USDT", "50001.25");
+    fireEvent.click(buy);
+    expect(screen.getByRole("alert")).toHaveTextContent("对手最优价");
+    expect(mock.post).not.toHaveBeenCalled();
+    enter("委托价格 USDT", "48000");
+    fireEvent.click(buy);
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+    expect(mock.post.mock.calls[0][1]).toMatchObject({
+      limit_price: "48000", quantity: "0.01", time_in_force: "GTC", post_only: true, queue: true,
+    });
+    await waitFor(() => expect(buy).toBeEnabled());
+    click("条件单");
+    expect(screen.queryByRole("combobox", { name: "执行方式" })).toBeNull();
+    click("市价单");
+    expect(screen.getByRole("combobox", { name: "执行方式" })).toHaveValue("IOC");
+    expect(screen.queryByRole("checkbox", { name: "模拟盘口排队" })).toBeNull();
+  });
+  it("requires valid suborders and sends only the selected execution policy", async () => {
+    app();
+    const buy = await screen.findByRole("button", { name: "模拟买入 BTC" });
+    click("限价单");
+    const mode = screen.getByRole("combobox", { name: "执行方式" });
+    enter("数量 BTC", "0.01");
+    enter("委托价格 USDT", "20000");
+    fireEvent.change(mode, { target: { value: "iceberg" } });
+    enter("每笔展示量 BTC", "0.00009");
+    fireEvent.click(buy);
+    expect(screen.getByRole("alert")).toHaveTextContent("100 笔");
+    enter("每笔展示量 BTC", "0.01");
+    expect(screen.getByRole("alert")).toHaveTextContent("小于总量");
+    enter("每笔展示量 BTC", "0.002");
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.change(mode, { target: { value: "twap" } });
+    enter("拆分笔数", "101");
+    fireEvent.click(buy);
+    expect(screen.getByRole("alert")).toHaveTextContent("均须为整数");
+    enter("拆分笔数", "10");
+    enter("释放间隔 秒", "1");
+    expect(screen.getByRole("alert")).toHaveTextContent("均须为整数");
+    enter("释放间隔 秒", "15");
+    enter("数量 BTC", "0.0001");
+    expect(screen.getByRole("alert")).toHaveTextContent("每笔买入");
+    expect(mock.post).not.toHaveBeenCalled();
+    enter("数量 BTC", "0.01");
+    fireEvent.click(buy);
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+    expect(mock.post.mock.calls[0][1]).toEqual({
+      request_id: expect.any(String), product: "spot", side: "BUY", symbol: "BTCUSDT",
+      quoted_at: quotes.time, limit_price: "20000", quantity: "0.01",
+      time_in_force: "GTC", twap_slices: 10, twap_interval: 15,
+    });
+  });
+  it("submits market FOK explicitly, hides split controls and shows IOC cancellation", async () => {
+    app();
+    const buy = await screen.findByRole("button", { name: "模拟买入 BTC" });
+    fireEvent.change(screen.getByRole("combobox", { name: "执行方式" }), { target: { value: "FOK" } });
+    expect(screen.queryByRole("option", { name: "冰山委托" })).toBeNull();
+    enter("数量 BTC", "2");
+    fireEvent.click(buy);
+    expect(screen.getByRole("alert")).toHaveTextContent("不足以全部成交");
+    enter("数量 BTC", "0.01");
+    fireEvent.click(buy);
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+    expect(mock.post.mock.calls[0][1]).toMatchObject({ time_in_force: "FOK", quantity: "0.01" });
+    await waitFor(() => expect(buy).toBeEnabled());
+    click("限价单");
+    fireEvent.change(screen.getByRole("combobox", { name: "执行方式" }), { target: { value: "IOC" } });
+    enter("委托价格 USDT", "50001.25");
+    enter("数量 BTC", "0.02");
+    mock.post.mockResolvedValueOnce({ data: { event: "BUY", execution: { remaining: "0.01", resting: false } } });
+    fireEvent.click(buy);
+    expect(await screen.findByText(/未成交已取消 0.01/)).toBeVisible();
+    expect(mock.post.mock.calls[1][1]).toMatchObject({ time_in_force: "IOC", quantity: "0.02" });
   });
   it("reuses the original command ID after a lost response, including across a reload", async () => {
     mock.post.mockRejectedValueOnce(new Error("connection lost"));

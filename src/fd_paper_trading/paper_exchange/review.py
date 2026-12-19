@@ -49,11 +49,14 @@ def _order_query(exchange, limit, *, start, end, before, status, **filters):
     key = func.coalesce(parent, cast(Trade.id, String), literal("copy-") + cast(Entry.sequence, String))
     links = ledger_events(
         exchange, Entry.sequence, key.label("order_id"), Trade.status,
+        ((Trade.plan["time_in_force"].astext == "IOC")
+         & (cast(Entry.detail["remaining"].astext, Numeric) > 0)).label("ioc_partial"),
         case((parent.is_(None), func.coalesce(Trade.created_at, Entry.occurred_at))).label("created_at"),
         case((parent.is_(None), Trade.status)).label("root"), **filters,
     ).cte()
     root = func.max(links.c.root)
     state = case(
+        (func.bool_or(links.c.ioc_partial), "PARTIAL"),
         ((root == "PENDING") & func.bool_or(links.c.root.is_(None)), "PARTIAL"),
         (root.in_(("PENDING", "CANCELLED")), root),
         (func.bool_or(links.c.status == "ACTIVE"), "ACTIVE"),
@@ -117,16 +120,18 @@ async def _orders(exchange, filters, limit=None):
     # The unpaginated CSV cursor holds only one order's events in Python at a time.
     query = _order_query(exchange, limit, **filters).execution_options(yield_per=128)
     rows = await exchange.session.stream(query)
-    current = state = None
+    current = state = plan = None
     entries = []
     async for order_id, status, entry, trade in rows:
         if entries and order_id != current:
-            yield _order(current, state, entries)
-            entries = []
+            yield {**_order(current, state, entries), "plan": plan}
+            entries, plan = [], None
         current, state = order_id, status
+        if trade and not (trade.plan or {}).get("parent_id"):
+            plan = trade.plan
         entries.append(entry_record(entry, trade))
     if entries:
-        yield _order(current, state, entries)
+        yield {**_order(current, state, entries), "plan": plan}
 
 
 async def orders(exchange: Exchange, filters: dict) -> dict:

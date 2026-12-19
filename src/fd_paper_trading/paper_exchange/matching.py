@@ -21,7 +21,8 @@ FILLS = {
 }
 
 
-def walk(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: Decimal | None = None) -> FillResult:
+def quote_depth(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: Decimal | None = None):
+    """Stage a depth change. Rejecting a fill never requires reversing consumption."""
     key = frame.quote.instrument_id + (":ask" if buy else ":bid")
     usage = (wallet.liquidity or {}).get(key, {})
     consumed = {**usage["sizes"]} if usage.get("at") == frame.at else {}
@@ -45,10 +46,15 @@ def walk(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: Decimal 
         if amount == size:
             break
     if not amount:
-        return FillResult("OPEN", [], ZERO, None)
-    wallet.liquidity = {**(wallet.liquidity or {}), key: {"at": frame.at, "sizes": consumed}}
+        return FillResult("OPEN", [], ZERO, None), wallet.liquidity
+    liquidity = {**(wallet.liquidity or {}), key: {"at": frame.at, "sizes": consumed}}
     avg = (cost / amount).quantize(PRICE_STEP)
-    return FillResult("FILLED" if amount == size else "PARTIALLY_FILLED", fills, amount, avg)
+    return FillResult("FILLED" if amount == size else "PARTIALLY_FILLED", fills, amount, avg), liquidity
+
+
+def walk(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: Decimal | None = None) -> FillResult:
+    result, wallet.liquidity = quote_depth(wallet, frame, buy, size, limit)
+    return result
 
 
 def fill_facts(result: FillResult) -> dict:
@@ -63,7 +69,7 @@ def buy_size(wallet: Wallet, frame: Frame, budget: Decimal) -> Decimal:
     size = (budget / frame.quote.ask).quantize(QUANTITY_STEP, rounding="ROUND_DOWN")
     if not size:
         return ZERO
-    probe = walk(Wallet(liquidity=wallet.liquidity), frame, True, size)
+    probe, _ = quote_depth(wallet, frame, True, size)
     total = gross = ZERO
     for price, qty in probe.fills:
         if spot_amount(gross + price * qty, True)[0] > budget:

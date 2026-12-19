@@ -7,6 +7,7 @@ export const pages = {
   research: "/research",
   leaders: "/copy-trading",
   wallet: "/wallet",
+  accounting: "/accounting",
   account: "/account",
   messages: "/messages",
   orders: "/orders",

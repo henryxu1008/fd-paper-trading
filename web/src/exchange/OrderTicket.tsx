@@ -4,6 +4,8 @@ import { IconClockPause, IconInfoCircle } from "@tabler/icons-react";
 import Decimal from "decimal.js";
 import { ContractControls, percent } from "./ContractRisk";
 import { ProtectionFields, protectionError } from "./Protection";
+import { SpotControls, SpotHint } from "./SpotControls";
+import { executionError, instructions, standard } from "./spotExecution";
 import { useExchange } from "./data";
 import { amount, fmt, period } from "./format";
 import { useT, productLabel } from "./language";
@@ -38,6 +40,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
   const [duration, setDuration] = useState(300);
   const [offset, setOffset] = useState("10");
   const [attempt, setAttempt] = useState(false);
+  const [draft, setDraft] = useState(standard);
   useEffect(() => {
     setQty("");
     setAttempt(false);
@@ -53,6 +56,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
   }, [spot, limit]);
   const conditional = trigger !== undefined && !spotExit;
   const oco = spot && bracket && conditional && limit !== undefined;
+  const policy = spot && !conditional && !spotExit ? instructions(draft, limit !== undefined) : undefined;
   const contracts = futures ? wallet.active.filter(r => r.symbol === m.symbol && r.product === product) : [];
   const margin = contracts[0]?.margin_mode ?? marginChoice;
   const position = contracts[0]?.position_mode ?? positionChoice;
@@ -62,14 +66,13 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
   const validTicks = !points || ticks >= 1 && ticks <= 100;
   // OCO buys reserve the higher stop-side amount for both legs.
   const settings = { product, market: m, positive, leverage, limit: spotExit || (oco && positive) ? undefined : limit,
-    stop: conditional ? trigger : undefined, duration, rules, offset: ticks,
+    stop: conditional ? trigger : undefined, duration, rules, offset: ticks, execution: policy,
     levels: options ? undefined : positive ? snapshot.detail?.book.asks : snapshot.detail?.book.bids };
   const cashMode = byCash && !options && (!spot || positive);
   const qty = !cashMode ? input : validAmount(input) ? estimate(settings, "").sizeFor(input, 100, true) : "";
   const calc = estimate(settings, qty);
-  const depth = settings.levels;
-  const capped = cashMode && !conditional && limit === undefined && validAmount(input) && !!depth?.length &&
-    calc.filled.eq(depth[depth.length - 1].total) && (spot ? calc.notional : calc.margin).lt(input);
+  const capped = cashMode && validAmount(input) && calc.depthLimit != null &&
+    calc.filled.eq(calc.depthLimit) && (spot ? calc.notional : calc.margin).lt(input);
   const exposure = wallet.risk?.exposure[m.symbol] ?? "0";
   const projected = calc.notional.plus(exposure);
   const tier = riskTier(rules, projected);
@@ -86,6 +89,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
   const planned = protect && (!spot || !positive);
   const riskError = !planned ? "" : !Object.values(risk).some(Boolean) ? t("请填写至少一个保护条件。", "Enter at least one exit condition.") :
     protectionError(risk, m, spot ? m.price : conditional ? limit ?? trigger! : calc.price.toFixed(), spot || positive, t);
+  const policyError = policy && validAmount(qty) && (limit === undefined || validAmount(limit, m.precision))
+    ? executionError(policy, draft, calc, qty, limit, m.ask, m.quote_per_usdt, t) : "";
   const contractError = wallet.risk?.stale && !calc.selling ? t("全仓报价已过期，暂停新增资金占用。", "Stale cross prices. New spending is paused.")
     : !futures ? "" : position === "one_way" && contracts.some(r => (r.side === "LONG") !== positive)
     ? t("请先平掉反向仓位并撤销反向委托。", "Close opposite positions and cancel opposite orders first.")
@@ -103,7 +108,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
         t("OCO 卖出限价须高于买一价。", "OCO sell limit must exceed the bid."))
     : !validTicks ? t("请输入 1 至 100 的整数点数。", "Enter 1 to 100 whole ticks.")
     : !validAmount(qty) ? t("请输入正数，最多 9 位整数、6 位小数。", "Use a positive quantity with up to 9 whole and 6 decimal digits.")
-    : !calc.selling && (calc.notional.lt(1) || (oco && new Decimal(limit).times(qty).lt(m.quote_per_usdt))) ?
+    : policyError ? policyError
+    : !calc.selling && ((policy ? calc.orderValue : calc.notional).lt(1) || (oco && new Decimal(limit).times(qty).lt(m.quote_per_usdt))) ?
       t("委托价值至少为 1 USDT。", "Order value must be at least 1 USDT.")
     : calc.selling && Number(qty) > Number(available) ? t("可卖数量不足。", "Insufficient holdings.")
     : contractError ? contractError
@@ -119,6 +125,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
     setTrigger(undefined);
     setBracket(false);
     setByCash(false);
+    setDraft(standard);
     setAttempt(false);
     setQty("");
   };
@@ -131,7 +138,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
     const execution = { ...(planned ? risk : {}), ...(conditional ? { stop_price: trigger } : {}),
       ...(limit !== undefined && !spotExit ? { limit_price: limit } : {}) };
     const command: Action = { action: "place", order:
-      product === "spot" ? { ...common, product, side: positive ? "BUY" : "SELL", ...(oco ? { oco: true } : {}), ...execution } :
+      product === "spot" ? { ...common, product, side: positive ? "BUY" : "SELL", ...(oco ? { oco: true } : {}), ...policy, ...execution } :
       product === "futures" ? { ...common, product, side: positive ? "LONG" : "SHORT", leverage,
         margin_mode: margin, position_mode: position, ...execution } :
         { ...common, product, side: positive ? "CALL" : "PUT", duration, offset_ticks: ticks } };
@@ -146,21 +153,22 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
       </div>
       {!options && <div className="order-kinds order-modes">
         <button type="button" aria-pressed={!spotExit && !conditional && limit === undefined} onClick={() => {
-          setLimit(); setTrigger(undefined); if (spot) setProtect(false);
+          setLimit(); setTrigger(undefined); setDraft(standard); if (spot) setProtect(false);
         }}>{t("市价单", "Market")}</button>
         <button type="button" aria-pressed={!spotExit && !conditional && limit !== undefined} onClick={() => {
-          setLimit(limit ?? m.price); setTrigger(undefined); if (spot) setProtect(false);
+          setLimit(limit ?? m.price); setTrigger(undefined); setDraft(standard); if (spot) setProtect(false);
         }}>{t("限价单", "Limit")}</button>
         <button type="button" aria-pressed={conditional && !oco} onClick={() => {
-          setLimit(); setTrigger(""); setBracket(false); if (spot) setProtect(false);
+          setLimit(); setTrigger(""); setBracket(false); setDraft(standard); if (spot) setProtect(false);
         }}>{t("条件单", "Stop")}</button>
         {spot && <button type="button" aria-pressed={oco} onClick={() => {
-          setProtect(false); setBracket(true); setTrigger(""); setLimit(limit ?? "");
+          setProtect(false); setBracket(true); setTrigger(""); setLimit(limit ?? ""); setDraft(standard);
         }}>OCO</button>}
         {spot && !positive && <button type="button" aria-pressed={spotExit} onClick={() => {
-          setLimit(); setTrigger(undefined); setProtect(true);
+          setLimit(); setTrigger(undefined); setProtect(true); setDraft(standard);
         }}>{t("止盈止损", "TP / SL")}</button>}
       </div>}
+      {policy && <SpotControls draft={draft} change={setDraft} limit={limit !== undefined} base={m.base} />}
       {conditional && <>
         <label className="input-row"><span>{t("触发价格", "Stop price")}</span>
           <input inputMode="decimal" maxLength={16} value={trigger} onChange={e => setTrigger(e.target.value.trim())} />
@@ -195,7 +203,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
       </div>
       {!spotExit && (limit === undefined ? <div className="form-row">
         <span>{options ? t("预计行权价", "Est. strike") : t("预计成交价", "Est. fill")}</span>
-        <b>{validTicks ? fmt((options ? calc.strike : calc.price).toFixed(), m.precision) : "—"} {m.quote}</b>
+        <b>{validTicks && !calc.rejected ? fmt((options ? calc.strike : calc.price).toFixed(), m.precision) : "—"} {m.quote}</b>
       </div> : <label className="input-row">
         <span>{t("委托价格", "Limit price")}</span>
         <input inputMode="decimal" value={limit} onChange={e => setLimit(e.target.value.trim())} maxLength={16} />
@@ -231,9 +239,12 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
       {planned && <ProtectionFields market={m} risk={risk} setRisk={setRisk} />}
       <dl className="estimate">
         {cashMode && <div><dt>{t("预计数量", "Est. size")}</dt><dd>{amount(qty)} {m.base}</dd></div>}
-        {!spotExit && !conditional && calc.left.gt(0) && <div><dt>{calc.pending ? t("预计挂单", "Est. resting") : t("余量取消", "Unfilled · IOC")}</dt>
+        {!policyError && (policy?.twap_slices || policy?.display_quantity) && calc.visible.gt(0) &&
+          <div><dt>{t("首笔释放量", "First slice")}</dt><dd>{amount(calc.visible.toFixed())} {m.base}</dd></div>}
+        {!spotExit && !conditional && calc.left.gt(0) && <div><dt>{calc.rejected ?
+          t("预计整单拒绝", "Est. rejected") : calc.pending ? t("预计挂单", "Est. resting") : t("余量取消", "Unfilled · IOC")}</dt>
           <dd>{amount(calc.left.toFixed())} {m.base}</dd></div>}
-        {calc.crossing && <div><dt>{t("预计成交价", "Est. fill")}</dt>
+        {calc.crossing && calc.filled.gt(0) && <div><dt>{t("预计成交价", "Est. fill")}</dt>
           <dd>{fmt(calc.price.toFixed(), m.precision)} {m.quote}</dd></div>}
         <div><dt>{t("名义价值", "Notional")}</dt><dd>{amount(calc.notional.toFixed())} USDT</dd></div>
         {product === "futures" && <div><dt>{t("初始保证金", "Initial margin")}</dt><dd>{amount(calc.margin.toFixed())} USDT</dd></div>}
@@ -252,7 +263,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
           spotExit ? t("提交保护卖单", "Place protective sell") : t("模拟", "Practice ") + (oco ? "OCO " : "") + (positive ? labelUp : labelDown) + " " + m.base}
       </button>
       <p className="ticket-hint"><IconInfoCircle size={15} />
-        {spot ? t("逐档撮合。市价余量取消，挂单冻结资金或持仓。", "Depth fills. Market remainders cancel. Resting orders reserve funds or holdings.")
+        {policy ? <SpotHint draft={draft} limit={limit !== undefined} /> : spot ? t("逐档撮合。市价余量取消，挂单冻结资金或持仓。", "Depth fills. Market remainders cancel. Resting orders reserve funds or holdings.")
           : options ? t("模拟欧式期权，到期自动结算，最多损失权利金。练习费率不代表市场定价。",
             "European practice options settle at expiry. The preset premium is the maximum loss.")
           : t("模拟资金费率动态变化，正值多付空收，负值空付多收。限价单预留保证金和手续费。",

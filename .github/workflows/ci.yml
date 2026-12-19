@@ -63,6 +63,8 @@ jobs:
         env:
           FD_EXCHANGE_TEST_URL: postgresql+asyncpg://postgres:ephemeral-test-only@127.0.0.1:${{ job.services.exchange-db.ports[5432] }}/paper_trading_local
         run: uv run pytest
+      - name: Verify isolated exchange backup and restore
+        run: uv run python scripts/verify-paper-recovery.py
 
   frontend:
     runs-on: ubuntu-latest

@@ -133,7 +133,17 @@ export type EventKind = "GRANT" | "HOLD" | "CANCEL" | "BUY" | "SELL" | "OPEN" | 
   | "DEPOSIT" | "WITHDRAW" | "TRANSFER_IN" | "TRANSFER_OUT" | "CONVERT" | "RESET"
   | "PARTIAL_CLOSE" | "MARGIN" | "FUNDING" | "STOP_LOSS" | "TAKE_PROFIT" | "TRAILING" | "PROTECT";
 export type Protection = { take_profit?: string; stop_loss?: string; trail_pct?: string };
-export type TradePlan = Protection & {
+export interface SpotExecution {
+  time_in_force?: "GTC" | "IOC" | "FOK";
+  post_only?: boolean;
+  queue?: boolean;
+  display_quantity?: string;
+  twap_slices?: number;
+  twap_interval?: number;
+}
+export type TradePlan = Protection & SpotExecution & {
+  original_quantity?: string; queue_ahead?: string; visible_quantity?: string;
+  released_slices?: number; next_at?: number | null;
   stop_price?: string; triggered_at?: number; extreme?: string; funding?: string; next_funding?: number;
   oco?: boolean; oco_limit?: string; oco_leg?: "limit" | "stop"; exit?: EventKind;
   margin_mode?: MarginMode; position_mode?: PositionMode; maintenance_rate?: string; cross_offset?: string;
@@ -177,6 +187,7 @@ export interface Entry extends Execution {
   adjustment_id?: string;
   sequence: number;
   time: number;
+  booked_at?: number;
   request_id?: string | null;
   created_at?: number;
   limit_price?: string | null;
@@ -259,7 +270,7 @@ export interface Portfolio {
 }
 
 type Order = { symbol: string; quantity: string; quoted_at: number } & (
-  | (Protection & { product: "spot"; side: "BUY" | "SELL"; limit_price?: string; stop_price?: string; oco?: boolean })
+  | (Protection & SpotExecution & { product: "spot"; side: "BUY" | "SELL"; limit_price?: string; stop_price?: string; oco?: boolean })
   | (Protection & { product: "futures"; side: "LONG" | "SHORT"; leverage: number; limit_price?: string; stop_price?: string;
     margin_mode?: MarginMode; position_mode?: PositionMode })
   | { product: "options"; side: "CALL" | "PUT"; duration: number; offset_ticks: number }

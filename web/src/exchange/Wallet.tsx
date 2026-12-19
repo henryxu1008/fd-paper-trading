@@ -17,6 +17,7 @@ import { CsvButton } from "./CsvButton";
 import { EntryDetail, entryLabel } from "./EntryDetail";
 import { PositionDialog, RiskSummary, type PositionAction } from "./Protection";
 import { percent, RiskMonitor } from "./ContractRisk";
+import { SpotProgress } from "./SpotProgress";
 import type { Entry, Ledger, Portfolio, Product } from "./types";
 
 const tabs = ["holdings", "orders", "futures", "options", "history"] as const;
@@ -138,9 +139,13 @@ function Positions({ wallet, tab }: { wallet: Portfolio; tab: Tab }) {
         rows={active.filter(r => r.status === "PENDING").map(r => ({ key: r.id, cells: [
           <Pair symbol={r.symbol} product={r.product} />, <>{t(...sideLabel[r.side])} {r.leverage && r.leverage + "×"}</>,
           <div>{r.limit_price && amount(r.limit_price)}
+            <SpotProgress plan={r.plan} />
             {r.plan?.oco_leg === "limit" ? <small>{t("限价生效", "Limit active")}</small> :
               r.plan?.stop_price && <small>{r.plan.triggered_at ? t("已触发", "Triggered") : t("触发价", "Stop")} {amount(r.plan.stop_price)}</small>}
-            <RiskSummary trade={r} /></div>, amount(r.quantity), amount(r.mark),
+            <RiskSummary trade={r} /></div>,
+          <div>{amount(r.quantity)}
+            {r.plan?.original_quantity && <small>{t("委托总量", "Ordered")} {amount(r.plan.original_quantity)}</small>}</div>,
+          amount(r.mark),
           r.side !== "SELL" ? amount(r.collateral) + " USDT" : amount(r.quantity) + " " + r.symbol.replace(/(USDT?|JPY)$/, ""),
           utc(r.created_at, true),
           <button className="text-action" disabled={pending} onClick={() => void run({ action: "cancel", id: r.id })}>{t("撤单", "Cancel")}</button>,
@@ -265,6 +270,7 @@ export function ProfilePage() {
       <Link className="outline" to="/data-center">{t("数据中心", "Data center")}</Link>
       <Link className="outline" to="/bots">{t("网格与定投", "Grid & DCA")}</Link>
       <Link className="outline" to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
+      <Link className="outline" to="/accounting">{t("资金对账", "Reconciliation")}</Link>
       <Link className="outline" to="/activities">{t("活动中心", "Activities")}</Link>
       <Link className="outline" to="/invitations">{t("邀请返佣", "Invitations")}</Link>
       <Link className="outline" to="/support">{t("在线客服", "Support")}</Link>

@@ -1,0 +1,81 @@
+.accounting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  font-size: 14px;
+}
+.accounting h2 { display: flex; gap: 8px; align-items: center; font-size: 18px; }
+.accounting h3 { font-size: 15px; margin-top: 18px; }
+.accounting p, .accounting dt, .acct-status span { font-size: 13px; }
+.acct-row, .acct-actions, .acct-caption, .acct-toolbar, .acct-notice, .acct-toolbar form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.acct-status, .acct-recovery { padding: 20px 22px; }
+.acct-status .acct-row > span { color: var(--sub); }
+.acct-status .acct-row:last-child { margin-top: 14px; }
+.acct-status dl, .acct-snapshot dl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+  padding-top: 18px;
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.acct-status dd, .acct-snapshot dd { font-size: 16px; font-weight: 600; margin-top: 4px; overflow-wrap: anywhere; }
+.acct-status dd { font-size: clamp(18px, 2vw, 25px); letter-spacing: -.02em; }
+.acct-report { min-width: 0; overflow: hidden; }
+.acct-toolbar { padding: 0 20px; border-bottom: 1px solid var(--line); }
+.acct-toolbar .category-tabs { padding: 0; gap: 20px; font-size: 15px; border: none; }
+.acct-toolbar .category-tabs button { padding-block: 18px 15px; }
+.acct-toolbar form { padding-block: 8px; gap: 6px; }
+.acct-toolbar input { width: 130px; padding: 8px 10px; font-size: 14px; }
+.acct-caption, .acct-notice, .acct-snapshot { padding: 14px 20px; }
+.acct-notice { border-left: 3px solid currentColor; background: var(--raised); }
+.acct-caption p { flex: 1 1 240px; }
+.acct-report .acct-id { display: block; font-size: 12px; margin-top: 3px; user-select: all; }
+.acct-report .records :is(th,td) { padding-inline: 14px; }
+.acct-report .records :is(th,td):first-child { padding-left: 20px; }
+.acct-report .records :is(th,td):last-child { padding-right: 20px; }
+.acct-report .ledger-event { font-variant-numeric: tabular-nums; }
+.acct-snapshot .records { margin: 6px -20px 4px; }
+.acct-snapshot .records th { background-color: var(--bg); }
+.acct-recovery summary { font-weight: 600; }
+.acct-recovery summary svg { margin-right: 6px; color: var(--gold); }
+.acct-recovery p, .acct-recovery code { margin-top: 12px; }
+.acct-recovery code { display: block; user-select: all; font-size: 13px; overflow-wrap: anywhere; color: var(--gold); }
+@media (max-width: 880px) {
+  .acct-toolbar { gap: 0; }
+  .acct-toolbar .category-tabs { width: 100%; justify-content: space-between; }
+  .acct-toolbar form { width: 100%; padding-block: 10px; }
+  .acct-toolbar input { flex: 1; }
+  .acct-status dl, .acct-snapshot dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .accounting { gap: 12px; }
+  .accounting h1 { font-size: 21px; }
+  .acct-status, .acct-recovery, .acct-caption, .acct-notice, .acct-snapshot { padding: 14px; }
+  .acct-actions { gap: 6px; width: 100%; }
+  .acct-actions > :is(a,button) { min-height: 40px; flex: 1; font-size: 13px; padding-inline: 8px; }
+  .acct-status dl, .acct-snapshot dl { padding-top: 12px; margin-top: 12px; gap: 12px; }
+  .acct-status .acct-row > span, .acct-status dt { font-size: 12px; }
+  .acct-toolbar { padding: 0 14px; }
+  .acct-toolbar .category-tabs { font-size: 13px; gap: 10px; }
+  .acct-toolbar .category-tabs button { padding: 12px 0 9px; }
+  .acct-toolbar input { font-size: 16px; }
+  .acct-report .records tr { border-top: 1px solid var(--line); border-bottom: 0; }
+  .acct-report .records td, .acct-report .records td:first-child, .acct-report .records td:last-child {
+    padding: 5px 0;
+    text-align: right;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .acct-report .records td::before { flex: 0 0 33%; }
+  .acct-report .records td > div { min-width: 0; }
+  .acct-report .ledger-event { padding: 8px 0; }
+  .acct-snapshot .records { margin-inline: -14px; }
+  .acct-snapshot .records tr:first-child { border-top: 0; }
+}

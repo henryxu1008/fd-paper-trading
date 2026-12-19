@@ -3,11 +3,12 @@ import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
 import { useExchange } from "./data";
 import { Dialog } from "./Dialog";
 import { EntryDetail } from "./EntryDetail";
+import { SpotProgress, SpotTerms } from "./SpotProgress";
 import { amount, utc } from "./format";
 import { productLabel, sideLabel, useT } from "./language";
 import { automationEvent, templateName } from "./strategyLabels";
 import { dateLabel, net, statusLabel, TradeReport, useReport, type ReportParams } from "./TradeReport";
-import type { Entry, Origin, Portfolio, Product, Side, Template } from "./types";
+import type { Entry, Origin, Portfolio, Product, Side, Template, TradePlan } from "./types";
 import { Loading } from "./ui";
 import { Pair, Protected, Table } from "./Wallet";
 
@@ -18,10 +19,12 @@ interface Order {
   quantity: string; filled: string; remaining: string;
   price: string | null; limit_price: string | null; fee: string; realized_pnl: string | null;
   entries: Entry[];
+  plan?: TradePlan;
 }
 interface Page { items: Order[]; before: number | null }
 
-const resting = (order: Order) => order.status === "PENDING" || order.status === "PARTIAL";
+const resting = (order: Order) => order.status === "PENDING" ||
+  (order.status === "PARTIAL" && order.plan?.time_in_force !== "IOC");
 
 function OrderDetail({ order, close }: { order: Order; close: () => void }) {
   const t = useT();
@@ -41,6 +44,7 @@ function OrderDetail({ order, close }: { order: Order; close: () => void }) {
           {order.leader && order.source !== "strategy" && order.source !== "bot" && <><dt>{t("跟单交易员", "Lead trader")}</dt><dd>{order.alias || order.leader}</dd></>}
           <dt>{t("委托时间 (UTC)", "Placed (UTC)")}</dt><dd>{utc(order.created_at, true)}</dd>
           <dt>{t("委托价格", "Limit price")}</dt><dd>{amount(order.limit_price)}</dd>
+          <SpotTerms plan={order.plan} active={resting(order)} />
           <dt>{t("成交均价", "Avg. fill")}</dt><dd>{amount(order.price)}</dd>
           <dt>{t("成交 / 委托量", "Filled / Ordered")}</dt><dd>{amount(order.filled)} / {amount(order.quantity)}</dd>
           <dt>{resting(order) ? t("剩余挂单量", "Resting size") : t("未成交量", "Unfilled size")}</dt>
@@ -71,14 +75,18 @@ function OrderList({ wallet, params }: { wallet: Portfolio; params: ReportParams
   const page = useReport<Page>("orders", wallet, { ...params, before: pages[pages.length - 1] });
   const { data } = page;
   if (!data) return <Loading retry={page.isError ? () => void page.refetch() : undefined} />;
-  const current = data.items.find(row => row.id === selected);
+  // Queue position and slice releases can change without a new ledger event.
+  // Use the live wallet for those orders, keeping archived event terms intact.
+  const active = new Map(wallet.active.map(row => [row.id, row.plan]));
+  const items = data.items.map(row => ({ ...row, plan: active.get(row.id) ?? row.plan }));
+  const current = items.find(row => row.id === selected);
   const { before } = data;
   return <section className="panel activity order-list">
     <Table columns={[
       t("交易对", "Pair"), t("委托时间 (UTC)", "Placed (UTC)"), t("订单来源", "Order source"), t("方向", "Side"),
       t("订单状态", "Status"), t("成交 / 委托量", "Filled / Ordered"), t("成交均价", "Avg. fill"),
       t("手续费", "Fee"), t("已实现损益", "Realized P&L"), t("操作", "Action"),
-    ]} rows={data.items.map(row => ({
+    ]} rows={items.map(row => ({
       key: row.sequence,
       cells: [
         <div><Pair symbol={row.symbol} product={row.product} /><small>{t(...productLabel[row.product])}</small></div>,
@@ -87,7 +95,8 @@ function OrderList({ wallet, params }: { wallet: Portfolio; params: ReportParams
           : row.source === "strategy" ? t("个人策略", "Personal strategy") : row.source === "trader" ? t("社区跟单", "Community copy")
           : row.source === "copy" ? t("自动跟单", "Auto copy") : t("自主交易", "Manual trades"),
         <span className={["LONG", "BUY", "CALL"].includes(row.side) ? "up" : "down"}>{t(...sideLabel[row.side])}</span>,
-        <span className={"order-state " + row.status}>{t(...statusLabel[row.status])}</span>,
+        <div><span className={"order-state " + row.status}>{t(...statusLabel[row.status])}</span>
+          <SpotProgress plan={row.plan} active={resting(row)} /></div>,
         <span>{amount(row.filled)} / {amount(row.quantity)}</span>,
         <div>{amount(row.price)}
           {row.limit_price && <small>{t("委托价格", "Limit price")} {amount(row.limit_price)}</small>}</div>,

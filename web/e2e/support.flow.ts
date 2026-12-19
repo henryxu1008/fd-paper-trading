@@ -36,6 +36,9 @@ test("customer and operator exchange replies, resolve, reopen and close a ticket
   const answer = "请打开订单中心，选择历史成交。";
   const followup = "也可以查看昨天的订单吗？";
   await openSupport(page, customer);
+  // First use initializes the isolated django-helpdesk schema. Wait for the
+  // customer's actual inbox before measuring the ticket-create response.
+  await expect(page.getByText("暂无工单", { exact: true })).toBeVisible({ timeout: 20000 });
   await expect(page.getByRole("link", { name: "客服工作台" })).toHaveCount(0);
   await page.getByRole("button", { name: "新建工单" }).click();
   await page.getByLabel("问题分类").selectOption("trading");

@@ -3,6 +3,7 @@ import { IconX } from "@tabler/icons-react";
 import { amount, pairName, tone, utc } from "./format";
 import { useExchange } from "./data";
 import { percent } from "./ContractRisk";
+import { SpotTerms } from "./SpotProgress";
 import { copyReason, productLabel, sideLabel, useT, type Translate } from "./language";
 import { automationEvent, templateName } from "./strategyLabels";
 import type { Entry } from "./types";
@@ -30,6 +31,8 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
       <h2 id="entry-title">{entryLabel(e, t)} · #{e.sequence}</h2>
       <p>{utc(e.time, true)} UTC</p>
       <dl>
+        {!!e.booked_at && e.booked_at !== e.time && <><dt>{t("入账时间 (UTC)", "Booked (UTC)")}</dt>
+          <dd>{utc(e.booked_at, true)}</dd></>}
         {e.administrative && <><dt>{t("管理员调账", "Admin adjustment")}</dt><dd>{e.adjustment_id}</dd></>}
         {e.funding_change && <><dt>{t("资金账户变动", "Funding change")}</dt><dd>{money(e.funding_change)}</dd></>}
         {e.funding_balance && <><dt>{t("资金账户余额", "Funding balance")}</dt><dd>{money(e.funding_balance)}</dd></>}
@@ -66,6 +69,7 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
         {e.created_at != null && e.time !== e.created_at && <><dt>{t("委托时间 (UTC)", "Placed (UTC)")}</dt>
           <dd>{utc(e.created_at, true)}</dd></>}
         {e.quantity && <><dt>{t("数量", "Quantity")}</dt><dd>{amount(e.quantity)} {m?.base}</dd></>}
+        <SpotTerms plan={e.plan} />
         {e.plan?.oco_limit ? <>
           <dt>{t("OCO 限价", "OCO limit")}</dt><dd>{price(e.plan.oco_limit)}</dd>
           {e.plan.oco_leg && <><dt>{t("OCO 生效委托", "Active OCO leg")}</dt>
