@@ -22,7 +22,8 @@ BTC = PAIRS["BTCUSDT"]
 BASE = "/api/v1/exchange"
 
 
-async def test_stream_stops_before_refreshing_a_disconnected_subscription(monkeypatch):
+@pytest.mark.parametrize("leader", [True, False], ids=["client-disconnect", "scheduler-lock-lost"])
+async def test_stream_stops_on_disconnect_or_lost_scheduler_lock(monkeypatch, leader):
     from unittest.mock import AsyncMock
 
     from starlette.websockets import WebSocket
@@ -38,11 +39,18 @@ async def test_stream_stops_before_refreshing_a_disconnected_subscription(monkey
         {"type": "websocket.disconnect", "code": 1001},
     ])
     send = AsyncMock()
-    socket = WebSocket({"type": "websocket", "app": SimpleNamespace(state=None)}, receive, send)
+    state = SimpleNamespace(exchange_runtime=SimpleNamespace(scheduler=object(), leader=leader))
+    socket = WebSocket({"type": "websocket", "app": SimpleNamespace(state=state)}, receive, send)
     await paper_exchange.stream(socket)
-    assert updates.await_count == 1
-    assert receive.await_count == 3
     assert send.await_count == 2
+    if leader:
+        assert updates.await_count == 1
+        assert receive.await_count == 3
+    else:
+        updates.assert_not_awaited()
+        assert receive.await_count == 2
+        closing = send.await_args.args[0]
+        assert closing["type"] == "websocket.close" and closing["code"] == 1013
 
 
 def test_exchange_cannot_attach_to_general_service_or_wrong_store():
