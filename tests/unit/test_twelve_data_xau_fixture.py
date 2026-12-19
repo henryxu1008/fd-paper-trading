@@ -199,3 +199,43 @@ def test_late_new_frame_cannot_make_recovered_display_fresh_until_next_valid_tic
     assert feed.view(now_utc=T0 + 40).freshness == "stale"
     assert feed.accept_synthetic(frame(T0 + 41, T0 + 42))
     assert feed.view(now_utc=T0 + 42).freshness == "fresh"
+
+
+def test_normal_recovery_retains_reconnect_cutoff_after_first_delayed_price():
+    feed = TwelveDataXauFixture()
+    assert feed.accept_synthetic(frame())
+    feed.disconnect()
+    feed.reconnect(at_utc=T0 + 15)
+    # Observed before reconnect but published by this delayed mode at +18.
+    assert feed.accept_synthetic(frame(T0 + 4, T0 + 19, delivery="delayed", delay=14))
+    kept = feed.view(now_utc=T0 + 19)
+    assert kept.freshness == "fresh"
+
+    # At the delivery-mode switch, an ordinary buffered realtime price is
+    # already older than the session even though it arrived after that quote.
+    assert not feed.accept_synthetic(frame(T0 + 10, T0 + 20, payload=raw(T0 + 10, "987.66")))
+    assert feed.view(now_utc=T0 + 20).quote == kept.quote
+    assert feed.accept_synthetic(frame(T0 + 21, T0 + 22, payload=raw(T0 + 21, "987.67")))
+    recovered = feed.view(now_utc=T0 + 22)
+    assert recovered.freshness == "fresh" and recovered.quote.source_at_utc == T0 + 21
+    assert recovered.quote.price == Decimal("987.67")
+    assert recovered.market_session == "unknown" and not recovered.executable
+
+
+@pytest.mark.parametrize("reconnect", [False, True])
+def test_shorter_delay_never_rolls_back_last_accepted_publication(reconnect):
+    feed = TwelveDataXauFixture()
+    if reconnect:
+        feed.disconnect()
+        feed.reconnect(at_utc=T0 + 15)
+    assert feed.accept_synthetic(frame(T0 + 4, T0 + 19, delivery="delayed", delay=14))
+    kept = feed.view(now_utc=T0 + 19)
+
+    # Both candidate source time and receipt time advanced. Publication at
+    # +16 is still newer than reconnect, but older than the accepted +18.
+    assert not feed.accept_synthetic(frame(T0 + 13, T0 + 20, delivery="delayed", delay=3))
+    assert feed.view(now_utc=T0 + 20).quote == kept.quote
+    assert feed.accept_synthetic(frame(T0 + 16, T0 + 21, delivery="delayed", delay=4))
+    recovered = feed.view(now_utc=T0 + 21)
+    assert recovered.freshness == "fresh" and recovered.quote.source_at_utc == T0 + 16
+    assert not recovered.executable

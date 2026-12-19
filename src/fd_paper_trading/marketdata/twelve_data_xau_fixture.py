@@ -53,6 +53,10 @@ class GoldIndicativeFixtureQuote:
     kind: Literal["indicative"] = field(init=False, default="indicative")
     provenance: Literal["synthetic"] = field(init=False, default="synthetic")
 
+    @property
+    def simulated_publication_utc(self) -> int:
+        return self.source_at_utc + self.declared_delay_seconds
+
 
 @dataclass(frozen=True, slots=True)
 class GoldFixtureView:
@@ -130,7 +134,8 @@ class TwelveDataXauFixture:
     def __init__(self) -> None:
         self._latest: GoldIndicativeFixtureQuote | None = None
         self._disconnected = False
-        self._resume_at: int | None = None
+        self._session_publication_floor: int | None = None
+        self._awaiting_new_price = False
         self._last_view_at: int | None = None
 
     def disconnect(self) -> None:
@@ -143,10 +148,12 @@ class TwelveDataXauFixture:
         if (
             (self._latest is not None and at < self._latest.received_at_utc)
             or (self._last_view_at is not None and at < self._last_view_at)
-            or (self._resume_at is not None and at < self._resume_at)
+            or (self._session_publication_floor is not None and at < self._session_publication_floor)
         ):
             raise ValueError("reconnection clock cannot move backwards")
-        self._disconnected, self._resume_at = False, at
+        self._disconnected = False
+        self._session_publication_floor = at
+        self._awaiting_new_price = True
 
     def accept_synthetic(self, frame: SyntheticGoldFrame) -> bool:
         """Return False for replay, out-of-order receipt or a buffered old frame."""
@@ -155,18 +162,22 @@ class TwelveDataXauFixture:
         if self._disconnected:
             raise ValueError("fixture is disconnected")
         quote = _as_fixture_quote(frame)
+        published_at = quote.simulated_publication_utc
+        # Keep this floor for every frame in the resumed session, even
+        # after a valid first quote clears the display's wait state.
+        if self._session_publication_floor is not None and published_at < self._session_publication_floor:
+            return False
         previous = self._latest
         # Source timestamps only identify whole seconds. For an ambiguous
         # same-second update, prefer retaining the accepted value to guessing.
         if previous is not None and (
             quote.source_at_utc <= previous.source_at_utc
             or quote.received_at_utc < previous.received_at_utc
+            or published_at < previous.simulated_publication_utc
         ):
             return False
-        published_at = quote.source_at_utc + quote.declared_delay_seconds
-        if self._resume_at is not None and published_at < self._resume_at:
-            return False
-        self._latest, self._resume_at = quote, None
+        self._latest = quote
+        self._awaiting_new_price = False
         return True
 
     def view(self, *, now_utc: int) -> GoldFixtureView:
@@ -175,19 +186,19 @@ class TwelveDataXauFixture:
         if (
             (self._last_view_at is not None and now < self._last_view_at)
             or (quote is not None and now < quote.received_at_utc)
-            or (self._resume_at is not None and now < self._resume_at)
+            or (self._session_publication_floor is not None and now < self._session_publication_floor)
         ):
             return GoldFixtureView(None, "unavailable", "clock_before_observation")
         self._last_view_at = now
         if self._disconnected:
             return GoldFixtureView(quote, "stale" if quote else "unavailable", "disconnected")
-        if self._resume_at is not None:
+        if self._awaiting_new_price:
             return GoldFixtureView(quote, "stale" if quote else "unavailable", "awaiting_new_price")
         if quote is None:
             return GoldFixtureView(None, "unavailable", "no_price")
         if (
             now - quote.received_at_utc > _MAX_QUOTE_AGE_S
-            or now - (quote.source_at_utc + quote.declared_delay_seconds) > _MAX_QUOTE_AGE_S
+            or now - quote.simulated_publication_utc > _MAX_QUOTE_AGE_S
         ):
             return GoldFixtureView(quote, "stale", "expired")
         return GoldFixtureView(quote, "fresh")
