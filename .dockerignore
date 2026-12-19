@@ -1,6 +1,7 @@
 .venv/
 web/node_modules/
 web/dist/
+web/dist-exchange/
 node_modules/
 __pycache__/
 *.pyc

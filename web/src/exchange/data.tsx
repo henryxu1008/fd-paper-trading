@@ -1,0 +1,166 @@
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useLocation, useSearchParams } from "react-router-dom";
+import { isAxiosError } from "axios";
+import { IconRefresh, IconX } from "@tabler/icons-react";
+import { api } from "../api/client";
+import { useAuth } from "../store/auth";
+import { eventLabel, localError, useT } from "./language";
+import { intervals, type Action, type Interval, type Portfolio, type Result, type Snapshot } from "./types";
+
+const base = "/exchange";
+const walletKey = ["exchange", "portfolio"];
+const pendingKey = "fd-exchange-pending-v1";
+type Pending = { request_id: string; owner: string; action: Action };
+interface ExchangeData {
+  snapshot?: Snapshot;
+  timeframe: Interval;
+  portfolio?: Portfolio;
+  signedIn: boolean;
+  stale: boolean;
+  marketFailed: boolean;
+  missingPair: boolean;
+  walletFailed: boolean;
+  unavailable: boolean;
+  busy: boolean;
+  checking: boolean;
+  placed?: Result;
+  run: (action: Action) => Promise<boolean>;
+  refresh: () => void;
+}
+
+const Context = createContext<ExchangeData | null>(null);
+export function useExchange() {
+  const state = useContext(Context);
+  if (!state) throw new Error("Missing exchange provider");
+  return state;
+}
+
+function readPending(owner: string): Pending | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(pendingKey + owner) || "null");
+    if (value?.request_id && value.owner === owner && ["place", "close", "cancel"].includes(value.action?.action)) return value;
+  } catch { /* An invalid record cannot be sent. */ }
+  return null;
+}
+
+async function send({ request_id, action }: Pending) {
+  const url = action.action === "place" ? "" : "/" + encodeURIComponent(action.id) + "/" + action.action;
+  const payload = action.action === "place" ? action.order : action.action === "close" ? { quoted_at: action.quoted_at } : {};
+  return (await api.post<Result>(base + "/orders" + url, { ...payload, request_id }, { timeout: 10000 })).data;
+}
+
+export function ExchangeProvider({ children }: { children: ReactNode }) {
+  const t = useT();
+  const token = useAuth(s => s.token);
+  const client = useQueryClient();
+  const [params] = useSearchParams();
+  const { pathname } = useLocation();
+  const symbol = /^\/(?:trade|futures|options)\/([a-z]{5,12})\/?$/i.exec(pathname)?.[1].toUpperCase();
+  const timeframe: Interval = intervals.find(tf => tf === params.get("tf")) ?? "1m";
+  const market = useQuery({
+    queryKey: ["exchange", "markets", symbol, timeframe],
+    queryFn: async ({ signal }) => (await api.get<Snapshot>(base + "/markets", {
+      signal, params: { symbol, timeframe }, timeout: 9000,
+    })).data,
+    placeholderData: keepPreviousData, gcTime: 60000,
+    refetchInterval: query => isAxiosError(query.state.error) && query.state.error.response?.status === 404 ? false : 2000,
+  });
+  const account = useQuery({
+    queryKey: walletKey, enabled: !!token, refetchInterval: 3000,
+    queryFn: async ({ signal }) => (await api.get<Portfolio>(base + "/portfolio", { signal, timeout: 9000 })).data,
+  });
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [placed, setPlaced] = useState<Result>();
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const running = useRef(false);
+  const owner = token ? account.data?.user.id : undefined;
+  const unknown = !!(pending && pending.owner === owner);
+  const stale = market.isError || market.isPlaceholderData || market.isPaused || !market.data;
+  const missingPair = isAxiosError(market.error) && market.error.response?.status === 404;
+  const marketFailed = !missingPair && (market.isError || market.isPaused);
+  const walletFailed = !!token && (account.isError || account.isPaused);
+  const unavailable = !!token && (account.isError || account.isPaused || !account.data);
+  const refresh = () => {
+    void market.refetch();
+    if (token) void client.invalidateQueries({ queryKey: walletKey });
+  };
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), notice.error ? 7500 : 3600);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+  useEffect(() => {
+    if (!token) {
+      client.removeQueries({ queryKey: walletKey });
+      setNotice(null);
+      setPlaced(undefined);
+    }
+  }, [token, client]);
+
+  useEffect(() => {
+    setPending(owner ? readPending(owner) : null);
+  }, [owner]);
+
+  function clearPending(id: string) {
+    sessionStorage.removeItem(pendingKey + id);
+    setPending(null);
+  }
+
+  async function submit(command: Pending, retry = false) {
+    if (running.current || command.owner !== owner) return false;
+    running.current = true;
+    setBusy(true);
+    setNotice(null);
+    try {
+      sessionStorage.setItem(pendingKey + command.owner, JSON.stringify(command));
+      const result = await send(command);
+      clearPending(command.owner);
+      if (useAuth.getState().token === token) {
+        if (command.action.action === "place") setPlaced(result);
+        const message = result.replayed ? t("已核实原记录", "Original order confirmed") :
+          t(...eventLabel[result.event]) + t("成功", " · Done");
+        setNotice({ text: message, error: false });
+        await client.invalidateQueries({ queryKey: walletKey });
+      }
+      return true;
+    } catch (err) {
+      const status = isAxiosError(err) ? err.response?.status : undefined;
+      if (status && status < 500 && !(retry && [401, 408, 429].includes(status))) {
+        clearPending(command.owner);
+        setNotice({ text: localError(err, t), error: true });
+      } else {
+        setPending(command);
+      }
+      refresh();
+      return false;
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
+  const run = async (action: Action) => {
+    if (!owner || unknown || unavailable || (stale && action.action !== "cancel")) return false;
+    return submit({ owner, request_id: crypto.randomUUID(), action });
+  };
+
+  return <Context.Provider value={{
+    snapshot: market.data, timeframe, portfolio: token ? account.data : undefined, signedIn: !!token,
+    busy: busy || unknown, checking: unknown && !busy, placed,
+    stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,
+  }}>
+    {children}
+    {unknown && pending && <div className="ex-alert" role="alert">
+      {t("上次操作结果待确认。重试将使用原请求编号。", "Result not confirmed. Retrying uses the same request ID.")}
+      <button disabled={busy} onClick={() => void submit(pending, true)}><IconRefresh size={16} />{t("重试", "Retry")}</button>
+      <button disabled={busy} onClick={() => clearPending(pending.owner)}>{t("已核对流水", "Ledger checked")}</button>
+    </div>}
+    {notice && <div className={"notice " + (notice.error ? "negative" : "")} role={notice.error ? "alert" : "status"}>
+      {notice.text}
+      <button onClick={() => setNotice(null)} aria-label={t("关闭", "Close")}><IconX size={17} /></button>
+    </div>}
+  </Context.Provider>;
+}

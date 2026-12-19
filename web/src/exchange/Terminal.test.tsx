@@ -1,0 +1,258 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useAuth } from "../store/auth";
+import { ExchangeProvider } from "./data";
+import { quotes, wallet } from "./fixtures.testdata";
+import Terminal from "./Terminal";
+import { Wallet } from "./Wallet";
+import Leaders from "./Leaders";
+import { Auth } from "./Auth";
+import { useLanguage } from "./language";
+import { afterLogin } from "./routes";
+import type { Portfolio, Product, Snapshot } from "./types";
+
+const mock = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
+vi.mock("../api/client", () => ({ api: mock }));
+// Canvas is checked in the rendered browser. Here only the HTTP requests and account transitions matter.
+vi.mock("./TradingChart", () => ({ default: () => null }));
+vi.mock("lightweight-charts", () => ({
+  ColorType: { Solid: "solid" },
+  createChart: () => ({
+    addAreaSeries: () => ({ setData: vi.fn() }),
+    timeScale: () => ({ fitContent: vi.fn() }), remove: vi.fn(),
+  }),
+}));
+
+let account: Portfolio;
+let market: Snapshot;
+let cache: QueryClient;
+
+function app(product: Product = "spot", initial?: string) {
+  const path = product === "spot" ? "trade" : product;
+  return render(<QueryClientProvider client={cache}>
+    <MemoryRouter initialEntries={[initial || `/${path}/BTCUSDT`]}
+      future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <ExchangeProvider>
+        <Routes>
+          <Route path={`/${path}/:symbol`} element={<Terminal product={product} />} />
+          <Route path="/wallet" element={<Wallet />} />
+          <Route path="/copy-trading" element={<Leaders />} />
+          <Route path="/login" element={<Auth />} />
+        </Routes>
+      </ExchangeProvider>
+    </MemoryRouter>
+  </QueryClientProvider>);
+}
+
+const button = (name: string) => screen.getByRole("button", { name });
+const click = (name: string) => fireEvent.click(button(name));
+const enter = (name: string, value: string) => fireEvent.change(screen.getByRole("textbox", { name }), { target: { value } });
+
+beforeEach(() => {
+  sessionStorage.clear();
+  useAuth.getState().setToken("local-fixture");
+  useLanguage.getState().set("zh");
+  cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  market = quotes;
+  account = wallet;
+  mock.post.mockReset().mockResolvedValue({ data: { event: "BUY", id: "filled", replayed: false } });
+  mock.put.mockReset();
+  mock.get.mockReset().mockImplementation(async (path: string) => ({
+    data: path.endsWith("markets") ? market : account,
+  }));
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+});
+afterEach(() => {
+  cleanup();
+  cache.clear();
+  useAuth.getState().logout();
+  vi.restoreAllMocks();
+});
+
+describe("local trading experience", () => {
+  it("keeps the chosen return route on login and rejects external, recursive and invalid paths", () => {
+    for (const url of ["/copy-trading?tab=mine", "/wallet?tab=history", "/options/ETHUSDT?tf=1h", "/trade/AAPLUSD?side=sell#order"])
+      expect(afterLogin(url)).toBe(url);
+    for (const url of ["//outside.invalid", "https://outside.invalid/wallet", "/login", "/trade/..", "/wallet/../login", 1, null])
+      expect(afterLogin(url)).toBe("/trade/BTCUSDT");
+  });
+
+  it("returns from guest login directly to the personal following list", async () => {
+    useAuth.getState().logout();
+    mock.get.mockImplementation(async (url: string) => ({
+      data: url.endsWith("/following") ? [] : url.endsWith("/leaders") ? {
+        initial: "10000", fee: "0.001", leaders: [], start: 0, end: 1814400, interval: 14400,
+      } : url.endsWith("/markets") ? market : account,
+    }));
+    app("spot", "/copy-trading?tab=mine");
+    await screen.findByRole("heading", { name: "登录" });
+    mock.post.mockResolvedValueOnce({ data: { access_token: "demo" } });
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: account.user.email } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "local-test-password" } });
+    click("登录");
+    expect(await screen.findByRole("button", { name: "我的跟单 (0)" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("follows and unfollows a demo trader without sending any orders", async () => {
+    const ranking = {
+      start: 0, end: 1814400, interval: 14400, initial: "10000", fee: "0.001",
+      leaders: [{ id: "atlas", symbol: "BTCUSDT", template: "sma_cross", params: { fast: 5, slow: 15, quantity: 0.12 },
+        equity: [10000, 9900], return_pct: -1, drawdown_pct: 1, trades: 2 }],
+    };
+    let follows: string[] = [];
+    mock.get.mockImplementation(async (url: string) => ({
+      data: url.endsWith("/following") ? follows : url.endsWith("/leaders") ? ranking :
+        url.endsWith("/markets") ? market : account,
+    }));
+    mock.put.mockImplementation(async (_path: string, { enabled }: { enabled: boolean }) => {
+      follows = enabled ? ["atlas"] : [];
+      return { data: { enabled, id: "atlas" } };
+    });
+    app("spot", "/copy-trading");
+    fireEvent.click(await screen.findByRole("button", { name: "跟单 Atlas" }));
+    await screen.findByRole("button", { name: "取消跟单 Atlas" });
+    expect(mock.put).toHaveBeenCalledWith("/exchange/following/atlas", { enabled: true }, expect.anything());
+    click("我的跟单 (1)");
+    await waitFor(() => expect(button("取消跟单 Atlas")).toBeEnabled());
+    click("取消跟单 Atlas");
+    expect(await screen.findByText("你还没有关注演示交易员。")).toBeVisible();
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+
+  it("shows exact order references and both prices on a closed contract", async () => {
+    const proto = HTMLDialogElement.prototype;
+    const original = proto.showModal;
+    proto.showModal = function () { this.open = true; };
+    try {
+      account = { ...wallet, history: { before: null, entries: [{
+        id: "order-one", request_id: "close-one", sequence: 3, kind: "CLOSED", time: quotes.time, product: "futures",
+        symbol: "BTCUSDT", side: "SHORT", quantity: "0.015", leverage: 10, entry_price: "50000.01", price: "50000.11",
+        amount: "74.69", balance: "9999.39", fee: "0.30000066", collateral: "75.000015", realized_pnl: "-0.60150072",
+      }] } };
+      app("spot", "/wallet?tab=history");
+      fireEvent.click(await screen.findByRole("button", { name: /合约平仓/ }));
+      const modal = screen.getByRole("dialog");
+      for (const value of ["50,000.01 USDT", "50,000.11 USDT", "0.30000066 USDT", "-0.60150072 USDT", "close-one", "order-one"])
+        expect(within(modal).getByText(value)).toBeVisible();
+      fireEvent(modal, new Event("close"));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      proto.showModal = original;
+    }
+  });
+
+  it("disables private queries for visitors and preserves the protected route on login", async () => {
+    useAuth.getState().logout();
+    app("spot", "/wallet?tab=history");
+    expect(await screen.findByRole("heading", { name: "登录" })).toBeInTheDocument();
+    expect(mock.get.mock.calls.map(([path]) => path)).not.toContain("/exchange/portfolio");
+    mock.post.mockResolvedValueOnce({ data: { access_token: "signed-in" } });
+    fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: wallet.user.email } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "private-local-test" } });
+    click("登录");
+    expect(await screen.findByRole("heading", { name: "我的钱包" })).toBeInTheDocument();
+    expect(button("资金流水")).toHaveAttribute("aria-pressed", "true");
+  });
+  it("prevents invalid orders and removes stale buy details when selling a holding", async () => {
+    app();
+    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    enter("数量 BTC", "0.0000001");
+    click("模拟买入 BTC");
+    expect(screen.getByRole("alert")).toHaveTextContent("位小数");
+    expect(mock.post).not.toHaveBeenCalled();
+    click("限价单");
+    enter("委托价格 USDT", "20000");
+    enter("数量 BTC", "0.1");
+    fireEvent.click(screen.getByRole("link", { name: "卖出" }));
+    await screen.findByRole("button", { name: "模拟卖出 BTC" });
+    expect(button("市价单")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("");
+    click("100%");
+    click("模拟卖出 BTC");
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+    expect(mock.post.mock.calls[0][1]).toEqual({
+      request_id: expect.any(String), product: "spot", side: "SELL", symbol: "BTCUSDT",
+      quantity: "0.01", quoted_at: quotes.time,
+    });
+  });
+  it("shows price improvement without replacing the submitted limit or bypassing the minimum", async () => {
+    app();
+    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    click("限价单");
+    enter("委托价格 USDT", "2000000");
+    enter("数量 BTC", "0.000001");
+    click("模拟买入 BTC");
+    expect(screen.getByRole("alert")).toHaveTextContent("至少为 1 USDT");
+    expect(mock.post).not.toHaveBeenCalled();
+    enter("数量 BTC", "0.01");
+    expect(screen.getByText("50,001.25 USDT")).toBeVisible();
+    expect(screen.getByText("500.5125125 USDT")).toBeVisible();
+    click("模拟买入 BTC");
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+    expect(mock.post.mock.calls[0][1]).toMatchObject({ quantity: "0.01", limit_price: "2000000" });
+  });
+  it("reuses the original command ID after a lost response, including across a reload", async () => {
+    mock.post.mockRejectedValueOnce(new Error("connection lost"));
+    const view = app();
+    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    click("限价单");
+    enter("委托价格 USDT", "24000");
+    enter("数量 BTC", "0.02");
+    click("模拟买入 BTC");
+    await screen.findByRole("alert");
+    expect(button("结果待核对")).toBeDisabled();
+    view.unmount();
+    market = { ...market, time: market.time + 20 };
+    app();
+    const retry = await screen.findByRole("button", { name: "重试" });
+    fireEvent.click(retry);
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(2));
+    expect(mock.post.mock.calls[1]).toEqual(mock.post.mock.calls[0]);
+    expect(mock.post.mock.calls[1][1]).toMatchObject({ quoted_at: quotes.time, limit_price: "24000" });
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+  it("blocks a new order when the market closes but allows a sale", async () => {
+    market = { ...quotes, markets: [{ ...quotes.markets[0], open: false }] };
+    app();
+    expect(await screen.findByRole("button", { name: "模拟买入 BTC" })).toBeDisabled();
+    click("卖出");
+    await waitFor(() => expect(button("模拟卖出 BTC")).toBeEnabled());
+  });
+  it("passes selected contract leverage and direction to the paper-only API", async () => {
+    market = { ...quotes, detail: {
+      ...quotes.detail!, liquidation: { LONG: { 5: "40201.25" }, SHORT: { 10: "54725.35" } },
+    } };
+    app("futures");
+    await screen.findByRole("button", { name: "模拟开多 BTC" });
+    expect(screen.getByText("40,201.25 USDT")).toBeVisible();
+    click("开空");
+    fireEvent.change(screen.getByRole("combobox", { name: "逐仓杠杆" }), { target: { value: "10" } });
+    expect(await screen.findByText("54,725.35 USDT")).toBeVisible();
+    enter("数量 BTC", "0.015");
+    click("模拟开空 BTC");
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+    expect(mock.post.mock.calls[0][0]).toBe("/exchange/orders");
+    expect(mock.post.mock.calls[0][1]).toMatchObject({ product: "futures", side: "SHORT", quantity: "0.015", leverage: 10 });
+  });
+  it("limits the strike offset to 100 ticks and sends the selected expiry", async () => {
+    app("options");
+    await screen.findByRole("button", { name: "模拟看涨 BTC" });
+    click("点");
+    click("看跌");
+    click("1m");
+    const offset = screen.getByRole("textbox", { name: /偏移点数/ });
+    fireEvent.change(offset, { target: { value: "101" } });
+    enter("数量 BTC", "0.05");
+    click("模拟看跌 BTC");
+    expect(within(screen.getByRole("alert")).getByText(/100/)).toBeVisible();
+    expect(mock.post).not.toHaveBeenCalled();
+    fireEvent.change(offset, { target: { value: "36" } });
+    click("模拟看跌 BTC");
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+    expect(mock.post.mock.calls[0][1]).toMatchObject({
+      product: "options", side: "PUT", duration: 60, offset_ticks: 36, quoted_at: quotes.time,
+    });
+  });
+});

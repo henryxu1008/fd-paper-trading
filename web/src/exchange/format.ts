@@ -1,0 +1,31 @@
+import type { Market, Product } from "./types";
+import { products } from "./routes";
+
+export const pairName = (m: Market) => m.base + "/" + m.quote;
+export const routeFor = (p: Product, symbol: string) => products[p] + "/" + symbol;
+
+const formatters = new Map<string, Intl.NumberFormat>();
+export function fmt(value: number | string | null | undefined, digits = 2, trim = false): string {
+  if (value == null || value === "" || !Number.isFinite(Number(value))) return "—";
+  const key = digits + "-" + trim;
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat("en-US", {
+      minimumFractionDigits: trim ? 0 : digits, maximumFractionDigits: digits,
+    });
+    formatters.set(key, formatter);
+  }
+  return formatter.format(Number(value));
+}
+
+export const signed = (value: string | number, digits = 2) => (Number(value) > 0 ? "+" : "") + fmt(value, digits);
+export const tone = (value: string | number) => Number(value) > 0 ? "up" : Number(value) < 0 ? "down" : "neutral";
+export const amount = (value: number | string | null | undefined) => fmt(value, 8, true);
+export const utc = (time: number, full = false) => new Date(time * 1000).toISOString().slice(full ? 0 : 11, 19).replace("T", " ");
+export const period = (seconds: number) => seconds >= 3600 ? seconds / 3600 + "h" : seconds / 60 + "m";
+
+export function findMarkets(markets: Market[], term: string) {
+  const q = term.trim().toLowerCase().replace(/[\s\/-]/g, "");
+  if (!q) return markets;
+  return markets.filter(m => [m.symbol, m.name_zh, m.name].some(v => v.toLowerCase().replace(/[\s\/-]/g, "").includes(q)));
+}

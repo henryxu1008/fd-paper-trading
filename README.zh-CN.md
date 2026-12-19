@@ -8,6 +8,8 @@
 
 # fd-paper-trading
 
+**Windows 本机模拟交易** · [启动 FD Paper](./README.local-paper.md) · [页面截图与验收记录](./design-qa.md)。新版提供 27 个模拟交易对，现货、永续合约和期权共用练习钱包。通过专用启动命令进入。
+
 多租户**模拟交易（paper trading）**服务，通过 FastAPI REST + WebSocket API 与 MCP server 对外提供服务。用户可以拥有多个模拟交易账户，通过 API 对实时市场数据进行下单，使用**模拟撮合**成交 —— 无需券商，无需真实资金。
 
 ## 功能特性

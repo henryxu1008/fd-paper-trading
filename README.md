@@ -8,6 +8,8 @@
 
 # fd-paper-trading
 
+**Windows local simulator** · [Start FD Paper](./README.local-paper.md) · [Browser QA and screenshots](./design-qa.md). The opt-in exchange runs on loopback with 27 simulated markets, spot, perpetuals, options and a shared practice wallet.
+
 Multi-tenant **paper-trading** service exposed via a FastAPI REST + WebSocket API and an MCP server. Users can own multiple paper trading accounts and place orders through the API against real-time market data with **simulated fills** — no broker, no real capital.
 
 ## Features

@@ -8,6 +8,17 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    services:
+      exchange-db:
+        image: postgres:17.2-alpine
+        env:
+          POSTGRES_DB: paper_trading_local
+          POSTGRES_PASSWORD: ephemeral-test-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d paper_trading_local"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       # The workspace checkout lands in a subdirectory named after the repo, so
       # the fixture's default (`<repo>.parent / "fd-quant"`) does not reach it.
@@ -49,6 +60,8 @@ jobs:
       - name: Prove the drift gate can fail
         run: uv run python scripts/check_contract_drift.py --selfcheck
       - name: Run backend tests
+        env:
+          FD_EXCHANGE_TEST_URL: postgresql+asyncpg://postgres:ephemeral-test-only@127.0.0.1:${{ job.services.exchange-db.ports[5432] }}/paper_trading_local
         run: uv run pytest
 
   frontend:
@@ -67,6 +80,8 @@ jobs:
         run: npm ci
       - name: Type-check and build
         run: npm run build
+      - name: Build isolated paper exchange
+        run: npm run build:exchange
       - name: Run frontend tests
         run: npm test
 
