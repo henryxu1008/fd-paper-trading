@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useUI } from "../store/ui";
 import { useAccountSummary } from "../api/hooks";
 import AccountSwitcher from "../components/AccountSwitcher";
@@ -22,7 +22,8 @@ const TABS: { key: TabKey; label: string; icon: string }[] = [
 ];
 
 export default function MobileShell() {
-  const [tab, setTab] = useState<TabKey>("watch");
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState<TabKey>(() => LOCAL_PAPER && params.get("market") === "perpetual" ? "trade" : "watch");
   const activeAccountId = useUI((s) => s.activeAccountId);
   const { data: summary } = useAccountSummary(activeAccountId);
 

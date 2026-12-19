@@ -50,6 +50,7 @@ try {
   await expect(cancel).toBeVisible();
   page.once("dialog", (dialog) => dialog.accept());
   await cancel.click();
+  await expect(page.getByRole("cell", { name: "CANCELLED", exact: true })).toBeVisible();
   await page.getByLabel("Status").selectOption("Open");
   await expect(page.getByText(/No orders for this account/)).toBeVisible();
 

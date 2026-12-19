@@ -3,7 +3,7 @@ import PriceChart from "../../components/PriceChart";
 import OrderTicket from "../../components/OrderTicket";
 import { useSelectedSymbol } from "../../store/selectedSymbol";
 import SymbolPicker from "../SymbolPicker";
-import PaperTerminal from "../../components/PaperTerminal";
+import PaperMarket from "../../components/PaperMarket";
 import { LOCAL_PAPER } from "../../lib/localPaper";
 
 export default function TradeTab({ accountId }: { accountId: string | null }) {
@@ -29,7 +29,7 @@ export default function TradeTab({ accountId }: { accountId: string | null }) {
         />
       )}
 
-      {LOCAL_PAPER ? <PaperTerminal symbol={selectedSymbol} accountId={accountId} mobile /> : <>
+      {LOCAL_PAPER ? <PaperMarket symbol={selectedSymbol} accountId={accountId} mobile /> : <>
       <PriceChart symbol={selectedSymbol} height={260} />
 
       {/* key by symbol so the ticket form resyncs when the symbol changes */}
