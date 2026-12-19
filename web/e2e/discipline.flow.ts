@@ -30,11 +30,20 @@ test("enforce a daily limit in the ticket, allow selling, and keep an active bre
   await buy.click();
   await expect(ticket.getByText("今日新增风险指令已达上限。")).toBeVisible();
   await expect(buy).toBeDisabled();
-  await ticket.getByRole("button", { name: "卖出", exact: true }).click();
+  // Changing side replaces the form. A fast fill on the outgoing buy form
+  // would be discarded. Wait for the fresh ticket AND the wallet after the buy.
+  const side = ticket.getByRole("button", { name: "卖出", exact: true });
+  await side.click();
+  await expect(side).toHaveAttribute("aria-pressed", "true");
+  await expect(ticket.getByRole("link", { name: "0.002 BTC", exact: true })).toBeVisible();
+  const sell = ticket.getByRole("button", { name: "模拟卖出 BTC" });
+  await expect(sell).toBeEnabled();
   await qty.fill("0.001");
+  await expect(qty).toHaveValue("0.001");
   const sold = page.waitForResponse(r => r.url().endsWith("/exchange/orders") && r.request().method() === "POST");
-  await ticket.getByRole("button", { name: "模拟卖出 BTC" }).click();
+  await sell.click();
   expect((await sold).ok()).toBe(true);
+  await expect(ticket.getByRole("link", { name: "0.001 BTC", exact: true })).toBeVisible();
   await ticket.getByRole("button", { name: "买入", exact: true }).click();
   await ticket.getByRole("link", { name: /交易纪律/ }).click();
   await expect(panel.getByRole("progressbar", { name: "今日新增风险指令" })).toHaveAttribute("value", "1");
