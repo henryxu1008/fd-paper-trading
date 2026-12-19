@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">FD Paper</string>
+    <string name="synthetic">合成相場 ▾</string>
+    <string name="quotes">公開相場 ▾</string>
+    <string name="switch_title">模擬取引先を切り替えますか？</string>
+    <string name="switch_hint">現在の画面を閉じ、再ログインが必要になります。どちらも模擬取引専用です。</string>
+    <string name="switch_venue">切り替え</string>
+    <string name="locked_on">ロック有効</string>
+    <string name="locked_off">ロック無効</string>
+    <string name="enable_lock">生体認証ロックを有効化</string>
+    <string name="disable_lock">生体認証ロックを無効化</string>
+    <string name="unlock">FD Paper を解除</string>
+    <string name="lock_hint">画面を離れると自動ロックします。サインインや注文の承認には使えません。</string>
+    <string name="unavailable">端末の設定で強度の高い生体認証を有効にしてください。</string>
+    <string name="alerts_on">通知オン</string>
+    <string name="alerts_off">通知オフ</string>
+    <string name="enable_alerts">端末で通知を許可しますか？</string>
+    <string name="alert_hint">この模擬取引画面で新着を通知します。口座や注文の情報は表示しません。</string>
+    <string name="allow">許可</string>
+    <string name="settings">端末設定</string>
+    <string name="alert_blocked">端末が通知をブロックしています。設定で許可し、FD Paper でもう一度通知を有効にしてください。</string>
+    <string name="legacy">端末通知を使うには Android System WebView を更新してください。</string>
+    <string name="channel">模擬取引の通知</string>
+    <string name="notice">新着があります。アプリを開いてください。</string>
+    <string name="offline">ポート %1$d の模擬取引に接続できません。PC のサービスと USB 転送を確認してください。再接続で注文は送信されません。</string>
+    <string name="retry">再接続</string>
+</resources>

@@ -1033,6 +1033,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "scikit-learn" },
+    { name = "standardwebhooks" },
 ]
 paper-exchange = [
     { name = "apscheduler" },
@@ -1047,6 +1048,7 @@ paper-exchange = [
     { name = "psycopg", extra = ["binary"] },
     { name = "pycasbin" },
     { name = "scikit-learn" },
+    { name = "standardwebhooks" },
 ]
 
 [package.metadata]
@@ -1095,6 +1097,7 @@ dev = [
     { name = "pytest", specifier = ">=8.0" },
     { name = "pytest-asyncio", specifier = ">=0.23" },
     { name = "scikit-learn", specifier = ">=1.6,<2" },
+    { name = "standardwebhooks", specifier = ">=1.4.2,<2" },
 ]
 paper-exchange = [
     { name = "apscheduler", specifier = ">=3.11.2,<4" },
@@ -1109,6 +1112,7 @@ paper-exchange = [
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
     { name = "pycasbin", specifier = ">=2,<3" },
     { name = "scikit-learn", specifier = ">=1.6,<2" },
+    { name = "standardwebhooks", specifier = ">=1.4.2,<2" },
 ]
 
 [[package]]
@@ -3337,6 +3341,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/80/bd/b2f71ae14368a066f103d182f25bbc6c3bf4aa695889f3ed3cba026d6f36/stamina-26.1.0.tar.gz", hash = "sha256:0214d05fdf5102c518194a4aac7520ce53cf660550ae3b940701aad88cf50c17", size = 568171, upload-time = "2026-04-13T17:44:31.012Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1d/f0/1ff90a1d1dd02de23feafdf9dffaecef3958348be5c192df56670ccb4f86/stamina-26.1.0-py3-none-any.whl", hash = "sha256:62e06829bec87c06d4cafde520b32a6097d1017c378a9eb63253c5bf5ebbbb88", size = 18508, upload-time = "2026-04-13T17:44:29.545Z" },
+]
+
+[[package]]
+name = "standardwebhooks"
+version = "1.4.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/9e/d8/719cfd22d83b3b1a40bbbd923671fcd45a810162ef88bad2ad2365c34544/standardwebhooks-1.4.2.tar.gz", hash = "sha256:2170492f09d5922189a33a45202b00f478051fa9f0d3dcba1bfae0fc8dc66a75", size = 7805, upload-time = "2026-12-04T16:22:55.204Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/55/e6/5a2043be0f04b16d2cb7f5a1cb04946a76d9beea6e8191138199f93e824c/standardwebhooks-1.4.2-py3-none-any.whl", hash = "sha256:830130338b9af9274e43a6c584ae0b05cf22e36af857e49d6355352c45087f91", size = 8672, upload-time = "2026-12-04T16:22:54.303Z" },
 ]
 
 [[package]]

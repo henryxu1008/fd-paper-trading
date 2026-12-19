@@ -11,6 +11,8 @@ import { socialJa } from "./social";
 import { runtimeJa } from "./runtime";
 import { assistantJa } from "./assistant";
 import { governanceJa } from "./governance";
+import { mobileJa } from "./mobile";
+import { developerJa } from "./developer";
 
 export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
-  ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa, ...assistantJa, ...governanceJa };
+  ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa };

@@ -11,6 +11,9 @@ import { amount, fmt, period } from "./format";
 import { useT, productLabel } from "./language";
 import { estimate, liquidationLevel, riskTier, validAmount } from "./estimate";
 import { Loading } from "./ui";
+import { Preview, SwipeRail, type Prepared } from "./SwipePreview";
+import { useDeviceSetting } from "./device";
+import { mobileText } from "./locales/mobile";
 import type { Action, MarginMode, Market, Portfolio, PositionMode, Product, Protection, Snapshot } from "./types";
 
 interface TicketProps {
@@ -41,6 +44,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
   const [offset, setOffset] = useState("10");
   const [attempt, setAttempt] = useState(false);
   const [draft, setDraft] = useState(standard);
+  const [swipe] = useDeviceSetting(wallet.user.id, "swipe");
+  const [preview, setPreview] = useState<Prepared>();
   useEffect(() => {
     setQty("");
     setAttempt(false);
@@ -130,8 +135,12 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
     setQty("");
   };
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  useEffect(() => {
+    if (disabled || !swipe) setPreview(undefined);
+  }, [disabled, swipe]);
+
+  async function submit(event?: FormEvent) {
+    event?.preventDefault();
     setAttempt(true);
     if (invalid || disabled) return;
     const common = { symbol: m.symbol, quantity: qty, quoted_at: snapshot.time };
@@ -142,7 +151,9 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
       product === "futures" ? { ...common, product, side: positive ? "LONG" : "SHORT", leverage,
         margin_mode: margin, position_mode: position, ...execution } :
         { ...common, product, side: positive ? "CALL" : "PUT", duration, offset_ticks: ticks } };
-    await run(command);
+    if (swipe) {
+      setPreview({ command, owner: wallet.user.id, price: m.mark_price ?? m.price, cash: amount(calc.cash.toFixed()) });
+    } else if (event) await run(command);
   }
 
   return <form onSubmit={submit}>
@@ -258,10 +269,17 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
       </dl>
       {capped && <p className="ticket-hint">{t("已按盘口可成交数量下调，实际占用以成交为准。", "Size capped at displayed depth. Actual cost depends on fills.")}</p>}
       {visibleError && <div className="down ticket-error" role="alert">{visibleError}</div>}
+      {swipe && <SwipeRail disabled={disabled} open={() => void submit()} />}
       <button type="submit" disabled={disabled} className={"place " + (positive ? "long" : "short")}>
         {checking ? t("结果待核对", "Check pending result") : busy ? t("正在提交…", "Submitting…") :
+          swipe ? mobileText(t)("preview") :
           spotExit ? t("提交保护卖单", "Place protective sell") : t("模拟", "Practice ") + (oco ? "OCO " : "") + (positive ? labelUp : labelDown) + " " + m.base}
       </button>
+      {swipe && !disabled && preview?.owner === wallet.user.id && <Preview value={preview} now={snapshot.time}
+        close={() => setPreview(undefined)} confirm={() => {
+          setPreview(undefined);
+          void run(preview.command);
+        }} />}
       <p className="ticket-hint"><IconInfoCircle size={15} />
         {policy ? <SpotHint draft={draft} limit={limit !== undefined} /> : spot ? t("逐档撮合。市价余量取消，挂单冻结资金或持仓。", "Depth fills. Market remainders cancel. Resting orders reserve funds or holdings.")
           : options ? t("模拟欧式期权，到期自动结算，最多损失权利金。练习费率不代表市场定价。",
@@ -296,7 +314,7 @@ export default function OrderTicket(props: TicketProps) {
       <p>{t("登录后即可进行模拟交易", "Log in to practice trading")}</p>
       <Link className="primary" state={state} to="/login">{t("登录", "Log in")}</Link>
       <Link className="gold" state={state} to="/register">{t("没有账户？立即注册", "New here? Sign up")}</Link>
-    </div> : portfolio ? <OrderForm {...props} wallet={portfolio} points={points} />
+    </div> : portfolio ? <OrderForm key={portfolio.user.id + product + market.symbol} {...props} wallet={portfolio} points={points} />
       : <Loading retry={walletFailed ? refresh : undefined} />}
   </section>;
 }

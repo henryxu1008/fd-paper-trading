@@ -49,7 +49,8 @@ class Runtime:
         self.app = app
         self.state = app.state
         self.metrics = app.state.telemetry
-        self.cycles = {"settlement": Cycle(self.state.exchange_tape.tick), "accounting": Cycle(10)}
+        self.cycles = {"settlement": Cycle(self.state.exchange_tape.tick), "accounting": Cycle(10),
+                       "webhooks": Cycle(2)}
         if self.state.public_quotes:
             self.cycles.update(publish=Cycle(1), comparisons=Cycle(10), references=Cycle(60), retention=Cycle(60))
         self.scheduler = None
@@ -144,6 +145,10 @@ class Runtime:
         state, tape = self.state, self.state.exchange_tape
         if name == "settlement":
             return await state.exchange_sweeper.sweep()
+        if name == "webhooks":
+            from .webhooks import sweep
+
+            return await sweep(state)
         if name == "accounting":
             count = await state.exchange_accounting.sweep()
             return count, state.exchange_accounting.last_failures

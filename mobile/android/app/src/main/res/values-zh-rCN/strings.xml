@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">FD Paper</string>
+    <string name="synthetic">合成行情 ▾</string>
+    <string name="quotes">公开行情 ▾</string>
+    <string name="switch_title">切换模拟盘？</string>
+    <string name="switch_hint">切换会关闭当前页面，需要重新登录。两套实例都只模拟交易。</string>
+    <string name="switch_venue">切换</string>
+    <string name="locked_on">生物锁已开</string>
+    <string name="locked_off">生物锁已关</string>
+    <string name="enable_lock">启用生物识别锁</string>
+    <string name="disable_lock">关闭生物识别锁</string>
+    <string name="unlock">解锁 FD Paper</string>
+    <string name="lock_hint">切到后台会自动锁定。解锁不能代替登录或确认交易。</string>
+    <string name="unavailable">请先在系统设置中启用强生物识别。</string>
+    <string name="alerts_on">通知已开</string>
+    <string name="alerts_off">通知已关</string>
+    <string name="enable_alerts">允许本机通知？</string>
+    <string name="alert_hint">在此模拟盘页面打开期间提示新消息。通知不含账户或订单信息。</string>
+    <string name="allow">允许</string>
+    <string name="settings">系统设置</string>
+    <string name="alert_blocked">通知已被系统阻止。请在系统设置允许后，再回到 FD Paper 开启通知。</string>
+    <string name="legacy">请更新 Android System WebView 以启用设备通知。</string>
+    <string name="channel">模拟盘消息</string>
+    <string name="notice">有新消息，请打开应用查看。</string>
+    <string name="offline">无法连接本机模拟盘端口 %1$d。请检查电脑端服务和 USB 端口转发。重新连接不会提交订单。</string>
+    <string name="retry">重新连接</string>
+</resources>

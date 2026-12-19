@@ -1,0 +1,27 @@
+.access-page { max-width: 1120px; }
+.access-page > .page-top span, .access-page small, .hook-status dt { font-size: 13px; color: var(--sub); font-weight: 400; }
+.access-grid { display: grid; gap: 18px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.access-grid .panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 22px;
+  font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.access-grid :is(header, h2), .credential-form label.scope-check { display: flex; align-items: center; gap: 10px; }
+.access-grid header { flex-wrap: wrap; justify-content: space-between; }
+.access-grid h2 { margin-right: auto; font-size: 18px; }
+.access-grid h2 svg { color: var(--gold); width: 21px; }
+.access-grid :is(button, a) { min-height: 42px; justify-self: start; display: inline-flex; align-items: center; }
+.access-grid :is(.primary, .outline) { padding: 9px 16px; }
+.access-grid article { padding-top: 16px; border-top: 1px solid var(--line); }
+.access-grid article p { margin-top: 6px; font-size: 13px; }
+.access-guide { grid-column: 1 / -1; }
+.access-guide pre, .access-secret { padding: 14px; border-radius: 8px; background: var(--bg); color: var(--text);
+  white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.65 monospace; }
+.hook-status { font-variant-numeric: tabular-nums; }
+.hook-status > div { display: flex; justify-content: space-between; gap: 18px; padding-block: 6px; border-top: 1px solid var(--line); }
+.hook-status dt { flex-shrink: 0; }
+.hook-status dd { text-align: right; }
+.credential-form .scope-check input { width: 19px; min-height: 19px; flex: none; accent-color: var(--gold); }
+.access-secret { width: 100%; min-width: 0; resize: none; color: var(--gold); border: 1px solid var(--line); }
+@media (max-width: 800px) {
+  .access-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .access-grid .panel { padding: 16px; gap: 12px; }
+  .access-grid h2 { font-size: 16px; }
+}

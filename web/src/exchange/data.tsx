@@ -8,6 +8,7 @@ import { backoffDelay } from "../realtime/useRealtime";
 import { useAuth } from "../store/auth";
 import { localError, useT } from "./language";
 import { automationEvent } from "./strategyLabels";
+import { useVenueConnection } from "./connection";
 import { intervals, type Action, type Interval, type Portfolio, type Result, type Snapshot } from "./types";
 
 const base = "/exchange";
@@ -70,12 +71,13 @@ function latestAccount(current: Portfolio | undefined, next: Portfolio) {
   return diff < 0 || (!diff && next.time < current.time) ? current : next;
 }
 
-function useStream(symbol: string | undefined, timeframe: Interval, token: string | null) {
+function useStream(symbol: string | undefined, timeframe: Interval, token: string | null,
+                   link: ReturnType<typeof useVenueConnection>) {
   const [streaming, setStreaming] = useState(false);
   const cache = useQueryClient();
   useEffect(() => {
     setStreaming(false);
-    if (typeof WebSocket === "undefined") return;
+    if (link.offline || typeof WebSocket === "undefined") return;
     const url = new URL("/api/v1/exchange/stream", window.location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("timeframe", timeframe);
@@ -142,7 +144,7 @@ function useStream(symbol: string | undefined, timeframe: Interval, token: strin
       window.clearTimeout(watchdog);
       socket?.close();
     };
-  }, [cache, symbol, timeframe, token]);
+  }, [cache, symbol, timeframe, token, link]);
   return streaming;
 }
 
@@ -154,7 +156,8 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const symbol = /^\/(?:trade|futures|options)\/([a-z]{5,12})\/?$/i.exec(pathname)?.[1].toUpperCase();
   const timeframe: Interval = intervals.find(tf => tf === params.get("tf")) ?? "1m";
-  const streaming = useStream(symbol, timeframe, token);
+  const link = useVenueConnection();
+  const streaming = useStream(symbol, timeframe, token, link);
   const market = useQuery({
     queryKey: ["exchange", "markets", symbol, timeframe],
     queryFn: async ({ signal }) => (await api.get<Snapshot>(base + "/markets", {
@@ -177,11 +180,12 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   const running = useRef(false);
   const owner = token ? account.data?.user.id : undefined;
   const unknown = !!(pending && pending.owner === owner);
-  const stale = market.isError || market.isPlaceholderData || market.isPaused || !market.data;
+  const syncing = link.offline || market.dataUpdatedAt < link.resumed;
+  const stale = syncing || market.isError || market.isPlaceholderData || market.isPaused || !market.data;
   const missingPair = isAxiosError(market.error) && market.error.response?.status === 404;
-  const marketFailed = !missingPair && (market.isError || market.isPaused);
-  const walletFailed = !!token && (account.isError || account.isPaused);
-  const unavailable = !!token && (account.isError || account.isPaused || !account.data);
+  const marketFailed = !missingPair && (syncing || market.isError || market.isPaused);
+  const walletFailed = !!token && (link.offline || account.dataUpdatedAt < link.resumed || account.isError || account.isPaused);
+  const unavailable = walletFailed || (!!token && !account.data);
   const refresh = () => {
     void market.refetch();
     if (token) void client.invalidateQueries({ queryKey: walletKey });
@@ -210,7 +214,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   }
 
   async function submit(command: Pending, retry = false) {
-    if (running.current || command.owner !== owner) return false;
+    if (unavailable || link.offline || running.current || command.owner !== owner) return false;
     running.current = true;
     setBusy(true);
     setNotice(null);
@@ -260,7 +264,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     {children}
     {unknown && pending && <div className="ex-alert" role="alert">
       {t("上次操作结果待确认。重试将使用原请求编号。", "Result not confirmed. Retrying uses the same request ID.")}
-      <button disabled={busy} onClick={() => void submit(pending, true)}><IconRefresh size={16} />{t("重试", "Retry")}</button>
+      <button disabled={busy || unavailable} onClick={() => void submit(pending, true)}><IconRefresh size={16} />{t("重试", "Retry")}</button>
       <button disabled={busy} onClick={() => clearPending(pending.owner)}>{t("已核对流水", "Ledger checked")}</button>
     </div>}
     {notice && <div className={"notice " + (notice.error ? "negative" : "")} role={notice.error ? "alert" : "status"}>

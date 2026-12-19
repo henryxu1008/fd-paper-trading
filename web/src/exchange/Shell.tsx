@@ -76,6 +76,8 @@ function Profile() {
       <p>{portfolio?.user.email}</p>
       <Link to="/account">{t("账户中心", "Account")}</Link>
       <Link to="/security">{t("安全中心", "Security")}</Link>
+      <Link to="/mobile">{t("移动设置", "Mobile settings")}</Link>
+      <Link to="/developer">{t("开放平台", "Developer platform")}</Link>
       {(portfolio?.user.is_admin || portal.permissions.length > 0) && <Link to="/admin">{t("管理后台", "Administration")}</Link>}
       <Link to="/assistant">{t("AI 交易助手", "AI assistant")}</Link>
       <Link to="/orders">{t("订单中心", "Order center")}</Link>
@@ -138,6 +140,8 @@ function Header({ onHelp }: { onHelp: () => void }) {
           <Link to="/support">{t("在线客服", "Support")}</Link>
           <Link to="/#faq">{t("常见问题", "FAQ")}</Link>
           <Link to="/#app">{t("安装应用", "Install app")}</Link>
+          <Link to="/mobile">{t("移动设置", "Mobile settings")}</Link>
+          <Link to="/developer">{t("开放平台", "Developer platform")}</Link>
           <Link to="/wallet">{t("我的钱包", "Wallet")}</Link>
           <Link to="/account">{t("账户中心", "Account")}</Link>
           <a href="/classic/">{t("经典工作台", "Classic workspace")}</a>

@@ -17,6 +17,8 @@ wheels/
 # Local SQLite DBs
 *.db
 *.sqlite
+*.sqlite3
+*.sqlite3-*
 
 # Frontend (web/) build artifacts and deps
 web/dist/

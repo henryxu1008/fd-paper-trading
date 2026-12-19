@@ -21,6 +21,8 @@ const Review = lazy(() => import("./Review"));
 const Security = lazy(() => import("./Security"));
 const Admin = lazy(() => import("./Admin"));
 const Assistant = lazy(() => import("./Assistant"));
+const Mobile = lazy(() => import("./Mobile"));
+const Developer = lazy(() => import("./Developer"));
 const Recover = lazy(() => import("./Recover"));
 const Strategies = lazy(() => import("./Strategies"));
 const DataCenter = lazy(() => import("./DataCenter"));
@@ -33,6 +35,7 @@ const Activities = lazy(() => import("./Activities"));
 const Support = lazy(() => import("./Support"));
 const cache = new QueryClient({
   defaultOptions: { queries: {
+    networkMode: window.fdPaperDevice ? "always" : "online",
     retry: (count, err) => count < 1 && !(isAxiosError(err) && err.response && err.response.status < 500),
     refetchOnWindowFocus: true,
   } },
@@ -73,6 +76,8 @@ export default function ExchangeApp() {
             <Route path={pages.security} element={<Suspense fallback={<Loading />}><Security /></Suspense>} />
             <Route path={pages.admin} element={<Suspense fallback={<Loading />}><Admin /></Suspense>} />
             <Route path={pages.assistant} element={<Suspense fallback={<Loading />}><Assistant /></Suspense>} />
+            <Route path={pages.mobile} element={<Suspense fallback={<Loading />}><Mobile /></Suspense>} />
+            <Route path={pages.developer} element={<Suspense fallback={<Loading />}><Developer /></Suspense>} />
             <Route path="recover" element={<Suspense fallback={<Loading />}><Recover /></Suspense>} />
             <Route path={pages.wallet} element={<Wallet />} />
             {(["spot", "futures", "options"] as const).map(product => {

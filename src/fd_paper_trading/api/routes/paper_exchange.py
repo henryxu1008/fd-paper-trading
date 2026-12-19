@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...auth.dependencies import get_current_user, get_session
-from ...paper_exchange import inbox
+from ...paper_exchange import access, inbox
 from ...paper_exchange.catalogue import TIMEFRAMES
 from ...paper_exchange.leaders import EXAMPLES, leaderboard
 from ...paper_exchange.models import Following
@@ -154,9 +154,8 @@ def _exchange(
     return Exchange(session, user.id, request.app.state.exchange_clock, request.app.state.exchange_tape)
 
 
-def _limit_orders(request: Request, user: User = Depends(get_current_user)) -> None:
-    if not request.app.state.exchange_limiter.allow(user.id):
-        raise APIError("rate_limited", "Too many order requests", 429)
+async def _limit_orders(request: Request, user: User = Depends(get_current_user)) -> None:
+    access.check_order_quota(request.app.state, user.id)
 
 
 @router.get("/markets")

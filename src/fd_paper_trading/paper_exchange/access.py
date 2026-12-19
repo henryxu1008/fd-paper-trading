@@ -18,6 +18,12 @@ from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, ApiToken, User
 
 
+def check_order_quota(state, uid: UUID) -> None:
+    """Both session and key routes consume the same bucket on the venue event loop."""
+    if not state.exchange_limiter.allow(uid):
+        raise APIError("rate_limited", "Too many order requests", 429)
+
+
 def now() -> int:
     # Never use a replay or market clock for credential expiry.
     return int(time.time())
@@ -145,12 +151,17 @@ async def confirm(request: Request, user: User, password: str) -> None:
 
 
 async def revoke_all(db: AsyncSession, uid: UUID, *, clear_recovery=False, keep_session: UUID | None = None) -> None:
+    from .developer import revoke_all as revoke_developer_keys
+    from .webhooks import revoke_all as revoke_webhooks
+
     logins = delete(Login).where(Login.user_id == uid)
     if keep_session is not None:
         logins = logins.where(Login.id != keep_session)
     await db.execute(logins)
     await db.execute(update(ApiToken).where(ApiToken.user_id == uid, ApiToken.revoked_at.is_(None))
                      .values(revoked_at=datetime.now(UTC)))
+    await revoke_developer_keys(db, uid)
+    await revoke_webhooks(db, uid)
     if clear_recovery:
         await db.execute(delete(Recovery).where(Recovery.user_id == uid))
 

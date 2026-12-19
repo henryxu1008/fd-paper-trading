@@ -1,0 +1,20 @@
+[project]
+name = "fd-paper-sdk"
+version = "0.1.0"
+description = "Loopback client and webhook verifier for FD Paper practice venues"
+requires-python = ">=3.12"
+readme = "README.md"
+dependencies = [
+    "httpx>=0.27,<1",
+    "standardwebhooks>=1.4.2,<2",
+]
+
+[project.optional-dependencies]
+receiver = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
+
+[build-system]
+requires = ["uv_build>=0.11.24,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""

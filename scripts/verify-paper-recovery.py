@@ -26,6 +26,7 @@ VENUE = "local_synthetic"
 
 async def seed(url, factor_key):
     app = create_app(database_url=url, paper_only=True, paper_exchange=True)
+    app.state.exchange_factor_key = factor_key
     app.state.exchange_clock = lambda: 1797840082  # An exact synthetic tick.
     await init_db(app.state.db)
     try:
@@ -41,6 +42,14 @@ async def seed(url, factor_key):
                 (await c.post("/api/v1/exchange/orders", json=body)).raise_for_status()
             report = (await c.post("/api/v1/exchange/accounting/reconcile")).json()
             assert report["ok"] and report["sequence"] == 3
+            (await c.post("/api/v1/exchange/developer/keys", json={
+                "name": "recovery-drill", "scope": "read", "days": 7, "request_id": str(uuid4()),
+                "password": account["password"],
+            })).raise_for_status()
+            (await c.post("/api/v1/exchange/developer/webhooks", json={
+                "url": "http://127.0.0.1:39481/webhook", "request_id": str(uuid4()),
+                "password": account["password"],
+            })).raise_for_status()
             uid = UUID((await c.get("/api/v1/exchange/portfolio")).json()["user"]["id"])
             async with app.state.db.session_factory.begin() as session:
                 session.add(ApiToken(user_id=uid, token_hash=secrets.token_hex(32)))
@@ -106,6 +115,10 @@ def drill(directory):
         assert sandbox.sql("SELECT available FROM exchange_wallets") != old_cash
         assert sandbox.sql("SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL", saved) == "1"
         assert sandbox.sql("SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL") == "0"
+        for query in ("SELECT count(*) FROM exchange_developer_keys WHERE revoked_at IS NULL",
+                      "SELECT count(*) FROM exchange_webhooks WHERE sealed IS NOT NULL"):
+            assert sandbox.sql(query, saved) == "1"
+            assert sandbox.sql(query) == "0"
         assert sandbox.sql("SELECT count(*) FROM exchange_sessions") == "0"
         assert sandbox.sql("SELECT count(*) FROM exchange_recovery") == "0"
         assert sandbox.sql("SELECT cardinality(backup_digests) FROM exchange_authenticators") == "0"
