@@ -241,7 +241,16 @@ async def stream(socket: WebSocket, symbol: _Symbol | None = None, timeframe: st
                         "id": str(user.id), "email": user.email, "created_at": user.created_at.isoformat(),
                     }
             await asyncio.wait_for(socket.send_json(message), 5)
-            await asyncio.sleep(max(0.1, 1 - (asyncio.get_running_loop().time() - started)))
+            # A buffered send can succeed after a tab has gone away. Consume
+            # disconnects before doing more market and wallet work for it.
+            delay = max(0.1, 1 - (asyncio.get_running_loop().time() - started))
+            try:
+                async with asyncio.timeout(delay):
+                    while True:
+                        if (await socket.receive())["type"] == "websocket.disconnect":
+                            return
+            except TimeoutError:
+                continue
     except (WebSocketDisconnect, TimeoutError):
         return
     except (ValueError, APIError):
