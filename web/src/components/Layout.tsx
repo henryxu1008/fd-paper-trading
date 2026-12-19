@@ -1,15 +1,14 @@
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
-import { useAuth } from "../store/auth";
+import { signOut } from "../api/client";
 import AccountSwitcher from "./AccountSwitcher";
 import SymbolSearch from "./SymbolSearch";
 import { LOCAL_PAPER, PAPER_EXCHANGE } from "../lib/localPaper";
 
 export default function Layout() {
-  const logout = useAuth((s) => s.logout);
   const navigate = useNavigate();
 
   function handleLogout() {
-    logout();
+    signOut();
     navigate("/login", { replace: true });
   }
 

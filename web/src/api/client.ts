@@ -13,11 +13,25 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// On 401, clear the session and force re-login.
+// Local logout stays available offline. Capture the original bearer explicitly so a
+// slow revocation cannot invalidate a subsequent sign-in on the same tab.
+export function signOut() {
+  const { token, logout } = useAuth.getState();
+  if (PAPER_EXCHANGE && token) {
+    void fetch("/api/v1/exchange/security/logout", {
+      method: "POST", headers: { Authorization: `Bearer ${token}` }, keepalive: true,
+    }).catch(() => undefined);
+  }
+  logout();
+}
+
+// A delayed 401 from an older account must not clear the new owner's session.
 api.interceptors.response.use(
   (r) => r,
   (error) => {
-    if (error?.response?.status === 401 && error?.config?.url !== "/auth/login") {
+    const token = useAuth.getState().token;
+    if (error?.response?.status === 401 && error?.config?.url !== "/auth/login" &&
+        token && error.config?.headers?.Authorization === `Bearer ${token}`) {
       useAuth.getState().logout();
       if (typeof location !== "undefined") {
         const login = PAPER_EXCHANGE && /^\/classic(?:\/|$)/.test(location.pathname) ? "/classic/login" : "/login";

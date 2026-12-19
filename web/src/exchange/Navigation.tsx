@@ -23,7 +23,7 @@ export function MobileDock() {
   const t = useT();
   const { pathname } = useLocation();
   const trading = /^\/(trade|futures|options)\//.test(pathname);
-  if (["/login", "/register"].includes(pathname)) return null;
+  if (["/login", "/register", "/recover"].includes(pathname)) return null;
   return <nav className="mobile-dock" aria-label={t("快捷导航", "Quick navigation")}>
     <NavLink to="/"><IconHome />{t("首页", "Home")}</NavLink>
     <NavLink to="/markets"><IconTrendingUp />{t("行情", "Markets")}</NavLink>

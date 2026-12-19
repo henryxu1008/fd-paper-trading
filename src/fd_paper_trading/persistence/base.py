@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from sqlalchemy import MetaData
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -10,6 +11,17 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
+
+
+def is_local_paper_database(dsn: str) -> bool:
+    url = make_url(dsn)
+    return (
+        url.drivername == "postgresql+asyncpg"
+        and url.host in {"127.0.0.1", "localhost", "::1"}
+        and url.database == "paper_trading_local"
+        and bool(url.port)
+        and not url.query
+    )
 
 
 class Base(DeclarativeBase):

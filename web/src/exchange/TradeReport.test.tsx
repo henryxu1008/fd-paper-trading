@@ -1,0 +1,126 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useAuth } from "../store/auth";
+import { ExchangeProvider } from "./data";
+import { btc, quotes, wallet } from "./fixtures.testdata";
+import Orders from "./Orders";
+import Review from "./Review";
+
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+const chart = vi.hoisted(() => ({ line: vi.fn(), bars: vi.fn(), remove: vi.fn() }));
+vi.mock("../api/client", () => ({ api }));
+vi.mock("lightweight-charts", () => ({
+  ColorType: { Solid: "solid" }, CrosshairMode: { Normal: 0 },
+  createChart: () => ({
+    addAreaSeries: () => ({ setData: chart.line }),
+    addHistogramSeries: () => ({ setData: chart.bars, priceScale: () => ({ applyOptions: vi.fn() }) }),
+    subscribeCrosshairMove: vi.fn(), timeScale: () => ({ fitContent: vi.fn() }), remove: chart.remove,
+  }),
+}));
+
+const day = 86400;
+const today = Math.floor(wallet.time / day) * day;
+const order = {
+  id: "parent", sequence: 10, created_at: today, symbol: btc.symbol, product: "spot", side: "BUY",
+  status: "PARTIAL", source: "manual", quantity: "0.06", filled: "0.02", remaining: "0.04",
+  price: "49000", fee: "0.98", realized_pnl: null, entries: [{ kind: "BUY", id: "child", sequence: 11 }],
+};
+const totals = { realized_pnl: "-3.4", fees: "0.5", fills: 4, closed: 3, wins: 1, losses: 2 };
+const report = {
+  summary: { ...totals, win_rate: "33.333333", max_drawdown: "0.064" },
+  start: today - day, end: today + day, reset_at: today - day + 15,
+  daily: [
+    { time: today - day, fills: 2, closed: 1, wins: 1, losses: 0, fees: "0.2", realized_pnl: "3", cumulative_pnl: "3" },
+    { time: today, fills: 2, closed: 2, wins: 0, losses: 2, fees: "0.3", realized_pnl: "-6.4", cumulative_pnl: "-3.4" },
+  ],
+};
+let cache: QueryClient;
+function LoginRedirect() {
+  return <p>{useLocation().state.from}</p>;
+}
+function renderPage(path: string) {
+  return render(<QueryClientProvider client={cache}>
+    <MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <ExchangeProvider>
+        <Routes>
+          <Route path="/orders" element={<Orders />} />
+          <Route path="/review" element={<Review />} />
+          <Route path="/login" element={<LoginRedirect />} />
+        </Routes>
+      </ExchangeProvider>
+    </MemoryRouter>
+  </QueryClientProvider>);
+}
+
+beforeEach(() => {
+  useAuth.getState().setToken("local-fixture");
+  cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  api.get.mockImplementation(async (path: string, { params }) => {
+    if (path.endsWith(".csv")) throw new Error("offline");
+    if (path.endsWith("/markets")) return { data: quotes };
+    if (path.endsWith("/portfolio")) return { data: wallet };
+    if (path.endsWith("/review")) return { data: report };
+    return { data: params.before ? { items: [], before: null } : { items: [order], before: 10 } };
+  });
+  api.post.mockResolvedValue({ data: { event: "CANCEL", id: order.id } });
+});
+afterEach(() => {
+  cleanup();
+  cache.clear();
+  useAuth.getState().logout();
+  vi.resetAllMocks();
+});
+
+it.each(["/orders?status=PARTIAL", "/review?source=copy"])("protects %s and preserves the original filters", async path => {
+  useAuth.getState().logout();
+  renderPage(path);
+  expect(await screen.findByText(path)).toBeVisible();
+  expect(api.get.mock.calls.every(([url]) => url.endsWith("/markets"))).toBe(true);
+});
+
+it("exports the full filtered range, clears the cursor on filter change and cancels the parent of a partial fill", async () => {
+  renderPage("/orders?symbol=BTCUSDT&start=2026-12-03&end=2026-12-03&source=manual");
+  const params = { symbol: "BTCUSDT", source: "manual", start: Date.UTC(2026, 11, 3) / 1000, end: Date.UTC(2026, 11, 4) / 1000 };
+  fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+  expect(await screen.findByText("暂无记录")).toBeVisible();
+  expect(api.get).toHaveBeenCalledWith("/exchange/orders", expect.objectContaining({ params: { ...params, before: 10 } }));
+  fireEvent.click(screen.getByRole("button", { name: "导出 CSV" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("导出失败");
+  expect(api.get).toHaveBeenCalledWith("/exchange/orders.csv", expect.objectContaining({ params, responseType: "blob" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "订单状态" }), { target: { value: "PARTIAL" } });
+  fireEvent.click(await screen.findByRole("button", { name: "撤单" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(api.get).toHaveBeenCalledWith("/exchange/orders", expect.objectContaining({ params: { ...params, status: "PARTIAL" } }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/orders/parent/cancel",
+    { request_id: expect.any(String) }, expect.anything()));
+});
+
+it("rejects invalid dates before fetching or exporting, then restores the UTC 30-day range", async () => {
+  renderPage("/review?start=2020-01-01&end=2026-12-03");
+  expect(await screen.findByRole("alert")).toHaveTextContent("366");
+  fireEvent.change(screen.getByLabelText("开始日期 (UTC)"), { target: { value: "2026-12-04" } });
+  expect(screen.getByRole("alert")).toHaveTextContent("有效的日期");
+  expect(screen.queryByRole("button", { name: "导出 CSV" })).toBeNull();
+  expect(api.get.mock.calls.some(([url]) => url.endsWith("/review"))).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+  expect(await screen.findByText("33.33%")).toBeVisible();
+  expect(api.get).toHaveBeenCalledWith("/exchange/review", expect.objectContaining({
+    params: { start: today - 29 * day, end: today + day },
+  }));
+});
+
+it("renders daily results newest first, plots cumulative and daily series chronologically and updates on a new ledger event", async () => {
+  renderPage("/review?symbol=BTCUSDT");
+  const table = await screen.findByRole("table");
+  expect(screen.getByText("0.064%")).toBeVisible();
+  expect(within(table).getAllByRole("row")[1]).toHaveTextContent("-6.4-3.4");
+  expect(chart.line).toHaveBeenCalledWith([{ time: today - day, value: 3 }, { time: today, value: -3.4 }]);
+  expect(chart.bars).toHaveBeenCalledWith([
+    expect.objectContaining({ time: today - day, value: 3 }), expect.objectContaining({ time: today, value: -6.4 }),
+  ]);
+  cache.setQueryData(["exchange", "portfolio"], { ...wallet, sequence: 99 });
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url.endsWith("/review"))).toHaveLength(2));
+  expect(chart.remove).toHaveBeenCalled();
+});

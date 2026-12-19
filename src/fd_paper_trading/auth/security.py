@@ -7,16 +7,22 @@ from datetime import datetime, timedelta, timezone
 
 from jose import JWTError, jwt
 from passlib.context import CryptContext
+from passlib.hash import bcrypt_sha256
 
 from ..config import Settings, get_settings
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+pwd_context = CryptContext(schemes=["bcrypt", "bcrypt_sha256"], deprecated="auto")
 
 
 # ---- Passwords ----
 
 def hash_password(password: str) -> str:
     return pwd_context.hash(password)
+
+
+def hash_exchange_password(password: str) -> str:
+    """Passlib's pre-hashed variant avoids bcrypt's 72-byte input limit."""
+    return bcrypt_sha256.hash(password)
 
 
 def verify_password(password: str, password_hash: str) -> bool:
@@ -28,7 +34,9 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 # ---- JWT access tokens ----
 
-def create_access_token(user_id: uuid.UUID, settings: Settings | None = None) -> str:
+def create_access_token(
+    user_id: uuid.UUID, settings: Settings | None = None, *, session_id: uuid.UUID | None = None,
+) -> str:
     settings = settings or get_settings()
     now = datetime.now(timezone.utc)
     payload = {
@@ -38,6 +46,8 @@ def create_access_token(user_id: uuid.UUID, settings: Settings | None = None) ->
         "exp": now + timedelta(minutes=settings.jwt_expiry_minutes),
         "type": "access",
     }
+    if session_id:
+        payload["sid"] = str(session_id)
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 

@@ -9,7 +9,7 @@ import type { AssetRequest, Portfolio } from "./types";
 
 type Sheet = "deposit" | "withdraw" | "transfer" | "convert" | "reset";
 const Money = Decimal.clone({ precision: 36 });
-const valid = (input: string) => /^(?:0|[1-9]\d{0,14})(?:\.\d{1,8})?$/.test(input) && new Money(input).gt(0);
+export const validAssetAmount = (input: string) => /^(?:0|[1-9]\d{0,14})(?:\.\d{1,8})?$/.test(input) && new Money(input).gt(0);
 
 function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; close: () => void }) {
   const t = useT();
@@ -40,7 +40,7 @@ function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; 
   const buy = src === "USDT";
   const rate = crypto ? buy ? Number(crypto.ask) > 0 ? new Money(1).div(crypto.ask) : new Money(0) : new Money(crypto.bid) :
     new Money(rates[dst] ?? "0").div(rates[src] ?? "1");
-  const qty = valid(input) ? new Money(input) : new Money(0);
+  const qty = validAssetAmount(input) ? new Money(input) : new Money(0);
   const beforeFee = qty.mul(rate);
   const fee = crypto ? new Money(snapshot?.rules.spot_fee ?? "0") : new Money(0);
   const receive = (buy ? beforeFee.div(fee.plus(1)) : beforeFee.mul(new Money(1).minus(fee)))
@@ -51,13 +51,13 @@ function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; 
     sequence !== wallet.sequence ? t("账户已更新，重新打开后再确认。", "Balances changed. Reopen to confirm.") : "" :
     convert && (!snapshot || stale || !targets.includes(dst) || (crypto && !crypto.open)) ?
       t("暂无可用报价。", "Quote unavailable.") :
-    input && !valid(input) ? t("请输入正数，最多 8 位小数。", "Enter a positive amount with up to 8 decimals.") :
+    input && !validAssetAmount(input) ? t("请输入正数，最多 8 位小数。", "Enter a positive amount with up to 8 decimals.") :
     sheet === "deposit" && qty.gte(1e9) ? t("单次充值需低于 10 亿 USDT。", "Deposit less than 1 billion USDT at a time.") :
     sheet !== "deposit" && qty.gt(available) ? t("可用余额不足。", "Insufficient balance.") :
     convert && input && crypto && !buy && qty.decimalPlaces() > 6 ? t("现货数量最多 6 位小数。", "Use up to 6 decimals for spot.") :
     convert && input && notional.lt(10) && !(dst === "USDT" && qty.eq(available)) ?
       t("最低等值 10 USDT，零头可全部换回。", "Minimum 10 USDT, or convert all residual funds back.") : "";
-  const allowed = !error && !unavailable && !busy && (reset ? confirmation === "RESET" : valid(input));
+  const allowed = !error && !unavailable && !busy && (reset ? confirmation === "RESET" : validAssetAmount(input));
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!allowed) return;

@@ -9,17 +9,13 @@ from sqlalchemy import func, select, update
 from ..api.errors import APIError
 from .catalogue import PAIRS, Pair
 from .market import first_crossing
+from .matching import FILLS
 from .models import Entry, Message, PriceAlert, Trade, Wallet
 from .rules import number, threshold
 from .tape import SYNTHETIC, Frame
 
 if TYPE_CHECKING:
     from .service import Exchange
-
-FILLS = {
-    "BUY", "SELL", "OPEN", "CLOSED", "PARTIAL_CLOSE", "TAKE_PROFIT", "STOP_LOSS",
-    "TRAILING", "PREMIUM", "EXPIRED", "LIQUIDATED", "COPY_BUY", "COPY_SELL",
-}
 
 
 def _emit(exchange: "Exchange", kind: str, category: str, ts: int, **detail) -> None:

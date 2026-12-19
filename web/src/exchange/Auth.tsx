@@ -49,7 +49,7 @@ export function Auth({ register = false }: { register?: boolean }) {
           value={email} onChange={e => setEmail(e.target.value)} />
       </label>
       <label>{t("密码", "Password")}
-        <input type="password" required minLength={register ? 8 : 1} maxLength={128}
+        <input type="password" required minLength={register ? 8 : 1} maxLength={256}
           autoComplete={register ? "new-password" : "current-password"}
           placeholder={register ? t("至少 8 位，请勿复用真实账户密码", "Use at least 8 unique characters") : undefined}
           value={password} onChange={e => setPassword(e.target.value)} />
@@ -58,6 +58,7 @@ export function Auth({ register = false }: { register?: boolean }) {
       <button type="submit" className="primary" disabled={busy}>
         {busy ? t("处理中…", "Working…") : register ? t("注册", "Sign up") : t("登录", "Log in")}
       </button>
+      {!register && <Link className="text-action" to="/recover" state={{ email }}>{t("找回密码", "Recover account")}</Link>}
       <div className="switch-auth">{register ? t("已有账户？", "Already registered? ") : t("还没有账户？", "New here? ")}
         <Link to={register ? "/login" : "/register"} state={{ from: next, email }}>
           {register ? t("去登录", "Log in") : t("去注册", "Sign up")}

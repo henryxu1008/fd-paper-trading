@@ -21,6 +21,7 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
       <h2 id="entry-title">{t(...eventLabel[e.kind])} · #{e.sequence}</h2>
       <p>{utc(e.time, true)} UTC</p>
       <dl>
+        {e.administrative && <><dt>{t("管理员调账", "Admin adjustment")}</dt><dd>{e.adjustment_id}</dd></>}
         {e.funding_change && <><dt>{t("资金账户变动", "Funding change")}</dt><dd>{money(e.funding_change)}</dd></>}
         {e.funding_balance && <><dt>{t("资金账户余额", "Funding balance")}</dt><dd>{money(e.funding_balance)}</dd></>}
         {e.previous_value && <><dt>{t("重置前权益", "Equity before reset")}</dt><dd>{money(e.previous_value)}</dd></>}

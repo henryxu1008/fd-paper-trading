@@ -1,0 +1,112 @@
+import { useState } from "react";
+import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
+import { useExchange } from "./data";
+import { Dialog } from "./Dialog";
+import { EntryDetail } from "./EntryDetail";
+import { amount, utc } from "./format";
+import { eventLabel, productLabel, sideLabel, useT } from "./language";
+import { dateLabel, net, statusLabel, TradeReport, useReport, type ReportParams } from "./TradeReport";
+import type { Entry, Portfolio, Product, Side } from "./types";
+import { Loading } from "./ui";
+import { Pair, Protected, Table } from "./Wallet";
+
+interface Order {
+  id: string; sequence: number; created_at: number; updated_at: number;
+  symbol: string; product: Product; side: Side; status: keyof typeof statusLabel;
+  source: "manual" | "copy"; leader: string | null;
+  quantity: string; filled: string; remaining: string;
+  price: string | null; limit_price: string | null; fee: string; realized_pnl: string | null;
+  entries: Entry[];
+}
+interface Page { items: Order[]; before: number | null }
+
+const resting = (order: Order) => order.status === "PENDING" || order.status === "PARTIAL";
+
+function OrderDetail({ order, close }: { order: Order; close: () => void }) {
+  const t = useT();
+  const [entry, setEntry] = useState<Entry>();
+  return <>
+    <Dialog title={t("订单详情", "Order details")} close={close}>
+      <div className="order-detail">
+        <div>
+          <Pair symbol={order.symbol} product={order.product} />
+          <span>{t(...productLabel[order.product])} · {t(...sideLabel[order.side])}</span>
+          <b>{t(...statusLabel[order.status])}</b>
+        </div>
+        <dl>
+          <dt>{t("订单编号", "Order ID")}</dt><dd>{order.id}</dd>
+          {order.leader && <><dt>{t("跟单交易员", "Lead trader")}</dt><dd>{order.leader}</dd></>}
+          <dt>{t("委托时间 (UTC)", "Placed (UTC)")}</dt><dd>{utc(order.created_at, true)}</dd>
+          <dt>{t("委托价格", "Limit price")}</dt><dd>{amount(order.limit_price)}</dd>
+          <dt>{t("成交均价", "Avg. fill")}</dt><dd>{amount(order.price)}</dd>
+          <dt>{t("成交 / 委托量", "Filled / Ordered")}</dt><dd>{amount(order.filled)} / {amount(order.quantity)}</dd>
+          <dt>{resting(order) ? t("剩余挂单量", "Resting size") : t("未成交量", "Unfilled size")}</dt>
+          <dd>{amount(order.remaining)}</dd>
+          <dt>{t("手续费", "Fee")}</dt><dd>{amount(order.fee)} USDT</dd>
+          <dt>{t("已实现净损益", "Net realized P&L")}</dt><dd>{net(order.realized_pnl)}{order.realized_pnl != null && " USDT"}</dd>
+        </dl>
+        <h3>{t("订单流水", "Order events")} · {order.entries.length}</h3>
+        {order.entries.map(e => <button key={e.sequence} className="ledger-event" onClick={() => setEntry(e)}>
+          <span>{t(...eventLabel[e.kind])} <small>#{e.sequence}</small>
+            <time>{utc(e.time, true)} UTC</time></span>
+          <span>{e.fills?.length && e.price && e.quantity
+            ? amount(e.quantity) + " × " + amount(e.price)
+            : <>{net(e.realized_pnl ?? e.amount)} USDT</>}</span>
+          <IconChevronRight size={16} />
+        </button>)}
+      </div>
+    </Dialog>
+    {entry && <EntryDetail entry={entry} onClose={() => setEntry(undefined)} />}
+  </>;
+}
+
+function OrderList({ wallet, params }: { wallet: Portfolio; params: ReportParams }) {
+  const t = useT();
+  const { run, busy, unavailable } = useExchange();
+  const [pages, setPages] = useState<number[]>([]);
+  const [selected, setSelected] = useState<string>();
+  const page = useReport<Page>("orders", wallet, { ...params, before: pages[pages.length - 1] });
+  const { data } = page;
+  if (!data) return <Loading retry={page.isError ? () => void page.refetch() : undefined} />;
+  const current = data.items.find(row => row.id === selected);
+  const { before } = data;
+  return <section className="panel activity order-list">
+    <Table columns={[
+      t("交易对", "Pair"), t("委托时间 (UTC)", "Placed (UTC)"), t("订单来源", "Order source"), t("方向", "Side"),
+      t("订单状态", "Status"), t("成交 / 委托量", "Filled / Ordered"), t("成交均价", "Avg. fill"),
+      t("手续费", "Fee"), t("已实现损益", "Realized P&L"), t("操作", "Action"),
+    ]} rows={data.items.map(row => ({
+      key: row.sequence,
+      cells: [
+        <div><Pair symbol={row.symbol} product={row.product} /><small>{t(...productLabel[row.product])}</small></div>,
+        <time>{dateLabel(row.created_at)}<small>{utc(row.created_at)}</small></time>,
+        row.source === "copy" ? t("自动跟单", "Auto copy") : t("自主交易", "Manual trades"),
+        <span className={["LONG", "BUY", "CALL"].includes(row.side) ? "up" : "down"}>{t(...sideLabel[row.side])}</span>,
+        <span className={"order-state " + row.status}>{t(...statusLabel[row.status])}</span>,
+        <span>{amount(row.filled)} / {amount(row.quantity)}</span>,
+        <div>{amount(row.price)}
+          {row.limit_price && <small>{t("委托价格", "Limit price")} {amount(row.limit_price)}</small>}</div>,
+        amount(row.fee), net(row.realized_pnl),
+        <div className="order-buttons">
+          {resting(row) && <button className="text-action" disabled={busy || unavailable}
+            onClick={() => void run({ action: "cancel", id: row.id })}>{t("撤单", "Cancel")}</button>}
+          <button className="text-action" onClick={() => setSelected(row.id)}>{t("详情", "Details")}</button>
+        </div>,
+      ],
+    }))} />
+    <div className="ledger-nav">
+      <small>{t("手续费与损益以模拟 USDT 计。点击详情查看逐笔流水。", "Fees and P&L in practice USDT. Open details for individual events.")}</small>
+      {pages.length > 0 && <button className="outline" onClick={() => setPages(pages.slice(0, -1))}>
+        <IconChevronLeft size={15} />{t("上一页", "Newer")}</button>}
+      {before != null && <button className="outline" onClick={() => setPages([...pages, before])}>
+        {t("下一页", "Older")}<IconChevronRight size={15} /></button>}
+    </div>
+    {current && <OrderDetail order={current} close={() => setSelected(undefined)} />}
+  </section>;
+}
+
+export default function Orders() {
+  return <Protected>{wallet => <TradeReport report="orders" wallet={wallet}>
+    {params => <OrderList wallet={wallet} params={params} />}
+  </TradeReport>}</Protected>;
+}

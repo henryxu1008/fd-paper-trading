@@ -63,6 +63,16 @@ export const eventLabel: Record<EventKind, Words> = {
 };
 
 const errors: Record<string, Words> = {
+  incorrect_password: ["当前密码不正确。", "Incorrect current password."],
+  same_password: ["新密码不能与当前密码相同。", "Choose a different password."],
+  invalid_recovery: ["邮箱或恢复码有误，或恢复码已失效。", "Incorrect email or invalid recovery code."],
+  session_not_found: ["登录会话已结束，请刷新。", "Session ended. Refresh this page."],
+  invalid_adjustment: ["请核对调账金额。", "Check the adjustment amount."],
+  protected_admin: ["不能对管理员账户执行此操作。", "Administrator accounts are protected."],
+  account_changed: ["账户状态已变化，请刷新。", "Account status changed. Refresh this page."],
+  forbidden: ["无权执行此操作。", "Access denied."],
+  invalid_range: ["请选择截至今天、最多 366 天的复盘区间。", "Select up to 366 days through today."],
+  conflict: ["请求已变更，请先核对操作审计。", "Request changed. Check the audit log."],
   invalid_alert: ["请选择高于或低于当前价格的有效目标价。", "Choose a valid target above or below the current mark."],
   duplicate_alert: ["该价格提醒已存在。", "This alert is already active."],
   too_many_alerts: ["每个账户最多可有 30 条生效中的提醒。", "Up to 30 active alerts per account."],

@@ -237,6 +237,7 @@ async def stream(socket: WebSocket, symbol: _Symbol | None = None, timeframe: st
                     message["account"] = await portfolio(exchange)
                     user = await session.get(User, identity[0])
                     message["account"]["user"] = {
+                        "is_admin": user.is_admin,
                         "id": str(user.id), "email": user.email, "created_at": user.created_at.isoformat(),
                     }
             await asyncio.wait_for(socket.send_json(message), 5)
@@ -278,7 +279,8 @@ async def wallet(
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
     data = await portfolio(exchange)
-    data["user"] = {"id": str(user.id), "email": user.email, "created_at": user.created_at.isoformat()}
+    data["user"] = {"id": str(user.id), "email": user.email, "created_at": user.created_at.isoformat(),
+                    "is_admin": user.is_admin}
     return data
 
 

@@ -339,15 +339,6 @@ export function useApiTokens() {
   });
 }
 
-export function useCreateApiToken() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (name: string) =>
-      api.post<ApiTokenOut>("/tokens", { name }).then((r) => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["api-tokens"] }),
-  });
-}
-
 export function useRevokeApiToken() {
   const qc = useQueryClient();
   return useMutation({

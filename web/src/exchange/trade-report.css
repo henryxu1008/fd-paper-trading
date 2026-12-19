@@ -1,0 +1,85 @@
+.report-controls, .review-summary { margin-top: 18px; padding: 20px; }
+.report-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  gap: 14px;
+}
+.report-filters label { display: grid; gap: 6px; min-width: 0; color: var(--sub); font-size: 13px; }
+.report-filters :is(select,input) {
+  width: 100%; height: 38px; color: var(--text); font-size: 14px;
+  background: var(--raised); padding: 6px 8px;
+}
+.report-actions, .review-window, .review-legend, .order-detail > div, .order-buttons {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px;
+}
+.report-actions { margin-top: 16px; font-size: 13px; }
+.report-actions p { margin-right: auto; }
+.report-actions button:first-of-type { min-height: 36px; }
+.report-actions button:first-of-type:hover { color: var(--gold); }
+.report-controls [role="alert"] { margin-top: 10px; font-size: 13px; }
+.order-list :is(td, th) { padding-inline: 12px; }
+.order-list td small, .order-detail time { display: block; margin-top: 3px; font-size: 12px; color: var(--sub); }
+.order-buttons { gap: 6px; justify-content: flex-end; flex-wrap: nowrap; }
+.order-state { display: inline-flex; align-items: center; gap: 6px; }
+.order-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--sub); }
+.order-state:is(.PENDING,.PARTIAL)::before { background: var(--gold); }
+.order-state:is(.FILLED,.ACTIVE)::before { background: var(--green); }
+.order-state.LIQUIDATED::before { background: var(--red); }
+.order-detail { font-size: 14px; }
+.order-detail > div { gap: 8px; }
+.order-detail b { margin-left: auto; color: var(--gold); }
+.order-detail dl {
+  margin: 16px 0 20px; display: grid; grid-template-columns: auto minmax(0,1fr);
+  gap: 9px 12px;
+}
+.order-detail dd { overflow-wrap: anywhere; text-align: right; }
+.order-detail dd:first-of-type { font-size: 12px; user-select: all; }
+.order-detail h3 { font-size: 15px; margin-bottom: 10px; }
+.order-detail .ledger-event { width: 100%; padding: 12px 0; gap: 8px; text-align: left; border-top: 1px solid var(--line); }
+.order-detail .ledger-event span:nth-child(2) { margin-left: auto; text-align: right; overflow-wrap: anywhere; }
+.review-summary dl {
+  display: grid; grid-template-columns: 1.6fr 0.8fr repeat(3,minmax(0,1fr));
+  gap: 14px; padding-bottom: 20px; border-bottom: 1px solid var(--line);
+}
+.review-summary dt, .review-summary dd small { font-size: 13px; font-weight: 400; }
+.review-summary dd { margin-top: 4px; font-weight: 600; font-size: 20px; overflow-wrap: anywhere; }
+.review-summary dl > div:first-child dd { font-size: 26px; }
+.review-legend, .review-window { font-size: 13px; color: var(--sub); }
+.review-legend { padding: 18px 0 12px; }
+.review-legend > span::before { content: ""; display: inline-block; width: 12px; margin-right: 6px; vertical-align: middle; }
+.review-legend > span:first-of-type::before { height: 2px; background: var(--gold); }
+.review-legend > span:last-of-type::before { height: 9px; background: linear-gradient(90deg, var(--green) 50%, var(--red) 50%); }
+.review-chart { height: clamp(220px, 26vw, 320px); }
+.review-window { justify-content: space-between; margin-top: 10px; }
+.review-summary details { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; }
+.review-summary details p { margin-top: 8px; }
+.daily-results h2 { margin: 18px 16px 6px; font-size: 18px; }
+.daily-results h2 small { font-weight: 400; margin-left: 6px; font-size: 13px; }
+@media (min-width: 701px) {
+  .order-list .records :is(th,td):last-child {
+    position: sticky; right: 0; background: var(--panel); border-left: 1px solid var(--line);
+  }
+}
+@media (max-width: 980px) {
+  .report-filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .review-summary dl { grid-template-columns: repeat(4,minmax(0,1fr)); }
+  .review-summary dl > div:first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 700px) {
+  .report-controls, .review-summary { margin-top: 12px; padding: 14px; }
+  .report-filters, .review-summary dl { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+  .report-filters label:nth-last-child(3):nth-child(odd) { grid-column: 1 / -1; }
+  .report-filters :is(select,input) { font-size: 13px; padding-inline: 4px; min-width: 0; height: 42px; }
+  .report-actions { justify-content: space-between; margin-top: 12px; }
+  .report-actions p { width: 100%; }
+  .report-actions button { min-height: 40px; }
+  .review-legend, .review-window { gap: 5px 12px; font-size: 12px; }
+  .review-legend time { width: 100%; }
+  .trade-report .records td { white-space: normal; overflow-wrap: anywhere; }
+  .trade-report .records td::before { flex-shrink: 0; max-width: 45%; }
+  .trade-report .records td:first-child { font-size: 15px; font-weight: 600; margin-bottom: 3px; }
+  .trade-report .records td:first-child::before { content: none; }
+  .order-list td:first-child > div, .order-list time { display: flex; align-items: center; gap: 8px; }
+  .order-list td small { margin-top: 0; }
+  .order-detail .ledger-event { font-size: 13px; }
+}

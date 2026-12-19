@@ -4,8 +4,7 @@ import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react
 import { IconArrowRight, IconChevronLeft, IconChevronRight, IconLogout } from "@tabler/icons-react";
 import "./terminal.css";
 import "./terminal-responsive.css";
-import { api } from "../api/client";
-import { useAuth } from "../store/auth";
+import { api, signOut } from "../api/client";
 import { useExchange } from "./data";
 import { amount, pairName, routeFor, signed, tone, utc } from "./format";
 import { eventLabel, sideLabel, useT } from "./language";
@@ -13,6 +12,7 @@ import { LanguageSelect } from "./LanguageSelect";
 import { InstallButton } from "./Install";
 import { AssetIcon, Loading } from "./ui";
 import { AssetOverview } from "./AssetOverview";
+import { CsvButton } from "./CsvButton";
 import { EntryDetail } from "./EntryDetail";
 import { PositionDialog, RiskSummary, type PositionAction } from "./Protection";
 import type { Entry, Ledger, Portfolio, Product } from "./types";
@@ -22,7 +22,7 @@ type Tab = typeof tabs[number];
 const pnl = (value: string | null | undefined) =>
   value == null ? "—" : <span className={tone(value)}>{signed(value, 6)}</span>;
 
-function Table({ columns, rows }: {
+export function Table({ columns, rows }: {
   columns: string[];
   rows: { key: string | number; cells: ReactNode[] }[];
 }) {
@@ -35,7 +35,7 @@ function Table({ columns, rows }: {
   </table></div>;
 }
 
-function Pair({ symbol, product = "spot" }: { symbol: string; product?: Product }) {
+export function Pair({ symbol, product = "spot" }: { symbol: string; product?: Product }) {
   const { snapshot } = useExchange();
   const market = snapshot?.markets.find(m => m.symbol === symbol);
   return <Link className="pair-inline" to={routeFor(product, symbol)}>
@@ -53,8 +53,6 @@ function LedgerTable({ wallet }: { wallet: Portfolio }) {
     return /^[A-Z]{5,12}$/.test(pair) ? pair : "";
   });
   const { snapshot } = useExchange();
-  const [downloading, setDownloading] = useState(false);
-  const [failed, setFailed] = useState(false);
   const filters = { section, leader, symbol: symbol || undefined };
   const [pages, setPages] = useState<number[]>([]);
   const [selected, setSelected] = useState<Entry>();
@@ -69,19 +67,6 @@ function LedgerTable({ wallet }: { wallet: Portfolio }) {
     })).data,
   });
   const data = cursor || filtered ? page.data : wallet.history;
-  async function download() {
-    setFailed(false);
-    setDownloading(true);
-    try {
-      const csv = await api.get<Blob>("/exchange/history.csv", { params: filters, responseType: "blob", timeout: 30000 });
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(csv.data);
-      link.download = "fd-paper-" + section + ".csv";
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    } catch { setFailed(true); }
-    finally { setDownloading(false); }
-  }
   const before = data?.before;
   return <>
     <div className="ledger-tools">
@@ -100,8 +85,7 @@ function LedgerTable({ wallet }: { wallet: Portfolio }) {
         {snapshot?.markets.map(m => <option key={m.symbol} value={m.symbol}>{pairName(m)}</option>)}
       </select>
       {leader && <button className="outline" onClick={() => { setLeader(undefined); setPages([]); }}>{leader} ×</button>}
-      <button className="outline" disabled={downloading} onClick={() => void download()}>{t("导出 CSV", "Export CSV")}</button>
-      {failed && <span className="down" role="alert">{t("导出失败", "Export failed")}</span>}
+      <CsvButton report="history" params={filters} name={section} />
     </div>
     {data ? <Table columns={[
       t("时间 (UTC)", "Time (UTC)"), t("事件", "Event"), t("交易对", "Pair"),
@@ -234,7 +218,11 @@ export function Wallet() {
   const t = useT();
   return <Protected>{wallet => <div className="wallet">
     <div className="page-top"><h1>{t("我的钱包", "My wallet")}</h1>
-      <Link className="outline" to="/account">{t("账户中心", "Account")}<IconArrowRight size={15} /></Link>
+      <div className="wallet-links">
+        <Link className="outline" to="/orders">{t("订单中心", "Order center")}</Link>
+        <Link className="outline" to="/review">{t("交易复盘", "Trade review")}</Link>
+        <Link className="outline" to="/account">{t("账户中心", "Account")}<IconArrowRight size={15} /></Link>
+      </div>
     </div>
     <AssetOverview wallet={wallet} />
     <Activity />
@@ -245,7 +233,6 @@ export function Wallet() {
 
 export function ProfilePage() {
   const t = useT();
-  const logout = useAuth(s => s.logout);
   const navigate = useNavigate();
   return <Protected>{wallet => <div className="profile panel">
     <h1>{t("账户中心", "Account")}</h1>
@@ -255,10 +242,16 @@ export function ProfilePage() {
       <div><dt>{t("显示语言", "Language")}</dt><dd><LanguageSelect label={t("显示语言", "Display language")} /></dd></div>
     </dl>
     <Link className="primary" to="/wallet">{t("我的钱包", "Wallet")}</Link>
-    <Link className="outline" to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
-    <Link className="outline" to="/messages">{t("消息中心", "Messages")}</Link>
+    <div className="profile-links">
+      <Link className="outline" to="/orders">{t("订单中心", "Order center")}</Link>
+      <Link className="outline" to="/review">{t("交易复盘", "Trade review")}</Link>
+      <Link className="outline" to="/security">{t("安全中心", "Security")}</Link>
+      {wallet.user.is_admin && <Link className="outline" to="/admin">{t("管理后台", "Administration")}</Link>}
+      <Link className="outline" to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
+      <Link className="outline" to="/messages">{t("消息中心", "Messages")}</Link>
+    </div>
     <InstallButton />
     <a href="/classic/" className="outline">{t("经典工作台 · 独立资金账户", "Classic workspace · Separate balances")}</a>
-    <button className="outline" onClick={() => { logout(); navigate("/"); }}><IconLogout size={16} />{t("退出登录", "Log out")}</button>
+    <button className="outline" onClick={() => { signOut(); navigate("/"); }}><IconLogout size={16} />{t("退出登录", "Log out")}</button>
   </div>}</Protected>;
 }

@@ -1,0 +1,221 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { useAuth } from "../store/auth";
+import { ExchangeProvider } from "./data";
+import { quotes, wallet } from "./fixtures.testdata";
+import Admin from "./Admin";
+import Recover from "./Recover";
+import Security from "./Security";
+
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn() }));
+vi.mock("../api/client", () => ({ api }));
+const originalShow = HTMLDialogElement.prototype.showModal;
+const other = { id: "other", device: "Other device", current: false, created_at: 1, last_seen: 2, expires_at: 3 };
+const here = { ...other, id: "current", device: "My device", current: true };
+const target = {
+  id: "user-2", email: "practice@example.invalid", is_admin: false, is_active: true,
+  available: "1000", funding: "10.1", sessions: 2, created_at: 1,
+};
+const userList = { users: [target, { ...target, id: wallet.user.id, email: wallet.user.email },
+  { ...target, id: "admin-2", email: "admin@example.invalid", is_admin: true }],
+  active: 3, total: 3, next: null };
+const pwd = "local example secret";
+const code = "test-recovery-code";
+let cache: QueryClient;
+
+function Login() {
+  return <span>{JSON.stringify(useLocation().state)}</span>;
+}
+
+function openPage(route: string, admin = false) {
+  const account = { ...wallet, user: { ...wallet.user, is_admin: admin } };
+  api.get.mockImplementation(async (path: string) => {
+    switch (path) {
+      case "/exchange/markets": return { data: quotes };
+      case "/exchange/portfolio": return { data: account };
+      case "/exchange/security": return { data: { sessions: [here, other], recovery_enabled: false,
+        events: [{ action: "login", device: here.device, time: 1 }] } };
+      case "/exchange/admin/users": return { data: userList };
+      case "/exchange/admin/audit": return { data: { before: 21, items: [
+        { id: 21, time: 1, actor: wallet.user.email, target: target.email, action: "credit", amount: "5", reason: "Test adjustment" },
+      ] } };
+      default: throw new Error(path);
+    }
+  });
+  return render(<QueryClientProvider client={cache}>
+    <MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <ExchangeProvider>
+        <Routes>
+          <Route path="/security" element={<Security />} />
+          <Route path="/admin" element={<Admin />} />
+          <Route path="/recover" element={<Recover />} />
+          <Route path="/login" element={<Login />} />
+        </Routes>
+      </ExchangeProvider>
+    </MemoryRouter>
+  </QueryClientProvider>);
+}
+
+beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  useAuth.getState().setToken("local-fixture");
+  cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  api.post.mockResolvedValue({ data: {} });
+});
+afterEach(() => {
+  cleanup();
+  cache.clear();
+  HTMLDialogElement.prototype.showModal = originalShow;
+  useAuth.getState().logout();
+  vi.resetAllMocks();
+});
+
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const fill = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+
+it.each(["/security", "/admin"])("redirects guests without fetching private data from %s", async route => {
+  useAuth.getState().logout();
+  openPage(route);
+  await screen.findByText(JSON.stringify({ from: route }));
+  expect(api.get.mock.calls.every(([path]) => path === "/exchange/markets")).toBe(true);
+});
+
+it("displays a recovery code once and keeps all credentials out of browser storage and query caches", async () => {
+  api.post.mockResolvedValueOnce({ data: { code } });
+  openPage("/security");
+  fireEvent.click(await screen.findByRole("button", { name: "生成恢复码" }));
+  fill("当前密码", pwd);
+  click("确认生成");
+  expect(await screen.findByText(code)).toBeVisible();
+  expect(api.post).toHaveBeenCalledWith("/exchange/security/recovery", { current_password: pwd }, expect.anything());
+  expect(screen.queryByLabelText("当前密码")).toBeNull();
+  expect(screen.getByRole("button", { name: "关闭" })).toBeDisabled();
+  click("我已保存");
+  expect(screen.queryByText(code)).toBeNull();
+  const stored = JSON.stringify([sessionStorage, localStorage, cache.getQueriesData({})]);
+  expect(stored).not.toContain(pwd);
+  expect(stored).not.toContain(code);
+  expect(cache.getMutationCache().getAll()).toHaveLength(0);
+});
+
+it("confirms revocation, never offers self revocation, and reloads the sessions", async () => {
+  openPage("/security");
+  fireEvent.click(await screen.findByRole("button", { name: "退出此设备" }));
+  expect(api.delete).not.toHaveBeenCalled();
+  api.get.mockResolvedValueOnce({ data: { sessions: [here], events: [], recovery_enabled: true } });
+  click("确认退出");
+  expect(api.delete).toHaveBeenCalledWith("/exchange/security/sessions/other", expect.anything());
+  expect(await screen.findByRole("button", { name: "重新生成恢复码" })).toBeEnabled();
+  expect(screen.queryByText("退出此设备")).toBeNull();
+  expect(screen.getByText("退出其他设备")).toBeDisabled();
+});
+
+it("signs out other sessions without ending the current session", async () => {
+  openPage("/security");
+  fireEvent.click(await screen.findByRole("button", { name: "退出其他设备" }));
+  click("确认退出");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(api.post).toHaveBeenCalledWith("/exchange/security/revoke-others", {}, expect.anything());
+  expect(useAuth.getState().token).toBe("local-fixture");
+});
+
+it("rejects short or mismatched passwords, then signs out and clears private queries", async () => {
+  openPage("/security");
+  fireEvent.click(await screen.findByRole("button", { name: "修改密码" }));
+  fill("当前密码", "old secret");
+  fill("新密码", "short");
+  fill("确认新密码", "short");
+  click("确认修改");
+  expect(screen.getByRole("alert")).toHaveTextContent("12");
+  fill("新密码", pwd);
+  click("确认修改");
+  expect(screen.getByRole("alert")).toHaveTextContent("不一致");
+  expect(api.post).not.toHaveBeenCalled();
+  fill("确认新密码", pwd);
+  click("确认修改");
+  await screen.findByText(JSON.stringify({ from: "/security" }));
+  expect(api.post).toHaveBeenCalledWith("/exchange/security/password",
+    { current_password: "old secret", new_password: pwd }, expect.anything());
+  expect(useAuth.getState().token).toBeNull();
+  const queries = cache.getQueriesData({ queryKey: ["exchange", "portfolio"] });
+  expect(queries.every(([, data]) => data === undefined)).toBe(true);
+});
+
+it("sends the recovery secret only in the POST body and passes only email to login", async () => {
+  useAuth.getState().logout();
+  openPage("/recover");
+  fill("邮箱", wallet.user.email);
+  fill("恢复码", " " + code + " ");
+  fill("新密码", pwd);
+  fill("确认新密码", pwd);
+  click("重置密码");
+  await screen.findByText(JSON.stringify({ email: wallet.user.email }));
+  expect(api.post).toHaveBeenCalledWith("/exchange/security/recover",
+    { email: wallet.user.email, code, new_password: pwd }, expect.anything());
+});
+
+it("never queries admin endpoints when the current profile lacks the admin role", async () => {
+  openPage("/admin");
+  expect(await screen.findByRole("alert")).toHaveTextContent("仅管理员");
+  expect(api.get.mock.calls.some(([path]) => path.includes("/admin/"))).toBe(false);
+});
+
+it("requires an audit reason and drops the amount when switching from an adjustment to disable", async () => {
+  openPage("/admin", true);
+  fireEvent.click(await screen.findByRole("button", { name: "管理" }));
+  fill("管理操作", "credit");
+  fill("金额", "10");
+  fill("管理操作", "disable");
+  fill("管理员密码", pwd);
+  fill("操作原因", "   ");
+  click("确认操作");
+  expect(screen.getByRole("alert")).toHaveTextContent("200");
+  expect(api.post).not.toHaveBeenCalled();
+  fill("操作原因", "Account review");
+  click("确认操作");
+  await screen.findByRole("status");
+  expect(api.post.mock.calls[0][1]).toMatchObject({ action: "disable", reason: "Account review" });
+  expect(api.post.mock.calls[0][1].amount).toBeUndefined();
+});
+
+it("protects privileged users and retries an ambiguous adjustment with the same id and a fresh password", async () => {
+  api.post.mockRejectedValueOnce(new Error("timeout"));
+  openPage("/admin", true);
+  fireEvent.click(await screen.findByRole("button", { name: "管理" }));
+  fill("管理操作", "debit");
+  fill("金额", "10.10000001");
+  fill("操作原因", " local adjustment ");
+  fill("管理员密码", pwd);
+  click("确认操作");
+  expect(screen.getByRole("alert")).toHaveTextContent("余额不足");
+  expect(api.post).not.toHaveBeenCalled();
+  fill("金额", "0.00000001");
+  click("确认操作");
+  await screen.findByText(/结果未确认/);
+  expect(screen.getByLabelText("管理员密码")).toHaveValue("");
+  expect(screen.getByLabelText("金额")).toBeDisabled();
+  const first = api.post.mock.calls[0][1];
+  expect(first).toEqual({ action: "debit", amount: "0.00000001", reason: "local adjustment", password: pwd,
+    request_id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+  fill("管理员密码", pwd);
+  click("确认操作");
+  expect(await screen.findByRole("status")).toHaveTextContent(target.email);
+  expect(api.post).toHaveBeenLastCalledWith("/exchange/admin/users/user-2", first, expect.anything());
+  expect(cache.getMutationCache().getAll()).toHaveLength(0);
+});
+
+it("searches users on submit and pages the audit log with its own cursor", async () => {
+  openPage("/admin", true);
+  await screen.findByText(target.email);
+  fill("搜索邮箱", " practice ");
+  click("搜索");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/exchange/admin/users",
+    expect.objectContaining({ params: { q: "practice", offset: undefined } })));
+  click("操作审计");
+  expect(await screen.findByText("Test adjustment")).toBeVisible();
+  click("下一页");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/exchange/admin/audit",
+    expect.objectContaining({ params: { before: 21 } })));
+});
