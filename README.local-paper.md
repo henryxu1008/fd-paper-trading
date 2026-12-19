@@ -18,7 +18,7 @@ docker pull postgres:17.2-alpine
 pwsh -NoProfile -File scripts/start-paper-exchange.ps1
 ```
 
-第一次启动会按 `uv.lock` 和 `web/package-lock.json` 准备依赖并构建网页，需要访问包仓库。脚本只在本机寻找指定的 PostgreSQL 镜像。日常启动复用本地环境和产物。前端源码更新时会重新构建，使用 `-Rebuild` 可主动同步 Python 环境并重建页面。启动脚本不会替换已运行的后端进程。后端代码或依赖变化后先停止再启动。
+第一次启动会按 `uv.lock` 和 `web/package-lock.json` 准备依赖并构建网页，需要访问包仓库。脚本只在本机寻找指定的 PostgreSQL 镜像。日常启动先离线核对锁定的 Python 环境，仅在缺包或版本不符时同步。前端源码更新时会重新构建，使用 `-Rebuild` 可主动同步 Python 环境并重建页面。启动脚本不会替换已运行的后端进程。后端代码或依赖变化后先停止再启动。
 
 ```powershell
 pwsh -NoProfile -File scripts/stop-paper-exchange.ps1

@@ -18,17 +18,18 @@ try {
     if ($LASTEXITCODE) { throw 'The database image is missing. Run docker pull postgres:17.2-alpine first.' }
   }
 
-  $sync = !(Test-Path -LiteralPath $Python)
+  # Check the locked group, including new and upgraded adapters, without a network request.
+  # An import allowlist silently missed dependencies added after the first launch.
+  $uvCommand = if (Get-Command uv -ErrorAction SilentlyContinue) { 'uv' } else { 'py' }
+  $uvArguments = if ($uvCommand -eq 'py') { @('-m', 'uv') } else { @() }
+  $syncArguments = @($uvArguments) + @('sync', '--locked', '--inexact', '--group', 'paper-exchange', '--python', '3.12')
+  $sync = $Rebuild -or !(Test-Path -LiteralPath $Python)
   if (!$sync) {
-    & $Python -c 'import fd_paper_trading, asyncpg, numpy, uvicorn, websockets, yfinance, helpdesk, psycopg, cryptography.fernet, async_lru' 2>$null
+    & $uvCommand @syncArguments --offline --check 2>$null
     $sync = $LASTEXITCODE -ne 0
   }
-  if ($sync -or $Rebuild) {
-    if (Get-Command uv -ErrorAction SilentlyContinue) {
-      uv sync --locked --inexact --group paper-exchange --python 3.12
-    } else {
-      py -m uv sync --locked --inexact --group paper-exchange --python 3.12
-    }
+  if ($sync) {
+    & $uvCommand @syncArguments
     if ($LASTEXITCODE) { throw 'Python setup failed. Install uv with py -m pip install uv, then retry.' }
   }
 
