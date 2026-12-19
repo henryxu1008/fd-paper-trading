@@ -223,3 +223,7 @@ th { color: var(--muted); font-weight: 600; }
 @media (max-width: 380px) {
   .m-topbar .m-brand { display: none; }
 }
+
+@media (max-width: 440px) {
+  .m-paper-topbar { flex-wrap: wrap; }
+}

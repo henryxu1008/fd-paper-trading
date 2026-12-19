@@ -1,0 +1,26 @@
+.paper-terminal { display:grid; gap:12px; min-width:0; }
+.paper-terminal :is(h1,h2,p,dl,dd) { margin:0; }
+.paper-terminal :is(p,dt) { color:var(--muted); font-size:13px; line-height:1.5; }
+.paper-terminal h2 { font-size:15px; margin-bottom:10px; }
+.pt-ribbon,.pt-quotes,.pt-ledger { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; min-width:0; }
+.pt-ribbon { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+.pt-ribbon h1 { font-size:clamp(24px, 4vw, 34px); letter-spacing:-.03em; }
+.pt-mode { display:inline-block; margin-bottom:4px; color:#f6d095; border:1px solid #6c5030; background:#2e251c; padding:3px 8px; border-radius:4px; font-size:12px; font-weight:700; }
+.pt-ribbon dl { display:flex; flex-wrap:wrap; gap:12px 24px; min-width:0; }
+.paper-terminal dd,.pt-ledger li span { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.pt-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(145px,.31fr) minmax(260px,.55fr); align-items:start; gap:12px; min-width:0; }
+.pt-grid > section { min-width:0; }
+.pt-quotes dl { display:grid; gap:12px; margin-bottom:14px; }
+.pt-quotes dd { font-weight:700; }
+.pt-bid { color:#5be0a8; }.pt-ask { color:#ff9b96; }
+.pt-depth { border-top:1px solid var(--border); padding-top:9px; margin-top:9px !important; }
+.pt-ticket > form { min-width:0; }
+.pt-ticket .row { flex-wrap:wrap; }
+.pt-ticket input,.pt-ticket select { max-width:100%; }
+.pt-ticket label { min-width:0; }
+.pt-ledger { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.pt-ledger ul { padding:0; margin:0 0 8px; list-style:none; }
+.pt-ledger li { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px; border-top:1px solid var(--border); padding:6px 0; font-size:13px; }
+.pt-ledger a { display:inline-block; margin-top:8px; }
+@media (max-width: 950px) { .pt-grid { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } .pt-chart { grid-column:1/-1; } }
+@media (max-width: 600px) { .pt-grid, .pt-ledger { grid-template-columns:minmax(0,1fr); } .pt-chart { grid-column:1; } .pt-quotes dl { grid-template-columns:repeat(2,minmax(0,1fr)); } .pt-ticket .row { gap:8px; } }

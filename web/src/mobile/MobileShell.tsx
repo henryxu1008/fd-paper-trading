@@ -28,7 +28,7 @@ export default function MobileShell() {
 
   return (
     <div className="m-shell">
-      <header className="m-topbar">
+      <header className={LOCAL_PAPER ? "m-topbar m-paper-topbar" : "m-topbar"}>
         <span className="m-brand">{LOCAL_PAPER ? "模拟交易" : "fd-paper-trading"}</span>
         <span className="m-account">
           <AccountSwitcher />

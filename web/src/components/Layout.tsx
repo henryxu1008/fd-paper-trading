@@ -32,6 +32,7 @@ export default function Layout() {
           <NavLink to="/" end>
             Dashboard
           </NavLink>
+          {LOCAL_PAPER && <NavLink to="/instruments/BTC-USD">交易终端</NavLink>}
           <NavLink to="/orders">Orders</NavLink>
           {!LOCAL_PAPER && <NavLink to="/strategies">Strategies</NavLink>}
           <NavLink to="/settings/tokens">API tokens</NavLink>
@@ -47,7 +48,7 @@ export default function Layout() {
           Log out
         </button>
       </header>
-      <main style={{ padding: 16, maxWidth: 1200, margin: "0 auto" }}>
+      <main style={{ padding: 16, maxWidth: LOCAL_PAPER ? 1500 : 1200, margin: "0 auto" }}>
         <Outlet />
       </main>
     </div>
