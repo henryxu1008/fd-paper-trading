@@ -1,7 +1,7 @@
 """FastAPI application factory."""
 
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -49,43 +49,32 @@ async def _null_async():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await app.state.realtime.start()
-    # Resume live paper runs that were active when the process last exited
-    # (design D8 recovery); their tasks poll for new daily bars.
-    if not app.state.paper_only:
-        await app.state.strategy_runner.recover()
-    # A resting stop's trigger point is "a new quote arrives"; a manually traded
-    # account produces none on its own, so the sweeper supplies that tick.
-    await app.state.stop_sweeper.start()
-    if app.state.exchange_sweeper:
-        if app.state.public_quotes:
-            await app.state.exchange_tape.start(app)
-        app.state.exchange_sweeper.start()
-        app.state.exchange_accounting.start()
-    # Global kill switch: engaged at boot, no live order may rest. Paper is
-    # untouched (the sweep filters execution_mode == "live").
-    if not app.state.paper_only and getattr(app.state.settings, "live_kill_switch", False):
-        from ..live.reconcile import cancel_resting_live_orders
+    state = app.state
+    async with AsyncExitStack() as cleanup:
+        await state.realtime.start()
+        cleanup.push_async_callback(state.realtime.stop)
+        cleanup.push_async_callback(state.strategy_runner.shutdown)
+        if not state.paper_only:
+            # Resume durable paper runs without changing their status on shutdown.
+            await state.strategy_runner.recover()
+        await state.stop_sweeper.start()
+        cleanup.push_async_callback(state.stop_sweeper.stop)
+        if state.exchange_sweeper:
+            # Release already acquired resources even if the database refuses
+            # a duplicate scheduler or the public collector cannot start.
+            cleanup.callback(state.telemetry.provider.shutdown)
+            cleanup.push_async_callback(state.exchange_workshop.drain)
+            cleanup.push_async_callback(state.exchange_lab.close)
+            cleanup.push_async_callback(state.exchange_feed.close)
+            await state.exchange_runtime.start()
+            cleanup.push_async_callback(state.exchange_runtime.stop)
+        if not state.paper_only and getattr(state.settings, "live_kill_switch", False):
+            from ..live.reconcile import cancel_resting_live_orders
 
-        async with app.state.db.session_factory() as session:
-            await cancel_resting_live_orders(session)
-            await session.commit()
-    try:
+            async with state.db.session_factory() as session:
+                await cancel_resting_live_orders(session)
+                await session.commit()
         yield
-    finally:
-        # Cancel runner tasks without touching run status so the next boot's
-        # recover() resumes them.
-        if app.state.exchange_sweeper:
-            await app.state.exchange_sweeper.stop()
-            await app.state.exchange_accounting.stop()
-            await app.state.exchange_feed.close()
-            await app.state.exchange_lab.close()
-            await app.state.exchange_workshop.drain()
-            if app.state.public_quotes:
-                await app.state.exchange_tape.stop()
-        await app.state.stop_sweeper.stop()
-        await app.state.strategy_runner.shutdown()
-        await app.state.realtime.stop()
 
 
 def create_app(
@@ -203,12 +192,15 @@ def create_app(
             if paper_exchange:
                 from ..execution.service import RateLimiter
                 from ..paper_exchange.accounting import Accounting
+                from ..paper_exchange.feed import ExchangeFeed
                 from ..paper_exchange.laboratory import Laboratory
+                from ..paper_exchange.runtime import Runtime
                 from ..paper_exchange.sweeper import ExchangeSweeper
                 from ..paper_exchange.tape import SYNTHETIC
+                from ..paper_exchange.telemetry import Telemetry, TraceRequests
                 from .routes import (
                     exchange_accounting, exchange_admin, exchange_bots, exchange_community, exchange_research,
-                    exchange_review, exchange_security, exchange_strategies, exchange_support,
+                    exchange_review, exchange_security, exchange_social, exchange_strategies, exchange_support,
                 )
                 from .routes import paper_exchange as exchange_routes
 
@@ -221,15 +213,22 @@ def create_app(
                     app.state.exchange_tape = RecordedTape()
                     app.state.db.exchange_source = app.state.exchange_tape.name
                 app.state.exchange_limiter = RateLimiter(rate=5, burst=15)
-                app.state.exchange_workshop = exchange_strategies.Workshop()
-                app.state.exchange_lab = Laboratory(app.state.db.session_factory, app.state.exchange_tape)
+                app.state.social_limiter = RateLimiter(rate=1, burst=12)
+                app.state.bot_preview_limiter = RateLimiter(rate=5, burst=15)
+                app.state.telemetry = Telemetry()
+                app.state.exchange_workshop = exchange_strategies.Workshop(app.state.telemetry)
+                app.state.exchange_lab = Laboratory(app.state.db.session_factory, app.state.exchange_tape,
+                                                    app.state.telemetry)
                 app.state.exchange_instance = uuid4()
                 app.state.exchange_factor_key = os.environ.get("PAPER_TOTP_KEY")
                 app.state.access_limiter = RateLimiter(rate=0.2, burst=10)
                 app.state.exchange_sweeper = ExchangeSweeper(app)
                 app.state.exchange_accounting = Accounting(app)
-                app.state.exchange_feed = exchange_routes.ExchangeFeed(app.state)
+                app.state.exchange_feed = ExchangeFeed(app.state)
+                app.state.exchange_runtime = Runtime(app)
+                app.add_middleware(TraceRequests, telemetry=app.state.telemetry)
                 app.include_router(exchange_routes.router, prefix="/api/v1")
+                app.include_router(exchange_social.router, prefix="/api/v1")
                 app.include_router(exchange_accounting.router, prefix="/api/v1")
                 app.include_router(exchange_review.router, prefix="/api/v1")
                 app.include_router(exchange_security.router, prefix="/api/v1")
@@ -259,6 +258,8 @@ def create_app(
             except Exception:  # noqa: BLE001 — 自报态绝不影响健康面本体
                 pass
         if paper_exchange:
+            if app.state.exchange_runtime.scheduler and not app.state.exchange_runtime.leader:
+                raise APIError("unavailable", "Scheduler unavailable", 503)
             return {"status": "ok", "mode": "local_paper", "exchange": True, "quotes": app.state.exchange_tape.name}
         if paper_only:
             return {"status": "ok", "mode": "local_paper"}

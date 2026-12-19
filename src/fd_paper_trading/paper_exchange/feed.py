@@ -1,0 +1,75 @@
+"""Coalesced public snapshots and private valuations, scoped to a single venue."""
+
+from async_lru import alru_cache
+
+from ..api.errors import APIError
+from ..persistence.models import User
+from . import risk
+from .assets import RATES
+from .catalogue import FUTURES_FEE, GRANT, LEVERAGES, QUANTITY_STEP, SPOT_FEE, TICKERS, TIMEFRAMES
+from .portfolio import observed_portfolio
+from .rules import FUNDING_INTERVAL, PREMIUM_RATES, liquidation_preview, number
+from .service import Exchange, resolve_pair
+
+
+class ExchangeFeed:
+    """One in-flight market read per subscription and one valuation per owner per second."""
+
+    def __init__(self, state):
+        self.state = state
+        # Each venue owns both caches. Only immutable response data is shared.
+        self._snapshots = alru_cache(maxsize=128, ttl=state.exchange_tape.tick)(self._market)
+        self.account = alru_cache(maxsize=256, ttl=1)(self._account)
+
+    async def close(self):
+        await self._snapshots.cache_close()
+        await self.account.cache_close()
+
+    def stats(self):
+        details = {}
+        for key, reader in (("market", self._snapshots), ("account", self.account)):
+            info = reader.cache_info()
+            details[key] = dict(hits=info.hits, misses=info.misses, size=info.currsize, capacity=info.maxsize)
+        return details
+
+    async def market(self, now, symbol, timeframe, limit):
+        tape = self.state.exchange_tape
+        # A synthetic frame covers both seconds. A public commit can instead
+        # happen *within* a second, after a reader saw the previous book.
+        at = now - now % tape.tick
+        return await self._snapshots(at, symbol, timeframe, limit, getattr(tape, "revision", 0))
+
+    async def _market(self, now, symbol, timeframe, limit, revision):
+        with self.state.telemetry.operation("feed.market"):
+            return await _market_data(self.state, now, symbol, timeframe, limit)
+
+    async def _account(self, owner, second):
+        state = self.state
+        async with state.db.session_factory() as session:
+            exchange = Exchange(session, owner, lambda: second, state.exchange_tape)
+            with state.telemetry.operation("feed.account"):
+                result = await observed_portfolio(exchange)
+            user = await session.get(User, owner)
+            result["user"] = {"is_admin": user.is_admin, "id": str(user.id),
+                              "email": user.email, "created_at": user.created_at.isoformat()}
+            return result
+
+
+async def _market_data(state, now, symbol, timeframe, limit):
+    if timeframe not in TIMEFRAMES:
+        raise APIError("invalid_timeframe", "Unknown candle interval")
+    pair = resolve_pair(symbol) if symbol else None
+    tape = state.exchange_tape
+    data = await tape.snapshot(now, pair, timeframe, limit)
+    if pair and data["detail"]["book"]["bids"]:
+        quote = tape.frame(pair.symbol, data["time"]).quote
+        data["detail"]["liquidation"] = liquidation_preview(quote.bid, quote.ask)
+    data["rules"] = {
+        "tick": tape.tick, "grant": str(GRANT), "spot_fee": str(SPOT_FEE), "futures_fee": str(FUTURES_FEE),
+        "funding_rate": number(risk.funding_rate((data.get("detail") or {}).get("book"))),
+        "risk_tiers": risk.tiers(), "funding_interval": FUNDING_INTERVAL,
+        "quantity_step": str(QUANTITY_STEP), "leverages": LEVERAGES, "tickers": TICKERS,
+        "premiums": {str(k): str(v) for k, v in PREMIUM_RATES.items()},
+        "rates": {symbol: number(rate) for symbol, rate in RATES.items()},
+    }
+    return data

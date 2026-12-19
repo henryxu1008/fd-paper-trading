@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import Field, StringConstraints
 from sqlalchemy import func, select
 
@@ -113,6 +114,21 @@ async def manage(user_id: UUID, data: Operation, request: Request, db: DB, admin
 @router.get("/overview")
 async def monitor(db: DB, admin: Admin, request: Request) -> dict:
     return await overview(db, request.app.state)
+
+
+@router.get("/metrics", response_class=Response)
+async def metrics(admin: Admin, request: Request) -> Response:
+    state = request.app.state
+    return Response(state.telemetry.export(state.exchange_runtime.snapshot()), headers={
+        "Content-Type": CONTENT_TYPE_LATEST, "Cache-Control": "no-store",
+    })
+
+
+@router.get("/traces")
+async def traces(admin: Admin, request: Request,
+                 trace_id: Annotated[str | None, Query(pattern="^[0-9a-f]{32}$")] = None) -> dict:
+    spans = request.app.state.telemetry.recent.rows
+    return {"items": [s for s in spans if not trace_id or s["trace"] == trace_id][:50]}
 
 
 @router.get("/audit.csv")

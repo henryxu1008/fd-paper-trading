@@ -8,6 +8,7 @@ export const pages = {
   leaders: "/copy-trading",
   wallet: "/wallet",
   accounting: "/accounting",
+  social: "/social",
   account: "/account",
   messages: "/messages",
   orders: "/orders",

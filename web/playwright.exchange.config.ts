@@ -9,7 +9,8 @@ const python = process.platform === "win32" ? ".venv\\Scripts\\python.exe" : ".v
 const flows = ["exchange.flow.ts", "management.flow.ts", "review.flow.ts", "authenticator.flow.ts",
   "strategies.flow.ts", "community.flow.ts", "support.flow.ts",
   "charts.flow.ts", "risk.flow.ts", "desk.flow.ts", "stress.flow.ts", "bots.flow.ts", "workshop.flow.ts",
-  "markets.flow.ts", "data-center.flow.ts", "research.flow.ts", "advanced.flow.ts", "accounting.flow.ts"];
+  "markets.flow.ts", "data-center.flow.ts", "research.flow.ts", "advanced.flow.ts", "accounting.flow.ts",
+  "social.flow.ts", "runtime.flow.ts"];
 
 export default defineConfig({
   testDir: "./e2e",

@@ -73,6 +73,8 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
             "exchange_copy_plans", "exchange_balances", "exchange_equity",
             "exchange_quotes", "exchange_venue", "exchange_candles", "exchange_research_reports",
             "exchange_reconciliations", "exchange_statements",
+            "exchange_social_profiles", "exchange_social_items", "exchange_social_saves",
+            "exchange_social_reports", "exchange_social_requests",
             "exchange_wallets", "exchange_holdings", "exchange_trades", "exchange_entries", "exchange_following",
         }
         assert len(LocalExerciseBase.metadata.tables) == 6

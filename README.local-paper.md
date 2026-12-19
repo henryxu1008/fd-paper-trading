@@ -231,6 +231,14 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 在钱包打开[资金对账](http://127.0.0.1:38981/accounting)，检查余额、冻结、持仓和资金流水差异，查看 UTC 日结及账户快照，或手动全量复核。详见[账务口径和异常定位](./docs/paper-exchange/accounting.md)。Windows 管理员可按[本机备份与恢复](./docs/paper-exchange/recovery.md)创建加密归档并在临时 PostgreSQL 中验证。默认恢复命令只演练，切换数据库需要停机并确认。
 
+## V2.9 社交交易与社区
+
+在[交易社区](http://127.0.0.1:38981/social)发布动态、分享自己的公开策略、评论、收藏、查看交易员主页和[绩效排行](http://127.0.0.1:38981/social?tab=ranking)。公开策略、公开绩效和关联社区身份分别授权。作者可撤回，管理员可在[社区举报](http://127.0.0.1:38981/social?tab=reports)处理举报，操作进入审计记录。[可见范围、统计窗口和撤回规则](./docs/paper-exchange/social.md)。
+
+## V3.0 平台架构
+
+周期任务由 APScheduler 统一调度，行情采集、账户结算、对账与计算各自限制并发。[管理后台](http://127.0.0.1:38981/admin)可查看任务和告警、追踪请求、导出 Prometheus 指标。详见[运行边界与并发验证](./docs/paper-exchange/platform.md)。Windows 仍可使用原脚本，也可以按[容器部署指南](./docs/paper-exchange/containers.md)在独立端口和数据库启动 Docker Compose 实例。
+
 ## 代码与运行边界
 
 - `scripts/start-paper-exchange.ps1` 最终调用 `scripts/start-paper-local.ps1 -Exchange` 和 `python -m fd_paper_trading.local_paper --port 38981 --exchange`。只有显式本机模拟模式和指定的回环 PostgreSQL 数据库能挂载 `/api/v1/exchange`。本机入口不挂载实盘配置、自定义策略执行接口或 MCP。

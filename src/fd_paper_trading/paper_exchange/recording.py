@@ -47,11 +47,11 @@ class RecordedTape:
     def __init__(self, reference_provider: ReferenceProvider | None = None):
         self.data = PublicData(reference_provider)
         self.latest = {}
-        self.tasks = []
+        self.stream_task = None
         self.ready = set()
+        self.revision = 0
 
-    async def start(self, app):
-        await asyncio.to_thread(warm_sessions, app.state.exchange_clock())
+    async def restore(self, app):
         self.ready.clear()
         factory = app.state.db.session_factory
         async with factory() as session:
@@ -59,31 +59,38 @@ class RecordedTape:
             rows = await session.scalars(select(RecordedQuote).distinct(RecordedQuote.symbol)
                                          .order_by(RecordedQuote.symbol, RecordedQuote.at.desc()))
             self.latest = {row.symbol: (row.at, row.data) for row in rows}
+        self.revision += 1
+
+    async def start(self, app):
+        await asyncio.to_thread(warm_sessions, app.state.exchange_clock())
+        await self.restore(app)
         self.data.client = httpx.AsyncClient(timeout=6)
-        self.tasks = [asyncio.create_task(coro) for coro in (
-            self.data.stream(), self.data.references_loop(), self.data.comparisons_loop(), self._publish(app),
-        )]
+        self.stream_task = asyncio.create_task(self.data.stream(), name="exchange-stream")
 
     async def stop(self):
-        tasks = [*self.tasks, *self.data.loading.values()]
+        tasks = [*self.data.loading.values()]
+        if self.stream_task:
+            tasks.append(self.stream_task)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         if self.data.client:
             await self.data.client.aclose()
 
-    async def _publish(self, app):
-        previous = 0
-        while True:
-            now = app.state.exchange_clock()
-            if now > previous:
-                try:
-                    async with app.state.db.session_factory() as session:
-                        await self.record(session, now, previous // 60 != now // 60)
-                    previous = now
-                except Exception:
-                    log.exception("Could not commit market data")
-            await asyncio.sleep(0.2)
+    async def publish(self, app, now):
+        # The stream normally handles its own network reconnects. Recover
+        # unexpected termination separately, without reusing a stale book.
+        if self.stream_task and self.stream_task.done():
+            if not self.stream_task.cancelled():
+                log.error("Collector stopped", exc_info=self.stream_task.exception())
+            self.data.books.clear()
+            self.data.tickers.clear()
+            self.ready.clear()
+            self.revision += 1
+            self.stream_task = asyncio.create_task(self.data.stream(), name="exchange-stream")
+            raise RuntimeError("Restarted market collector")
+        async with app.state.db.session_factory() as session:
+            return await self.record(session, now)
 
     async def record(self, session, now: int, cleanup=False):
         updates = {}
@@ -100,20 +107,26 @@ class RecordedTape:
             updates[symbol] = now, data
             session.add(RecordedQuote(symbol=symbol, at=now, data=data))
         if cleanup:
-            # Keep the latest mark, the replay window, and any backlog owed to a wallet.
-            for symbol, (at, _) in self.latest.items():
-                oldest = (select(func.min(Trade.checked_at))
-                          .where(Trade.symbol == symbol, Trade.status.in_(("PENDING", "ACTIVE"))).scalar_subquery())
-                alert = (select(func.min(PriceAlert.checked_at))
-                         .where(PriceAlert.symbol == symbol).scalar_subquery())
-                await session.execute(delete(RecordedQuote).where(
-                    RecordedQuote.symbol == symbol,
-                    RecordedQuote.at < func.least(min(at, now - 900), oldest, alert),
-                ).execution_options(synchronize_session=False))
+            await self.prune(session, now)
         await session.commit()
         self.latest.update(updates)
+        if updates:
+            self.revision += 1
         self.ready.update(updates)
         self.data.anomalies.difference_update(updates)
+        return len(updates)
+
+    async def prune(self, session, now):
+        # Keep the latest mark, the replay window, and any backlog owed to a wallet.
+        for symbol, (at, _) in list(self.latest.items()):
+            oldest = (select(func.min(Trade.checked_at))
+                      .where(Trade.symbol == symbol, Trade.status.in_(("PENDING", "ACTIVE"))).scalar_subquery())
+            alert = (select(func.min(PriceAlert.checked_at))
+                     .where(PriceAlert.symbol == symbol).scalar_subquery())
+            await session.execute(delete(RecordedQuote).where(
+                RecordedQuote.symbol == symbol,
+                RecordedQuote.at < func.least(min(at, now - 900), oldest, alert),
+            ).execution_options(synchronize_session=False))
 
     def _quality(self, symbol: str, data: dict, now: int) -> tuple[str, bool]:
         """Return trading status and whether the primary quote is fresh enough to compare."""

@@ -1,0 +1,24 @@
+# Positive list for the simulator build. Never send local compose state,
+# archives, test recordings or a developer's dotfiles to the builder.
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src/fd_paper_trading/**
+!web/package.json
+!web/package-lock.json
+!web/index.html
+!web/tsconfig.json
+!web/vite.config.ts
+!web/public/**
+!web/src/**
+!docker/exchange/launch.py
+!docker/exchange/create-role.sql
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/*.fdbackup
+**/*.pem
+**/*.key
+**/*-key.xml

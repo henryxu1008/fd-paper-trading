@@ -4,7 +4,7 @@ import asyncio
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,7 @@ from .leaders import STEP, WINDOW, completed_bars, replay_score, required_bars
 from .models import CopyPlan, Publication
 from .rankings import with_performance
 from .rules import ZERO, number
+from .social_models import Item, Profile
 from .tape import Tape
 
 SYMBOLS = tuple(s for s, pair in PAIRS.items() if pair.category == "crypto")
@@ -126,7 +127,7 @@ def public_params(spec: dict) -> dict:
     return {name: value for name, value in spec["params"].items() if name != "quantity"}
 
 
-def _published():
+def published():
     return select(
         Publication.id, Publication.alias, Publication.started_at, CopyPlan.symbol, CopyPlan.spec,
         CopyPlan.user_id, CopyPlan.last_bar,
@@ -136,28 +137,43 @@ def _published():
     ).where(User.is_active, CopyPlan.status.in_(("RUNNING", "SELLING")))
 
 
-async def traders(db: AsyncSession, viewer: UUID, now: int, days: int | None = None) -> dict:
+async def traders(
+    db: AsyncSession, viewer: UUID, now: int, days: int | None = None, *, listings: set[str] | None = None,
+) -> dict:
     # Only identifiers of public listings reach other users. Never return
     # account ids, private plan ids, position sizes, budgets or protection levels.
     counts = select(CopyPlan.leader, func.count().label("followers")).where(
         CopyPlan.status != "STOPPED", CopyPlan.spec["origin"].astext == "trader"
-    ).group_by(CopyPlan.leader).subquery()
-    query = _published().outerjoin(counts, counts.c.leader == Publication.id).add_columns(counts.c.followers)
+    ).group_by(CopyPlan.leader)
+    query = published()
+    if listings is not None:
+        query = query.where(Publication.id.in_(listings))
+        counts = counts.where(CopyPlan.leader.in_(listings))
+    counts = counts.subquery()
+    query = query.outerjoin(counts, counts.c.leader == Publication.id).add_columns(counts.c.followers)
     if days:
-        query = with_performance(query, now, days)
+        # Do not link a public signal to a community identity unless its owner
+        # has also consented to that specific link in a still-visible post.
+        shared = select(Item.user_id).where(
+            Item.user_id == CopyPlan.user_id, Item.publication_id == Publication.id,
+            Item.post_id.is_(None), ~Item.withdrawn, ~Item.hidden,
+        ).correlate(CopyPlan, Publication).exists()
+        query = with_performance(query, now, days, listings=listings).outerjoin(
+            Profile, (Profile.user_id == CopyPlan.user_id) & shared,
+        ).add_columns(Profile.alias.label("social_author"))
     rows = await db.execute(query.order_by(Publication.started_at.desc(), Publication.id))
     return {"items": [
         {"id": r.id, "alias": r.alias, "symbol": r.symbol, "template": r.spec["template"],
          "params": public_params(r.spec), "started_at": r.started_at, "followers": r.followers or 0,
          "mine": r.user_id == viewer, "holding": r.holding,
-         **({"performance": r.performance} if days else {})} for r in rows
+         **({"performance": r.performance, "social_author": r.social_author} if days else {})} for r in rows
     ]}
 
 
 async def source(db: AsyncSession, publication_id: str):
     # A concurrent withdrawal must serialize with the follower's decision/fill.
     # Never lock or mutate the other account's wallet.
-    query = _published().where(Publication.id == publication_id).with_for_update(read=True, of=Publication)
+    query = published().where(Publication.id == publication_id).with_for_update(read=True, of=Publication)
     return (await db.execute(query)).one_or_none()
 
 
@@ -175,6 +191,7 @@ async def publish(db: AsyncSession, plan: CopyPlan, alias: str, now: int, *, sha
 
 async def withdraw_all(db: AsyncSession, user_id: UUID) -> None:
     # Disable permanently revokes this opt-in, even on a rapid disable / enable.
+    await db.execute(update(Item).where(Item.user_id == user_id, ~Item.withdrawn).values(withdrawn=True))
     await db.execute(delete(Publication).where(Publication.plan_id.in_(
         select(CopyPlan.id).where(CopyPlan.user_id == user_id)
     )))

@@ -2,8 +2,7 @@
 
 import asyncio
 import logging
-from contextlib import suppress
-from time import monotonic
+from itertools import batched
 
 from sqlalchemy import or_, select
 
@@ -22,18 +21,6 @@ log = logging.getLogger(__name__)
 class ExchangeSweeper:
     def __init__(self, app):
         self.app = app
-        self.task: asyncio.Task | None = None
-        self.last_cycle: dict | None = None
-        self.failures = 0
-
-    def start(self) -> None:
-        self.task = asyncio.create_task(self._run(), name="local-exchange")
-
-    async def stop(self) -> None:
-        if self.task:
-            self.task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self.task
 
     async def _pending(self):
         factory = self.app.state.db.session_factory
@@ -60,14 +47,12 @@ class ExchangeSweeper:
     async def sweep(self) -> tuple[int, int]:
         factory = self.app.state.db.session_factory
         owners, watching, copying, followers = await self._pending()
-        # Bound write concurrency independently of the number of active wallets.
-        slots = asyncio.Semaphore(4)
         failed = 0
 
         async def settle(owner, follow=False):
             nonlocal failed
             try:
-                async with slots, factory() as session:
+                async with factory() as session:
                     # The queue is only a hint. An operator may have disabled
                     # the owner since discovery. Serialize automatic decisions
                     # with account changes in the same user -> wallet order.
@@ -90,23 +75,12 @@ class ExchangeSweeper:
                 failed += 1
                 log.exception("Could not settle a local exchange wallet")
 
-        await asyncio.gather(*(settle(owner) for owner in owners))
+        # Limit task creation as well as connections. A large account list
+        # must not spawn a blocked coroutine per owner on every tick.
+        for group in batched(owners, 4):
+            await asyncio.gather(*(settle(owner) for owner in group))
         # Copy only committed decisions. Keep subscriber transactions separate
         # so reciprocal follows never lock two published strategies for writes.
-        await asyncio.gather(*(settle(owner, follow=True) for owner in followers))
+        for group in batched(followers, 4):
+            await asyncio.gather(*(settle(owner, follow=True) for owner in group))
         return len(owners | followers), failed
-
-    async def _run(self) -> None:
-        while True:
-            started = monotonic()
-            try:
-                wallets, failed = await self.sweep()
-            except Exception:
-                wallets, failed = None, 1
-                log.exception("Could not read outstanding paper orders")
-            self.failures += failed
-            self.last_cycle = {
-                "at": self.app.state.exchange_clock(), "wallets": wallets,
-                "duration_ms": round((monotonic() - started) * 1000), "failures": failed,
-            }
-            await asyncio.sleep(self.app.state.exchange_tape.tick)

@@ -211,6 +211,7 @@ function Center({ wallet }: { wallet: Portfolio }) {
   const mine = params.get("tab") === "mine";
   const workshop = params.get("tab") === "workshop";
   const plans = wallet.copies?.filter(p => p.origin === "strategy") ?? [];
+  const publicPlans = plans.filter(p => p.publication_id && p.status === "RUNNING");
   const catalog = useStrategyCatalog(wallet.user.id, !mine);
   return <section className="demo-leaders strategy-center">
     <div className="page-top">
@@ -229,6 +230,13 @@ function Center({ wallet }: { wallet: Portfolio }) {
     {mine ? <>
       <p className="strategy-hint">{t("启动后，策略随本机服务运行。运行中的策略可用公开别名入驻社区，供其他用户跟单。",
         "Strategies run with the local service. Publish a running strategy under an alias so other users can copy it.")}</p>
+      {publicPlans.length > 0 && <div className="strategy-links strategy-hint">
+        {publicPlans.map(p =>
+          <Link className="outline" key={p.id} to={"/social?strategy=" + p.publication_id}
+            style={{ maxWidth: "100%", whiteSpace: "normal", overflowWrap: "anywhere" }}>
+            {t("分享策略", "Share strategy")} · {p.alias}<IconArrowUpRight size={16} />
+          </Link>)}
+      </div>}
       {plans.length ? <CopyPlans plans={plans} /> : <div className="empty panel">
         <p>{t("还没有运行中的策略。", "You have no active strategies.")}</p>
         <button className="primary" onClick={() => setParams({})}>{t("策略回测", "Backtest")}</button>

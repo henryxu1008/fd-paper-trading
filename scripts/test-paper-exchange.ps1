@@ -32,11 +32,14 @@ try {
     tests/test_exchange_community.py tests/test_exchange_risk.py tests/test_exchange_terminal.py tests/unit/test_exchange_market.py `
     tests/test_exchange_operations.py tests/test_exchange_bots.py tests/test_exchange_stress.py tests/test_exchange_workshop.py `
     tests/test_exchange_advanced.py tests/test_exchange_accounting.py tests/test_exchange_laboratory.py `
+    tests/test_exchange_social.py tests/test_exchange_runtime.py `
     tests/unit/test_exchange_feeds.py tests/unit/test_exchange_archive.py `
     tests/unit/test_exchange_research.py tests/unit/test_exchange_valuation.py --tb=short -ra
   if ($LASTEXITCODE) { throw 'Practice venue tests failed' }
   & $Python scripts/verify-paper-recovery.py
   if ($LASTEXITCODE) { throw 'Isolated archive and recovery checks failed' }
+  & $Python scripts/check-exchange-load.py
+  if ($LASTEXITCODE) { throw 'Market snapshot load check failed' }
   if ($Browser) {
     Push-Location -LiteralPath (Join-Path $Root 'web')
     try {

@@ -1,0 +1,129 @@
+"""Instance-local OpenTelemetry spans and Prometheus metrics for the simulator."""
+
+import asyncio
+from collections import deque
+from contextlib import contextmanager
+from time import monotonic
+
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON
+from opentelemetry.trace import StatusCode, format_span_id, format_trace_id
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+from starlette.responses import JSONResponse
+
+from ..api.errors import APIError
+
+
+class RecentSpans(SpanExporter):
+    """Keep a small allowlist of fields. No request bodies, exception text or user labels."""
+
+    def __init__(self):
+        self.rows = deque(maxlen=192)
+
+    def export(self, spans):
+        for span in spans:
+            self.rows.appendleft({
+                "trace": format_trace_id(span.context.trace_id),
+                "id": format_span_id(span.context.span_id),
+                "parent": format_span_id(span.parent.span_id) if span.parent else None,
+                "operation": span.name,
+                "at": span.start_time // 10**9,
+                "duration_ms": round((span.end_time - span.start_time) / 10**6, 2),
+                "result": span.attributes.get("result", "ok"),
+            })
+        return SpanExportResult.SUCCESS
+
+
+class Telemetry:
+    def __init__(self):
+        self.registry = CollectorRegistry()
+        self.recent = RecentSpans()
+        # Do not install a global provider, exporter or propagator. A workstation
+        # may have two venues and other ASGI applications in the same process.
+        self.provider = TracerProvider(resource=Resource({"service.name": "paper-exchange"}),
+                                       sampler=ALWAYS_ON, shutdown_on_exit=False)
+        self.provider.add_span_processor(SimpleSpanProcessor(self.recent))
+        self.tracer = self.provider.get_tracer("paper-exchange")
+        self.durations = Histogram("paper_operation_seconds", "Elapsed seconds by operation and outcome",
+                                   ("operation", "result"), registry=self.registry)
+        self.skips = Counter("paper_job_skips", "Missed or overlapping cycles", ("job",), registry=self.registry)
+        self.faults = Counter("paper_job_failures", "Worker and wallet failures", ("job",), registry=self.registry)
+        self.healthy = Gauge("paper_job_last_success_seconds", "Last clean cycle in Unix seconds",
+                             ("job",), registry=self.registry)
+        self.alarm = Gauge("paper_alert_active", "One when an operational alert is active", ("reason",),
+                           registry=self.registry)
+        self.cache = Gauge("paper_cache_accesses", "Per-instance feed cache accesses since start",
+                           ("scope", "outcome"), registry=self.registry)
+        self.compute = Gauge("paper_compute_jobs", "Work admitted, including disconnected clients",
+                             ("queue",), registry=self.registry)
+
+    @contextmanager
+    def operation(self, name):
+        """The caller chooses a constant name or the registered route template."""
+        start = monotonic()
+        with self.tracer.start_as_current_span(name, record_exception=False, set_status_on_exception=False) as span:
+            try:
+                yield span
+            except APIError as exc:
+                span.set_attribute("result", "rejected" if exc.status_code < 500 else "error")
+                raise
+            except asyncio.CancelledError:
+                span.set_attribute("result", "cancelled")
+                raise
+            except Exception:
+                span.set_attribute("result", "error")
+                raise
+            finally:
+                result = span.attributes.get("result", "ok")
+                if result == "error":
+                    span.set_status(StatusCode.ERROR)
+                self.durations.labels(span.name, result).observe(monotonic() - start)
+
+    def export(self, report):
+        for scope, cache in report["cache"].items():
+            for outcome in ("hits", "misses"):
+                self.cache.labels(scope, outcome).set(cache[outcome])
+        for name, value in report["compute"].items():
+            self.compute.labels(name).set(value["busy"])
+        for name in (*report["jobs"], "lease", "feed"):
+            self.alarm.labels(name).set(int(name in report["alerts"]))
+        return generate_latest(self.registry)
+
+
+class TraceRequests:
+    """ASGI middleware limited to the loopback exchange. Never use arbitrary request paths as labels."""
+
+    def __init__(self, app, telemetry):
+        self.app, self.telemetry = app, telemetry
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith("/api/v1/exchange/"):
+            return await self.app(scope, receive, send)
+
+        runtime = scope["app"].state.exchange_runtime
+        if runtime.scheduler and not runtime.leader:
+            # Reject new exchange operations until the scheduler reconnects.
+            unavailable = JSONResponse({"error": {"code": "unavailable", "message": "Scheduler unavailable"}},
+                                       status_code=503, headers={"Cache-Control": "no-store"})
+            return await unavailable(scope, receive, send)
+
+        with self.telemetry.operation("http.unmatched") as span:
+            async def respond(message):
+                if message["type"] == "http.response.start":
+                    code = message["status"]
+                    if code >= 400:
+                        span.set_attribute("result", "error" if code >= 500 else "rejected")
+                    trace = format_trace_id(span.get_span_context().trace_id)
+                    message["headers"] = [*message.get("headers", []), (b"x-trace-id", trace.encode("ascii"))]
+                await send(message)
+
+            try:
+                await self.app(scope, receive, respond)
+            finally:
+                route = scope.get("route")
+                template = getattr(route, "path", "").removeprefix("/api/v1")
+                if template.startswith("/exchange/"):
+                    verb = scope["method"] if scope["method"] in route.methods else "OTHER"
+                    span.update_name(verb + " " + template.removeprefix("/exchange"))

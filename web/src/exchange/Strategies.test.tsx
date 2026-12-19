@@ -123,11 +123,23 @@ it("requires a successful replay of the exact settings before funding the plan",
     { ...spec, stop_pct: "5", mirror: true, quoted_at: quotes.time, request_id: expect.any(String) }, expect.anything()));
 });
 
+it("keeps performance private when publishing without explicit consent", async () => {
+  plans = [plan];
+  renderPage("/strategies?tab=mine");
+  fireEvent.click(await screen.findByRole("button", { name: "交易员入驻" }));
+  expect(screen.getByLabelText(/公开模拟绩效/)).not.toBeChecked();
+  change(/公开别名/, "Alice");
+  fireEvent.click(screen.getByRole("button", { name: "确认公开策略" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/strategies/abc/publish",
+    { alias: "Alice", share_performance: false, request_id: expect.any(String) }, expect.anything()));
+});
+
 it("publishes by plan ID and requires confirmation when pausing a published strategy", async () => {
   plans = [plan];
   renderPage("/strategies?tab=mine");
   fireEvent.click(await screen.findByRole("button", { name: "交易员入驻" }));
   change(/公开别名/, "alice@example");
+  fireEvent.click(screen.getByLabelText(/公开模拟绩效/));
   expect(screen.getByRole("button", { name: "确认公开策略" })).toBeDisabled();
   change(/公开别名/, "Alice");
   plans = [{ ...plan, publication_id: "public-id", alias: "Alice" }];

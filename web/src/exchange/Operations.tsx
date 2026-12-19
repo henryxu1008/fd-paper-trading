@@ -2,9 +2,11 @@ import { useState, type FormEvent } from "react";
 import { CsvButton } from "./CsvButton";
 import { utc } from "./format";
 import { useT } from "./language";
+import { RuntimePanel, type Platform } from "./RuntimePanel";
 import "./operations.css";
 
 export interface Overview {
+  platform?: Platform;
   time: number; source: string;
   worker: {
     status: "ok" | "starting" | "stopped" | "delayed" | "error"; failures: number;
@@ -14,7 +16,7 @@ export interface Overview {
   quotes: Record<string, number>;
 }
 
-export function Monitor({ value }: { value: Overview }) {
+export function Monitor({ value, admin }: { value: Overview; admin: string }) {
   const t = useT();
   const { counts: c, worker, quotes: q } = value;
   const cycle = worker.last;
@@ -53,6 +55,7 @@ export function Monitor({ value }: { value: Overview }) {
       <h2>{group.title}</h2><dl>{group.rows.map(([key, count]) =>
         <div key={key}><dt>{key}</dt><dd>{count}</dd></div>)}</dl>
     </section>)}</div>
+    {value.platform && <RuntimePanel platform={value.platform} admin={admin} status={status} />}
   </section>;
 }
 

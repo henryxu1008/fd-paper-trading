@@ -1,0 +1,87 @@
+.social-center { max-width: 1120px; overflow-wrap: anywhere; }
+.social-center .page-top { gap: 12px; flex-wrap: wrap; }
+.social-center .page-top h1 { font-size: 25px; }
+.social-center .page-top:has(+ .social-columns) { margin-bottom: 18px; }
+.social-center .category-tabs { flex-wrap: wrap; row-gap: 0; }
+.social-center h2 { font-size: 17px; display: flex; align-items: center; gap: 8px; }
+.social-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(285px, 31%); align-items: start; gap: 22px; }
+.social-list, .social-columns aside, .social-profile, .social-report, .social-form fieldset,
+.social-field, .social-reports { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
+.social-columns .panel, .social-report { padding: 20px; }
+.social-line, .social-actions, .social-byline, .social-pager, .social-field > span,
+.social-center :is(.social-profile, .social-strategy) dl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.social-line > *, .social-byline > * { min-width: 0; max-width: 100%; }
+.social-line > div { flex: 1 1 120px; min-width: 0; }
+.social-line > a:not(.outline), .social-byline a { display: inline-flex; gap: 9px; align-items: center; font-weight: 600; }
+.social-line > a:not(.outline):hover, .social-byline a:hover, .social-highlights a:hover { color: var(--gold); }
+.social-avatar { display: inline-grid; flex: none; place-items: center; width: 33px; height: 33px; border-radius: 50%;
+  background: #164243; color: #7fe3dd; font-size: 13px; font-weight: 700; }
+.social-toolbar .icon-button, .social-actions .social-moderate, .social-byline time,
+.social-report time { margin-left: auto; }
+.social-toolbar .primary { white-space: normal; }
+.social-byline small { color: var(--teal); }
+.social-byline time, .social-report time, .social-center dt { color: var(--sub); font-size: 12px; }
+.social-body { font-size: 15px; line-height: 1.7; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.social-post .social-body { margin-block: 13px; }
+.social-post .social-actions { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; gap: 6px 24px; }
+.social-post :is(.social-actions, .social-moderate) { color: var(--sub); font-size: 14px; }
+.social-actions button, .social-moderate { min-height: 33px; }
+.social-actions button:hover:not(:disabled), .social-actions button[aria-pressed="true"],
+.social-actions button[aria-expanded="true"], .social-moderate:hover:not(:disabled) { color: var(--gold); }
+.social-thread { background: var(--bg); padding: 14px; margin-top: 12px; border-radius: 9px; }
+.social-thread > p, .social-thread article { margin-top: 14px; font-size: 14px; }
+.social-thread article { border-top: 1px solid var(--line); padding-top: 14px; }
+.social-thread .social-avatar { height: 26px; width: 26px; font-size: 11px; }
+.social-thread .social-body { font-size: 14px; margin-block: 7px 0; }
+.social-strategy { border: 1px solid var(--line); border-radius: 9px; padding: 14px; background: var(--raised); }
+.social-strategy .social-line { margin-bottom: 13px; }
+.social-strategy b { font-size: 15px; }
+.social-strategy p, .social-notes p, .social-highlights p, .social-reports { font-size: 13px; }
+.social-center :is(.social-profile, .social-strategy) dl { gap: 10px 24px; }
+.social-center :is(.social-profile, .social-strategy) dd { font-size: 15px; font-weight: 600; }
+.social-profile > dl { padding-block: 12px; border-block: 1px solid var(--line); }
+.social-profile > dl dd { font-size: 20px; }
+.social-highlights svg, .social-empty > svg { color: var(--gold); }
+.social-highlights h2 + p { margin-top: 8px; }
+.social-highlights .social-line { border-top: 1px solid var(--line); font-size: 14px; padding-top: 12px; margin-top: 12px; }
+.social-highlights .social-line > div { flex-basis: 85px; }
+.social-highlights .social-line b { color: var(--sub); }
+.social-highlights .social-blank, .social-notes p { margin-top: 14px; line-height: 1.7; }
+.social-columns aside .text-action { display: inline-flex; gap: 4px; align-items: center; margin-top: 17px; font-size: 14px; }
+.social-empty { text-align: center; min-height: 215px; display: grid; gap: 10px; place-content: center; justify-items: center; }
+.social-empty p { font-size: 14px; line-height: 1.7; }
+.social-pager { justify-content: center; padding-top: 10px; }
+.social-form, .social-form fieldset { color: var(--text); overflow-wrap: anywhere; }
+.social-field { font-size: 14px; gap: 6px; }
+.social-field > span { justify-content: space-between; }
+.social-field textarea { resize: vertical; min-height: 78px; font: inherit; line-height: 1.6; border-radius: 6px;
+  background: var(--bg); color: var(--text); padding: 12px; border: 1px solid var(--line); }
+.social-field textarea:focus { outline: 1px solid var(--gold); }
+.social-form .social-field select, .social-field input { text-align: left; height: 42px; min-width: 0; width: 100%; }
+.social-form .mirror { align-items: flex-start; line-height: 1.6; }
+.social-form .mirror input { flex: none; width: 16px; height: 16px; margin: 2px 2px 0 0; }
+.social-form blockquote { margin: 0; padding: 12px; background: var(--bg); border-radius: 7px;
+  white-space: pre-wrap; font-size: 14px; max-height: 24dvh; overflow: auto; }
+.social-reports { margin-inline: auto; max-width: 800px; }
+.social-reports .money-switch { background: var(--panel); }
+.social-report .social-line:last-child { justify-content: end; }
+@media (max-width: 850px) {
+  .social-columns { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .social-columns aside { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .social-columns aside { grid-template-columns: minmax(0, 1fr); }
+  .social-columns .panel, .social-report, .social-strategy, .social-thread { padding: 14px; }
+  .social-center .page-top h1 { font-size: 21px; }
+  .social-center .category-tabs button { min-height: 44px; font-size: 14px; }
+  .social-toolbar .primary, .social-center .outline { padding-inline: 10px; font-size: 13px; }
+  .social-line, .social-byline { gap: 8px; font-size: 14px; }
+  .social-line > a:not(.outline) { gap: 5px; }
+  .social-toolbar { column-gap: 4px; }
+  .social-toolbar > a { max-width: calc(100% - 120px); }
+  .social-toolbar .social-avatar { display: none; }
+  .social-byline time { flex-basis: 100%; }
+  .social-post .social-actions { gap: 4px 13px; }
+  .social-actions button, .social-moderate { min-height: 40px; font-size: 13px; gap: 4px; }
+  .social-field textarea, .social-form .social-field select, .social-field input { font-size: 16px; }
+}

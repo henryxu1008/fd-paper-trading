@@ -1,0 +1,126 @@
+"""Exercise the isolated Compose stack on an unused loopback port and new volumes."""
+
+import json
+import os
+import re
+import secrets
+import subprocess
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+HTTP = build_opener(ProxyHandler({}))
+EXCHANGE = "/api/v1/exchange"
+
+
+def local_env():
+    # An ephemeral port bound on a remote daemon is not our local test service.
+    env = dict(os.environ, EXCHANGE_HTTP_PORT="0", EXCHANGE_QUOTE_SOURCE="synthetic", COMPOSE_DISABLE_ENV_FILE="1")
+    host = env.get("DOCKER_HOST") if not env.get("DOCKER_CONTEXT") else None
+    if not host:
+        host = subprocess.check_output(
+            ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True
+        ).strip()
+    if not host.startswith(("npipe:////./pipe/", "unix:///")):
+        raise SystemExit("Use a local Docker socket or Windows named pipe.")
+    env.pop("DOCKER_CONTEXT", None)
+    env["DOCKER_HOST"] = host
+    return env
+
+
+def request(base, path, body=None, token=None, *, expected=200):
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    try:
+        response = HTTP.open(Request(base + path, data=data, headers=headers), timeout=15)
+    except HTTPError as error:
+        if error.code != expected:
+            raise
+        response = error
+    with response:
+        assert response.status == expected, (path, response.status)
+        return response.read() if path == "/" else json.load(response)
+
+
+def check_stack(compose):
+    compose("up", "--no-build", "--detach", "--wait", "--wait-timeout", "120")
+    address = compose("port", "gateway", "8080", capture=True)
+    assert re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", address), address
+    base = "http://" + address
+    health = request(base, "/health")
+    assert health["status"] == "ok" and health["mode"] == "local_paper"
+    assert health["exchange"] and health["quotes"] == "local_synthetic"
+    assert b"manifest.webmanifest" in request(base, "/")
+    request(base, EXCHANGE + "/accounting", expected=401)
+
+    # Read metadata only. Never print the key or include it in an argument.
+    key_time = compose("exec", "-T", "api", "python", "-c", """
+import json
+import os
+from pathlib import Path
+from websockets.sync.client import connect
+
+assert os.getuid() != 0
+key = Path("/venue-keys/totp.key").stat()
+assert key.st_uid == os.getuid() and key.st_mode & 0o777 == 0o600
+with connect("ws://127.0.0.1:8080/api/v1/exchange/stream", proxy=None) as ws:
+    ws.send(json.dumps({"type": "subscribe"}))
+    message = json.loads(ws.recv(timeout=10))
+    assert message.get("market") and "account" not in message
+print(key.st_mtime_ns)
+""", capture=True)
+    role = compose("exec", "-T", "db", "psql", "-U", "postgres", "-d", "paper_trading_local", "-Atc",
+                   "SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole) AND "
+                   "current_setting('listen_addresses') = '127.0.0.1' FROM pg_roles WHERE rolname='venue'",
+                   capture=True)
+    assert role == "t" and key_time.isdigit()
+    return base, key_time
+
+
+def main():
+    env = local_env()
+    command = ["docker", "compose", "-f", "compose.exchange.yaml", "-p", "fd-check-" + uuid4().hex]
+
+    def compose(*args, capture=False):
+        process = subprocess.run([*command, *args], check=True, env=env, cwd=ROOT,
+                                 stdout=subprocess.PIPE if capture else None, text=True)
+        return process.stdout.strip() if capture else None
+
+    compose("config", "--quiet")
+    try:
+        compose("build")
+        base, key_time = check_stack(compose)
+        account = dict(email=f"{uuid4().hex}@example.invalid", password=secrets.token_hex(18))
+        request(base, "/api/v1/auth/register", account, expected=201)
+        token = request(base, "/api/v1/auth/login", account)["access_token"]
+        order = dict(symbol="BTCUSDT", product="spot", side="BUY", quantity="0.02",
+                     limit_price="100", post_only=True, request_id=str(uuid4()),
+                     quoted_at=request(base, EXCHANGE + "/markets?symbol=BTCUSDT")["time"])
+        first = request(base, EXCHANGE + "/orders", order, token)
+        assert first["event"] == "HOLD" and not first["replayed"]
+        before = request(base, EXCHANGE + "/accounting/reconcile", {}, token)
+        assert before["ok"] and before["sequence"] == 2
+
+        # Recreate every container. Only the three generated volumes survive.
+        compose("down")
+        base, same_key = check_stack(compose)
+        assert key_time == same_key
+        request(base, EXCHANGE + "/accounting", token=token, expected=401)
+        token = request(base, "/api/v1/auth/login", account)["access_token"]
+        retry = request(base, EXCHANGE + "/orders", order, token)
+        assert retry["replayed"] and retry["id"] == first["id"]
+        after = request(base, EXCHANGE + "/accounting/reconcile", {}, token)
+        assert after["ok"] and after["sequence"] == 2 and after["snapshot"] == before["snapshot"]
+        print("Container check passed. HTTP, WebSocket, limited role, keys, sessions, orders and balances verified.")
+    finally:
+        # The project is generated here. No external volumes, user containers
+        # or shared source images are selected by these flags.
+        compose("down", "--volumes", "--rmi", "local")
+
+
+if __name__ == "__main__":
+    main()

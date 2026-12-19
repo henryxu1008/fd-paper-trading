@@ -82,6 +82,7 @@ function Profile() {
       <Link to="/bots">{t("网格与定投", "Grid & DCA")}</Link>
       <Link to="/strategies">{t("策略中心", "Strategies")}</Link>
       <Link to="/research">{t("量化回测", "Research")}</Link>
+      <Link to="/social">{t("交易社区", "Community")}</Link>
       <Link to="/data-center">{t("数据中心", "Data center")}</Link>
       <Link to="/activities">{t("活动中心", "Activities")}</Link>
       <Link to="/invitations">{t("邀请返佣", "Invitations")}</Link>
@@ -125,6 +126,7 @@ function Header({ onHelp }: { onHelp: () => void }) {
           <Link to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
           <Link to="/accounting">{t("资金对账", "Reconciliation")}</Link>
           <Link to="/copy-trading?tab=traders">{t("社区交易员", "Community traders")}</Link>
+          <Link to="/social">{t("交易社区", "Community")}</Link>
           <Link to="/activities">{t("活动与大赛", "Activities & contests")}</Link>
           <Link to="/invitations">{t("邀请返佣", "Invitations")}</Link>
           <Link to="/support">{t("在线客服", "Support")}</Link>
