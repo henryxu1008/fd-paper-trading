@@ -8,6 +8,8 @@ async def upgrade(connection: AsyncConnection, source: str) -> None:
     # The V1 tables have no source column. They always used the synthetic tape.
     for sql in (
         "ALTER TABLE exchange_audit ADD COLUMN IF NOT EXISTS intent JSONB",
+        "ALTER TABLE exchange_venue_controls ADD COLUMN IF NOT EXISTS keys_version VARCHAR(64)",
+        "ALTER TABLE exchange_venue_controls ADD COLUMN IF NOT EXISTS keys_checked_at BIGINT",
         """INSERT INTO exchange_operations (id, enrollment_open, claims_open, revision)
            VALUES (1, TRUE, TRUE, 1) ON CONFLICT DO NOTHING""",
         """CREATE INDEX IF NOT EXISTS ix_exchange_entries_time ON exchange_entries (occurred_at)""",

@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import Decimal from "decimal.js";
 import { IconAlertTriangle, IconRefresh, IconPlayerStop } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { Protected } from "./Wallet";
@@ -28,10 +28,12 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
   const query = useQuery({
     queryKey: ["exchange", "portfolio", "venues", user.id], retry: false, gcTime: 0,
     queryFn: async ({ signal }) => (await api.get<Overview>(endpoint, { signal, timeout: 15000 })).data,
-    refetchInterval: result => result.state.data?.accounts.some(a => a.armed || a.writable) ? 15000 : false,
+    refetchInterval: result => result.state.data?.accounts.some(a => a.armed || a.writable || a.keys_checked_at)
+      ? 15000 : false,
   });
   const [selected, setSelected] = useState<string>();
-  const [tab, setTab] = useState<typeof tabs[number]>("overview");
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState<typeof tabs[number]>(params.get("tab") === "checks" ? "checks" : "overview");
   const [modal, setModal] = useState<Modal>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -147,7 +149,10 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
       {tab === "orders" && <VenueOrders key={current.id + revision} {...shared}
         refresh={id => void send("orders/" + encodeURIComponent(id) + "/refresh", {}, id)} />}
       {tab === "plans" && <LivePlans key={current.id + revision} {...shared} sources={state.sources} />}
-      {tab === "checks" && <VenueChecks checks={state.checks} account={current} />}
+      {tab === "checks" && <VenueChecks checks={current.checks ?? state.checks} account={current}
+        checkKeys={state.public_quotes && current.checks?.some(c => c.id === "credentials" && c.passed)
+          ? () => confirm({ kind: "check_keys" }) : undefined}
+        disabled={locked} />}
       {modal && <VenueConfirm action={modal.action} email={user.email} account={current}
         busy={modal.action.kind === "halt" ? halting : busy}
         close={() => setModal(undefined)} disabled={modal.account !== accountName(current) ||

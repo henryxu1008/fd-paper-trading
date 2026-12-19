@@ -12,7 +12,7 @@ from fd_paper_trading.paper_exchange.sandbox import Sandbox, SandboxError, Snaps
 CID = "abc01234" * 4
 BINANCE = "https://testnet.binance.vision/api/v3"
 OKX = "https://www.okx.com/api/v5"
-ORDER = {"symbol": "BTCUSDT", "orderId": 123, "clientOrderId": CID, "status": "NEW", "executedQty": "0"}
+ORDER = {"symbol": "BTCUSDT", "orderId": 123, "clientOrderId": CID, "status": "NEW", "type": "LIMIT", "timeInForce": "GTC", "executedQty": "0"}
 CANCELED = {**ORDER, "clientOrderId": "C" + CID, "status": "CANCELED", "executedQty": "0.002"}
 ACK = {"ordId": "123", "clOrdId": CID, "sCode": "0"}
 
@@ -54,7 +54,7 @@ def wire(monkeypatch):
     return calls, replies
 
 
-async def test_binance_spot_testnet_signed_requests_and_recoverable_cancel(wire):
+async def test_binance_spot_testnet_signed_requests_and_immutable_cancel_id(wire):
     calls, replies = wire
     replies.extend([
         {"balances": []}, ORDER, {**ORDER, "status": "PARTIALLY_FILLED", "executedQty": "0.002"},
@@ -63,8 +63,8 @@ async def test_binance_spot_testnet_signed_requests_and_recoverable_cancel(wire)
     api = venue("binance")
     assert await api.check("BTCUSDT") is None
     assert await api.place(CID, "BTCUSDT", "BUY", "0.004", "12345.67") == Snapshot("open", "123", "0")
-    assert await api.fetch(CID, "BTCUSDT") == Snapshot("partial", "123", "0.002")
-    assert await api.cancel(CID, "BTCUSDT") == Snapshot("canceled", "123", "0.002")
+    assert await api.fetch(CID, "BTCUSDT", "123") == Snapshot("partial", "123", "0.002")
+    assert await api.cancel(CID, "BTCUSDT", "123") == Snapshot("canceled", "123", "0.002")
     assert [c.method for c in calls] == ["GET", "POST", "GET", "DELETE"]
     assert [str(c.url.with_query(None)) for c in calls] == [BINANCE + "/account"] + [BINANCE + "/order"] * 3
     for call in calls:
@@ -75,30 +75,32 @@ async def test_binance_spot_testnet_signed_requests_and_recoverable_cancel(wire)
         "newClientOrderId": [CID], "symbol": ["BTCUSDT"], "type": ["LIMIT"], "timeInForce": ["GTC"],
         "side": ["BUY"], "quantity": ["0.004"], "price": ["12345.67"], "newOrderRespType": ["RESULT"],
     }
-    assert calls[2].url.query["origClientOrderId"] == calls[3].url.query["origClientOrderId"] == CID
-    assert calls[3].url.query["newClientOrderId"] == "C" + CID
+    for call in calls[2:]:
+        assert call.url.query["orderId"] == "123"
+        assert "origClientOrderId" not in call.url.query
 
 
-async def test_binance_lost_cancel_reply_recovered_via_replacement_id_only(wire):
+async def test_binance_recovers_external_cancel_by_id_and_never_falls_back_to_reused_client_id(wire):
     calls, replies = wire
     missing = (400, {"code": -2013})
-    replies.extend([TimeoutError(), missing, CANCELED, missing, missing, missing, ORDER])
+    replies.extend([TimeoutError(), {**CANCELED, "clientOrderId": "exchange-web"}, missing, {**ORDER, "orderId": 987}])
     api = venue("binance")
     with pytest.raises(SandboxError, match="unavailable"):
-        await api.cancel(CID, "BTCUSDT")
-    assert await api.fetch(CID, "BTCUSDT") == Snapshot("canceled", "123", "0.002")
-    assert calls[1].url.query["origClientOrderId"] == CID
-    assert calls[2].url.query["origClientOrderId"] == calls[0].url.query["newClientOrderId"]
+        await api.cancel(CID, "BTCUSDT", "123")
+    assert await api.fetch(CID, "BTCUSDT", "123") == Snapshot("canceled", "123", "0.002")
     with pytest.raises(SandboxError, match="not_found"):
-        await api.fetch(CID, "BTCUSDT")
+        await api.fetch(CID, "BTCUSDT", "123")
     with pytest.raises(SandboxError, match="unavailable"):
-        await api.fetch(CID, "BTCUSDT")
-    assert [c.method for c in calls] == ["DELETE"] + ["GET"] * 6
+        await api.fetch(CID, "BTCUSDT", "123")
+    with pytest.raises(SandboxError, match="unconfirmed"):
+        await api.cancel(CID, "BTCUSDT")
+    assert [c.method for c in calls] == ["DELETE"] + ["GET"] * 3
+    assert all(c.url.query["orderId"] == "123" for c in calls)
 
 
 async def test_okx_cash_only_demo_headers_for_every_request_and_cancel_ack_is_pending(wire):
     calls, replies = wire
-    detail = {"ordId": "123", "instType": "SPOT", "instId": "ETH-USDT", "clOrdId": CID, "accFillSz": "0.01"}
+    detail = {"ordId": "123", "instType": "SPOT", "instId": "ETH-USDT", "ordType": "limit", "tdMode": "cash", "clOrdId": CID, "accFillSz": "0.01"}
     replies.extend({"code": "0", "data": [row]} for row in [
         {"details": []}, ACK, {**detail, "state": "partially_filled"}, ACK,
         {**detail, "state": "filled", "accFillSz": "0.1"},
@@ -106,9 +108,9 @@ async def test_okx_cash_only_demo_headers_for_every_request_and_cancel_ack_is_pe
     api = venue("okx")
     assert await api.check("ETHUSDT") is None
     assert await api.place(CID, "ETHUSDT", "SELL", "0.1", "1000") == Snapshot("open", "123")
-    assert await api.fetch(CID, "ETHUSDT") == Snapshot("partial", "123", "0.01")
-    assert await api.cancel(CID, "ETHUSDT") == Snapshot("cancel_pending", "123")
-    assert await api.fetch(CID, "ETHUSDT") == Snapshot("filled", "123", "0.1")
+    assert await api.fetch(CID, "ETHUSDT", "123") == Snapshot("partial", "123", "0.01")
+    assert await api.cancel(CID, "ETHUSDT", "123") == Snapshot("cancel_pending", "123")
+    assert await api.fetch(CID, "ETHUSDT", "123") == Snapshot("filled", "123", "0.1")
     assert [c.method for c in calls] == ["GET", "POST", "GET", "POST", "GET"]
     assert [str(c.url.with_query(None)) for c in calls] == [OKX + path for path in [
         "/account/balance", "/trade/order", "/trade/order", "/trade/cancel-order", "/trade/order",
@@ -122,7 +124,7 @@ async def test_okx_cash_only_demo_headers_for_every_request_and_cancel_ack_is_pe
     assert json.loads(calls[1].body.decode()) == {
         **match, "tdMode": "cash", "side": "sell", "ordType": "limit", "sz": "0.1", "px": "1000",
     }
-    assert dict(calls[2].url.query) == json.loads(calls[3].body.decode()) == match
+    assert dict(calls[2].url.query) == json.loads(calls[3].body.decode()) == {"instId": "ETH-USDT", "ordId": "123"}
 
 
 @pytest.mark.parametrize("name,reply,code", [
@@ -158,7 +160,6 @@ async def test_place_is_sent_once_and_never_echoes_untrusted_bodies_or_credentia
     ("okx", {"code": "50101"}, "auth"),
     ("binance", {**ORDER, "symbol": "ETHUSDT"}, "unavailable"),
     ("binance", {**ORDER, "clientOrderId": "other"}, "unavailable"),
-    ("binance", {**ORDER, "executedQty": "NaN"}, "unavailable"),
     ("okx", {"code": "0", "data": [{**ACK, "state": "live", "instId": "BTC-USDT", "instType": "SWAP"}]}, "unavailable"),
     ("okx", {"code": "0", "data": [{**ACK, "state": "live", "instId": "ETH-USDT", "instType": "SPOT"}]}, "unavailable"),
 ])
@@ -169,6 +170,15 @@ async def test_missing_and_unrelated_orders_do_not_confirm_state(wire, name, rep
         await venue(name).fetch(CID, "BTCUSDT")
     assert error.value.code == code
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("amount", ["NaN", "-1", "Infinity", "1e3", 1])
+async def test_known_order_id_cannot_bypass_quantity_validation(wire, amount):
+    _, replies = wire
+    replies.append({**ORDER, "executedQty": amount})
+    with pytest.raises(SandboxError) as error:
+        await venue("binance").fetch(CID, "BTCUSDT", "123")
+    assert error.value.code == "unavailable"
 
 
 async def test_invalid_venue_credentials_symbols_and_order_fields_are_rejected_before_transport(wire):

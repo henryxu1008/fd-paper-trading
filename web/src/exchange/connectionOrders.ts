@@ -17,7 +17,12 @@ export interface Order extends Ticket {
   status: "submitting" | "open" | "partial" | "filled" | "canceled" | "rejected" | "cancel_pending" | "unknown";
   created_at: number; updated_at: number;
 }
-export interface Snapshot { owner_id: string; connections: Connection[]; orders: Order[] }
+export type DemoReceipt = {
+  request_id: string; started_at: number; observed_at: number | null; cancel_at: number | null;
+  finished_at: number | null; expires_at: number | null; result: "pending" | "passed" | "failed" | "expired";
+  status: Order["status"]; filled: string | null; price: string; quantity: string;
+};
+export interface Snapshot { owner_id: string; connections: Connection[]; orders: Order[]; okx_rehearsal?: DemoReceipt | null }
 export const awaiting = (order: Pick<Order, "status">) => ["submitting", "cancel_pending", "unknown"].includes(order.status);
 export const resting = (order: Pick<Order, "status">) => order.status === "open" || order.status === "partial";
 

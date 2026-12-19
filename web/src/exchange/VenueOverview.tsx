@@ -1,11 +1,16 @@
 import Decimal from "decimal.js";
 import { useState } from "react";
+import { Link } from "react-router-dom";
+import { IconDownload } from "@tabler/icons-react";
+import { api } from "../api/client";
+import { downloadBlob } from "./CsvButton";
+import { useAuth } from "../store/auth";
 import { Table } from "./Wallet";
 import { utc } from "./format";
 import { sideLabel, useT } from "./language";
 import { liveLabel, liveText } from "./locales/venues";
 import { connectionText } from "./locales/connections";
-import type { Account, Overview } from "./venueModel";
+import { endpoint, type Account, type Overview } from "./venueModel";
 
 const Exact = Decimal.clone({ precision: 110 });
 export const time = (at: number | null) => at === null ? "—" : utc(at, true);
@@ -63,8 +68,22 @@ export function VenueOverview({ account: a }: { account: Account }) {
   </>;
 }
 
-export function VenueChecks({ checks, account }: { checks: Overview["checks"]; account?: Account }) {
+export function VenueChecks({ checks, account, checkKeys, disabled }: {
+  checks: Overview["checks"]; account?: Account; checkKeys?: () => void; disabled?: boolean;
+}) {
   const t = useT(), w = liveText(t);
+  const [downloading, setDownloading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function report() {
+    const token = useAuth.getState().token;
+    setDownloading(true);
+    setFailed(false);
+    try {
+      const { data } = await api.get<Blob>(endpoint + "/release-report", { responseType: "blob", timeout: 15000 });
+      if (token === useAuth.getState().token) downloadBlob(data, "release-4.5.json");
+    } catch { setFailed(true); }
+    finally { setDownloading(false); }
+  }
   const audit = (action: string) => {
     const code = action.replace(/^plan_(?!blocked$)/, "");
     if (code === "fetch") return w("checkOrder");
@@ -78,6 +97,18 @@ export function VenueChecks({ checks, account }: { checks: Overview["checks"]; a
       <dl className="live-checks">{checks.map(c => <div key={c.id}>
         <dt>{liveLabel(c.id, t)}</dt><dd className={c.passed ? "up" : "gold"}>{w(c.passed ? "passed" : "unchecked")}</dd>
       </div>)}</dl>
+      <div className="live-buttons">
+        {checkKeys && <button className="outline" disabled={disabled} onClick={checkKeys}>{w("check_keys")}</button>}
+        <Link className="outline" to={account?.venue === "binance" ? "/connections" : "/connections?venue=okx"}>
+          {w("openDemo")}
+        </Link>
+        <button className="outline" disabled={downloading || disabled} onClick={() => void report()}>
+          <IconDownload size={16} />{w("report")}
+        </button>
+      </div>
+      {failed && <p className="down" role="alert">{t("导出失败", "Export failed")}</p>}
+      {account?.keys_checked_at && <p>{w("verified_keys")} · {time(account.keys_checked_at)} UTC</p>}
+      <p>{w("releaseNote")}</p>
       <p>{w("readyHint")}</p>
       <p>{w("restarts")}</p>
       <code>LIVE_PRODUCTION_ENABLED=1 · FD_VENUE_EXECUTION=1 · LIVE_KILL_SWITCH=0</code>

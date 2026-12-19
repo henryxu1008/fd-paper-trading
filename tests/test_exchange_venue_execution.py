@@ -9,6 +9,7 @@ import pytest
 from fd_paper_trading.execution.service import RateLimiter
 from fd_paper_trading.paper_exchange import access, venue_plans
 from fd_paper_trading.paper_exchange.connections import SandboxOrder
+from fd_paper_trading.paper_exchange.demo_records import DemoRun
 from fd_paper_trading.paper_exchange.models import CopyPlan, Entry, Wallet
 from fd_paper_trading.paper_exchange.sandbox import Snapshot
 from fd_paper_trading.paper_exchange.venue_client import VenueError
@@ -52,10 +53,14 @@ async def post(v, action, data=None, expected=200, auth=None):
 
 async def rehearse(v):
     async with v.state.db.session_factory() as db:
-        db.add(SandboxOrder(user_id=v.uid, request_id=uuid4(), venue="okx", binding="fixture",
+        rid, now = uuid4(), access.now()
+        db.add(DemoRun(user_id=v.uid, request_id=rid, session_id=uuid4(), binding="fixture",
+                       proposal=dict(price="50000", quantity="0.00004"), started_at=now - 4,
+                       observed_at=now - 3, cancel_at=now - 2, finished_at=now - 1))
+        db.add(SandboxOrder(user_id=v.uid, request_id=rid, venue="okx", binding="fixture",
                             client_id=uuid4().hex, venue_order_id="1", symbol="BTCUSDT", side="BUY",
-                            quantity="0.001", price="50000", filled="0.001", status="filled",
-                            created_at=1, updated_at=1))
+                            quantity="0.00004", price="50000", filled="0", status="canceled",
+                            created_at=now - 4, updated_at=now - 1))
         await db.commit()
 
 
@@ -143,6 +148,86 @@ async def test_halt_wins_race_with_pending_activation(account):
     release.set()
     await pending
     assert (await desk(v))["halted"]
+
+
+def checks(row):
+    return {item["id"]: item["passed"] for item in row["checks"]}
+
+
+async def test_permission_readback_is_independent_of_execution_and_expires(account, monkeypatch):
+    v = account
+    monkeypatch.delenv("FD_VENUE_EXECUTION")
+    row = await desk(v)
+    assert checks(row)["credentials"] and not checks(row)["verified_keys"]
+    assert not checks(row)["operator"] and not row["armed"]
+    review = dict(PASSWORD, review_id=row["review_id"])
+    await post(v, "check-keys", dict(review, current_password="wrong"), 403)
+    await post(v, "check-keys", dict(review, review_id="0" * 64), 409)
+    v.client_stub.identity.assert_not_awaited()
+    await post(v, "check-keys", review)
+    assert [c.kwargs for c in v.client_stub.identity.await_args_list] == [{"write": False}, {"write": True}]
+    v.client_stub.place.assert_not_awaited()
+    v.client_stub.cancel.assert_not_awaited()
+    v.client_stub.read.assert_not_awaited()
+    row = await desk(v)
+    assert checks(row)["verified_keys"] and checks(await page(v))["verified_keys"]
+    report = await v.client.get(PATH + "/release-report", headers=v.auth)
+    assert report.status_code == 200 and "no-store" in report.headers["cache-control"]
+    for private in ("desk", "dummy-", "123456789", str(v.uid), row["review_id"], "USDT", "balances"):
+        assert private not in report.text
+    assert report.json()["okx_demo"] is None and checks(report.json()["accounts"][0])["verified_keys"]
+    assert not row["armed"] and not row["writable"] and not checks(row)["rehearsal"]
+    await post(v, "orders", ticket(), 403)
+    v.client_stub.identity.side_effect = ["123456789", "5555"]
+    review["review_id"] = row["review_id"]
+    await post(v, "check-keys", review, 403)
+    assert not checks(await desk(v))["verified_keys"]
+    v.client_stub.identity.side_effect = None
+    await post(v, "check-keys", review)
+    now = (await desk(v))["keys_checked_at"]
+    monkeypatch.setattr(access, "now", lambda: now + 121)
+    assert not checks(await desk(v))["verified_keys"]
+
+
+async def test_operator_can_verify_both_keys_with_zero_budgets(account, configure):
+    v = account
+    configure(entry(v.uid, id="desk", write_env="FD_FIXTURE_WRITER"))
+    row = await desk(v)
+    assert checks(row)["credentials"] and not checks(row)["limits"] and not row["can_write"]
+    await post(v, "check-keys", dict(PASSWORD, review_id=row["review_id"]))
+    row = await desk(v)
+    assert checks(row)["verified_keys"] and not row["writable"] and not row["armed"]
+    await post(v, "arm", YES, 403)
+    v.client_stub.place.assert_not_awaited()
+
+
+async def test_key_rotation_in_flight_cannot_attest_another_identity(account, monkeypatch):
+    v = account
+    row = await desk(v)
+
+    async def rotate(*, write):
+        if write:
+            monkeypatch.setenv("FD_FIXTURE_WRITER_SECRET", "fixture-another")
+        return "123456789"
+
+    v.client_stub.identity.side_effect = rotate
+    await post(v, "check-keys", dict(PASSWORD, review_id=row["review_id"]), 409)
+    assert not checks(await desk(v))["verified_keys"]
+    assert not (await desk(v))["armed"]
+
+
+async def test_old_terminal_order_is_not_an_okx_rehearsal(account):
+    v = account
+    async with v.state.db.session_factory() as db:
+        db.add(SandboxOrder(user_id=v.uid, request_id=uuid4(), venue="okx", binding="fixture",
+                            client_id=uuid4().hex, venue_order_id="123", symbol="BTCUSDT", side="BUY",
+                            quantity="0.001", price="50000", filled="0", status="canceled",
+                            created_at=access.now(), updated_at=access.now()))
+        await db.commit()
+    await post(v, "sync")
+    assert not (await desk(v))["rehearsed"]
+    await post(v, "arm", YES, 409)
+    v.client_stub.place.assert_not_awaited()
 
 
 async def test_unknown_does_not_retry_and_late_fill_wins_over_cancel(armed):

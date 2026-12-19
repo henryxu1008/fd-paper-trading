@@ -13,6 +13,7 @@ from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
 from . import access, venue_accounts
 from .connections import SandboxOrder
+from .demo_records import latest as demo_result
 from .execution import TERMINAL
 from .venue_client import VenueError
 
@@ -25,6 +26,8 @@ class Control(ExchangeBase):
     owner: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
     binding: Mapped[str] = mapped_column(String(64), primary_key=True)
     permit: Mapped[str | None] = mapped_column(String(64))
+    keys_version: Mapped[str | None] = mapped_column(String(64))
+    keys_checked_at: Mapped[int | None] = mapped_column(BigInteger)
     epoch: Mapped[UUID] = mapped_column(default=uuid4)
     halted: Mapped[bool] = mapped_column(default=False)
 
@@ -91,6 +94,7 @@ async def revoke_authorizations(db, uid):
     """The same owner lock protects password resets, order reservation and re-arming."""
     for ctl in await db.scalars(select(Control).where(Control.owner == uid)):
         ctl.permit, ctl.epoch = None, uuid4()
+        ctl.keys_version, ctl.keys_checked_at = None, None
         audit(db, ctl, "revoke")
 
 
@@ -139,6 +143,9 @@ def fresh(snapshot):
 
 
 async def rehearsed(db, a):
+    if a.venue == "okx":
+        proof = await demo_result(db, a.owner)
+        return bool(proof and proof["result"] == "passed")
     return bool(await db.scalar(select(SandboxOrder.client_id).where(
         SandboxOrder.user_id == a.owner, SandboxOrder.venue == a.venue,
         SandboxOrder.status.in_(("filled", "canceled")), SandboxOrder.venue_order_id.is_not(None),
@@ -150,6 +157,48 @@ async def verify(a, write):
     if await client.identity(write=write) != a.uid:
         raise VenueError("permissions")
     return client
+
+
+def checked_at(state, a, ctl):
+    if (ctl and ctl.keys_checked_at and ctl.keys_version == permit(state, a)
+            and 0 <= access.now() - ctl.keys_checked_at <= MAX_AGE):
+        return ctl.keys_checked_at
+    return None
+
+
+async def check_keys(db, state, a, session_id):
+    """Verify both UIDs and scopes via GET only. Never persist an execution grant."""
+    from .venue_orders import relock
+
+    if not state.public_quotes or not a.has_key_pair:
+        raise VenueError("disabled")
+    ctl = await db.get(Control, (a.owner, a.binding))
+    if not ctl:
+        ctl = Control(owner=a.owner, binding=a.binding)
+        db.add(ctl)
+    attempt = uuid4().hex
+    ctl.keys_version, ctl.keys_checked_at = attempt, None
+    audit(db, a, "check_keys")
+    await db.commit()
+    started = access.now()
+    failure = None
+    try:
+        await verify(a, False)
+        await verify(a, True)
+    except VenueError as exc:
+        failure = exc
+    await relock(db, state, a, session_id)
+    await db.refresh(ctl)
+    if ctl.keys_version != attempt:
+        raise VenueError("conflict")
+    if not failure and not 0 <= access.now() - started <= MAX_AGE:
+        failure = VenueError("stale")
+    ctl.keys_version = None if failure else permit(state, a)
+    ctl.keys_checked_at = None if failure else started
+    audit(db, a, "keys_failed" if failure else "keys_verified")
+    await db.commit()
+    if failure:
+        raise failure
 
 
 async def ready(db, state, a, *, reduce=False):
@@ -184,6 +233,7 @@ async def set_control(db, state, a, activate):
         ctl.permit = permit(state, a)
     else:
         ctl.permit = None
+        ctl.keys_version, ctl.keys_checked_at = None, None
     ctl.halted = not activate
     ctl.epoch = uuid4()
     audit(db, a, "arm" if activate else "halt")

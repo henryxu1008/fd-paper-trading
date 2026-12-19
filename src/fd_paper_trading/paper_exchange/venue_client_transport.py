@@ -2,7 +2,7 @@
 
 import json
 
-from .sandbox import SandboxError, _decode
+from .order_wire import ProtocolError, _decode
 
 
 class VenueError(Exception):
@@ -53,7 +53,7 @@ def _result(action: str, status: int, data, binance: bool):
         # Same wire envelopes as the test venues. Keep only typed error categories.
         try:
             return _decode(data, status, action, binance)
-        except SandboxError as exc:
+        except ProtocolError as exc:
             raise VenueError(exc.code) from None
     if binance:
         require(status == 200)

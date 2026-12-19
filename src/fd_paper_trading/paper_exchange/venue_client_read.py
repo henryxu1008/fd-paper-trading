@@ -5,7 +5,7 @@ import re
 import time
 from decimal import Decimal, localcontext
 
-from .sandbox import _BINANCE_STATES, _OKX_STATES, _SYMBOLS
+from .order_wire import _BINANCE_STATES, _OKX_STATES, _SYMBOLS
 from .venue_client_transport import VenueError, require
 
 _ASSET = re.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")

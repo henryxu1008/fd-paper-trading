@@ -10,7 +10,7 @@
 | 交易所模拟盘 → Binance Spot Testnet | Binance 现货测试账户 | BTC/USDT 和 ETH/USDT 限价买卖、查单与撤单 |
 | 交易所模拟盘 → OKX Demo | OKX Global 模拟账户 | 同上，仅现货现金模式 |
 
-**本机限额、冷静期和练习金重置仅影响本机订单。** 关闭网页、重启应用或禁止新增委托均不会撤销交易所模拟账户的挂单。需要紧急处置时，也可直接在交易所模拟环境核对和处理。
+**本机限额、冷静期和练习金重置仅影响本机订单。** 关闭网页、重启应用或禁止新增委托均不会自动撤销普通模拟挂单。[OKX Demo 联调验收](./readiness.md)有独立确认步骤，授权后会尝试撤销该笔演练单。需要紧急处置时，也可直接在交易所模拟环境核对和处理。
 
 ## 在 Windows 上绑定账户
 
@@ -44,7 +44,7 @@ Binance 改用 `-BinanceTestnetOwner $ownerId`。也可同时指定两个账户�
 
 ## 逐单核对与恢复
 
-- 选择交易所、交易对、方向、价格与数量，检查限价和订单金额，输入当前**本机登录密码**确认。仅支持现货 GTC 限价单，价格和数量均为正的十进制数，最多 10 位整数和 8 位小数。实际精度、最低金额和余额由目标交易所校验。
+- 选择交易所、交易对、方向、价格与数量，检查限价和订单金额，输入当前**本机登录密码**确认。普通委托仅支持现货 GTC 限价单，价格和数量均为正的十进制数，最多 10 位整数和 8 位小数。实际精度、最低金额和余额由目标交易所校验。
 - 交易所受理后点击「核对状态」，查看累计成交和交易所订单号。OKX 的受理回执不包含最终成交结果。页面显示所有未结委托和最近 30 笔终态委托。重新加载列表只读取服务端记录，逐单核对才向交易所查询。
 - 申请撤单需要再次验证密码。撤单待确认时仍可能成交。核对结果可能是已成交、已撤销或仍有未成交数量。请同时对照交易所记录。
 - 请求超时、应用重启或暂时查不到原单时，请保留请求编号和客户委托编号。处理中的请求最多占用 30 秒，之后用原记录核对。不要换新编号重复下单。未能确认时保留原状态，交易所测试环境清理历史也可能导致记录无法追溯。
@@ -59,8 +59,11 @@ Binance 改用 `-BinanceTestnetOwner $ownerId`。也可同时指定两个账户�
 | `GET /`（前缀本身，无尾斜杠） | 查看本人绑定状态和委托记录 |
 | `POST /{venue}/check` | 发送空 JSON 对象，检查专用模拟密钥 |
 | `POST /{venue}/orders` | 提交 `request_id`、`symbol`、`side`、`price`、`quantity` 和 `current_password`。价格和数量必须是字符串 |
-| `POST /{venue}/orders/{request_id}/refresh` | 发送空 JSON 对象，按已保存的客户委托编号重新核对 |
-| `POST /{venue}/orders/{request_id}/cancel` | 提交 `current_password` 申请撤单 |
+| `POST /{venue}/orders/{request_id}/refresh` | 发送空 JSON 对象，使用交易所订单号核对。缺少订单号时用原客户委托编号查询并核对原始委托参数 |
+| `POST /{venue}/orders/{request_id}/cancel` | 提交 `current_password` 申请撤单，仅按已确认的交易所订单号执行 |
+| `POST /okx/rehearsals/preview` | 发送空 JSON 对象，获取[联调预检](./readiness.md)的分阶段结果，满足条件时返回短期编号 |
+| `POST /okx/rehearsals/{request_id}/run` | 仅提交本机 `current_password` 与 `confirmation`，服务端按原预览发起一次演练 |
+| `POST /okx/rehearsals/{request_id}/resume` | 提交 `current_password`，继续查询原单并尝试撤单，不会补发买单 |
 
 [订单记录](../../src/fd_paper_trading/paper_exchange/connections.py)在出站前提交，释放账户锁，按用户与请求编号去重。相同请求返回已保存的记录，更换交易所或参数返回冲突。网络调用不持有钱包锁。迟到响应必须匹配操作版本、原委托号和累计成交量。
 

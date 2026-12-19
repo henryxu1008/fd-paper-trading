@@ -70,8 +70,16 @@ class Account(BaseModel):
         self._write = _credentials(self.write_env, self.venue)
 
     @property
+    def has_key_pair(self) -> bool:
+        return bool(self._read and self._write)
+
+    @property
+    def has_limits(self) -> bool:
+        return self.max_order > 0 and self.max_daily > 0
+
+    @property
     def can_write(self) -> bool:
-        return bool(self._read and self._write and self.max_order > 0 and self.max_daily > 0)
+        return self.has_key_pair and self.has_limits
 
     @property
     def binding(self) -> str:
@@ -115,7 +123,8 @@ def _load(path: Path) -> list[Account]:
         raise ValueError("Duplicate account")
     prefixes = [p for row in rows for p in (row.read_env, row.write_env) if p]
     keys = [c[0] for row in rows for c in (row._read, row._write) if c]
-    if len(prefixes) != len(set(prefixes)) or len(keys) != len(set(keys)):
+    sandbox_keys = {os.getenv(f"FD_SANDBOX_{venue}_KEY") for venue in ("BINANCE", "OKX")}
+    if len(prefixes) != len(set(prefixes)) or len(keys) != len(set(keys)) or sandbox_keys.intersection(keys):
         raise ValueError("Credential reuse")
     return rows
 

@@ -27,6 +27,8 @@ type Entry = {
 };
 export interface Account {
   review_id: string;
+  checks?: Overview["checks"];
+  keys_checked_at?: number | null;
   id: string; venue: Venue; can_write: boolean; max_order: string; max_daily: string; max_leverage: number;
   allow_swap: boolean; allow_auto: boolean; synced_at: number | null; complete: boolean; matched: boolean;
   total_usdt: string; unpriced: string[]; changes: string[]; armed: boolean; halted: boolean; writable: boolean;
@@ -38,13 +40,14 @@ export interface Account {
     leverage: string | null; margin_mode: "isolated" | "cross"; liquidation_price: string | null; margin_ratio: string | null;
   }[];
 }
-export type Check = "operator" | "public_quotes" | "credentials" | "rehearsal" | "reconciliation" | "device" | "backup";
+export type Check = "operator" | "public_quotes" | "credentials" | "limits" | "verified_keys" | "rehearsal" |
+  "reconciliation" | "device" | "backup" | "orders_checked";
 export interface Overview {
   owner_id: string; accounts: Account[]; total_usdt: string; sources: Source[]; public_quotes: boolean;
   checks: { id: Check; passed: boolean }[];
 }
 
-export type Action = { kind: "arm" | "halt" }
+export type Action = { kind: "arm" | "halt" | "check_keys" }
   | { kind: "submit"; order: Request; contractSize: string; value: string }
   | { kind: "cancel"; order: LiveOrder }
   | { kind: "authorize"; request_id: string; source: Source; budget: string }
@@ -55,6 +58,7 @@ export const active = (a: Account) => a.writable && a.armed && !a.halted;
 export const challenge = (action: Action) => ["arm", "submit", "authorize", "resume"].includes(action.kind);
 export function command(action: Action) {
   switch (action.kind) {
+    case "check_keys": return { path: "check-keys" };
     case "arm": case "halt": return { path: action.kind };
     case "submit": return { path: "orders", data: action.order };
     case "cancel": return { path: "orders/" + encodeURIComponent(action.order.request_id) + "/cancel" };

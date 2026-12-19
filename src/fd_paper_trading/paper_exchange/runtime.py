@@ -52,6 +52,8 @@ class Runtime:
         self.metrics = app.state.telemetry
         self.cycles = {"settlement": Cycle(self.state.exchange_tape.tick), "accounting": Cycle(10),
                        "webhooks": Cycle(2)}
+        if os.getenv("FD_SANDBOX_OKX_OWNER"):
+            self.cycles["demo_cleanup"] = Cycle(15)
         if self.state.public_quotes:
             self.cycles.update(publish=Cycle(1), comparisons=Cycle(10), references=Cycle(60), retention=Cycle(60))
             if os.getenv("FD_VENUE_ACCOUNTS_FILE"):
@@ -146,6 +148,10 @@ class Runtime:
 
     async def _invoke(self, name, now):
         state, tape = self.state, self.state.exchange_tape
+        if name == "demo_cleanup":
+            from .demo_rehearsal import recover
+
+            return await recover(state)
         if name == "venue":
             from .venue_plans import sweep
 
