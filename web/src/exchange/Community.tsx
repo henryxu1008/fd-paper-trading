@@ -13,6 +13,7 @@ import type { CopyPlan, Template } from "./types";
 
 export interface Listing {
   id: string;
+  social_author?: string | null;
   alias: string;
   symbol: string;
   template: Template;
@@ -44,23 +45,28 @@ export function rankTraders(rows: Listing[], order: Metric) {
   });
 }
 
-export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }) {
-  const t = useT();
-  const { snapshot } = useExchange();
-  const [selected, setSelected] = useState<Listing>();
-  const [search, setSearch] = useState("");
-  const [days, setDays] = useState("30");
-  const [order, setOrder] = useState<Metric>("return");
-  const board = useQuery({
+export function useTraderBoard(owner: string, days: string) {
+  return useQuery({
     queryKey: ["exchange", "portfolio", "traders", owner, days],
     queryFn: async ({ signal }) => (await api.get<{ items: Listing[] }>("/exchange/traders", {
       signal, timeout: 10000, params: { days },
     })).data,
-    refetchInterval: 15000,
+    refetchInterval: 15000, gcTime: 0,
   });
+}
+
+export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }) {
+  const t = useT();
+  const { snapshot } = useExchange();
+  const [selectedId, setSelected] = useState<string>();
+  const [search, setSearch] = useState("");
+  const [days, setDays] = useState("30");
+  const [order, setOrder] = useState<Metric>("return");
+  const board = useTraderBoard(owner, days);
   const term = search.trim().toLowerCase().replace("/", "");
-  const list = board.data && rankTraders(board.data.items.filter(row =>
-    (row.alias + " " + row.symbol).toLowerCase().includes(term)), order);
+  const list = board.data && !board.isError ? rankTraders(board.data.items.filter(row =>
+    (row.alias + " " + row.symbol).toLowerCase().includes(term)), order) : undefined;
+  const selected = list?.find(row => row.id === selectedId);
   return <>
     <div className="trader-intro">
       <p>{t("跟随本机用户公开的自动策略。只同步策略信号，手动订单不参与。每个计划独立分配模拟资金。",
@@ -103,7 +109,10 @@ export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }
           <div className="demo-top">
             <b className="trader-rank">{metric(row, order) != null ? "#" + (index + 1) : "—"}</b>
             {market && <AssetIcon market={market} size={38} />}
-            <div><h2>{row.alias}</h2><p>{strategySummary(row.template, row.params, t)}</p></div>
+            <div><h2>{row.social_author
+              ? <Link to={"/social?trader=" + encodeURIComponent(row.social_author)} style={{ fontSize: "inherit" }}>
+                {row.alias}<IconArrowUpRight size={15} /></Link>
+              : row.alias}</h2><p>{strategySummary(row.template, row.params, t)}</p></div>
             <Link to={"/trade/" + row.symbol}>{market ? pairName(market) : row.symbol}<IconArrowUpRight size={15} /></Link>
           </div>
           {row.performance ? <dl className="public-metrics">
@@ -118,7 +127,7 @@ export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }
             <div><dt>{t("开始时间", "Started")} · UTC</dt><dd>{utc(row.started_at, true).slice(0, 16)}</dd></div>
           </dl>
           {row.mine ? <Link className="outline" to="/strategies?tab=mine">{t("管理我的策略", "Manage my strategy")}</Link>
-            : <button className="primary" disabled={active || !market?.open || board.isError} onClick={() => setSelected(row)}>
+            : <button className="primary" disabled={active || !market?.open} onClick={() => setSelected(row.id)}>
               {active ? t("已启用", "Enabled") : t("自动跟单", "Auto copy")}</button>}
         </article>;
       })}

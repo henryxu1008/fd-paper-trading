@@ -1,0 +1,123 @@
+import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { Dialog } from "./Dialog";
+import { useT } from "./language";
+import { useSocialWrite, type Comment, type Report } from "./socialData";
+import type { CopyPlan } from "./types";
+
+function TextEntry({ label, value, change, max }: {
+  label: string; value: string; change: (value: string) => void; max: number;
+}) {
+  return <label className="social-field">
+    <span>{label}<small>{Array.from(value).length} / {max}</small></span>
+    <textarea aria-label={label} rows={max > 280 ? 5 : 3} value={value} required
+      onChange={e => change(Array.from(e.target.value).slice(0, max).join(""))} />
+  </label>;
+}
+
+interface Props { owner: string; close: () => void }
+
+export function Composer({ owner, me, close, submitted, draft }: Props & {
+  me: string; submitted: () => void;
+  draft: { post: number } | { plans: CopyPlan[]; publication: string };
+}) {
+  const t = useT();
+  const replying = "post" in draft;
+  const [text, setText] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [selected, setSelected] = useState(replying ? "" : draft.publication);
+  const { write, error, busy } = useSocialWrite(owner);
+  const plans = replying ? [] : draft.plans.filter(p =>
+    p.origin === "strategy" && p.publication_id && p.status === "RUNNING");
+  const attached = plans.find(p => p.publication_id === selected);
+  const unavailable = !!selected && !attached;
+  const valid = text.trim() && consent && !unavailable;
+  const title = replying ? t("发布评论", "Post comment") : t("发布动态", "Publish post");
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!valid) return;
+    const path = replying ? "/posts/" + draft.post + "/comments" : "/posts";
+    if (await write(path, { text: text.trim(), consent, ...(attached && { publication_id: attached.publication_id }) })) {
+      submitted();
+    }
+  }
+  return <Dialog title={title} busy={busy} close={close}>
+    <form className="money-form social-form" onSubmit={submit}>
+      <fieldset disabled={busy}>
+        <p>{t("社区身份", "Community name")} · <b>{me}</b></p>
+        <TextEntry label={replying ? t("评论内容", "Comment") : t("动态内容", "Post")}
+          value={text} change={setText} max={replying ? 280 : 500} />
+        {!replying && <>
+          <label className="social-field">{t("附上公开策略", "Attach a public strategy")}
+            <select value={selected} onChange={e => { setSelected(e.target.value); setConsent(false); }}>
+              <option value="">{t("仅文字", "Text only")}</option>
+              {unavailable && <option value={selected} disabled>{t("策略不可用", "Strategy unavailable")}</option>}
+              {plans.map(p => <option key={p.id} value={p.publication_id}>{p.alias} · {p.symbol}</option>)}
+            </select>
+          </label>
+          {unavailable ? <p className="down" role="alert">{t("此策略已撤回或无法跟随。", "This strategy is unavailable for copying.")}</p>
+            : !plans.length ? <Link className="text-action" to="/strategies?tab=mine">
+              {t("在我的策略中公开运行中的策略", "Publish a running strategy in My strategies")}</Link>
+            : attached && <p>{t("该策略的公开别名会关联到你的社区主页。策略下架后，相关动态及评论随之隐藏。",
+              "This strategy’s public alias will link to your profile. Withdrawing the strategy hides this post and its comments.")}</p>}
+        </>}
+        <p>{t("请勿填写邮箱、账户凭据或真实资金信息。", "Keep emails, credentials and real financial details private.")}</p>
+        <p>{t("内容遭举报时，管理员可在撤回后复核原文。",
+          "If reported, the original text remains available to moderators after withdrawal.")}</p>
+        <label className="mirror">
+          <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />
+          {t("确认向本机模拟盘的所有登录用户公开以上内容和社区身份。",
+            "Share this content and my community name with all signed-in users of this practice venue.")}
+        </label>
+      </fieldset>
+      {error && <p role="alert" className="down">{error}</p>}
+      <button className="primary" disabled={busy || !valid}>{title}</button>
+    </form>
+  </Dialog>;
+}
+
+type Task = { item: Comment; action: "withdraw" | "report" } | { item: Report; action: "hide" | "dismiss" };
+
+export function ReviewDialog({ owner, close, task }: Props & { task: Task }) {
+  const t = useT();
+  const { busy, error, write } = useSocialWrite(owner);
+  const [reason, setReason] = useState("");
+  const [password, setPassword] = useState("");
+  const { item, action } = task;
+  const moderation = action === "hide" || action === "dismiss";
+  const valid = action === "withdraw" || (Array.from(reason.trim()).length >= 3 && (!moderation || password.length > 0));
+  const title = {
+    withdraw: t("撤回内容", "Withdraw content"), report: t("举报内容", "Report content"),
+    hide: t("隐藏内容", "Hide content"), dismiss: t("驳回举报", "Dismiss report"),
+  }[action];
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!valid) return;
+    const path = moderation ? "/reports/" + item.id + "/resolve" : "/items/" + item.id + "/" + action;
+    const changes = action === "withdraw" ? {} : { reason: reason.trim(), ...(moderation && { action }) };
+    if (await write(path, changes, moderation ? password : undefined)) close();
+    setPassword("");
+  }
+  return <Dialog title={title} busy={busy} close={close}>
+    <form className="money-form social-form" onSubmit={submit}>
+      <blockquote>{item.text}</blockquote>
+      {(action === "withdraw" || action === "hide") && <p>
+        {t("内容将从社区和收藏中移除。若为动态，其评论也会隐藏。策略的公开状态不变。",
+          "Removes this content from the feed and bookmarks. Comments on a removed post are hidden. Strategy listings stay unchanged.")}
+      </p>}
+      {action === "dismiss" && <p>{t("驳回只会关闭这条举报。", "Dismissing closes only this report.")}</p>}
+      {action === "withdraw" && <p>{t("内容遭举报时，管理员可在撤回后复核原文。",
+        "If reported, the original text remains available to moderators after withdrawal.")}</p>}
+      {action !== "withdraw" && <fieldset disabled={busy}>
+        <TextEntry label={moderation ? t("处理原因", "Decision reason") : t("举报原因", "Report reason")}
+          value={reason} change={setReason} max={200} />
+        <small>{t("请至少填写 3 个字符。", "Enter at least 3 characters.")}</small>
+        {moderation && <label className="social-field">{t("管理员密码", "Administrator password")}
+          <input type="password" required maxLength={128} autoComplete="current-password" value={password}
+            onChange={e => setPassword(e.target.value)} /></label>}
+      </fieldset>}
+      {error && <p role="alert" className="down">{error}</p>}
+      <button className="primary" disabled={busy || !valid}>{t("确认", "Confirm")} · {title}</button>
+    </form>
+  </Dialog>;
+}

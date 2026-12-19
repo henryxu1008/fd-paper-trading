@@ -1,0 +1,53 @@
+"""Read the Compose-only login and delegate to the normal loopback launcher."""
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+import asyncpg
+from cryptography.fernet import Fernet
+
+from fd_paper_trading import local_paper
+from fd_paper_trading.paper_exchange import admin_cli
+
+
+async def initialize_key(path: Path, dsn: str):
+    if path.exists():
+        return  # The standard launcher validates file ownership, mode and format.
+    db = await asyncpg.connect(dsn.replace("postgresql+asyncpg:", "postgresql:", 1))
+    try:
+        if await db.fetchval("SELECT to_regclass('exchange_authenticators') IS NOT NULL"):
+            raise SystemExit("Missing authenticator volume. Restore the original venue keys before starting.")
+    finally:
+        await db.close()
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+        stream.write(Fernet.generate_key())
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def main():
+    source = os.environ["EXCHANGE_QUOTE_SOURCE"]
+    if source not in ("synthetic", "public"):
+        raise SystemExit("Choose synthetic or public for EXCHANGE_QUOTE_SOURCE")
+    password = Path("/venue-login/password").read_text().strip()
+    if len(password) != 64 or any(c not in "0123456789abcdef" for c in password):
+        raise SystemExit("Invalid venue login file")
+    dsn = f"postgresql+asyncpg://venue:{password}@127.0.0.1:5432/paper_trading_local"
+    os.environ["PAPER_DATABASE_URL"] = dsn
+    if source == "public":
+        sys.argv.append("--public-quotes")
+    if sys.argv[1:2] == ["admin"]:
+        del sys.argv[1]
+        admin_cli.main()
+        return
+    key = Path("/venue-keys/totp.key")
+    asyncio.run(initialize_key(key, dsn))
+    os.environ["PAPER_TOTP_KEY_FILE"] = str(key)
+    sys.argv.append("--exchange")
+    local_paper.main()
+
+
+if __name__ == "__main__":
+    main()

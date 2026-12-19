@@ -87,7 +87,7 @@ async def test_grid_preview_and_fills_share_integer_ticks_and_do_not_consume_dep
     path = BASE + "/bots/preview"
     assert (await v.client.post(path, json=draft)).status_code == 401
     assert (await v.client.post(path, headers=v.auth, json=draft | {"stop_pct": "101"})).status_code == 400
-    v.app.state.exchange_workshop.previews = RateLimiter(rate=0.01, burst=1)
+    v.app.state.bot_preview_limiter = RateLimiter(rate=0.01, burst=1)
     preview = await v.client.post(path, headers=v.auth, json=draft)
     assert preview.status_code == 200 and "no-store" in preview.headers["cache-control"]
     assert (await v.client.post(path, headers=v.auth, json=draft)).status_code == 429

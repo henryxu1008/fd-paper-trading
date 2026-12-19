@@ -7,5 +7,8 @@ import { researchJa } from "./research";
 import { dataJa } from "./data";
 import { accountingJa } from "./accounting";
 import { advancedJa } from "./advanced";
+import { socialJa } from "./social";
+import { runtimeJa } from "./runtime";
 
-export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa, ...accountingJa, ...advancedJa };
+export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
+  ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa };

@@ -1,0 +1,231 @@
+"""Single-writer scheduling for one local practice venue.
+
+Jobs hold no durable state. Each invocation rediscovers work from the venue's
+committed quote, order, strategy and accounting cursors.
+"""
+
+import asyncio
+import logging
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from time import monotonic
+
+import asyncpg
+from apscheduler.events import EVENT_JOB_MAX_INSTANCES, EVENT_JOB_MISSED
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
+log = logging.getLogger(__name__)
+# Database-scoped, session-level lock. Never return this connection to a pool.
+_LEADER = 0x46445041504552
+
+
+@dataclass
+class Cycle:
+    interval: int
+    at: int | None = None
+    last_ok: int | None = None
+    duration_ms: int = 0
+    processed: int | None = None
+    runs: int = 0
+    failures: int = 0
+    failed: int = 0
+    skipped: int = 0
+    running: bool = False
+    streak: int = 0
+    retry_at: int = 0
+
+    def status(self, active, started, now):
+        if not active:
+            return "stopped"
+        if self.failed:
+            return "error"
+        if now - max(self.at or started, self.retry_at) > self.interval * 3 + 10:
+            return "delayed"
+        return "starting" if self.at is None else "ok"
+
+
+class Runtime:
+    def __init__(self, app):
+        self.app = app
+        self.state = app.state
+        self.metrics = app.state.telemetry
+        self.cycles = {"settlement": Cycle(self.state.exchange_tape.tick), "accounting": Cycle(10)}
+        if self.state.public_quotes:
+            self.cycles.update(publish=Cycle(1), comparisons=Cycle(10), references=Cycle(60), retention=Cycle(60))
+        self.scheduler = None
+        self.started = None
+        self._active = set()
+        self._leased = set()
+        self._retiring = None
+        self._connection = None
+        self._acquiring = asyncio.Lock()
+
+    @property
+    def leader(self):
+        return self._connection is not None and not self._connection.is_closed()
+
+    def _lost(self, connection):
+        if self._connection is not connection or self.scheduler is None:
+            return
+        self._connection = None
+        log.error("Scheduler lost its database lock. Stopping work until reconnected.")
+        for task in self._leased:
+            task.cancel()
+        self._retiring = asyncio.gather(*self._leased, return_exceptions=True)
+
+    async def _claim(self):
+        async with self._acquiring:
+            if self.leader:
+                return
+            if self._connection is not None:
+                self._lost(self._connection)
+            if self._retiring is not None:
+                await asyncio.shield(self._retiring)
+                self._retiring = None
+            url = self.state.db.engine.url.set(drivername="postgresql").render_as_string(hide_password=False)
+            conn = await asyncpg.connect(url, timeout=5, command_timeout=5)
+            try:
+                if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", _LEADER):
+                    raise RuntimeError("This practice database already has an active scheduler")
+                if self.scheduler and self.state.public_quotes:
+                    await self.state.exchange_tape.restore(self.app)
+                conn.add_termination_listener(self._lost)
+            except BaseException:
+                await conn.close(timeout=3)
+                raise
+            self._connection = conn
+
+    async def start(self):
+        if self.scheduler:
+            return
+        await self._claim()
+        try:
+            if self.state.public_quotes:
+                await self.state.exchange_tape.start(self.app)
+            self.started = self.state.exchange_clock()
+            self.scheduler = AsyncIOScheduler(timezone=UTC)
+            self.scheduler.add_listener(self._skip, EVENT_JOB_MAX_INSTANCES | EVENT_JOB_MISSED)
+            for name, job in self.cycles.items():
+                self.scheduler.add_job(
+                    self.run, "interval", seconds=job.interval, args=[name], id=name,
+                    next_run_time=datetime.now(UTC), max_instances=1, coalesce=True, misfire_grace_time=None,
+                )
+            self.scheduler.start()
+        except BaseException:
+            await self.stop()
+            raise
+
+    async def stop(self):
+        scheduler, self.scheduler = self.scheduler, None
+        if scheduler and scheduler.running:
+            scheduler.pause()
+            # Finish the current transaction before releasing leadership. A
+            # cancelled, incomplete unit of work is rolled back by its session.
+            if self._active:
+                _, unfinished = await asyncio.wait(self._active.copy(), timeout=8)
+                for task in unfinished:
+                    task.cancel()
+                await asyncio.gather(*unfinished, return_exceptions=True)
+            scheduler.shutdown(wait=False)
+            await asyncio.sleep(0)
+        try:
+            if self.state.public_quotes and (scheduler or self._connection):
+                await self.state.exchange_tape.stop()
+        finally:
+            if self._connection:
+                await self._connection.close(timeout=3)
+                self._connection = None
+
+    def _skip(self, event):
+        self.cycles[event.job_id].skipped += 1
+        self.metrics.skips.labels(event.job_id).inc()
+
+    async def _invoke(self, name, now):
+        state, tape = self.state, self.state.exchange_tape
+        if name == "settlement":
+            return await state.exchange_sweeper.sweep()
+        if name == "accounting":
+            count = await state.exchange_accounting.sweep()
+            return count, state.exchange_accounting.last_failures
+        if name == "publish":
+            return await tape.publish(self.app, now), 0
+        if name == "comparisons":
+            await tape.data.refresh_comparisons()
+            return len(tape.data.comparisons), 0
+        if name == "references":
+            if not await tape.data.refresh_references(now):
+                self.cycles[name].retry_at = now + 300
+            return len(tape.data.references), 0
+        if name == "retention":
+            async with state.db.session_factory.begin() as session:
+                await tape.prune(session, now)
+            return len(tape.latest), 0
+        raise ValueError("Unknown exchange job")
+
+    async def run(self, name):
+        job = self.cycles[name]
+        now = self.state.exchange_clock()
+        if not self.scheduler or job.running or now < job.retry_at:
+            return
+        job.running = True
+        job.retry_at = 0
+        task = asyncio.current_task()
+        self._active.add(task)
+        start = monotonic()
+        count, failures = None, 0
+        try:
+            with self.metrics.operation("job." + name) as span:
+                await self._claim()
+                self._leased.add(task)
+                count, failures = await self._invoke(name, now)
+                if failures:
+                    span.set_attribute("result", "error")
+        except asyncio.CancelledError:
+            if not self.scheduler or self.leader:
+                raise
+            failures = 1
+        except Exception as exc:
+            failures = 1
+            if not job.streak or job.streak % 30 == 0:
+                log.warning("Exchange job %s failed (%s)", name, type(exc).__name__)
+        finally:
+            self._leased.discard(task)
+            self._active.discard(task)
+            job.running = False
+        job.at = self.state.exchange_clock()
+        job.duration_ms = round((monotonic() - start) * 1000)
+        job.processed, job.failed = count, failures
+        job.runs += 1
+        job.failures += failures
+        if failures:
+            job.streak += 1
+            self.metrics.faults.labels(name).inc(failures)
+            if name == "comparisons":
+                job.retry_at = job.at + min(10 * 2 ** min(job.streak, 5), 300)
+        else:
+            if job.streak:
+                log.info("Exchange job %s recovered", name)
+            job.streak = 0
+            job.last_ok = job.at
+            self.metrics.healthy.labels(name).set(job.at)
+
+    def snapshot(self):
+        state, now = self.state, self.state.exchange_clock()
+        active = bool(self.scheduler and self.scheduler.running)
+        jobs = {
+            name: dict(asdict(job), status=job.status(active, self.started, now))
+            for name, job in self.cycles.items()
+        }
+        alerts = [name for name, job in jobs.items() if job["status"] in ("delayed", "error")]
+        if active and not self.leader:
+            alerts.append("lease")
+        if active and state.public_quotes and now - self.started > 15:
+            from .public_data import CRYPTO
+            tape = state.exchange_tape
+            if not any(s in tape.latest and tape.frame(s, now).tradable for s in CRYPTO):
+                alerts.append("feed")
+        queues = {"research": state.exchange_lab.runs, "archive": state.exchange_lab.reads,
+                  "scan": state.exchange_workshop, "preview": state.exchange_workshop.previews}
+        compute = {name: {"busy": len(queue.pending), "capacity": queue.capacity} for name, queue in queues.items()}
+        return dict(started=self.started, active=active, leader=self.leader, jobs=jobs,
+                    alerts=alerts, compute=compute, cache=state.exchange_feed.stats())

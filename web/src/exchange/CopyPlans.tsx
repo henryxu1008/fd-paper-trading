@@ -100,6 +100,7 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
   const t = useT();
   const { busy, checking, unavailable, run, actionError } = useExchange();
   const [alias, setAlias] = useState("");
+  const [performance, setPerformance] = useState(false);
   const [failed, setFailed] = useState(false);
   const own = plan.origin === "strategy" || plan.origin === "bot";
   const joining = operation === "publish";
@@ -116,7 +117,7 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
     event.preventDefault();
     if (!valid || busy || unavailable) return;
     const id = plan.id;
-    const ok = await run(operation === "publish" ? { action: "strategy_publish", id, alias, share_performance: true }
+    const ok = await run(operation === "publish" ? { action: "strategy_publish", id, alias, share_performance: performance }
       : operation === "unpublish" ? { action: "strategy_unpublish", id }
       : { action: "copy_control", id, operation });
     if (ok) close();
@@ -129,13 +130,17 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
       {joining && <>
         <p>{t("本机其他用户可以跟单，并查看别名、交易对、指标参数、运行时间、是否持仓和跟单人数。",
           "Local users can copy this strategy and see your alias, market, indicators, start time, position status and follower count.")}</p>
-        <p>{t("发布期间的模拟成交会公开已实现回报率、胜率和成交次数，不公开金额。",
-          "Realized return, win rate and fill count for simulated trades during publication are public. Amounts stay private.")}</p>
         <label className="input-row"><span>{t("公开别名", "Public alias")}</span>
           <input autoComplete="off" value={alias} maxLength={20} onChange={e => setAlias(e.target.value.trim())} />
         </label>
         <p>{t("使用 3 至 20 个字母、数字或下划线。不要填写真实身份信息。",
           "Use 3–20 letters, digits or underscores. Do not enter identifying information.")}</p>
+        <label className="mirror">
+          <input type="checkbox" checked={performance} disabled={busy} onChange={e => setPerformance(e.target.checked)} />
+          {t("公开模拟绩效（可选）", "Share simulated performance (optional)")}
+        </label>
+        <p>{t("勾选后公开本次发布期间的已实现回报率、胜率和成交次数，不公开金额。不勾选也可以被跟单。",
+          "Shares realized return, win rate and fill count during this listing. Amounts stay private. Other users can still copy you if you leave this unchecked.")}</p>
       </>}
       {operation === "unpublish" && <p>{t("你自己的策略会继续运行。", "Your own strategy will keep running.")}</p>}
       {own && (joining || plan.publication_id) && <p>{t("撤下、暂停或结束公开策略会让所有跟单计划退出。恢复策略后需重新发布。",

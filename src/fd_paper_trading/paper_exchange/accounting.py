@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from contextlib import suppress
 from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException
 from uuid import UUID
@@ -141,19 +140,10 @@ class Accounting:
 
     def __init__(self, app):
         self.app = app
-        self.task: asyncio.Task | None = None
+        self.last_failures = 0
         self._locks = WeakValueDictionary()
         self._slots = asyncio.Semaphore(2)
         self._manual = RateLimiter(rate=0.5, burst=4)
-
-    def start(self):
-        self.task = asyncio.create_task(self._run(), name="exchange-accounting")
-
-    async def stop(self):
-        if self.task:
-            self.task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self.task
 
     async def report(self, owner: UUID, *, force=False, background=False):
         if force and not self._manual.allow(owner):
@@ -221,17 +211,11 @@ class Accounting:
                .order_by(r.checked_at.asc().nulls_first(), Wallet.user_id).limit(20))
         async with state.db.session_factory() as session:
             owners = (await session.scalars(due)).all()
+        self.last_failures = 0
         for owner in owners:
             try:
                 await self.report(owner, background=True)
             except Exception:
+                self.last_failures += 1
                 log.exception("Could not reconcile a practice wallet")
         return len(owners)
-
-    async def _run(self):
-        while True:
-            try:
-                await self.sweep()
-            except Exception:
-                log.exception("Could not enumerate practice wallets for reconciliation")
-            await asyncio.sleep(10)

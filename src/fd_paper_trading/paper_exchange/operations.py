@@ -18,7 +18,8 @@ from .rules import number
 
 class AuditFilters(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    action: Literal["grant_admin", "revoke_admin", "credit", "debit", "enable", "disable", "revoke"] | None = None
+    action: Literal["grant_admin", "revoke_admin", "credit", "debit", "enable", "disable", "revoke",
+                    "social_hide", "social_dismiss"] | None = None
     q: str = Field("", max_length=320)
     start: date | None = None
     end: date | None = None
@@ -99,11 +100,10 @@ async def overview(db, state) -> dict:
             quotes["closed"] += 1
         else:
             quotes["open" if row["open"] else "stale"] += 1
-    worker = state.exchange_sweeper
-    cycle = worker.last_cycle
-    running = bool(worker.task and not worker.task.done())
-    status = ("stopped" if not running else "starting" if not cycle else
-              "delayed" if now - cycle["at"] > 3 * state.exchange_tape.tick + 10 else
-              "error" if cycle["failures"] else "ok")
+    platform = state.exchange_runtime.snapshot()
+    job = platform["jobs"]["settlement"]
+    cycle = ({"at": job["at"], "wallets": job["processed"], "duration_ms": job["duration_ms"],
+              "failures": job["failed"]} if job["runs"] else None)
     return {"time": now, "source": state.exchange_tape.name, "counts": dict(counters), "quotes": quotes,
-            "worker": {"status": status, "last": cycle, "failures": worker.failures}}
+            "worker": {"status": job["status"], "last": cycle, "failures": job["failures"]},
+            "platform": platform}

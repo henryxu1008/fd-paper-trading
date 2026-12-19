@@ -19,7 +19,7 @@ type User = {
 };
 type Action = "disable" | "enable" | "revoke" | "credit" | "debit";
 type Audit = {
-  id: number; actor: string; target: string; action: Action | "grant_admin" | "revoke_admin";
+  id: number; actor: string; target: string; action: Action | "grant_admin" | "revoke_admin" | "social_hide" | "social_dismiss";
   reason: string; amount?: string | null; time: number;
 };
 type Users = { total: number; active: number; users: User[]; next: number | null };
@@ -38,6 +38,7 @@ const labels: Record<Audit["action"], [string, string]> = {
   revoke: ["撤销登录与 API 令牌", "Revoke sessions and API tokens"],
   credit: ["增加练习金", "Credit practice funds"], debit: ["扣减练习金", "Debit practice funds"],
   grant_admin: ["授予管理员权限", "Grant admin access"], revoke_admin: ["撤销管理员权限", "Revoke admin access"],
+  social_hide: ["隐藏社区内容", "Hide community content"], social_dismiss: ["驳回社区举报", "Dismiss report"],
 };
 
 function ManageUser({ admin, user, close, success }: {
@@ -156,6 +157,7 @@ function AdminConsole({ admin }: { admin: Portfolio["user"] }) {
   return <div className="wallet operator-console">
     <div className="page-top"><h1>{t("管理后台", "Administration")}</h1>
       <a className="outline" href="/support?staff=1">{t("客服工作台", "Support desk")}</a>
+      <a className="outline" href="/social?tab=reports">{t("社区举报", "Community reports")}</a>
       <button className="outline" onClick={refresh} disabled={page.isFetching}>
         <IconRefresh size={16} />{t("刷新", "Refresh")}
       </button>
@@ -187,7 +189,7 @@ function AdminConsole({ admin }: { admin: Portfolio["user"] }) {
       {page.isError ? <div className="operator-error">
         <p role="alert" className="down">{localError(page.error, t)}</p>
         <button className="outline" onClick={refresh}>{t("重试", "Retry")}</button>
-      </div> : !data ? <Loading /> : "worker" in data ? <Monitor value={data} /> : "users" in data ? <Table
+      </div> : !data ? <Loading /> : "worker" in data ? <Monitor value={data} admin={admin.id} /> : "users" in data ? <Table
         columns={[t("用户", "User"), t("状态", "Status"), t("活跃会话", "Sessions"), t("注册日期", "Registered") + " (UTC)",
           t("交易账户余额", "Trading cash") + " (USDT)", t("资金账户", "Funding") + " (USDT)"]}
         rows={data.users.map(user => ({ key: user.id, cells: [

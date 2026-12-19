@@ -16,7 +16,7 @@ from .catalogue import TIMEFRAMES
 from .matching import COPY_FILLS
 from .models import CandleRecord, Entry, ResearchReport, Trade
 from .review import ledger_events
-from .workshop import BoundedJobs
+from .jobs import BoundedJobs
 
 
 def _calculate(settings, series):
@@ -42,9 +42,10 @@ async def _existing(session, owner, request_id, settings):
 
 
 class Laboratory:
-    def __init__(self, sessions, tape):
+    def __init__(self, sessions, tape, telemetry=None):
         self.sessions = sessions
-        self.reads, self.runs = BoundedJobs(), BoundedJobs()
+        self.reads = BoundedJobs("archive", telemetry)
+        self.runs = BoundedJobs("research", telemetry)
         # Spawn avoids inheriting PostgreSQL sockets and the live market cache on Linux.
         self.workers = ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn"))
         self.archive = Archive(sessions, tape, self.workers)

@@ -2,14 +2,13 @@
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from ...paper_exchange import bots, copying
 from ...paper_exchange.service import Exchange
 from ..errors import APIError
 from .exchange_security import private
-from .exchange_strategies import Lab
 from .paper_exchange import Quoted, _Amount, _Symbol, _exchange, _limit_orders
 
 router = APIRouter(prefix="/exchange", tags=["local spot bots"], dependencies=[Depends(private)])
@@ -48,10 +47,13 @@ class StartRecurring(Recurring, Quoted):
 async def preview(
     payload: Annotated[Grid | Recurring, Field(discriminator="bot")],
     exchange: Annotated[Exchange, Depends(_exchange)],
-    workshop: Lab,
+    request: Request,
 ) -> dict:
-    if not workshop.previews.allow(exchange.user_id):
-        raise APIError("rate_limited", "Too many strategy previews", 429)
+    # Pricing a grid is a synchronous quote read. Do not take a backtest
+    # slot or use the budget needed to place or cancel funded orders.
+    if not request.app.state.bot_preview_limiter.allow(exchange.user_id):
+        raise APIError("rate_limited", "Too many bot previews", 429)
+    await exchange.session.rollback()
     now = exchange.clock()
     fields = payload.model_dump(exclude_none=True)
     copying.funding(fields)

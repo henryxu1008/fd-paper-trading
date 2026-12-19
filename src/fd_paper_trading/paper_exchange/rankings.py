@@ -7,7 +7,7 @@ from .matching import COPY_FILLS
 from .models import CopyPlan, Entry, Publication
 
 
-def with_performance(query, now: int, days: int):
+def with_performance(query, now: int, days: int, *, listings: set[str] | None = None):
     # A publication id is rotated on every opt-in, even when the alias and
     # private plan are reused. Exclude followers, pre-publication and manual
     # fills. Read only frozen ledger facts, never the owner's current balance.
@@ -30,8 +30,11 @@ def with_performance(query, now: int, days: int):
             Entry.occurred_at <= now,
         )
         .group_by(Publication.id)
-        .subquery()
     )
+    # A profile or feed page must not aggregate every unrelated strategy.
+    if listings is not None:
+        fills = fills.where(Publication.id.in_(listings))
+    fills = fills.subquery()
     stats = func.json_build_object(
         "fills", func.coalesce(fills.c.fills, 0), "exits", func.coalesce(fills.c.exits, 0),
         "wins", func.coalesce(fills.c.wins, 0), "realized_pct", fills.c.realized_pct,

@@ -16,7 +16,7 @@
 
 ## V2.5 至 V3.4 交付计划
 
-版本按依赖关系排列。P0 表示其他功能依赖的基础能力，P1 表示核心功能扩展，P2 表示体验或集成扩展。仍以本机模拟交易为边界。[V2.5 和 V2.6](https://github.com/henryxu1008/fd-paper-trading/pull/13) 已交付。本次覆盖 V2.7 和 V2.8，V2.9 及以后为后续计划。
+版本按依赖关系排列。P0 表示其他功能依赖的基础能力，P1 表示核心功能扩展，P2 表示体验或集成扩展。仍以本机模拟交易为边界。[V2.5 和 V2.6](https://github.com/henryxu1008/fd-paper-trading/pull/13) 已交付。[V2.7 和 V2.8](https://github.com/henryxu1008/fd-paper-trading/pull/14) 已交付。本次覆盖 V2.9 和 V3.0，V3.1 及以后为后续计划。
 
 | 版本 | 优先级 | 交付内容 | 验收重点 |
 | --- | --- | --- | --- |
@@ -62,6 +62,8 @@
 - V2.6 对应[专业量化回测](http://127.0.0.1:38981/research)和[模拟成交、指标、报告与复算](./research.md)。
 - V2.7 对应[高级现货订单、分片与排队](./advanced.md)和[订单中心](http://127.0.0.1:38981/orders)。
 - V2.8 对应[资金核对、异常与日结](./accounting.md)、[本机加密备份和恢复演练](./recovery.md)。
+- V2.9 对应[交易社区](http://127.0.0.1:38981/social)和[授权、主页与举报处理](./social.md)。
+- V3.0 对应[采集、计算、调度与监控](./platform.md)和[容器部署及重启演练](./containers.md)。
 - [本机验证脚本](../../scripts/test-paper-exchange.ps1)使用独立临时数据库。加上 `-Browser` 会构建并运行桌面和手机端浏览器测试。
 
 ## 架构与交付顺序

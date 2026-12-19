@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from fd_paper_trading.api.routes import paper_exchange as routes
+from fd_paper_trading.paper_exchange import feed as snapshots
 from fd_paper_trading.paper_exchange.market import quote_at
 from fd_paper_trading.paper_exchange.service import Exchange
 from test_exchange_risk import Samples
@@ -88,10 +89,10 @@ async def test_market_coalescing_and_read_only_account_frames(venue, monkeypatch
     v.clock.now += 120
     stale = await wallet(v)
     assert stale["active"] and stale["history"]["entries"][0]["kind"] == "PREMIUM"
-    market = AsyncMock(wraps=routes._market_data)
-    view = AsyncMock(wraps=routes.observed_portfolio)
-    monkeypatch.setattr(routes, "_market_data", market)
-    monkeypatch.setattr(routes, "observed_portfolio", view)
+    market = AsyncMock(wraps=snapshots._market_data)
+    view = AsyncMock(wraps=snapshots.observed_portfolio)
+    monkeypatch.setattr(snapshots, "_market_data", market)
+    monkeypatch.setattr(snapshots, "observed_portfolio", view)
     with monkeypatch.context() as guard:
         guard.setattr(Exchange, "synchronize", AsyncMock(side_effect=AssertionError("a read advanced matching")))
         await asyncio.gather(*(routes._snapshot(state, BTC.symbol, "1m") for _ in range(8)))

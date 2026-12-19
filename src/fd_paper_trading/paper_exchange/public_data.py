@@ -300,17 +300,6 @@ class PublicData:
             except (TypeError, KeyError, ValueError, InvalidOperation, OverflowError):
                 continue
 
-    async def comparisons_loop(self):
-        delay = 10
-        while True:
-            try:
-                await self.refresh_comparisons()
-                delay = 10
-            except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
-                delay = min(delay * 2, 300)
-                log.warning("Comparison feed unavailable (%s), retry in %ds", type(error).__name__, delay)
-            await asyncio.sleep(delay)
-
     async def stream(self):
         channels = ["ticker", "depth20", "aggTrade", *("kline_" + tf for tf in TIMEFRAMES)]
         streams = "/".join(f"{s.lower()}@{ch}" for s in CRYPTO for ch in channels)
@@ -339,22 +328,19 @@ class PublicData:
                 await asyncio.sleep(delay)
                 delay = min(30, delay * 2)
 
-    async def references_loop(self):
+    async def refresh_references(self, now: int):
         from .sessions import public_session, warm_sessions
 
-        while True:
-            now = int(time.time())
-            try:
-                await asyncio.to_thread(warm_sessions, now)
-                updates = await asyncio.to_thread(_reference_data, self.reference_provider, now)
-                for symbol, row in updates.items():
-                    current = self.references.get(symbol)
-                    if not current or row[0]["observed_at"] > current[0]["observed_at"]:
-                        self.references[symbol] = row
-            except Exception:
-                log.exception("Could not refresh delayed references")
-            active = any(public_session(symbol, now)["open"] for symbol in REFERENCES)
-            await asyncio.sleep(60 if active else 300)
+        await asyncio.to_thread(warm_sessions, now)
+        updates = await asyncio.to_thread(_reference_data, self.reference_provider, now)
+        for symbol, row in updates.items():
+            current = self.references.get(symbol)
+            if not current or row[0]["observed_at"] > current[0]["observed_at"]:
+                self.references[symbol] = row
+        active = {symbol for symbol in REFERENCES if public_session(symbol, now)["open"]}
+        if active and not any(s in updates and now - updates[s][0]["observed_at"] <= 180 for s in active):
+            raise RuntimeError("No recent reference data during an open session")
+        return bool(active)
 
     def candles(self, pair: Pair, timeframe: str, limit: int) -> list:
         """Keep REST seeds off the quote path. Newer streaming bars win over older seeds."""

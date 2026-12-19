@@ -39,6 +39,9 @@ test("backtest a private strategy, share its signals and unwind another user's c
   await plan.getByRole("button", { name: "交易员入驻" }).click();
   const alias = "test_" + crypto.randomUUID().slice(0, 8);
   await modal.getByLabel("公开别名").fill(alias);
+  const performance = modal.getByLabel(/公开模拟绩效/);
+  await expect(performance).not.toBeChecked();
+  await performance.check();
   await modal.getByRole("button", { name: "确认公开策略" }).click();
   await expect(plan).toContainText(alias);
   await checkWidth(page, info, "published");
