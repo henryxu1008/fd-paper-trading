@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
-from sqlalchemy.pool import StaticPool
 
 
 class Base(DeclarativeBase):
@@ -31,8 +30,9 @@ def create_database(
 ) -> Database:
     """Create a ``Database`` bound to ``database_url``.
 
-    SQLite (used for tests/dev) needs ``check_same_thread=False`` and a
-    ``StaticPool`` so an in-memory database survives across sessions. Pool
+    Let the aiosqlite dialect select StaticPool for in-memory databases and
+    independent connections for files. Forcing a single connection on a file
+    lets one session roll back another session's transaction. Explicit pool
     sizing applies only to Postgres.
     """
     is_sqlite = database_url.startswith("sqlite")
@@ -40,7 +40,6 @@ def create_database(
     kwargs: dict = {}
     if is_sqlite:
         connect_args["check_same_thread"] = False
-        kwargs["poolclass"] = StaticPool
     else:
         if pool_size is not None:
             kwargs["pool_size"] = pool_size
