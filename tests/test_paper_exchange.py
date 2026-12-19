@@ -583,6 +583,8 @@ async def test_replay_caps_history_and_never_moves_the_venue_clock(venue):
     assert [s["time"] for s in samples] == [NOW - 4, NOW - 2, NOW]
     assert Decimal(samples[-1]["price"]) == price_at(BTC, NOW)
     assert Decimal(samples[-1]["ask"]) == quote_at(BTC, NOW).ask
+    earliest = (await venue.client.get(path + "&until=4")).json()["samples"]
+    assert [s["time"] for s in earliest] == [2, 4]
     assert venue.clock.now == NOW
 
 

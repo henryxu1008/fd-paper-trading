@@ -132,7 +132,7 @@ async def _snapshot(state, symbol, timeframe, limit=240):
 @router.get("/replay")
 async def replay(
     request: Request, response: Response, symbol: _Symbol,
-    until: int | None = Query(None, ge=86400), limit: int = Query(300, ge=1, le=300),
+    until: int | None = Query(None, ge=0), limit: int = Query(300, ge=1, le=300),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Read-only history of marks and the top of book. Never changes the venue clock."""

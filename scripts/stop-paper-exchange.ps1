@@ -22,7 +22,15 @@ if ($Listener) {
   if ($PSCmdlet.ShouldProcess("FD Paper on 127.0.0.1:$AppPort (PID $OwnerId)", 'Stop local simulator')) {
     Stop-Process -Id $OwnerId
     Wait-Process -Id $OwnerId -Timeout 10 -ErrorAction SilentlyContinue
-    if (Get-NetTCPConnection -LocalPort $AppPort -State Listen -ErrorAction SilentlyContinue) {
+    # Windows may briefly report the old listener after Python has exited.
+    # Never stop a replacement process if another service binds the same port.
+    $Deadline = [DateTime]::UtcNow.AddSeconds(5)
+    do {
+      $Remaining = Get-NetTCPConnection -LocalPort $AppPort -State Listen -ErrorAction SilentlyContinue
+      if (!$Remaining -or $Remaining.OwningProcess -ne $OwnerId) { break }
+      Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $Deadline)
+    if ($Remaining) {
       throw 'The port is still occupied. The database was left running.'
     }
   }

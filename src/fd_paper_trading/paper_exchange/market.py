@@ -19,7 +19,9 @@ _LOTS = 1_000_000
 
 def _rng(pair: Pair, day: int, stream: int):
     seed = int.from_bytes(pair.symbol.encode("ascii"), "big")
-    return np.random.Generator(np.random.PCG64([seed, day, stream]))
+    # The first UTC day of replay still needs a pre-epoch opening boundary.
+    # Keep the existing seeds for nonnegative dates.
+    return np.random.Generator(np.random.PCG64([seed, day % (1 << 64), stream]))
 
 
 def _boundary(pair: Pair, day: int) -> float:
