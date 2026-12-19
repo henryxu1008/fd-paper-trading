@@ -32,3 +32,29 @@
   .demo-top { gap: 6px; }
   .demo-grid article { padding: 13px; }
 }
+
+.copy-buttons { display: flex; align-items: stretch; gap: 8px; }
+.copy-buttons button { flex: 1; font-size: 13px; padding: 8px 6px; }
+.demo-leaders .leader-pos { margin: 0 0 12px; font-size: 13px; }
+.copy-plans { display: grid; gap: 12px; }
+.copy-plans:not(:empty) { margin-bottom: 22px; }
+.copy-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; padding: 20px; gap: 18px; }
+.copy-name { display: grid; gap: 4px; }
+.copy-name a { font-weight: 600; }
+.copy-name span, .copy-name small, .copy-row dt, .copy-foot { font-size: 12px; }
+.copy-row dl, .copy-actions, .copy-foot { display: flex; gap: 12px; justify-content: space-between; flex-wrap: wrap; }
+.copy-row dl { border-left: 1px solid var(--line); padding-left: 20px; }
+.copy-row dd { font-weight: 600; font-size: 14px; margin-top: 5px; overflow-wrap: anywhere; }
+.copy-actions { gap: 6px; }
+.copy-actions .outline { font-size: 13px; padding: 6px 10px; }
+.copy-foot { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 12px; }
+.copy-foot a, .copy-name a:hover { color: var(--gold); }
+@media (max-width: 1080px) {
+  .copy-row { grid-template-columns: minmax(0,1fr) auto; gap: 14px; }
+  .copy-row dl { grid-column: 1 / -1; grid-row: 2; border-left: none; padding: 0; }
+}
+@media (max-width: 730px) {
+  .copy-row { padding: 16px; grid-template-columns: minmax(0,1fr); }
+  .copy-row dl { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .copy-actions .outline { flex: 1; }
+}

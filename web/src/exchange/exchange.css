@@ -365,3 +365,24 @@ body:has(dialog[open]) { overflow: hidden; }
   .source-banner > :nth-child(2) { flex: 1; text-align: center; }
   .position-actions { flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; }
 }
+
+.money-dialog { width: min(490px, calc(100% - 24px)); }
+.money-dialog h2 { font-size: 20px; margin: 0 26px 18px 0; }
+.money-form { display: grid; gap: 14px; min-width: 0; }
+.money-form p { font-size: 13px; line-height: 1.65; margin: 0; }
+.money-form .primary { width: 100%; min-height: 43px; }
+.money-form .input-row { min-width: 0; }
+.money-form .form-row b { overflow-wrap: anywhere; }
+.money-form select { min-width: 120px; text-align: right; }
+.money-switch, .risk-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.money-switch { border-radius: 7px; background: var(--bg); padding: 3px; }
+.money-switch button { color: var(--sub); padding: 8px 4px; border-radius: 5px; font-size: 14px; }
+.money-switch button[aria-pressed="true"] { background: var(--raised); color: var(--gold); }
+.money-form .mirror { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.mirror input { accent-color: var(--gold); }
+.transfer-route { justify-content: space-between; background: var(--bg); border-radius: 8px; padding: 14px; gap: 10px; }
+.transfer-route svg { color: var(--gold); }
+@media (max-width: 430px) {
+  .risk-pair { grid-template-columns: minmax(0,1fr); }
+  .money-form { gap: 12px; }
+}

@@ -1,16 +1,19 @@
 """Read models for the local wallet, open risk and paged, append-only cash history."""
 
+import csv
+import io
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
-from .catalogue import PAIRS
-from .models import Entry, Holding, Trade
+from . import assets, copying
+from .catalogue import DAY, GRANT, PAIRS
+from .models import Entry, EquityPoint, Holding, Trade, Wallet
 from .rules import ZERO, cash, futures_value, number, option_payout, threshold
 from .service import Exchange
 
 
-async def history(exchange: Exchange, before: int | None = None) -> dict:
+async def history(exchange: Exchange, before: int | None = None, section="all", leader=None, symbol=None) -> dict:
     query = (
         select(Entry, Trade)
         .outerjoin(Trade, (Trade.id == Entry.trade_id) & (Trade.user_id == Entry.user_id))
@@ -18,12 +21,24 @@ async def history(exchange: Exchange, before: int | None = None) -> dict:
     )
     if before is not None:
         query = query.where(Entry.sequence < before)
+    conversion = Entry.detail["from_asset"].astext.is_not(None)
+    if section == "assets":
+        query = query.where(or_(Entry.kind.in_(assets.CASH_EVENTS), conversion))
+    if section == "trading":
+        query = query.where(Entry.trade_id.is_not(None), ~conversion)
+    if section == "copy":
+        query = query.where(Entry.kind.startswith("COPY_"))
+    if leader:
+        query = query.where(Entry.detail["leader"].astext == leader)
+    if symbol:
+        query = query.where(or_(Trade.symbol == symbol, Entry.detail["symbol"].astext == symbol))
     rows = (await exchange.session.execute(query.order_by(Entry.sequence.desc()).limit(51))).all()
     entries = []
     for entry, trade in rows[:50]:
         record = {
             "sequence": entry.sequence, "time": entry.occurred_at, "kind": entry.kind,
             "amount": number(entry.amount), "balance": number(entry.balance),
+            "fee": number(entry.fee),
             "request_id": str(entry.request_id) if entry.request_id else None,
         }
         if trade:
@@ -35,7 +50,7 @@ async def history(exchange: Exchange, before: int | None = None) -> dict:
                 id=str(trade.id), product=trade.product, symbol=trade.symbol, side=trade.side,
                 quantity=number(trade.quantity), price=number(price),
                 realized_pnl=number(trade.realized_pnl) if final or entry.kind == "SELL" else None,
-                fee=number(entry.fee), limit_price=number(trade.limit_price), leverage=trade.leverage,
+                limit_price=number(trade.limit_price), leverage=trade.leverage,
                 strike=number(trade.strike), expires_at=trade.expires_at, created_at=trade.created_at,
                 entry_price=None if entry.kind in ("HOLD", "CANCEL") else number(trade.entry_price),
                 collateral=number(trade.collateral) if trade.product != "spot" else None,
@@ -43,6 +58,40 @@ async def history(exchange: Exchange, before: int | None = None) -> dict:
         record.update(entry.detail or {})
         entries.append(record)
     return {"entries": entries, "before": entries[-1]["sequence"] if len(rows) > 50 else None}
+
+
+async def export_csv(exchange: Exchange, section: str, leader: str | None, symbol: str | None):
+    # Use the very same owner-scoped keyset query as the UI. The cursor excludes
+    # entries appended after the first page without materializing the full ledger.
+    output = io.StringIO(newline="")
+    columns = ("sequence", "time", "kind", "symbol", "product", "side", "quantity", "price", "fee",
+               "realized_pnl", "amount", "balance", "funding_change", "funding_balance", "from_asset",
+               "sent", "to_asset", "received", "leader", "copy_id", "copy_change", "copy_cash", "reason",
+               "budget", "plan_pnl", "flow", "id", "request_id")
+    writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
+    writer.writeheader()
+    before = None
+    while True:
+        page = await history(exchange, before, section, leader, symbol)
+        writer.writerows(page["entries"])
+        yield output.getvalue()
+        output.seek(0)
+        output.truncate()
+        before = page["before"]
+        if before is None:
+            break
+
+
+async def performance(exchange: Exchange) -> list[dict]:
+    wallet = await exchange.session.get(Wallet, exchange.user_id)
+    if not wallet:
+        return []
+    since = max(wallet.reset_at, exchange.clock() - 30 * DAY)
+    points = await exchange.session.scalars(
+        select(EquityPoint).where(EquityPoint.user_id == wallet.user_id, EquityPoint.at >= since)
+        .order_by(EquityPoint.hour)
+    )
+    return [{"time": p.at, "equity": number(p.equity), "pnl": number(p.pnl)} for p in points]
 
 
 def _active(trade: Trade, mark: Decimal, fresh: bool) -> tuple[dict, Decimal]:
@@ -96,11 +145,28 @@ async def portfolio(exchange: Exchange) -> dict:
             futures += value
         else:
             options += value
+    plans = [copying.summary(p, exchange.frame(p.symbol, now)) for p in await copying.active(exchange)]
+    copies = sum((Decimal(p["equity"]) for p in plans), ZERO)
+    currencies = await assets.balances(exchange)
+    converted = sum((Decimal(row["value"]) for row in currencies), ZERO)
+    equity = wallet.available + reserved + spot_value + futures + options + wallet.funding + converted + copies
+    net_pnl = equity - GRANT - wallet.net_flow
+    # At most one observed point per hour, serialized by the wallet lock. No
+    # synthetic valuations are inserted for times without an observation.
+    hour = now // 3600
+    point = await exchange.session.get(EquityPoint, (wallet.user_id, hour))
+    if point is None:
+        exchange.session.add(EquityPoint(user_id=wallet.user_id, hour=hour, at=now, equity=equity, pnl=net_pnl))
+    elif point.at < wallet.reset_at:
+        point.at, point.equity, point.pnl = now, equity, net_pnl
     result = {
         "time": now, "currency": "USDT", "available": number(wallet.available),
         "sequence": wallet.sequence, "source": exchange.tape.name,
         "reserved": number(reserved), "spot": number(spot_value), "futures": number(futures),
-        "options": number(options), "equity": number(wallet.available + reserved + spot_value + futures + options),
+        "options": number(options), "equity": number(equity), "copy_value": number(copies),
+        "copies": plans, "currencies": currencies, "converted": number(converted),
+        "funding_account": number(wallet.funding), "net_flow": number(wallet.net_flow),
+        "pnl": number(net_pnl), "reset_at": wallet.reset_at,
         "holdings": positions, "active": active, "history": await history(exchange),
     }
     await exchange.session.commit()

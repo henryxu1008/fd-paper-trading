@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { IconX } from "@tabler/icons-react";
 import { amount, pairName, tone, utc } from "./format";
 import { useExchange } from "./data";
-import { eventLabel, productLabel, sideLabel, useT } from "./language";
+import { copyReason, eventLabel, productLabel, sideLabel, useT } from "./language";
 import type { Entry } from "./types";
 
 export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () => void }) {
@@ -21,6 +21,26 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
       <h2 id="entry-title">{t(...eventLabel[e.kind])} · #{e.sequence}</h2>
       <p>{utc(e.time, true)} UTC</p>
       <dl>
+        {e.funding_change && <><dt>{t("资金账户变动", "Funding change")}</dt><dd>{money(e.funding_change)}</dd></>}
+        {e.funding_balance && <><dt>{t("资金账户余额", "Funding balance")}</dt><dd>{money(e.funding_balance)}</dd></>}
+        {e.previous_value && <><dt>{t("重置前权益", "Equity before reset")}</dt><dd>{money(e.previous_value)}</dd></>}
+        {e.sent && e.received && <>
+          <dt>{t("转出", "Sent")}</dt><dd>{amount(e.sent)} {e.from_asset}</dd>
+          <dt>{t("收到", "Received")}</dt><dd>{amount(e.received)} {e.to_asset}</dd>
+        </>}
+        {e.leader && <>
+          <dt>{t("跟单交易员", "Demo trader")}</dt><dd>{e.leader}</dd>
+          {e.signal_at && <><dt>{t("信号周期截止", "Bar close")}</dt><dd>{utc(e.signal_at, true)} UTC</dd></>}
+          {e.budget && <><dt>{t("初始预算", "Budget")}</dt><dd>{money(e.budget)}</dd></>}
+          {e.copy_change && <><dt>{t("计划现金变动", "Copy cash change")}</dt><dd>{money(e.copy_change)}</dd></>}
+          {e.copy_cash && <><dt>{t("计划现金", "Copy cash")}</dt><dd>{money(e.copy_cash)}</dd></>}
+          {e.copy_quantity && <><dt>{t("剩余持仓", "Remaining")}</dt><dd>{amount(e.copy_quantity)} {m?.base}</dd></>}
+          {e.price && <><dt>{t("成交价格", "Fill price")}</dt><dd>{price(e.price)}</dd></>}
+          {e.reason && <><dt>{t("原因", "Reason")}</dt>
+            <dd>{copyReason[e.reason] ? t(...copyReason[e.reason]) : e.reason}</dd></>}
+          {e.plan_pnl != null && <><dt>{t("计划总损益", "Total plan P&L")}</dt>
+            <dd className={tone(e.plan_pnl)}>{money(e.plan_pnl)}</dd></>}
+        </>}
         {e.product && <><dt>{t("交易产品", "Product")}</dt>
           <dd>{m ? pairName(m) : e.symbol} · {t(...productLabel[e.product])}</dd></>}
         {e.side && <><dt>{t("方向", "Side")}</dt>
@@ -45,8 +65,8 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
         {e.plan?.trail_pct && <><dt>{t("移动止损", "Trailing stop")}</dt><dd>{e.plan.trail_pct}%</dd></>}
         {e.realized_pnl != null && <><dt>{t("已实现净损益", "Net realized P&L")}</dt>
           <dd className={tone(e.realized_pnl)}>{money(e.realized_pnl)}</dd></>}
-        <dt>{t("可用变动", "Cash change")}</dt><dd className={"entry-change " + tone(e.amount)}>{money(e.amount)}</dd>
-        <dt>{t("变动后余额", "Balance after")}</dt><dd>{money(e.balance)}</dd>
+        <dt>{t("交易可用变动", "Trading change")}</dt><dd className={"entry-change " + tone(e.amount)}>{money(e.amount)}</dd>
+        <dt>{t("交易可用余额", "Trading cash")}</dt><dd>{money(e.balance)}</dd>
       </dl>
       {!!e.fills?.length && <details className="fill-details">
         <summary>{t("逐档成交", "Depth fills")} · {e.fills.length}</summary>
@@ -54,7 +74,9 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
           <dt>{price(level.price)}</dt><dd>{amount(level.quantity)} {m?.base}</dd>
         </div>)}</dl>
       </details>}
-      {e.id && <dl className="ledger-ids"><dt>{t("订单编号", "Order ID")}</dt><dd>{e.id}</dd>
+      {(e.id || e.copy_id || e.request_id) && <dl className="ledger-ids">
+        {e.id && <><dt>{t("订单编号", "Order ID")}</dt><dd>{e.id}</dd></>}
+        {e.copy_id && <><dt>{t("跟单编号", "Plan ID")}</dt><dd>{e.copy_id}</dd></>}
         {e.parent_id && <><dt>{t("原委托", "Original order")}</dt><dd>{e.parent_id}</dd></>}
         {e.request_id && <><dt>{t("请求编号", "Request ID")}</dt><dd>{e.request_id}</dd></>}</dl>}
     </div>

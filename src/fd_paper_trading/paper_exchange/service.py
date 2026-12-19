@@ -11,10 +11,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.errors import APIError
-from ..execution.positions import apply_average_fill
+from . import assets
+from .copying import Copier
 from .catalogue import FUTURES_FEE, GRANT, LEVERAGES, PAIRS, Pair
 from .events import PROTECTION, check, synthetic_event
-from .matching import fill_facts, walk
+from .matching import fill_facts, settle_spot, walk
 from .models import Entry, Holding, Trade, Wallet
 from .rules import (
     FUNDING_INTERVAL, FUNDING_RATE, ZERO, cash, futures_payout, margin_cost, number,
@@ -132,25 +133,12 @@ class Exchange:
         pair, size = PAIRS[trade.symbol], trade.quantity
         buy = trade.side == "BUY"
         holding = await self._holding(pair.symbol)
-        # Round only the aggregate debit. VWAP is a display price, not a money input.
-        gross = sum(Decimal(f["price"]) * Decimal(f["quantity"]) for f in facts["fills"])
-        net, trade.fee = spot_amount(gross / pair.quote_per_usdt, buy)
+        if not buy and holding.quantity - holding.locked < size:
+            raise APIError("insufficient_position", "Insufficient unlocked quantity")
         trade.status, trade.finished_at = "FILLED", ts
-        realized = ZERO
-        if buy:
-            holding.cost_basis += net
-        else:
-            if holding.quantity - holding.locked < size:
-                raise APIError("insufficient_position", "Insufficient unlocked quantity")
-            basis = holding.cost_basis if size == holding.quantity else cash(holding.cost_basis * size / holding.quantity)
-            holding.cost_basis -= basis
-            realized = net - basis
-        effective = net * pair.quote_per_usdt / size
-        trade.realized_pnl = apply_average_fill(holding, trade.side, size, effective, realized)
-        if holding.quantity:
-            holding.avg_price = holding.cost_basis * pair.quote_per_usdt / holding.quantity
-        return self._book(wallet, trade, trade.side, release + (-net if buy else net), ts, fee=trade.fee,
-                          realized_pnl=number(realized) if not buy else None, **facts)
+        change, trade.fee, trade.realized_pnl = settle_spot(holding, pair, trade.side, facts)
+        return self._book(wallet, trade, trade.side, release + change, ts, fee=trade.fee,
+                          realized_pnl=number(trade.realized_pnl) if not buy else None, **facts)
 
     async def _hold(self, wallet, trade, ts):
         if self.active_count >= MAX_ACTIVE:
@@ -475,13 +463,20 @@ class Exchange:
                 raise APIError("idempotency_conflict", "Request ID already belongs to another action", 409)
             entry = previous
         else:
-            if intent["action"] != "cancel" and not 0 <= now - intent["quoted_at"] <= 16:
+            if "quoted_at" in intent and not 0 <= now - intent["quoted_at"] <= 16:
                 raise APIError("stale_price", "Refresh the price before trading", 409)
             if intent["action"] == "place":
                 entry = await self._place(wallet, intent, now)
+            elif intent["action"] == "copy_start":
+                entry = await Copier(self, wallet, now).start(intent)
+            elif intent["action"] == "copy_control":
+                entry = await Copier(self, wallet, now).control(intent)
+            elif intent["action"] == "asset":
+                entry = await assets.move(self, wallet, intent, now)
             else:
                 entry = await self._manage(wallet, intent, now)
             entry.request_id, entry.intent = request_id, intent
         await self.session.commit()
-        return {"replayed": bool(previous), "id": str(entry.trade_id), "event": entry.kind,
+        reference = entry.trade_id or (entry.detail or {}).get("copy_id") or entry.request_id
+        return {"replayed": bool(previous), "id": str(reference), "event": entry.kind,
                 "execution": entry.detail}

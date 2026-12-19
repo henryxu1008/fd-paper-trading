@@ -126,6 +126,7 @@ class PublicData:
         self.references = {}
         self.bars = {}
         self.live_bars = {}
+        self.closed = {}
         self.loading = {}
         self._requests = asyncio.Semaphore(3)
         self.offset = 0.0
@@ -164,6 +165,8 @@ class PublicData:
             ts = int(k["t"]) // 1000
             if ts not in recent or at > recent[ts][0]:
                 recent[ts] = at, candle(ts, k["o"], k["h"], k["l"], k["c"], k["v"])
+            if k.get("x"):
+                self.closed[key] = max(ts, self.closed.get(key, 0))
             if len(recent) > 3:
                 del recent[min(recent)]
         elif channel == "aggTrade":
@@ -240,6 +243,9 @@ class PublicData:
                     })
                     response.raise_for_status()
                     bars = [candle(r[0] // 1000, *r[1:6]) for r in response.json()]
+                    if len(bars) >= 2:
+                        key = symbol, timeframe
+                        self.closed[key] = max(bars[-2]["time"], self.closed.get(key, 0))
                 else:
                     bars = await asyncio.to_thread(_reference_candles, self.references[symbol][1], timeframe)
         except (httpx.HTTPError, TypeError, InvalidOperation, ValueError, KeyError, IndexError):

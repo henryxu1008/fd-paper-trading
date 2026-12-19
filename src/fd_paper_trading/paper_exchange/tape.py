@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import lru_cache
 from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +34,7 @@ class Tape(Protocol):
     tick: int
 
     def frame(self, symbol: str, now: int) -> Frame: ...
+    def completed(self, symbol: str, end: int, limit: int) -> list[dict]: ...
     async def snapshot(self, now: int, pair: Pair | None, timeframe: str, limit: int) -> dict: ...
     async def replay(self, session: AsyncSession, symbol: str, after: int, until: int) -> list[Frame]: ...
 
@@ -42,6 +44,10 @@ class SyntheticTape:
 
     name = "local_synthetic"
     tick = TICK
+
+    @lru_cache(maxsize=24)
+    def completed(self, symbol: str, end: int, limit: int) -> list[dict]:
+        return market.candles(PAIRS[symbol], end - TICK, "4h", limit)
 
     def frame(self, symbol: str, now: int) -> Frame:
         pair = PAIRS[symbol]

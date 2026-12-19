@@ -31,6 +31,7 @@ export interface Market {
 }
 
 export interface Rules {
+  rates?: Record<string, string>;
   funding_rate?: string;
   funding_interval?: number;
   tick: number;
@@ -101,6 +102,8 @@ export interface OpenTrade {
   unrealized_pnl: string | null;
 }
 export type EventKind = "GRANT" | "HOLD" | "CANCEL" | "BUY" | "SELL" | "OPEN" | "CLOSED" | "LIQUIDATED" | "PREMIUM" | "EXPIRED"
+  | "COPY_START" | "COPY_PAUSE" | "COPY_RESUME" | "COPY_EXIT" | "COPY_STOP" | "COPY_BUY" | "COPY_SELL" | "COPY_SKIP"
+  | "DEPOSIT" | "WITHDRAW" | "TRANSFER_IN" | "TRANSFER_OUT" | "CONVERT" | "RESET"
   | "PARTIAL_CLOSE" | "MARGIN" | "FUNDING" | "STOP_LOSS" | "TAKE_PROFIT" | "TRAILING" | "PROTECT";
 export type Protection = { take_profit?: string; stop_loss?: string; trail_pct?: string };
 export type TradePlan = Protection & {
@@ -108,6 +111,22 @@ export type TradePlan = Protection & {
   oco?: boolean; exit?: EventKind;
 };
 export interface Execution {
+  leader?: string;
+  copy_id?: string;
+  plan_pnl?: string;
+  copy_cash?: string;
+  copy_change?: string;
+  copy_quantity?: string;
+  budget?: string;
+  signal_at?: number;
+  funding_change?: string;
+  funding_balance?: string;
+  flow?: string;
+  from_asset?: string;
+  to_asset?: string;
+  sent?: string;
+  received?: string;
+  previous_value?: string;
   fills?: { price: string; quantity: string }[];
   remaining?: string;
   resting?: boolean;
@@ -141,7 +160,27 @@ export interface Entry extends Execution {
   fee?: string | null;
 }
 export interface Ledger { entries: Entry[]; before: number | null }
+export interface CopyPlan {
+  id: string; leader: string; symbol: string; status: "RUNNING" | "PAUSED" | "EXITING" | "SELLING";
+  budget: string; cash: string; pnl: string; equity: string; quantity: string; avg_price: string; mark: string;
+  stop_pct?: string; take_pct?: string; fixed?: string; fees: string; fills: number; reason?: string;
+  started_at: number; last_bar: number; fresh: boolean; realized_pnl: string;
+}
+export type Movement = "deposit" | "withdraw" | "transfer_in" | "transfer_out";
+export type AssetRequest =
+  | { operation: Movement; amount: string }
+  | { operation: "convert"; amount: string; from_asset: string; to_asset: string; quoted_at: number }
+  | { operation: "reset"; expected_sequence: number; confirm: "RESET" };
+
 export interface Portfolio {
+  copies?: CopyPlan[];
+  currencies?: { asset: string; amount: string; value: string }[];
+  copy_value?: string;
+  funding_account?: string;
+  net_flow?: string;
+  converted?: string;
+  pnl?: string;
+  reset_at?: number;
   sequence?: number;
   user: { id: string; email: string; created_at: string };
   time: number;
@@ -163,6 +202,9 @@ type Order = { symbol: string; quantity: string; quoted_at: number } & (
   | { product: "options"; side: "CALL" | "PUT"; duration: number; offset_ticks: number }
 );
 export type Action =
+  | ({ action: "asset" } & AssetRequest)
+  | { action: "copy_start"; leader: string; budget: string; fixed?: string; stop_pct?: string; take_pct?: string; mirror: boolean; quoted_at: number }
+  | { action: "copy_control"; id: string; operation: "pause" | "resume" | "stop" }
   | { action: "place"; order: Order }
   | { action: "cancel"; id: string }
   | { action: "close"; id: string; quoted_at: number; quantity?: string }

@@ -7,9 +7,10 @@ import "./terminal-responsive.css";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { useExchange } from "./data";
-import { amount, fmt, pairName, routeFor, signed, tone, utc } from "./format";
-import { eventLabel, productLabel, sideLabel, useLanguage, useT } from "./language";
+import { amount, pairName, routeFor, signed, tone, utc } from "./format";
+import { eventLabel, sideLabel, useLanguage, useT } from "./language";
 import { AssetIcon, Loading } from "./ui";
+import { AssetOverview } from "./AssetOverview";
 import { EntryDetail } from "./EntryDetail";
 import { PositionDialog, RiskSummary, type PositionAction } from "./Protection";
 import type { Entry, Ledger, Portfolio, Product } from "./types";
@@ -42,30 +43,74 @@ function Pair({ symbol, product = "spot" }: { symbol: string; product?: Product 
 
 function LedgerTable({ wallet }: { wallet: Portfolio }) {
   const t = useT();
+  const [params] = useSearchParams();
+  const [section, setSection] = useState(() => ["assets", "copy", "trading"].includes(params.get("section") ?? "") ? params.get("section")! : "all");
+  const [leader, setLeader] = useState(section === "copy" ? params.get("leader") ?? undefined : undefined);
+  const [symbol, setSymbol] = useState("");
+  const { snapshot } = useExchange();
+  const [downloading, setDownloading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const filters = { section, leader, symbol: symbol || undefined };
   const [pages, setPages] = useState<number[]>([]);
   const [selected, setSelected] = useState<Entry>();
   const cursor = pages[pages.length - 1];
+  const filtered = section !== "all" || !!symbol;
   const page = useQuery({
-    queryKey: ["exchange", "portfolio", "history", wallet.user.id, cursor],
-    enabled: !!cursor,
+    queryKey: ["exchange", "portfolio", "history", wallet.user.id, cursor, filters],
+    enabled: !!cursor || filtered,
+    refetchInterval: filtered && !cursor ? 5000 : false,
     queryFn: async ({ signal }) => (await api.get<Ledger>("/exchange/history", {
-      params: { before: cursor }, signal, timeout: 10000,
+      params: { before: cursor, ...filters }, signal, timeout: 10000,
     })).data,
   });
-  const data = cursor ? page.data : wallet.history;
+  const data = cursor || filtered ? page.data : wallet.history;
+  async function download() {
+    setFailed(false);
+    setDownloading(true);
+    try {
+      const csv = await api.get<Blob>("/exchange/history.csv", { params: filters, responseType: "blob", timeout: 30000 });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(csv.data);
+      link.download = "fd-paper-" + section + ".csv";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch { setFailed(true); }
+    finally { setDownloading(false); }
+  }
   const before = data?.before;
   return <>
+    <div className="ledger-tools">
+      <select aria-label={t("流水分类", "Event type")} value={section} onChange={e => {
+        setSection(e.target.value); setLeader(undefined); setPages([]);
+      }}>
+        <option value="all">{t("全部流水", "All events")}</option>
+        <option value="assets">{t("资金与兑换", "Funding & conversions")}</option>
+        <option value="trading">{t("自主交易", "Manual trades")}</option>
+        <option value="copy">{t("自动跟单", "Auto copy")}</option>
+      </select>
+      <select aria-label={t("交易对筛选", "Market filter")} value={symbol} onChange={e => {
+        setSymbol(e.target.value); setPages([]);
+      }}>
+        <option value="">{t("全部交易对", "All markets")}</option>
+        {snapshot?.markets.map(m => <option key={m.symbol} value={m.symbol}>{pairName(m)}</option>)}
+      </select>
+      {leader && <button className="outline" onClick={() => { setLeader(undefined); setPages([]); }}>{leader} ×</button>}
+      <button className="outline" disabled={downloading} onClick={() => void download()}>{t("导出 CSV", "Export CSV")}</button>
+      {failed && <span className="down" role="alert">{t("导出失败", "Export failed")}</span>}
+    </div>
     {data ? <Table columns={[
       t("时间 (UTC)", "Time (UTC)"), t("事件", "Event"), t("交易对", "Pair"),
       t("数量", "Size"), t("价格", "Price"), t("手续费", "Fee"), t("已实现损益", "Realized P&L"),
-      t("可用变动", "Change"), t("可用余额", "Available"),
+      t("交易可用变动", "Trading change"), t("交易可用余额", "Trading cash"),
     ]} rows={data.entries.map(e => ({
       key: e.sequence,
       cells: [<time dateTime={new Date(e.time * 1000).toISOString()}>{utc(e.time, true)}</time>,
-        <button className="ledger-event" onClick={() => setSelected(e)}>{t(...eventLabel[e.kind])}
-          {e.side && !["BUY", "SELL"].includes(e.kind) && <small>· {t(...sideLabel[e.side])}</small>}
+        <button className="ledger-event" onClick={() => setSelected(e)}>{e.from_asset ? t("货币兑换", "Conversion") : t(...eventLabel[e.kind])}
+          {e.leader && <small>· {e.leader}</small>}
+          {e.side && !e.leader && !["BUY", "SELL"].includes(e.kind) && <small>· {t(...sideLabel[e.side])}</small>}
           <IconChevronRight size={14} /></button>,
-        e.symbol ? <Pair symbol={e.symbol} product={e.product} /> : "—", amount(e.quantity), amount(e.price),
+        e.symbol ? <Pair symbol={e.symbol} product={e.product} /> : e.from_asset ? e.from_asset + " → " + e.to_asset : "—",
+        amount(e.quantity ?? e.sent ?? e.funding_change ?? e.budget), amount(e.price),
         amount(e.fee), pnl(e.realized_pnl), <span className={tone(e.amount)}>{amount(e.amount)}</span>, amount(e.balance)],
     }))} /> : <Loading retry={page.isError ? () => void page.refetch() : undefined} />}
     {selected && <EntryDetail entry={selected} onClose={() => setSelected(undefined)} />}
@@ -186,19 +231,7 @@ export function Wallet() {
     <div className="page-top"><h1>{t("我的钱包", "My wallet")}</h1>
       <Link className="outline" to="/account">{t("账户中心", "Account")}<IconArrowRight size={15} /></Link>
     </div>
-    <section className="panel balances">
-      <div>
-        <p>{t("账户总权益", "Total equity")} · {t("模拟 USDT", "Practice USDT")}</p>
-        <strong>{fmt(wallet.equity, 4)}</strong>
-      </div>
-      <dl>{[
-        [t("可用练习金", "Available"), wallet.available], [t("挂单冻结", "Cash on hold"), wallet.reserved],
-        [t("现货市值", "Spot value"), wallet.spot], [t("合约权益", "Perpetual equity"), wallet.futures],
-        [t("期权内在价值", "Option intrinsic value"), wallet.options],
-      ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{amount(value)}</dd></div>)}</dl>
-      <nav>{(["spot", "futures", "options"] as const).map(p =>
-        <Link key={p} className={p === "spot" ? "primary" : "outline"} to={routeFor(p, "BTCUSDT")}>{t(...productLabel[p])}</Link>)}</nav>
-    </section>
+    <AssetOverview wallet={wallet} />
     <Activity />
     <p className="wallet-note">{t("权益按最近标记价格计算，未扣预计平仓费用。期权仅按内在价值计价。练习金无现金价值。",
       "Equity uses the last marks before closing fees. Options are valued at intrinsic value. All funds are virtual.")}</p>
