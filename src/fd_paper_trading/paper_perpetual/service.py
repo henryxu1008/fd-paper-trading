@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Decimal
-from typing import Literal, cast
+from typing import Callable, Literal, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -18,10 +18,12 @@ from ..isolated_contract import (
     opening_amounts,
     unrealized_pnl,
 )
+from ..paper_markets.domain import quote_state, utcnow
+from ..paper_markets.models import ExerciseMarketTick
+from ..paper_markets.service import MarketAuthority
 from ..persistence.repositories import AccountRepository
 from .models import ExerciseJournal, ExercisePosition, ExerciseReceipt, ExerciseRequest, ExerciseWallet
 
-_MARKS = {"RESET": Decimal("50000.00"), "UP": Decimal("62000.00"), "DOWN": Decimal("38000.00")}
 _LEVERAGES = (1, 2, 5, 10)
 _GRANT = Decimal("10000")
 _STEP = Decimal("0.000001")
@@ -70,10 +72,14 @@ def _receipt(receipt: ExerciseReceipt) -> dict:
 
 
 class PaperPerpetual:
-    def __init__(self, session: AsyncSession, user_id: UUID, account_id: UUID) -> None:
+    def __init__(
+        self, session: AsyncSession, user_id: UUID, account_id: UUID, *, clock: Callable[[], datetime] = utcnow,
+    ) -> None:
         self.session = session
         self.user_id = user_id
         self.account_id = account_id
+        self.clock = clock
+        self.market = MarketAuthority(session, user_id)
 
     async def _lock_wallet(self) -> ExerciseWallet:
         if self.session.get_bind().dialect.name != "postgresql":
@@ -96,7 +102,7 @@ class PaperPerpetual:
         if wallet is None:
             raise RuntimeError("Exercise wallet missing after initialization")
         if created is not None:
-            self._book(wallet, "GRANT", _GRANT, datetime.now(UTC))
+            self._book(wallet, "GRANT", _GRANT, self.clock())
         return wallet
 
     def _book(self, wallet: ExerciseWallet, kind: str, amount: Decimal, now: datetime) -> None:
@@ -110,9 +116,10 @@ class PaperPerpetual:
     async def _position(self) -> ExercisePosition | None:
         return await self.session.get(ExercisePosition, self.user_id)
 
-    async def _snapshot(self, wallet: ExerciseWallet) -> dict:
+    async def _snapshot(self, wallet: ExerciseWallet, quote: ExerciseMarketTick, now: datetime) -> dict:
         await self.session.flush()
-        mark = _MARKS[wallet.scenario]
+        mark = quote.price
+        observed_at = int(quote.observed_at.timestamp())
         position = await self._position()
         current = None
         equity = wallet.available
@@ -146,7 +153,9 @@ class PaperPerpetual:
         )).all()
         return {
             "market": {
-                "symbol": "BTC-USDT", "mark_price": _number(mark), "scenario": wallet.scenario,
+                "symbol": "BTC-USDT", "mark_price": _number(mark), "scenario": quote.scenario,
+                "observed_at": observed_at, "source": "local_synthetic", "market_state": "open",
+                "quote_state": quote_state(observed_at, int(now.timestamp())),
                 "quantity_step": format(_STEP, "f"), "leverage_options": list(_LEVERAGES),
                 "fee_rate": format(_FEE, "f"),
             },
@@ -169,7 +178,9 @@ class PaperPerpetual:
 
     async def snapshot(self) -> dict:
         wallet = await self._lock_wallet()
-        result = await self._snapshot(wallet)
+        now = self.clock()
+        quote = await self.market.initialize(now, scenario=wallet.scenario)
+        result = await self._snapshot(wallet, quote, now)
         await self.session.commit()
         return result
 
@@ -187,26 +198,29 @@ class PaperPerpetual:
         position = await self._position()
         if position is not None and position.account_id != self.account_id:
             raise APIError("position_in_other_account", "The active position belongs to another one of your accounts", 409)
-        now = datetime.now(UTC)
+        now = self.clock()
         if action == "open":
             if position is not None:
                 raise APIError("position_exists", "Close the active position before opening another", 409)
-            receipt = self._open(wallet, fields, now)
+            quote = await self.market.execution_quote(now)
+            receipt = self._open(wallet, fields, now, quote.price)
         elif action == "close":
             if position is None or fields["position_id"] != str(position.id):
                 raise APIError("position_not_active", "The selected position is not active", 409)
-            receipt = await self._settle(wallet, position, now, liquidation=False)
+            quote = await self.market.execution_quote(now)
+            receipt = await self._settle(wallet, position, now, quote.price, liquidation=False)
         elif action == "scenario":
-            wallet.scenario = fields["scenario"]
+            quote = await self.market.scenario(now, request_id, fields["scenario"], wallet.scenario)
+            wallet.scenario = quote.scenario
             receipt = None
-            if position is not None and is_liquidatable(_arithmetic(position), _MARKS[wallet.scenario]):
-                receipt = await self._settle(wallet, position, now, liquidation=True)
+            if position is not None and is_liquidatable(_arithmetic(position), quote.price):
+                receipt = await self._settle(wallet, position, now, quote.price, liquidation=True)
         else:
             raise RuntimeError("Unknown exercise action")
 
         result = {
             "receipt": _receipt(receipt) if receipt is not None else None,
-            "snapshot": await self._snapshot(wallet),
+            "snapshot": await self._snapshot(wallet, quote, now),
         }
         self.session.add(ExerciseRequest(
             user_id=self.user_id, client_request_id=request_id, payload=payload, result=result,
@@ -214,14 +228,13 @@ class PaperPerpetual:
         await self.session.commit()
         return {"replayed": False, **result}
 
-    def _open(self, wallet: ExerciseWallet, fields: dict, now: datetime) -> ExerciseReceipt:
+    def _open(self, wallet: ExerciseWallet, fields: dict, now: datetime, price: Decimal) -> ExerciseReceipt:
         quantity = Decimal(fields["quantity"])
         leverage = fields["leverage"]
         if not _STEP <= quantity <= 10 or quantity % _STEP or leverage not in _LEVERAGES:
             raise APIError("invalid_order", "Quantity or leverage is outside the exercise rules", 400)
         if wallet.reserved != _ZERO:
             raise RuntimeError("An inactive exercise wallet must not hold collateral")
-        price = _MARKS[wallet.scenario]
         position = ExercisePosition(
             user_id=self.user_id, id=uuid4(), account_id=self.account_id,
             side=fields["side"], quantity=quantity, leverage=leverage, entry_price=price,
@@ -239,11 +252,10 @@ class PaperPerpetual:
         return self._record(position, "OPEN", price, position.opening_fee, _ZERO, now)
 
     async def _settle(
-        self, wallet: ExerciseWallet, position: ExercisePosition, now: datetime, *, liquidation: bool,
+        self, wallet: ExerciseWallet, position: ExercisePosition, now: datetime, price: Decimal, *, liquidation: bool,
     ) -> ExerciseReceipt:
         if wallet.reserved != position.margin:
             raise RuntimeError("Exercise collateral invariant failed")
-        price = _MARKS[wallet.scenario]
         figure = closing_pnl(_arithmetic(position), price, close_fee_rate=position.trade_fee_rate)
         # Collateral alone absorbs losses: an adverse gap cannot debit spare
         # wallet funds. Charge only the fee that can be paid from proceeds.

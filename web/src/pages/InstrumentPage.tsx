@@ -1,4 +1,4 @@
-import { useParams } from "react-router-dom";
+import { Navigate, useParams } from "react-router-dom";
 import { useUI } from "../store/ui";
 import PriceChart from "../components/PriceChart";
 import OrderTicket from "../components/OrderTicket";
@@ -10,6 +10,9 @@ export default function InstrumentPage() {
   const activeAccountId = useUI((s) => s.activeAccountId);
 
   if (!symbol) return <div className="muted">No symbol.</div>;
+  if (LOCAL_PAPER && symbol.toUpperCase().replace("/", "-") === "XAU-USD") {
+    return <Navigate to="/markets?symbol=XAU-USD" replace />;
+  }
   if (LOCAL_PAPER) return <PaperMarket symbol={symbol} accountId={activeAccountId} />;
 
   return (
