@@ -53,11 +53,10 @@ def __getattr__(name: str):
     if name == "build_market_data_provider":
         from ..config import Settings
         from .simulated import SimulatedMarketDataProvider
-        from .polygon import PolygonMarketDataProvider
-        from .fd_open_data import FdOpenDataMarketDataProvider
-        from .astock import AstockMarketDataProvider
 
-        def build_market_data_provider(settings: Settings) -> MarketDataProvider:
+        def build_market_data_provider(
+            settings: Settings, *, force_simulated: bool = False,
+        ) -> MarketDataProvider:
             """Select a market-data provider through the source registry.
 
             Selection logic and the whole deprecation window live in
@@ -66,6 +65,14 @@ def __getattr__(name: str):
             No source name appears here (change task 3.3) — swapping a source is
             a declarations edit, not a code edit.
             """
+            # The isolated paper entry point must not consult external source
+            # settings (or import those providers) even if a caller set them.
+            if force_simulated:
+                return SimulatedMarketDataProvider()
+
+            from .polygon import PolygonMarketDataProvider
+            from .fd_open_data import FdOpenDataMarketDataProvider
+            from .astock import AstockMarketDataProvider
             from .provider import AssetClass
             from .selection import (
                 PROVIDER_FD_OPEN_DATA,

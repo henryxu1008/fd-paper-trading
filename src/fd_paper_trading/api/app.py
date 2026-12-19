@@ -128,14 +128,10 @@ def create_app(
     )
     app.state.settings = settings
     app.state.paper_only = paper_only
-    if paper_only:
-        from ..marketdata.simulated import SimulatedMarketDataProvider
-
-        provider = SimulatedMarketDataProvider()
-    elif market_data_provider is not None:
+    if market_data_provider is not None and not paper_only:
         provider = market_data_provider
     else:
-        provider = build_market_data_provider(settings)
+        provider = build_market_data_provider(settings, force_simulated=paper_only)
     app.state.market_data_provider = provider
     app.state.execution_service = PaperExecutionService(
         provider=provider,

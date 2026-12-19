@@ -41,6 +41,18 @@ def _settings(**kw):
     return SimpleNamespace(**base)
 
 
+def test_local_paper_profile_ignores_external_source_settings():
+    from fd_paper_trading.marketdata import build_market_data_provider
+
+    settings = _settings(
+        market_data_source_id="must-not-be-resolved",
+        fd_open_data_mcp_url="https://not-connected.example.invalid/mcp",
+    )
+    provider = build_market_data_provider(settings, force_simulated=True)
+    assert provider.is_simulated is True
+    assert provider.get_instrument("BTC-USD").quote_currency == "USD"
+
+
 def test_unset_selects_simulated():
     sel = resolve_selection(_settings())
     assert sel.provider == PROVIDER_SIMULATED
