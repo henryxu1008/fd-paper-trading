@@ -73,7 +73,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
     (positive ? Number(trigger) <= Number(m.ask) : Number(trigger) >= Number(m.bid))) ?
     (positive ? t("触发价应高于卖一价。", "Stop must exceed the ask.") : t("触发价应低于买一价。", "Stop must be below the bid."))
     : limit !== undefined && !validAmount(limit, m.precision) ?
-    t(`限价必须为正，最多 ${m.precision} 位小数。`, `Enter a positive limit with up to ${m.precision} decimal places.`)
+    t("限价必须为正，最多 {digits} 位小数。", "Enter a positive limit with up to {digits} decimal places.")
+      .replace("{digits}", String(m.precision))
     : !validTicks ? t("请输入 1 至 100 的整数点数。", "Enter 1 to 100 whole ticks.")
     : !validAmount(qty) ? t("请输入正数，最多 9 位整数、6 位小数。", "Use a positive quantity with up to 9 whole and 6 decimal digits.")
     : !calc.selling && calc.notional.lt(1) ? t("委托价值至少为 1 USDT。", "Order value must be at least 1 USDT.")

@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.errors import APIError
-from . import assets
+from . import assets, inbox
 from .copying import Copier
 from .catalogue import FUTURES_FEE, GRANT, LEVERAGES, PAIRS, Pair
 from .events import PROTECTION, check, synthetic_event
@@ -119,6 +119,7 @@ class Exchange:
             kind=kind, amount=amount, balance=wallet.available, occurred_at=ts, fee=fee, detail=facts,
         )
         self.session.add(entry)
+        inbox.on_entry(self, entry, trade)
         return entry
 
     async def _holding(self, symbol: str) -> Holding:
@@ -238,6 +239,8 @@ class Exchange:
         reason = check(trade, frame)
         if reason:
             self._close(wallet, trade, frame, ts, reason)
+        elif not pending:
+            inbox.warn(self, trade, ts, frame)
         return opened
 
     async def _place(self, wallet, intent, now):
@@ -418,8 +421,12 @@ class Exchange:
                 trades.append(child)
                 schedule(child)
             self.children.clear()
+        current = [t for t in trades if t.status in ACTIVE]
+        for trade in current:
+            if trade.status == "ACTIVE":
+                inbox.warn(self, trade, now, self.frame(trade.symbol, now))
         await self.session.flush()
-        return wallet, now, [t for t in trades if t.status in ACTIVE]
+        return wallet, now, current
 
     async def _manage(self, wallet, intent, now):
         trade = await self.session.scalar(

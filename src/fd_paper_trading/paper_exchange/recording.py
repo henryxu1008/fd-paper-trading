@@ -10,7 +10,7 @@ from sqlalchemy import delete, func, select
 from ..api.errors import APIError
 from ..marketdata.provider import Quote
 from .catalogue import PAIRS, TIMEFRAMES
-from .models import RecordedQuote, Trade
+from .models import PriceAlert, RecordedQuote, Trade
 from .public_data import CRYPTO, REFERENCES, PublicData
 from .rules import number
 from .tape import Frame
@@ -95,9 +95,11 @@ class RecordedTape:
             for symbol, (at, _) in self.latest.items():
                 oldest = (select(func.min(Trade.checked_at))
                           .where(Trade.symbol == symbol, Trade.status.in_(("PENDING", "ACTIVE"))).scalar_subquery())
+                alert = (select(func.min(PriceAlert.checked_at))
+                         .where(PriceAlert.symbol == symbol).scalar_subquery())
                 await session.execute(delete(RecordedQuote).where(
                     RecordedQuote.symbol == symbol,
-                    RecordedQuote.at < func.least(min(at, now - 900), func.coalesce(oldest, now)),
+                    RecordedQuote.at < func.least(min(at, now - 900), oldest, alert),
                 ).execution_options(synchronize_session=False))
         await session.commit()
         self.latest.update(updates)

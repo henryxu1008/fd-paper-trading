@@ -44,6 +44,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
         assert venue.state.db.local_schemas == (LocalExerciseBase.metadata, ExchangeBase.metadata)
         assert classic.state.db.local_schemas == (LocalExerciseBase.metadata,)
         assert set(ExchangeBase.metadata.tables) == {
+            "exchange_messages", "exchange_alerts",
             "exchange_copy_plans", "exchange_balances", "exchange_equity",
             "exchange_quotes", "exchange_venue",
             "exchange_wallets", "exchange_holdings", "exchange_trades", "exchange_entries", "exchange_following",
@@ -416,7 +417,12 @@ async def test_history_pages_have_no_gap_even_with_newer_records(venue):
     rows = state["history"]["entries"]
     cursor = state["history"]["before"]
     assert len(rows) == 50 and cursor == 4
+    messages = await mailbox(v)
+    assert messages["unread"] == 52 and len(messages["items"]) == 30
     await submit(v, order())
+    older = await mailbox(v, before=messages["before"])
+    assert older["before"] is None and older["unread"] == 53
+    assert [m["sequence"] for m in messages["items"] + older["items"]] == list(range(53, 1, -1))
     tail = (await v.client.get(BASE + "/history", headers=v.auth, params={"before": cursor})).json()
     assert tail["before"] is None
     assert [r["sequence"] for r in rows + tail["entries"]] == list(range(53, 0, -1))
@@ -633,9 +639,13 @@ async def test_recorded_book_staleness_cancel_and_gap_protection(venue):
         async with v.app.state.db.session_factory() as session:
             await tape.record(session, t)
     await publish(NOW, 100)
+    alerts = BASE + "/alerts"
+    alert = {"symbol": BTC.symbol, "direction": "above", "target": "101"}
+    assert (await v.client.post(alerts, headers=v.auth, json=alert)).status_code == 200
     pending = await submit(v, order(quantity="2", limit_price="90"))
     v.clock.now += 6
     assert not tape.frame(BTC.symbol, v.clock.now).tradable
+    assert (await v.client.post(alerts, headers=v.auth, json={**alert, "target": "102"})).status_code == 409
     await submit(v, order(quoted_at=v.clock.now, quantity="2"), status=409)
     await submit(v, {"request_id": str(uuid4())}, f"/{pending['id']}/cancel")
     assert Decimal((await wallet(v))["available"]) == 10000
@@ -652,6 +662,11 @@ async def test_recorded_book_staleness_cancel_and_gap_protection(venue):
     samples = (await v.client.get(BASE + "/replay?symbol=BTCUSDT")).json()["samples"]
     assert [s["time"] - NOW for s in samples] == [0, 15, 25, 30]
     assert Decimal(samples[2]["ask"]) == 86
+    await publish(NOW + 40, 101)
+    await publish(NOW + 50, 99)
+    await v.app.state.exchange_sweeper.sweep()
+    messages = (await mailbox(v, category="price"))["items"]
+    assert [(r["kind"], r["time"]) for r in messages] == [("PRICE_ABOVE", NOW + 40)]
     # Restarted marks can value a position but may not authorize another fill.
     tape.ready.clear()
     await submit(v, order(quoted_at=v.clock.now, quantity="2"), status=409)
@@ -695,6 +710,9 @@ async def test_funded_copy_is_opt_in_isolated_idempotent_and_uses_shared_depth(v
         "COPY_STOP", "COPY_SELL", "COPY_EXIT", "COPY_RESUME", "COPY_PAUSE", "COPY_BUY", "COPY_START",
     ]
     assert all(r["copy_id"] == ident for r in rows)
+    copies = [m for m in (await mailbox(v))["items"] if m.get("leader")]
+    assert [m["kind"] for m in copies] == ["COPY_SELL", "COPY_BUY"]
+    assert all(m["copy_id"] == ident for m in copies)
     assert "realized_pnl" not in rows[0]
     assert Decimal(rows[0]["plan_pnl"]) == Decimal(rows[1]["realized_pnl"])
     assert Decimal(rows[0]["plan_pnl"]) == Decimal(state["available"]) - Decimal(initial["available"])
@@ -910,3 +928,102 @@ async def test_copy_tracks_filled_entries_and_exits_then_reuses_its_own_cash(ven
     await command(v, "/copies/" + plan["id"], operation="stop")
     rows = (await wallet(v))["history"]["entries"]
     assert sum(Decimal(r["realized_pnl"]) for r in rows if r["kind"] == "COPY_SELL") == Decimal(rows[0]["plan_pnl"])
+
+
+async def mailbox(v, auth=None, **params):
+    r = await v.client.get(BASE + "/messages", headers=auth or v.auth, params=params)
+    assert r.status_code == 200 and r.headers["cache-control"] == "private, no-store"
+    return r.json()
+
+
+async def test_inbox_is_private_atomic_and_read_cursor_does_not_clear_arrivals(venue):
+    v = venue
+    other = await user(v.client)
+    for path in ("/messages", "/alerts"):
+        assert (await v.client.get(BASE + path)).status_code == 401
+    payload = order()
+    await submit(v, order(quantity="9999999"), status=400)
+    await submit(v, order(limit_price="1000"))
+    assert (await mailbox(v))["unread"] == 0
+    filled = await submit(v, payload)
+    assert (await submit(v, payload))["replayed"]
+    first = await mailbox(v, category="trade")
+    assert first["unread"] == 1 and len(first["items"]) == 1
+    row = first["items"][0]
+    assert row["trade_id"] == filled["id"] and row["sequence"] == 3 and row["kind"] == "BUY"
+    assert Decimal(row["quantity"]) == Decimal("0.01")
+    assert not (await mailbox(v, other))["items"]
+    route = BASE + "/messages/read"
+    assert (await v.client.post(route, headers=other, json={"id": row["id"]})).status_code == 404
+    await submit(v, order(side="SELL"))
+    state = await wallet(v)
+    assert state["inbox"]["unread"] == 2 and state["inbox"]["kind"] == "SELL"
+    for _ in range(2):
+        marked = await v.client.post(route, headers=v.auth, json={"through": first["latest_id"]})
+        assert marked.status_code == 200 and marked.json()["unread"] == 1
+    unseen = (await mailbox(v, unread=True))["items"]
+    assert [r["kind"] for r in unseen] == ["SELL"]
+    assert (await v.client.post(route, headers=v.auth, json={"id": unseen[0]["id"]})).json()["unread"] == 0
+    assert (await wallet(v))["sequence"] == state["sequence"]
+
+
+async def test_price_alerts_replay_reversals_once_without_wallet_trades(venue):
+    from fd_paper_trading.paper_exchange.sweeper import ExchangeSweeper
+
+    v = venue
+    before = await wallet(v)
+    path = BASE + "/alerts"
+    mark = price_at(BTC, NOW)
+    target = mark - 50
+    async def create(price, direction="below"):
+        return await v.client.post(path, headers=v.auth, json={
+            "symbol": BTC.symbol, "direction": direction, "target": str(price),
+        })
+    assert (await create(mark)).status_code == 400
+    assert (await create(mark - Decimal(".001"))).status_code == 400
+    assert (await create(target, "above")).status_code == 400
+    responses = await asyncio.gather(create(target), create(target))
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    remove = path + "/" + (await create(mark + 100, "above")).json()["id"]
+    other = await user(v.client)
+    assert not (await v.client.get(path, headers=other)).json()
+    assert (await v.client.delete(remove, headers=other)).status_code == 404
+    assert (await v.client.delete(remove, headers=v.auth)).status_code == 204
+    assert (await wallet(v))["inbox"]["alerts"] == 1
+    v.clock.now += 3600
+    hit = first_crossing(BTC, NOW, v.clock.now, target, below=True)
+    assert hit and price_at(BTC, v.clock.now) > target
+    await asyncio.gather(ExchangeSweeper(v.app).sweep(), ExchangeSweeper(v.app).sweep())
+    messages = await mailbox(v, category="price")
+    assert len(messages["items"]) == messages["unread"] == 1
+    fired = messages["items"][0]
+    assert fired["kind"] == "PRICE_BELOW" and fired["time"] == hit
+    assert Decimal(fired["price"]) == price_at(BTC, hit)
+    assert not (await v.client.get(path, headers=v.auth)).json()
+    state = await wallet(v)
+    assert state["sequence"] == before["sequence"] and state["equity"] == before["equity"]
+
+
+async def test_warnings_fire_once_before_expiry_and_near_liquidation(venue):
+    v = venue
+    sweep = v.app.state.exchange_sweeper.sweep
+    opened = await submit(v, order(product="futures", side="SHORT", leverage=100))
+    await submit(v, order(product="options", side="PUT", duration=60))
+    await submit(v, order(product="options", side="CALL", duration=300))
+    risk = (await mailbox(v, category="risk"))["items"]
+    assert len(risk) == 1 and risk[0]["kind"] == "LIQUIDATION_RISK"
+    assert risk[0]["trade_id"] == opened["id"] and Decimal(risk[0]["liquidation_price"]) > price_at(BTC, NOW)
+    for elapsed, expected in [(44, []), (46, ["OPTION_DUE"]), (60, ["EXPIRED", "OPTION_DUE"]),
+                              (240, ["OPTION_DUE", "EXPIRED", "OPTION_DUE"])]:
+        v.clock.now = NOW + elapsed
+        await sweep()
+        await sweep()
+        rows = (await mailbox(v, category="option"))["items"]
+        assert [r["kind"] for r in rows] == expected
+    v.clock.now += DAY
+    await sweep()
+    risk = (await mailbox(v, category="risk"))["items"]
+    assert [m["kind"] for m in risk] == ["LIQUIDATED", "LIQUIDATION_RISK"]
+    assert [m["kind"] for m in (await mailbox(v, category="option"))["items"]] == [
+        "EXPIRED", "OPTION_DUE", "EXPIRED", "OPTION_DUE"
+    ]

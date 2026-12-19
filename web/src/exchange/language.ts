@@ -1,16 +1,32 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { Category, EventKind, Product, Side } from "./types";
+import japanese from "./locales/ja.json";
+import { traditional } from "./locales/traditional";
 
-export type Language = "zh" | "en";
+export const languages = { zh: "简体中文", "zh-TW": "繁體中文", en: "English", ja: "日本語" };
+export type Language = keyof typeof languages;
+export const htmlLang = (lang: Language) => lang === "zh" ? "zh-CN" : lang;
+export const isLanguage = (value: unknown): value is Language =>
+  typeof value === "string" && Object.prototype.hasOwnProperty.call(languages, value);
 type Words = [string, string];
 export type Translate = (chinese: string, english: string) => string;
-const chinese: Translate = zh => zh;
-const english: Translate = (_, en) => en;
+export const translate: Record<Language, Translate> = {
+  zh: zh => zh,
+  en: (_, en) => en,
+  "zh-TW": traditional,
+  ja: (zh, en) => Object.prototype.hasOwnProperty.call(japanese, zh) ? japanese[zh as keyof typeof japanese] : en,
+};
 export const useLanguage = create<{ lang: Language; set: (lang: Language) => void }>()(persist(
-  set => ({ lang: "zh", set: lang => set({ lang }) }), { name: "fd-exchange-language" },
+  set => ({ lang: "zh", set: lang => set({ lang }) }), {
+    name: "fd-exchange-language",
+    merge: (saved, current) => {
+      const lang = (saved as { lang?: unknown } | null)?.lang;
+      return isLanguage(lang) ? { ...current, lang } : current;
+    },
+  },
 ));
-export const useT = () => useLanguage(state => state.lang === "zh" ? chinese : english);
+export const useT = () => useLanguage(state => translate[state.lang]);
 
 export const categoryLabel: Record<Category, Words> = {
   commodities: ["大宗商品", "Commodities"], crypto: ["加密货币", "Crypto"],
@@ -47,6 +63,10 @@ export const eventLabel: Record<EventKind, Words> = {
 };
 
 const errors: Record<string, Words> = {
+  invalid_alert: ["请选择高于或低于当前价格的有效目标价。", "Choose a valid target above or below the current mark."],
+  duplicate_alert: ["该价格提醒已存在。", "This alert is already active."],
+  too_many_alerts: ["每个账户最多可有 30 条生效中的提醒。", "Up to 30 active alerts per account."],
+  alert_missing: ["提醒已触发或已删除。", "Alert was triggered or removed."],
   invalid_copy: ["请检查预算、每笔金额和保护比例。", "Check the budget, buy amount and percentages."],
   already_copying: ["已存在该交易员的跟单计划。", "An active plan already exists."],
   copy_state: ["计划状态已变化，请刷新。", "The plan changed. Refresh and try again."],

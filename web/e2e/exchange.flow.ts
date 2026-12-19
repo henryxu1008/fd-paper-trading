@@ -72,7 +72,7 @@ test("public playback is read-only and the account stream needs a valid token", 
     return await Promise.all([read(), read("invalid")]);
   });
   expect(publicFeed).toEqual(["BTCUSDT", "4401"]);
-  if (info.project.name === "mobile") await page.locator(".mobile-trade-tabs").getByText("图表").click();
+  if (info.project.use.isMobile) await page.locator(".mobile-trade-tabs").getByText("图表").click();
   await page.getByRole("button", { name: "行情回放" }).click();
   const replay = page.getByRole("dialog", { name: "行情回放" });
   const slider = replay.getByRole("slider");
@@ -165,4 +165,63 @@ test("funding, internal transfers, conversion, export and confirmed reset", asyn
   await dialog.getByRole("button", { name: "确认重置" }).click();
   await expect(balance).toHaveText("10,000.0000");
   await expect(page.locator(".ledger-event").filter({ hasText: "重置练习金" })).toBeVisible();
+});
+
+
+test("fills notify the owner and a price alert survives reload until removed", async ({ page }, info) => {
+  await register(page);
+  const mobile = info.project.use.isMobile;
+  const order = page.locator("#order");
+  await order.getByRole("button", { name: "市价单" }).click();
+  await order.getByPlaceholder("0.00").fill("0.002");
+  await order.getByRole("button", { name: "模拟买入 BTC" }).click();
+  const bell = page.locator(mobile ? '.mobile-dock a[href="/messages"]' : ".inbox-bell");
+  await expect(bell.locator(".inbox-count")).toHaveText("1");
+  await page.getByRole("link", { name: "设置价格提醒" }).click();
+  await expect(page.getByRole("combobox", { name: "交易对", exact: true })).toHaveValue("BTCUSDT");
+  const target = page.getByRole("textbox", { name: "目标价" });
+  const create = page.getByRole("button", { name: "创建提醒" });
+  await target.fill("1");
+  await expect(create).toBeDisabled();
+  await target.fill("95000");
+  await create.click();
+  const remove = page.getByRole("button", { name: /删除提醒 BTC/ });
+  await expect(remove).toBeVisible();
+  await page.reload();
+  await expect(remove).toBeVisible();
+  if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("alerts.png") });
+  await remove.click();
+  await expect(page.locator(".inbox-alerts")).toContainText("暂无价格提醒");
+  if (mobile) await page.getByRole("button", { name: "消息列表" }).click();
+  await expect(page.locator(".inbox-row.unread")).toBeVisible();
+  await expect(page.locator(".inbox-row.unread")).toContainText("现货买入");
+  if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("inbox.png") });
+  await page.getByRole("button", { name: "标为已读" }).click();
+  await expect(bell.locator(".inbox-count")).toHaveCount(0);
+  await page.getByRole("button", { name: /仅未读/ }).click();
+  await expect(page.locator(".inbox-feed")).toContainText("暂无未读消息");
+  await page.getByRole("button", { name: /仅未读/ }).click();
+  await page.locator(".inbox-row").getByRole("link", { name: /资金流水/ }).click();
+  await expect(page.getByLabel("交易对筛选")).toHaveValue("BTCUSDT");
+  await expect(page.locator(".ledger-event")).toHaveCount(1);
+  await bell.click();
+  await page.reload();
+  await expect(page.locator(".inbox-row")).toBeVisible();
+  await expect(page.locator(".inbox-row.unread")).toHaveCount(0);
+});
+
+test("new locales persist across reloads and the signed-in shell fits narrow screens", async ({ page }, info) => {
+  await register(page);
+  await page.goto("/messages");
+  const selector = page.getByLabel("Language", { exact: true });
+  for (const [locale, title] of [["ja", "通知センター"], ["zh-TW", "訊息中心"], ["en", "Messages"]]) {
+    await selector.selectOption(locale);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("lang", locale);
+    await expect(page.locator(".message-center h1")).toHaveText(title);
+    for (const width of info.project.use.isMobile ? [320, 375, 430, 516, 667] : [768, 951, 960, 1151, 1241, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+  }
 });

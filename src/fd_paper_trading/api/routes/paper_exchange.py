@@ -1,6 +1,7 @@
 """Loopback-only paper venue. Public quotes, authenticated account operations."""
 
 import asyncio
+from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -12,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...auth.dependencies import get_current_user, get_session
+from ...paper_exchange import inbox
 from ...paper_exchange.assets import RATES
 from ...paper_exchange.catalogue import (
     FUTURES_FEE, GRANT, LEVERAGES, QUANTITY_STEP, SPOT_FEE, TICKERS, TIMEFRAMES,
@@ -32,6 +34,19 @@ _Symbol = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Z]{5,12}$"
 _Asset = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Z]{2,8}$")]
 _Section = Literal["all", "assets", "trading", "copy"]
 _Money = Annotated[str, StringConstraints(strict=True, pattern=r"^(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,8})?$")]
+
+
+class AlertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    symbol: _Symbol
+    direction: Literal["above", "below"]
+    target: _Amount
+
+
+class ReadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: StrictInt | None = Field(None, gt=0, le=2**63 - 1)
+    through: StrictInt | None = Field(None, gt=0, le=2**63 - 1)
 
 
 class Command(BaseModel):
@@ -265,6 +280,37 @@ async def wallet(
     data = await portfolio(exchange)
     data["user"] = {"id": str(user.id), "email": user.email, "created_at": user.created_at.isoformat()}
     return data
+
+
+@router.get("/messages")
+async def messages(
+    response: Response, category: Literal["all", "price", "risk", "trade", "option"] = "all",
+    unread: bool = False, before: int | None = Query(None, gt=0, le=2**63 - 1),
+    exchange: Exchange = Depends(_exchange),
+) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await inbox.messages(exchange, category, unread, before)
+
+
+@router.post("/messages/read")
+async def read_messages(payload: ReadRequest, exchange: Exchange = Depends(_exchange)) -> dict:
+    return await inbox.mark_read(exchange, payload.id, payload.through)
+
+
+@router.get("/alerts")
+async def price_alerts(response: Response, exchange: Exchange = Depends(_exchange)) -> list[dict]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await inbox.alerts(exchange)
+
+
+@router.post("/alerts", dependencies=[Depends(_limit_orders)])
+async def add_alert(payload: AlertRequest, exchange: Exchange = Depends(_exchange)) -> dict:
+    return await inbox.create(exchange, resolve_pair(payload.symbol), payload.direction, Decimal(payload.target))
+
+
+@router.delete("/alerts/{alert_id}", status_code=204)
+async def remove_alert(alert_id: UUID, exchange: Exchange = Depends(_exchange)) -> None:
+    await inbox.cancel(exchange, alert_id)
 
 
 @router.get("/history")

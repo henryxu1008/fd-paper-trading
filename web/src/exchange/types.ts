@@ -173,6 +173,7 @@ export type AssetRequest =
   | { operation: "reset"; expected_sequence: number; confirm: "RESET" };
 
 export interface Portfolio {
+  inbox?: { unread: number; latest_id: number; alerts: number; kind?: import("./messageFormat").Message["kind"] | null; symbol?: string | null };
   copies?: CopyPlan[];
   currencies?: { asset: string; amount: string; value: string }[];
   copy_value?: string;
