@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { IconChevronDown, IconArrowRight, IconArrowsExchange, IconArrowDown, IconArrowUp } from "@tabler/icons-react";
 import { useExchange } from "./data";
@@ -8,12 +8,16 @@ import { fmt, pairName, routeFor, tone, utc } from "./format";
 import { AssetIcon, Change, Closed, Loading, Quote, Star } from "./ui";
 import { Ticker } from "./Shell";
 import { CategoryTabs } from "./Markets";
+import { ChartGroup } from "./ChartPane";
+import { WatchGroups, useWatchGroup } from "./WatchGroups";
+import { TerminalTools, Comparison, useDesk } from "./Desk";
 import TradingChart from "./TradingChart";
 import OrderTicket from "./OrderTicket";
 import { Activity } from "./Wallet";
 import type { Category, Detail, Level, Market, Product, Snapshot } from "./types";
 import "./terminal.css";
 import "./terminal-responsive.css";
+import "./desk.css";
 
 type Tab = "order" | "chart" | "book" | "markets";
 type Props = { product: Product; market: Market; snapshot: Snapshot; detail: Detail };
@@ -21,10 +25,15 @@ type Props = { product: Product; market: Market; snapshot: Snapshot; detail: Det
 function Sidebar({ product, market, snapshot, onChoose }: Props & { onChoose: () => void }) {
   const t = useT();
   const [category, setCategory] = useState<Category | "favorites">(market.category);
+  const watch = useWatchGroup();
+  const matching = snapshot.markets.filter(m =>
+    category === "favorites" ? watch.symbols.includes(m.symbol) : m.category === category);
   return <aside className="market-rail panel">
-    <CategoryTabs trading value={category} onChange={setCategory} />
+    <CategoryTabs trading favorites value={category} onChange={setCategory} />
+    {category === "favorites" && <WatchGroups markets={snapshot.markets} value={watch.name} select={watch.select} />}
     <div className="pair-list">
-      {snapshot.markets.filter(m => m.category === category).map(m =>
+      {!matching.length && <p className="empty">{t("点击交易对旁的星标加入自选。", "Star a pair to add it here.")}</p>}
+      {matching.map(m =>
         <Link key={m.symbol} to={routeFor(product, m.symbol)} onClick={onChoose}
           aria-current={m.symbol === market.symbol ? "page" : undefined}>
           <AssetIcon market={m} size={30} />
@@ -132,6 +141,8 @@ function Workspace(props: Props) {
   const { hash, search } = useLocation();
   const { signedIn } = useExchange();
   const [current, setCurrent] = useState<Tab>("order");
+  const desk = useDesk(market, setCurrent);
+  const group = useMemo(() => new ChartGroup(), [detail.timeframe, market.symbol]);
   const options = product === "options";
   const [limit, setLimit] = useState<string>();
   const intent = product === "spot" ? (new URLSearchParams(search).get("side") ?? "buy") + hash : product;
@@ -154,24 +165,37 @@ function Workspace(props: Props) {
     setCurrent("order");
     requestAnimationFrame(() => document.getElementById("order")?.scrollIntoView({ block: "nearest" }));
   };
-  return <div className={"workspace " + product + (signedIn ? " authenticated" : "")} data-tab={current}>
+  return <div className={"workspace " + product + (signedIn ? " authenticated" : "")}
+    data-tab={current} data-rail={desk.rail} data-tape={desk.tape} data-charts={desk.count}>
     {!options && <Ticker product={product === "spot" ? "trade" : "futures"} />}
     <div className="mobile-trade-tabs">
       {tabs.filter(tab => !options || tab.id !== "book").map(tab =>
         <button key={tab.id} onClick={() => setCurrent(tab.id)} aria-pressed={tab.id === current}>
           {tab.id === "markets" && <IconArrowsExchange size={15} />}{tab.text}</button>)}
     </div>
-    <div className="trade-layout">
+    <div className="trade-layout" ref={desk.grid}>
       <Sidebar {...props} onChoose={() => setCurrent("order")} />
+      <div className="desk-gutter market-divider" />
       <div className="trade-center">
         <PairHeader market={market} product={product} choose={() => setCurrent("markets")} />
+        <TerminalTools desk={desk} options={options} />
+        {market.source === "binance_spot" && <p className="feed-note" role="status">
+          Binance Spot · {market.transport === "secondary" ? t("备用线路", "Backup feed") : t("主线路", "Primary feed")}
+          {" · "}{utc(market.observed_at, true)} UTC
+          {!market.open && <b className="down"> · {t("报价过期，暂停撮合", "Stale quote, matching paused")}</b>}
+        </p>}
         {market.source === "yahoo_reference" && <p className="feed-note">{market.reference} · {t("延迟参考价，模拟盘口", "Delayed reference, simulated depth")} · {utc(market.observed_at, true)} UTC</p>}
+        <div className="chart-board">
         {snapshot.source === "public" && !detail.candles.length ? <p className="empty">
           {market.source === "unavailable" ? t("此指数仅在离线练习场提供。", "Index available in offline mode only.") :
             t("等待外部行情，暂不显示 K 线。", "Waiting for public candles.")}
-        </p> : <TradingChart detail={detail} market={market} option={options} />}
+        </p> : <TradingChart detail={detail} market={market} option={options} product={product}
+          group={group} choose={signedIn && !options ? pickPrice : undefined} />}
+        <Comparison desk={desk} markets={snapshot.markets} detail={detail} group={group} product={product} />
+        </div>
         {!sideTicket && ticket}
       </div>
+      <div className="desk-gutter ticket-divider" />
       <div className="trade-right">
         {sideTicket && ticket}
         {!options && <OrderBook market={market} detail={detail} choose={signedIn ? pickPrice : undefined} />}

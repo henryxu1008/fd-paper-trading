@@ -1,7 +1,9 @@
-import { bollingerbands, macd, rsi, sma, stochastic } from "technicalindicators";
+import { adx, atr, bollingerbands, ema, macd, rsi, sma, stochastic, vwap } from "technicalindicators";
 import type { Candle } from "./types";
 
-export const studies = ["MA", "BOLL", "MACD", "KDJ", "RSI"] as const;
+export const overlays = ["MA", "EMA", "BOLL", "VWAP"] as const;
+export const oscillators = ["MACD", "KDJ", "RSI", "ATR", "ADX"] as const;
+export const studies = [...overlays, ...oscillators] as const;
 export type Study = typeof studies[number];
 export type StudyLine = {
   label: string;
@@ -15,10 +17,24 @@ const line = (label: string, color: string, values: StudyLine["values"]): StudyL
 /** Libraries drop the warm-up periods. All series are right-aligned with the candle timestamps. */
 export function calculate(study: Study, candles: Candle[]): StudyLine[] {
   const values = candles.map(bar => Number(bar.close));
+  const prices = () => ({ high: candles.map(b => Number(b.high)), low: candles.map(b => Number(b.low)), close: values });
   switch (study) {
     case "MA":
       return [5, 10, 20, 30].map((period, i) =>
         line("MA" + period, [gold, pink, cyan, "#fa8c32"][i], sma({ period, values })));
+    case "EMA":
+      return [12, 26].map((period, i) => line("EMA" + period, i ? "#fe8fa0" : "#a3de80", ema({ period, values })));
+    case "VWAP":
+      // Anchor to the first candle in the requested history, not the current viewport.
+      return [line("VWAP", "#849dff", vwap({ ...prices(), volume: candles.map(b => b.volume) })
+        .map(price => Number.isFinite(price) ? price : undefined))];
+    case "ATR":
+      return [line("ATR14", cyan, atr({ ...prices(), period: 14 }))];
+    case "ADX": {
+      const data = adx({ ...prices(), period: 14 });
+      return [line("ADX", gold, data.map(r => r.adx)), line("+DI", "#0ecb81", data.map(r => r.pdi)),
+        line("−DI", "#f6465d", data.map(r => r.mdi))];
+    }
     case "BOLL": {
       const bands = bollingerbands({ values, period: 20, stdDev: 2 });
       return [
@@ -35,8 +51,7 @@ export function calculate(study: Study, candles: Candle[]): StudyLine[] {
       ];
     }
     case "KDJ": {
-      const raw = stochastic({ high: candles.map(b => Number(b.high)), low: candles.map(b => Number(b.low)),
-        close: values, period: 9, signalPeriod: 3 });
+      const raw = stochastic({ ...prices(), period: 9, signalPeriod: 3 });
       // Chinese KDJ uses two successive 1/3 smoothings of the stochastic value, seeded at 50.
       let k = 50, d = 50;
       const data = raw.map(({ k: rsv }) => {

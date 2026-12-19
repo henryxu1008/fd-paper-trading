@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
+from async_lru import alru_cache
 from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints
@@ -13,15 +14,15 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...auth.dependencies import get_current_user, get_session
-from ...paper_exchange import inbox
+from ...paper_exchange import inbox, risk
 from ...paper_exchange.assets import RATES
 from ...paper_exchange.catalogue import (
     FUTURES_FEE, GRANT, LEVERAGES, QUANTITY_STEP, SPOT_FEE, TICKERS, TIMEFRAMES,
 )
 from ...paper_exchange.leaders import EXAMPLES, leaderboard
 from ...paper_exchange.models import Following
-from ...paper_exchange.portfolio import export_csv, history, performance, portfolio
-from ...paper_exchange.rules import FUNDING_INTERVAL, FUNDING_RATE, PREMIUM_RATES, liquidation_preview, number
+from ...paper_exchange.portfolio import export_csv, history, observed_portfolio, performance
+from ...paper_exchange.rules import FUNDING_INTERVAL, PREMIUM_RATES, liquidation_preview, number
 from ...paper_exchange.service import Exchange, resolve_pair
 from ...persistence.models import User
 from ..errors import APIError
@@ -108,12 +109,15 @@ class ProtectiveOrder(Place, RiskFields):
 class Spot(ProtectiveOrder):
     product: Literal["spot"]
     side: Literal["BUY", "SELL"]
+    oco: StrictBool | None = None
 
 
 class Futures(ProtectiveOrder):
     product: Literal["futures"]
     side: Literal["LONG", "SHORT"]
     leverage: StrictInt
+    margin_mode: Literal["isolated", "cross"] | None = None
+    position_mode: Literal["hedge", "one_way"] | None = None
 
 
 class Options(Place):
@@ -163,17 +167,49 @@ async def markets(
 
 
 async def _snapshot(state, symbol, timeframe, limit=240):
+    return await state.exchange_feed.market(state.exchange_clock(), symbol, timeframe, limit)
+
+
+class ExchangeFeed:
+    """One in-flight market read per subscription and one valuation per owner per second."""
+
+    def __init__(self, state):
+        self.state = state
+        # Each venue owns both caches. Only immutable response data is shared.
+        self.market = alru_cache(maxsize=128, ttl=1)(self._market)
+        self.account = alru_cache(maxsize=256, ttl=1)(self._account)
+
+    async def close(self):
+        await self.market.cache_close()
+        await self.account.cache_close()
+
+    async def _market(self, now, symbol, timeframe, limit):
+        return await _market_data(self.state, now, symbol, timeframe, limit)
+
+    async def _account(self, owner, second):
+        state = self.state
+        async with state.db.session_factory() as session:
+            exchange = Exchange(session, owner, lambda: second, state.exchange_tape)
+            result = await observed_portfolio(exchange)
+            user = await session.get(User, owner)
+            result["user"] = {"is_admin": user.is_admin, "id": str(user.id),
+                              "email": user.email, "created_at": user.created_at.isoformat()}
+            return result
+
+
+async def _market_data(state, now, symbol, timeframe, limit):
     if timeframe not in TIMEFRAMES:
         raise APIError("invalid_timeframe", "Unknown candle interval")
     pair = resolve_pair(symbol) if symbol else None
     tape = state.exchange_tape
-    data = await tape.snapshot(state.exchange_clock(), pair, timeframe, limit)
+    data = await tape.snapshot(now, pair, timeframe, limit)
     if pair and data["detail"]["book"]["bids"]:
         quote = tape.frame(pair.symbol, data["time"]).quote
         data["detail"]["liquidation"] = liquidation_preview(quote.bid, quote.ask)
     data["rules"] = {
         "tick": tape.tick, "grant": str(GRANT), "spot_fee": str(SPOT_FEE), "futures_fee": str(FUTURES_FEE),
-        "funding_rate": str(FUNDING_RATE), "funding_interval": FUNDING_INTERVAL,
+        "funding_rate": number(risk.funding_rate((data.get("detail") or {}).get("book"))),
+        "risk_tiers": risk.tiers(), "funding_interval": FUNDING_INTERVAL,
         "quantity_step": str(QUANTITY_STEP), "leverages": LEVERAGES, "tickers": TICKERS,
         "premiums": {str(k): str(v) for k, v in PREMIUM_RATES.items()},
         "rates": {symbol: number(rate) for symbol, rate in RATES.items()},
@@ -224,6 +260,7 @@ async def stream(socket: WebSocket, symbol: _Symbol | None = None, timeframe: st
             await socket.close(code=4400)
             return
         token = hello.get("token")
+        previous = None
         while True:
             started = asyncio.get_running_loop().time()
             message = {"market": await _snapshot(state, symbol, timeframe)}
@@ -232,14 +269,14 @@ async def stream(socket: WebSocket, symbol: _Symbol | None = None, timeframe: st
                 if not identity:
                     await socket.close(code=4401)
                     return
-                async with state.db.session_factory() as session:
-                    exchange = Exchange(session, identity[0], state.exchange_clock, state.exchange_tape)
-                    message["account"] = await portfolio(exchange)
-                    user = await session.get(User, identity[0])
-                    message["account"]["user"] = {
-                        "is_admin": user.is_admin,
-                        "id": str(user.id), "email": user.email, "created_at": user.created_at.isoformat(),
-                    }
+                account = await state.exchange_feed.account(identity[0], state.exchange_clock())
+                # Existing clients continue to get full frames. A delta always
+                # refers to this socket's last full sequence, never another user.
+                if hello.get("delta") is True and previous == account["sequence"]:
+                    message["account_delta"] = {k: v for k, v in account.items() if k != "history"}
+                else:
+                    message["account"] = account
+                previous = account["sequence"]
             await asyncio.wait_for(socket.send_json(message), 5)
             # A buffered send can succeed after a tab has gone away. Consume
             # disconnects before doing more market and wallet work for it.
@@ -287,7 +324,7 @@ async def wallet(
     response: Response, exchange: Exchange = Depends(_exchange), user: User = Depends(get_current_user),
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
-    data = await portfolio(exchange)
+    data = await observed_portfolio(exchange)
     data["user"] = {"id": str(user.id), "email": user.email, "created_at": user.created_at.isoformat(),
                     "is_admin": user.is_admin}
     return data

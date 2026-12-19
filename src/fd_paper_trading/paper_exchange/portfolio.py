@@ -5,12 +5,13 @@ import io
 from decimal import Decimal
 
 from sqlalchemy import or_, select
+from sqlalchemy.dialects.postgresql import insert
 
-from . import assets, copying, inbox
+from . import assets, copying, inbox, risk
 from .catalogue import DAY, GRANT, PAIRS
 from .models import Entry, EquityPoint, Holding, Trade, Wallet
 from .rules import ZERO, cash, futures_value, number, option_payout, threshold
-from .service import Exchange
+from .service import ACTIVE, Exchange
 
 
 def entry_record(entry: Entry, trade: Trade | None) -> dict:
@@ -104,7 +105,7 @@ def _active(trade: Trade, mark: Decimal, fresh: bool) -> tuple[dict, Decimal]:
     if trade.product == "futures" and trade.status == "ACTIVE":
         value = futures_value(trade, mark)
         liquidation = threshold(trade)
-        pnl = value - trade.collateral
+        pnl = value - trade.collateral + Decimal((trade.plan or {}).get("cross_offset", "0"))
     elif trade.product == "options":
         # Intrinsic value only, without estimating a secondary-market resale premium.
         value = option_payout(trade, mark)
@@ -120,8 +121,36 @@ def _active(trade: Trade, mark: Decimal, fresh: bool) -> tuple[dict, Decimal]:
     }, value
 
 
-async def portfolio(exchange: Exchange) -> dict:
-    wallet, now, trades = await exchange.synchronize()
+async def observed_portfolio(exchange: Exchange) -> dict:
+    """Initialize once and record at most one observation per hour.
+
+    A shared wallet lock protects a consistent view while allowing concurrent
+    readers. Only commands and the settlement worker can advance trading.
+    """
+    session = exchange.session
+    wallet = await session.get(Wallet, exchange.user_id, with_for_update={"read": True}, populate_existing=True)
+    if wallet is None:
+        wallet, _ = await exchange._lock()
+        await session.flush()
+    now = exchange.clock()
+    now -= now % exchange.tape.tick
+    result = await portfolio(exchange, wallet, now)
+    hour = now // 3600
+    if await session.get(EquityPoint, (wallet.user_id, hour)) is None:
+        await session.execute(insert(EquityPoint).values(
+            user_id=wallet.user_id, hour=hour, at=now, equity=Decimal(result["equity"]), pnl=Decimal(result["pnl"]),
+        ).on_conflict_do_nothing())
+    await session.commit()
+    return result
+
+
+async def portfolio(exchange: Exchange, wallet: Wallet, now: int) -> dict:
+    """Project committed balances, positions and risk without matching or writing."""
+    trades = list(await exchange.session.scalars(
+        select(Trade).where(Trade.user_id == exchange.user_id, Trade.status.in_(ACTIVE))
+        .order_by(Trade.created_at, Trade.id)
+    ))
+    metrics = risk.summary(exchange, wallet, trades, now)
     holdings = (await exchange.session.scalars(
         select(Holding).where(Holding.user_id == exchange.user_id, Holding.quantity > 0)
         .order_by(Holding.symbol)
@@ -142,6 +171,8 @@ async def portfolio(exchange: Exchange) -> dict:
     for trade in reversed(trades):
         frame = exchange.frame(trade.symbol, now)
         item, value = _active(trade, frame.mark, frame.tradable)
+        if trade.product == "futures":
+            item.update(risk.position(trade, metrics))
         active.append(item)
         if trade.status == "PENDING":
             reserved += value
@@ -155,16 +186,8 @@ async def portfolio(exchange: Exchange) -> dict:
     converted = sum((Decimal(row["value"]) for row in currencies), ZERO)
     equity = wallet.available + reserved + spot_value + futures + options + wallet.funding + converted + copies
     net_pnl = equity - GRANT - wallet.net_flow
-    # At most one observed point per hour, serialized by the wallet lock. No
-    # synthetic valuations are inserted for times without an observation.
-    hour = now // 3600
-    point = await exchange.session.get(EquityPoint, (wallet.user_id, hour))
-    if point is None:
-        exchange.session.add(EquityPoint(user_id=wallet.user_id, hour=hour, at=now, equity=equity, pnl=net_pnl))
-    elif point.at < wallet.reset_at:
-        point.at, point.equity, point.pnl = now, equity, net_pnl
-    result = {
-        "time": now, "currency": "USDT", "available": number(wallet.available),
+    return {
+        "risk": metrics, "time": now, "currency": "USDT", "available": number(wallet.available),
         "sequence": wallet.sequence, "source": exchange.tape.name,
         "reserved": number(reserved), "spot": number(spot_value), "futures": number(futures),
         "options": number(options), "equity": number(equity), "copy_value": number(copies),
@@ -174,5 +197,3 @@ async def portfolio(exchange: Exchange) -> dict:
         "inbox": await inbox.summary(exchange),
         "holdings": positions, "active": active, "history": await history(exchange),
     }
-    await exchange.session.commit()
-    return result

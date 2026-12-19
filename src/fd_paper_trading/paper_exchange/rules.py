@@ -10,7 +10,7 @@ from .models import Trade
 
 ZERO = Decimal(0)
 FUNDING_INTERVAL = 8 * 3600
-FUNDING_RATE = Decimal("0.0001")  # positive classroom rate: longs pay shorts
+FUNDING_RATE = Decimal("0.0001")  # One basis point for the synthetic funding schedule.
 CASH_STEP = Decimal("0.00000001")
 # Fixed classroom tariffs, not an option pricing model or a market premium.
 PREMIUM_RATES = {60: Decimal(".0005"), 300: Decimal(".001"), 900: Decimal(".002"), 3600: Decimal(".004")}
@@ -34,21 +34,28 @@ def spot_amount(notional: Decimal, buy: bool) -> tuple[Decimal, Decimal]:
     return net, fee
 
 
-def _position(side: str, size: Decimal, price: Decimal, leverage: int) -> IsolatedPosition:
+def _position(side: str, size: Decimal, price: Decimal, leverage: int, maintenance=MAINTENANCE) -> IsolatedPosition:
     return IsolatedPosition(
         side=cast(Literal["long", "short"], side.lower()), quantity=size,
         entry_price=price, leverage=leverage,
-        open_fee_rate=FUTURES_FEE, maintenance_margin_rate=MAINTENANCE,
+        open_fee_rate=FUTURES_FEE, maintenance_margin_rate=maintenance,
     )
 
 
 def contract(trade: Trade, size: Decimal | None = None) -> IsolatedPosition:
     assert trade.entry_price is not None and trade.leverage is not None
-    return _position(trade.side, size if size is not None else trade.quantity, trade.entry_price, trade.leverage)
+    return _position(trade.side, size if size is not None else trade.quantity, trade.entry_price, trade.leverage,
+                     Decimal((trade.plan or {}).get("maintenance_rate", MAINTENANCE)))
+
+
+def is_cross(trade: Trade) -> bool:
+    return trade.product == "futures" and (trade.plan or {}).get("margin_mode") == "cross"
 
 
 def threshold(trade: Trade) -> Decimal | None:
     """Recompute the isolated threshold after a top-up or funding transfer."""
+    if is_cross(trade):
+        return None  # The liquidation boundary belongs to the entire cross book.
     position = contract(trade)
     if not (trade.plan or {}).get("adjusted"):
         return liquidation_price(position)
@@ -56,9 +63,9 @@ def threshold(trade: Trade) -> Decimal | None:
         context.prec = 64
         margin = trade.collateral * PAIRS[trade.symbol].quote_per_usdt / trade.quantity
         if trade.side == "SHORT":
-            return (trade.entry_price + margin) / (1 + MAINTENANCE)
+            return (trade.entry_price + margin) / (1 + position.maintenance_margin_rate)
         if trade.entry_price > margin:
-            return (trade.entry_price - margin) / (1 - MAINTENANCE)
+            return (trade.entry_price - margin) / (1 - position.maintenance_margin_rate)
     return None
 
 
@@ -81,12 +88,17 @@ def margin_cost(trade: Trade) -> tuple[Decimal, Decimal]:
 
 def futures_value(trade: Trade, mark: Decimal) -> Decimal:
     movement = unrealized_pnl(contract(trade), mark) / PAIRS[trade.symbol].quote_per_usdt
+    if is_cross(trade):
+        return cash(trade.collateral + movement - Decimal(trade.plan.get("cross_offset", "0")))
     return max(ZERO, cash(trade.collateral + movement))
 
 
 def futures_payout(trade: Trade, price: Decimal, size: Decimal, margin: Decimal) -> tuple[Decimal, Decimal]:
     rate = PAIRS[trade.symbol].quote_per_usdt
     amounts = closing_pnl(contract(trade, size), price, close_fee_rate=FUTURES_FEE)
+    if is_cross(trade):
+        fee = cash(amounts.close_fee / rate, debit=True)
+        return cash(margin + amounts.gross_pnl / rate) - fee, fee
     proceeds = max(ZERO, cash(margin + amounts.gross_pnl / rate))
     fee = min(proceeds, cash(amounts.close_fee / rate, debit=True))
     return proceeds - fee, fee

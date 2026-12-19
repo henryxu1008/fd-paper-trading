@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 
 import httpx
 from websockets.asyncio.client import connect
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
 from .catalogue import PAIRS, QUANTITY_STEP, TIMEFRAMES, Pair
 from .market import _book
@@ -20,6 +20,8 @@ from .rules import number
 log = logging.getLogger(__name__)
 REST = "https://data-api.binance.vision/api/v3"
 WSS = "wss://data-stream.binance.vision/stream?streams="
+BACKUP_REST = "https://api.binance.com/api/v3"
+BACKUP_WSS = "wss://stream.binance.com:443/stream?streams="
 CRYPTO = tuple(p.symbol for p in PAIRS.values() if p.category == "crypto")
 # Yahoo futures are reference instruments, not spot metals or deliverable contracts.
 REFERENCES = {
@@ -116,6 +118,15 @@ def _reference_candles(rows, timeframe):
             for t, r in resampled.tail(300).iterrows()]
 
 
+def transport_failure(error: Exception) -> bool:
+    """Switch only for unavailability, never for throttling, policy or invalid data."""
+    if isinstance(error, (httpx.HTTPStatusError, InvalidStatus)):
+        return 500 <= error.response.status_code < 600
+    if isinstance(error, ConnectionClosed):
+        return error.rcvd is None or error.rcvd.code in (1000, 1001, 1011, 1012)
+    return isinstance(error, (httpx.TimeoutException, httpx.NetworkError, TimeoutError, OSError))
+
+
 class PublicData:
     """One combined connection across all users, never a connection per browser."""
 
@@ -131,6 +142,21 @@ class PublicData:
         self._requests = asyncio.Semaphore(3)
         self.offset = 0.0
         self.client = None
+        self.backup = False
+
+    async def _get(self, path: str, **kwargs):
+        # Only public clock and kline requests may use the secondary host.
+        if path not in ("/time", "/klines"):
+            raise ValueError("Unsupported market data request")
+        try:
+            response = await self.client.get(REST + path, **kwargs)
+            response.raise_for_status()
+        except httpx.HTTPError as error:
+            if not transport_failure(error):
+                raise
+            response = await self.client.get(BACKUP_REST + path, **kwargs)
+            response.raise_for_status()
+        return response
 
     def accept(self, message: dict, now: float) -> None:
         stream, data = message["stream"], message["data"]
@@ -180,11 +206,12 @@ class PublicData:
     def observations(self, now: int):
         for symbol, (serial, received, book) in list(self.books.items()):
             ticker = self.tickers.get(symbol)
-            if not ticker or now - received > 4 or now - ticker[1] > 30:
+            if not ticker or now - received > 4 or now - ticker[1] > 5:
                 continue
             yield symbol, {**ticker[2], "book": book, "source": "binance_spot",
+                           "transport": "secondary" if self.backup else "primary",
                            "observed_at": int(received - self.offset), "serial": serial,
-                           "received_at": int(received)}
+                           "received_at": int(min(received, ticker[1]))}
         for symbol, (summary, _) in list(self.references.items()):
             yield symbol, {**summary, "serial": summary["observed_at"]}
 
@@ -195,12 +222,12 @@ class PublicData:
         while True:
             try:
                 started = time.time()
-                r = await self.client.get(REST + "/time")
-                r.raise_for_status()
+                r = await self._get("/time")
                 self.offset = (time.time() + started) / 2 - int(r.json()["serverTime"]) / 1000
                 if abs(self.offset) > 90:
                     raise ValueError("Local clock outside tolerance")
-                async with connect(WSS + streams, open_timeout=10, close_timeout=2, max_queue=64) as socket:
+                endpoint = BACKUP_WSS if self.backup else WSS
+                async with connect(endpoint + streams, open_timeout=10, close_timeout=2, max_queue=64) as socket:
                     while True:
                         message = await asyncio.wait_for(socket.recv(), timeout=8)
                         self.accept(json.loads(message), time.time())
@@ -209,6 +236,8 @@ class PublicData:
                     ValueError, InvalidOperation) as error:
                 self.tickers.clear()
                 self.books.clear()
+                if transport_failure(error):
+                    self.backup = not self.backup
                 log.warning("Public feed interrupted (%s), retry in %ds", type(error).__name__, delay)
                 await asyncio.sleep(delay)
                 delay = min(30, delay * 2)
@@ -238,10 +267,9 @@ class PublicData:
         try:
             async with self._requests:
                 if symbol in CRYPTO:
-                    response = await self.client.get(REST + "/klines", params={
+                    response = await self._get("/klines", params={
                         "symbol": symbol, "interval": timeframe, "limit": 300,
                     })
-                    response.raise_for_status()
                     bars = [candle(r[0] // 1000, *r[1:6]) for r in response.json()]
                     if len(bars) >= 2:
                         key = symbol, timeframe

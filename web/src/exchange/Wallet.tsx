@@ -16,6 +16,7 @@ import { AssetOverview } from "./AssetOverview";
 import { CsvButton } from "./CsvButton";
 import { EntryDetail, entryLabel } from "./EntryDetail";
 import { PositionDialog, RiskSummary, type PositionAction } from "./Protection";
+import { percent, RiskMonitor } from "./ContractRisk";
 import type { Entry, Ledger, Portfolio, Product } from "./types";
 
 const tabs = ["holdings", "orders", "futures", "options", "history"] as const;
@@ -91,7 +92,7 @@ function LedgerTable({ wallet }: { wallet: Portfolio }) {
     {data ? <Table columns={[
       t("时间 (UTC)", "Time (UTC)"), t("事件", "Event"), t("交易对", "Pair"),
       t("数量", "Size"), t("价格", "Price"), t("手续费", "Fee"), t("已实现损益", "Realized P&L"),
-      t("交易可用变动", "Trading change"), t("交易可用余额", "Trading cash"),
+      t("交易账户变动", "Trading change"), t("交易账户余额", "Trading cash"),
     ]} rows={data.entries.map(e => ({
       key: e.sequence,
       cells: [<time dateTime={new Date(e.time * 1000).toISOString()}>{utc(e.time, true)}</time>,
@@ -136,27 +137,35 @@ function Positions({ wallet, tab }: { wallet: Portfolio; tab: Tab }) {
         rows={active.filter(r => r.status === "PENDING").map(r => ({ key: r.id, cells: [
           <Pair symbol={r.symbol} product={r.product} />, <>{t(...sideLabel[r.side])} {r.leverage && r.leverage + "×"}</>,
           <div>{r.limit_price && amount(r.limit_price)}
-            {r.plan?.stop_price && <small>{r.plan.triggered_at ? t("已触发", "Triggered") : t("触发价", "Stop")} {amount(r.plan.stop_price)}</small>}
+            {r.plan?.oco_leg === "limit" ? <small>{t("限价生效", "Limit active")}</small> :
+              r.plan?.stop_price && <small>{r.plan.triggered_at ? t("已触发", "Triggered") : t("触发价", "Stop")} {amount(r.plan.stop_price)}</small>}
             <RiskSummary trade={r} /></div>, amount(r.quantity), amount(r.mark),
           r.side !== "SELL" ? amount(r.collateral) + " USDT" : amount(r.quantity) + " " + r.symbol.replace(/(USDT?|JPY)$/, ""),
           utc(r.created_at, true),
           <button className="text-action" disabled={pending} onClick={() => void run({ action: "cancel", id: r.id })}>{t("撤单", "Cancel")}</button>,
         ] }))} />;
     case "futures":
-      return <><Table columns={[pair, side, quantity, t("开仓价", "Entry"), mark, t("强平价", "Liquidation"), t("保证金", "Margin"), value, action]}
+      return <>{wallet.risk && <RiskMonitor risk={wallet.risk} stale={stale || unavailable} />}
+        <Table columns={[pair, side, quantity, t("开仓价", "Entry"), mark, t("强平价", "Liquidation"), t("保证金", "Margin"), value, action]}
         rows={active.filter(r => r.product === "futures" && r.status === "ACTIVE").map(r => ({ key: r.id, cells: [
           <Pair symbol={r.symbol} product={r.product} />,
-          <span className={r.side === "LONG" ? "up" : "down"}>{t(...sideLabel[r.side])} {r.leverage}×</span>,
+          <div className="contract-detail"><span className={r.side === "LONG" ? "up" : "down"}>{t(...sideLabel[r.side])} {r.leverage}×</span>
+            <small>{r.margin_mode === "cross" ? t("全仓", "Cross") : t("逐仓", "Isolated")} · {r.position_mode === "one_way" ?
+              t("单向", "One-way") : t("双向", "Hedge")}</small></div>,
           amount(r.quantity), <>{amount(r.entry_price)}<RiskSummary trade={r} /></>, amount(r.mark), amount(r.liquidation_price),
-          <>{amount(r.collateral)}{r.plan?.funding && <small>{t("资金费 ", "Funding ")}{amount(r.plan.funding)}</small>}</>, pnl(r.unrealized_pnl),
+          <div className="contract-detail">{amount(r.collateral)}
+            {r.maintenance_rate && <small>{t("维持率", "Maintenance")} {percent(r.maintenance_rate)}</small>}
+            {Number(r.cross_offset) > 0 && <small>{t("全仓待抵扣", "Cross offset")} {amount(r.cross_offset)}</small>}
+            {r.funding_rate && <small>{t("资金费率", "Funding rate")} {percent(r.funding_rate)}</small>}
+            {r.plan?.funding && <small>{t("资金费 ", "Funding ")}{amount(r.plan.funding)}</small>}</div>, pnl(r.unrealized_pnl),
           <div className="position-actions">
             {r.plan?.exit && <small>{t("自动平仓中", "Closing")}</small>}
             <button className="text-action" disabled={pending || stale || r.fresh === false} onClick={() => setManage({ id: r.id, initial: "close" })}>
               {t("平仓", "Close")}</button>
             <button className="text-action" disabled={pending || stale || r.fresh === false || !!r.plan?.exit} onClick={() => setManage({ id: r.id, initial: "protect" })}>
               {t("止盈止损", "TP / SL")}</button>
-            <button className="text-action" disabled={pending || stale || r.fresh === false || !!r.plan?.exit} onClick={() => setManage({ id: r.id, initial: "margin" })}>
-              {t("追加保证金", "Add margin")}</button>
+            {r.margin_mode !== "cross" && <button className="text-action" disabled={pending || stale || r.fresh === false || !!r.plan?.exit} onClick={() => setManage({ id: r.id, initial: "margin" })}>
+              {t("追加保证金", "Add margin")}</button>}
           </div>,
         ] }))} />{manage && <PositionDialog {...manage} close={() => setManage(undefined)} />}</>;
     case "options":

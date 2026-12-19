@@ -3,27 +3,37 @@ import { useSearchParams } from "react-router-dom";
 import { ChartGroup, Pane } from "./ChartPane";
 import { IconMaximize, IconMinimize, IconRestore } from "@tabler/icons-react";
 import { useT } from "./language";
-import { intervals, type Detail, type Market } from "./types";
-import { calculate, studies, type Study, type StudyLine } from "./indicators";
+import { useExchange } from "./data";
+import { intervals, type Detail, type Interval, type Market, type Product } from "./types";
+import { calculate, oscillators, overlays, studies, type Study, type StudyLine } from "./indicators";
 import Replay from "./Replay";
+import { DrawingPane } from "./DrawingPane";
 
-export default function TradingChart({ detail, market, option = false }: { detail: Detail; market: Market; option?: boolean }) {
+type ChartProps = {
+  detail: Detail; market: Market; option?: boolean; product?: Product;
+  choose?: (price: string) => void; group?: ChartGroup; compact?: boolean; onInterval?: (tf: Interval) => void;
+};
+
+export default function TradingChart({ detail, market, option = false, group: shared, compact, choose, product, onInterval }: ChartProps) {
   const t = useT();
+  const { portfolio, signedIn } = useExchange();
   const [params, setParams] = useSearchParams();
   const [area, setArea] = useState(option);
   const [expanded, setExpanded] = useState(false);
   const [replay, setReplay] = useState(false);
   const [enabled, setEnabled] = useState<Study[]>(option ? [] : ["MA", "MACD", "KDJ"]);
-  const group = useMemo(() => new ChartGroup(), [detail.timeframe, detail.symbol]);
+  const group = useMemo(() => shared ?? new ChartGroup(), [detail.timeframe, detail.symbol, shared]);
   const data = useMemo(() => {
     const lines = new Map<Study, StudyLine[]>();
-    for (const id of enabled) lines.set(id, calculate(id, detail.candles));
+    if (!compact) for (const id of enabled) lines.set(id, calculate(id, detail.candles));
     return lines;
-  }, [detail.candles, enabled]);
-  const overlays = useMemo(() => [...(data.get("MA") ?? []), ...(data.get("BOLL") ?? [])], [data]);
+  }, [detail.candles, enabled, compact]);
+  const lines = useMemo(() => overlays.flatMap(id => data.get(id) ?? []), [data]);
   useLayoutEffect(() => {
     if (!expanded || replay) return;
-    const escape = (evt: KeyboardEvent) => { if (evt.key === "Escape") setExpanded(false); };
+    const escape = (evt: KeyboardEvent) => {
+      if (evt.key === "Escape" && !evt.defaultPrevented && !document.querySelector("dialog[open]")) setExpanded(false);
+    };
     document.addEventListener("keydown", escape);
     document.body.classList.add("chart-open");
     return () => {
@@ -32,11 +42,23 @@ export default function TradingChart({ detail, market, option = false }: { detai
     };
   }, [expanded, replay]);
   const common = { candles: detail.candles, precision: market.precision, group };
+  if (compact) return <div className="charts compact">
+    <Pane mode={area ? "area" : "candles"} lines={lines} {...common} />
+  </div>;
+  const owner = signedIn ? portfolio?.user.id : "guest";
+  const scope = ["fd-paper-lines-v1", owner, product, detail.symbol, detail.timeframe].join(":");
+  const active = product === "futures" && signedIn ? portfolio?.active.filter(p =>
+    p.product === product && p.symbol === market.symbol && p.status === "ACTIVE" && !p.plan?.exit) ?? [] : [];
   return <div className={"charts" + (expanded ? " expanded" : "")}>
     <div className="chart-tools">
       {expanded && <strong>{market.base}/{market.quote}</strong>}
       <div>{intervals.map(tf => <button key={tf} aria-pressed={detail.timeframe === tf}
-        onClick={() => { const next = new URLSearchParams(params); next.set("tf", tf); setParams(next, { replace: true }); }}>{tf}</button>)}</div>
+        onClick={() => {
+          if (onInterval) return onInterval(tf);
+          const next = new URLSearchParams(params);
+          next.set("tf", tf);
+          setParams(next, { replace: true });
+        }}>{tf}</button>)}</div>
       <div>
         <button aria-pressed={!area} onClick={() => setArea(false)}>{t("K线", "Candles")}</button>
         <button aria-pressed={area} onClick={() => setArea(true)}>{t("分时", "Line")}</button>
@@ -48,7 +70,10 @@ export default function TradingChart({ detail, market, option = false }: { detai
       </div>
     </div>
     {replay && <Replay market={market} close={() => setReplay(false)} />}
-    <Pane mode={area ? "area" : "candles"} lines={overlays} {...common} />
+    {owner ? <DrawingPane key={scope} scope={scope} detail={detail} market={market} positions={active}
+      mode={area ? "area" : "candles"} lines={lines} group={group}
+      choose={choose && !option ? price => { setExpanded(false); choose(price); } : undefined} />
+      : <Pane mode={area ? "area" : "candles"} lines={lines} {...common} />}
     <div className="indicator-tools">
       <span>{t("技术指标", "Indicators")}</span>
       {studies.map(id => <button key={id} aria-pressed={enabled.includes(id)}
@@ -56,7 +81,7 @@ export default function TradingChart({ detail, market, option = false }: { detai
         {id === "MA" ? t("均线 ", "") : id === "BOLL" ? t("布林带 ", "") : ""}{id}
       </button>)}
     </div>
-    {(["MACD", "KDJ", "RSI"] as const).map(id => {
+    {oscillators.map(id => {
       const lines = data.get(id);
       return lines && <Pane key={id} mode={id} lines={lines} {...common} />;
     })}

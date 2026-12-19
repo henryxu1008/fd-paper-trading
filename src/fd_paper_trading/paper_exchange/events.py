@@ -18,6 +18,13 @@ def check(trade: Trade, frame: Frame) -> str | None:
     plan = trade.plan or {}
     if trade.product == "options":
         return "EXPIRED" if frame.at >= trade.expires_at else None
+    if trade.status == "PENDING" and plan.get("oco_limit"):
+        buy = trade.side == "BUY"
+        if not plan.get("oco_leg") and ENGINE.trigger_condition_met(frame.quote, trade.side, Decimal(plan["stop_price"])):
+            return "OCO_STOP"
+        if (frame.quote.ask <= trade.limit_price if buy else frame.quote.bid >= trade.limit_price):
+            return "OCO_LIMIT" if not plan.get("oco_leg") else "MATCH"
+        return None
     if trade.status == "PENDING" and not plan.get("oco"):
         buy = trade.side in ("LONG", "BUY")
         if plan.get("stop_price") and not plan.get("triggered_at"):
@@ -87,6 +94,17 @@ def synthetic_event(trade: Trade, now: int) -> tuple[int, str] | None:
     if plan.get("exit"):
         return after + TICK, plan["exit"]
     candidate = None
+    if trade.status == "PENDING" and plan.get("oco_limit"):
+        buy = trade.side == "BUY"
+        adjustment = pair.price(pair.spread_ticks) * (-1 if buy else 1)
+        limit = market.first_crossing(pair, after, now, trade.limit_price + adjustment, below=buy)
+        if plan.get("oco_leg"):
+            return (limit, "MATCH") if limit else None
+        stop = market.first_crossing(pair, after, limit or now,
+                                     Decimal(plan["stop_price"]) + adjustment, below=not buy)
+        if stop:
+            return stop, "OCO_STOP"
+        return (limit, "OCO_LIMIT") if limit else None
     if trade.status == "PENDING" and not plan.get("oco"):
         buy = trade.side in ("BUY", "LONG")
         stop = plan.get("stop_price") and not plan.get("triggered_at")

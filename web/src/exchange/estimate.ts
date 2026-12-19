@@ -13,6 +13,23 @@ export function validAmount(input: string, digits = 6) {
   return number.gt(0) && number.decimalPlaces() <= digits;
 }
 
+export function riskTier(rules: Rules, exposure: Decimal) {
+  return rules.risk_tiers?.find(tier => exposure.lte(tier.limit));
+}
+
+// The sandbox uses each fill's locked maintenance rate. For cross margin, an
+// independent scenario uses the USDT balance after the opening fee. Live
+// multi-position thresholds are calculated by the server from all open lots.
+export function liquidationLevel(price: Decimal, positive: boolean, leverage: number,
+  maintenance: string, cross?: { balance: Decimal; quantity: Decimal; fx: string }) {
+  if (cross && (cross.quantity.lte(0) || cross.balance.lte(0))) return null;
+  const cushion = cross ? cross.balance.times(cross.fx).div(cross.quantity) : price.div(leverage);
+  const rate = new Money(maintenance);
+  const threshold = positive ? price.minus(cushion).div(new Money(1).minus(rate))
+    : price.plus(cushion).div(rate.plus(1));
+  return threshold.gt(0) ? threshold.toFixed(8) : null;
+}
+
 export interface Ticket {
   product: Product;
   positive: boolean;

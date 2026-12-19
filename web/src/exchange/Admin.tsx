@@ -179,7 +179,7 @@ function AdminConsole({ admin }: { admin: Portfolio["user"] }) {
         <button className="outline" onClick={refresh}>{t("重试", "Retry")}</button>
       </div> : !data ? <Loading /> : "users" in data ? <Table
         columns={[t("用户", "User"), t("状态", "Status"), t("活跃会话", "Sessions"), t("注册日期", "Registered") + " (UTC)",
-          t("交易可用", "Trading available") + " (USDT)", t("资金账户", "Funding") + " (USDT)"]}
+          t("交易账户余额", "Trading cash") + " (USDT)", t("资金账户", "Funding") + " (USDT)"]}
         rows={data.users.map(user => ({ key: user.id, cells: [
           <div className="operator-user"><span>{user.email}</span>
             {user.is_admin || user.id === admin.id ? <small>{t("管理员", "Admin")}</small>

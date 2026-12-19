@@ -20,7 +20,7 @@ try {
 
   $sync = !(Test-Path -LiteralPath $Python)
   if (!$sync) {
-    & $Python -c 'import fd_paper_trading, asyncpg, numpy, uvicorn, websockets, yfinance, helpdesk, psycopg, cryptography.fernet' 2>$null
+    & $Python -c 'import fd_paper_trading, asyncpg, numpy, uvicorn, websockets, yfinance, helpdesk, psycopg, cryptography.fernet, async_lru' 2>$null
     $sync = $LASTEXITCODE -ne 0
   }
   if ($sync -or $Rebuild) {

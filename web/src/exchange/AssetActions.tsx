@@ -33,10 +33,10 @@ function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; 
   const crypto = markets.find(m => m.base === src || m.base === dst);
   const fromTrade = sheet === "transfer" && out;
   const funding = wallet.funding_account ?? "0";
-  const sourceBalance = src === "USDT" ? wallet.available :
+  const sourceBalance = src === "USDT" ? (wallet.risk?.spendable ?? wallet.available) :
     wallet.currencies?.find(row => row.asset === src)?.amount ??
     wallet.holdings.find(row => row.symbol === src + "USDT")?.available ?? "0";
-  const available = convert ? sourceBalance : fromTrade ? wallet.available : funding;
+  const available = convert ? sourceBalance : fromTrade ? (wallet.risk?.spendable ?? wallet.available) : funding;
   const buy = src === "USDT";
   const rate = crypto ? buy ? Number(crypto.ask) > 0 ? new Money(1).div(crypto.ask) : new Money(0) : new Money(crypto.bid) :
     new Money(rates[dst] ?? "0").div(rates[src] ?? "1");

@@ -1,0 +1,74 @@
+import { expect, test } from "@playwright/test";
+
+test("keep sketches across reloads, pick a limit and review a dragged protective price before saving", async ({ page }, info) => {
+  const errors: Error[] = [];
+  page.on("pageerror", err => errors.push(err));
+  await page.goto("/register");
+  await page.getByLabel("邮箱").fill("charts-" + crypto.randomUUID() + "@example.invalid");
+  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
+  await page.locator(".auth-form").getByRole("button", { name: "注册" }).click();
+  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await page.goto("/futures/BTCUSDT");
+  const chart = page.locator(".charts:not(.compact)").first();
+  const button = (name: string) => chart.getByRole("button", { name, exact: true });
+  const count = chart.locator(".sketch-tools summary");
+  const showChart = async () => {
+    await expect(page.locator(".stream-on")).toHaveCount(1);
+    if (info.project.use.isMobile) await page.locator(".mobile-trade-tabs").getByText("图表").click();
+    await expect(count).toBeVisible();
+  };
+  const plot = chart.locator(".main-pane .chart-target");
+  const pick = (x: number, y: number) => info.project.use.isMobile
+    ? plot.tap({ position: { x, y } }) : plot.click({ position: { x, y } });
+  await showChart();
+  await button("趋势线").click();
+  await pick(52, 180);
+  await expect(chart.getByRole("status")).toHaveText("点选终点");
+  await pick(153, 96);
+  await expect(count).toHaveText("1");
+  await button("水平线").click();
+  await pick(122, 140);
+  await expect(count).toHaveText("2");
+  await page.reload();
+  await showChart();
+  await expect(count).toHaveText("2");
+  await count.click();
+  await button("删除画线 2").click();
+  await expect(count).toHaveText("1");
+  for (const name of ["EMA", "VWAP", "ATR", "ADX"]) {
+    await button(name).click();
+    await expect(button(name)).toHaveAttribute("aria-pressed", "true");
+  }
+  await button("图上下单").click();
+  await pick(95, 104);
+  const order = page.locator("#order");
+  await expect(order.getByLabel(/委托价格/)).toHaveValue(/^\d+\.\d{2}$/);
+  const activity = page.locator(".activity");
+  await expect(activity.getByRole("button", { name: "平仓", exact: true })).toHaveCount(0);
+  await order.getByRole("button", { name: "市价单" }).click();
+  await order.getByPlaceholder("0.00").fill("0.002");
+  await order.getByRole("button", { name: "模拟开多 BTC" }).click();
+  await activity.getByRole("button", { name: "止盈止损", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel(/止盈价/).fill("900000");
+  await dialog.getByLabel(/止损价/).fill("100");
+  await dialog.getByRole("button", { name: "保存设置" }).click();
+  await expect(dialog).toHaveCount(0);
+  await showChart();
+  const handle = chart.getByRole("button", { name: /拖动止盈线/ });
+  await expect(handle).toBeVisible();
+  await handle.evaluate(el => el.scrollIntoView({ block: "center" }));
+  const box = (await handle.boundingBox())!;
+  if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("drawing.png") });
+  await page.mouse.move(box.x + 10, box.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 10, box.y + 50, { steps: 5 });
+  await page.mouse.up();
+  await expect(dialog).toBeVisible();
+  expect(Number(await dialog.getByLabel(/止盈价/).inputValue())).toBeLessThan(900000);
+  expect(Number(await dialog.getByLabel(/止损价/).inputValue())).toBe(100);
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(handle).toHaveAttribute("aria-label", /900000/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
+  expect(errors).toEqual([]);
+});

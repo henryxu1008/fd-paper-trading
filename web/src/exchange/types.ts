@@ -6,6 +6,7 @@ export type Product = "spot" | "futures" | "options";
 export type Side = "BUY" | "SELL" | "LONG" | "SHORT" | "CALL" | "PUT";
 
 export interface Market {
+  transport?: "primary" | "secondary" | null;
   source?: "binance_spot" | "yahoo_reference" | "waiting" | "unavailable";
   reference?: string;
   sample?: number;
@@ -30,7 +31,17 @@ export interface Market {
   observed_at: number;
 }
 
+export type MarginMode = "isolated" | "cross";
+export type PositionMode = "hedge" | "one_way";
+export type RiskTier = { limit: string; max_leverage: number; maintenance_rate: string };
+export type AccountRisk = {
+  cross_equity: string; cross_maintenance: string; cross_ratio: string | null; cross_offset?: string;
+  isolated_margin: string; maintenance: string; notional: string; spendable: string;
+  warning: boolean; stale: boolean; exposure: Record<string, string>;
+};
+
 export interface Rules {
+  risk_tiers?: RiskTier[];
   rates?: Record<string, string>;
   funding_rate?: string;
   funding_interval?: number;
@@ -81,6 +92,11 @@ export interface Holding {
   unrealized_pnl: string;
 }
 export interface OpenTrade {
+  cross_offset?: string;
+  margin_mode?: MarginMode;
+  position_mode?: PositionMode;
+  maintenance_rate?: string;
+  funding_rate?: string;
   plan?: TradePlan;
   fresh?: boolean;
   id: string;
@@ -109,9 +125,11 @@ export type EventKind = "GRANT" | "HOLD" | "CANCEL" | "BUY" | "SELL" | "OPEN" | 
 export type Protection = { take_profit?: string; stop_loss?: string; trail_pct?: string };
 export type TradePlan = Protection & {
   stop_price?: string; triggered_at?: number; extreme?: string; funding?: string; next_funding?: number;
-  oco?: boolean; exit?: EventKind;
+  oco?: boolean; oco_limit?: string; oco_leg?: "limit" | "stop"; exit?: EventKind;
+  margin_mode?: MarginMode; position_mode?: PositionMode; maintenance_rate?: string; cross_offset?: string;
 };
 export interface Execution {
+  funding_rate?: string;
   origin?: Origin;
   template?: Template;
   alias?: string;
@@ -193,6 +211,7 @@ export type AssetRequest =
   | { operation: "reset"; expected_sequence: number; confirm: "RESET" };
 
 export interface Portfolio {
+  risk?: AccountRisk;
   inbox?: { unread: number; latest_id: number; alerts: number; kind?: import("./messageFormat").Message["kind"] | null; symbol?: string | null; origin?: Origin };
   copies?: CopyPlan[];
   currencies?: { asset: string; amount: string; value: string }[];
@@ -218,8 +237,9 @@ export interface Portfolio {
 }
 
 type Order = { symbol: string; quantity: string; quoted_at: number } & (
-  | (Protection & { product: "spot"; side: "BUY" | "SELL"; limit_price?: string; stop_price?: string })
-  | (Protection & { product: "futures"; side: "LONG" | "SHORT"; leverage: number; limit_price?: string; stop_price?: string })
+  | (Protection & { product: "spot"; side: "BUY" | "SELL"; limit_price?: string; stop_price?: string; oco?: boolean })
+  | (Protection & { product: "futures"; side: "LONG" | "SHORT"; leverage: number; limit_price?: string; stop_price?: string;
+    margin_mode?: MarginMode; position_mode?: PositionMode })
   | { product: "options"; side: "CALL" | "PUT"; duration: number; offset_ticks: number }
 );
 export type Action =

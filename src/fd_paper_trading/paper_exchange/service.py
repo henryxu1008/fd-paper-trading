@@ -12,14 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.errors import APIError
 from ..persistence.models import User
-from . import assets, inbox
+from . import assets, inbox, risk
 from .copying import Copier
+from .cross_replay import CrossReplay
 from .catalogue import FUTURES_FEE, GRANT, LEVERAGES, PAIRS, Pair
 from .events import PROTECTION, check, synthetic_event
 from .matching import fill_facts, settle_spot, walk
 from .models import Entry, Holding, Trade, Wallet
 from .rules import (
-    FUNDING_INTERVAL, FUNDING_RATE, ZERO, cash, futures_payout, margin_cost, number,
+    FUNDING_INTERVAL, ZERO, cash, futures_payout, is_cross, margin_cost, number,
     option_payout, option_terms, spot_amount, spot_cost,
 )
 from .tape import SYNTHETIC, Frame, Tape
@@ -160,6 +161,8 @@ class Exchange:
             raise APIError("too_many_active", "Cancel a pending order first", 409)
         self.active_count += 1
         trade.status = "PENDING"
+        # Wallet sequences are monotone even when both orders share a tick.
+        trade.plan = {**(trade.plan or {}), "queued_at_sequence": wallet.sequence + 1}
         if trade.side == "SELL":
             holding = await self._holding(trade.symbol)
             if holding.quantity - holding.locked < trade.quantity:
@@ -167,6 +170,8 @@ class Exchange:
             holding.locked += trade.quantity
         else:
             price = trade.limit_price or Decimal(trade.plan["stop_price"])
+            if trade.plan.get("oco") and trade.side == "BUY":
+                price = max(price, Decimal(trade.plan["stop_price"]))
             trade.collateral = _reserve(trade, price, trade.quantity)
         return self._book(wallet, trade, "HOLD", -trade.collateral, ts, price=number(trade.limit_price))
 
@@ -187,10 +192,14 @@ class Exchange:
         pending = trade.status == "PENDING"
         buy = trade.side in ("BUY", "LONG")
         original = wallet.liquidity
-        result = walk(wallet, frame, buy, trade.quantity, trade.limit_price)
+        plan = trade.plan or {}
+        # Keep the submitted limit on the immutable order record. A triggered
+        # stop uses an IOC market execution, never that limit.
+        limit = None if plan.get("oco_leg") == "stop" else trade.limit_price
+        result = walk(wallet, frame, buy, trade.quantity, limit)
         if not result.filled_quantity:
             if pending:
-                if not trade.limit_price and not (trade.plan or {}).get("oco"):
+                if not limit and (not plan.get("oco") or plan.get("oco_leg")):
                     return await self._cancel(wallet, trade, ts, "no_depth")
                 return None
             if trade.limit_price:
@@ -198,7 +207,8 @@ class Exchange:
             raise APIError("no_depth", "No remaining quantity at the displayed prices", 409)
         filled = result.filled_quantity
         remaining = trade.quantity - filled
-        keep = remaining > 0 and bool(trade.limit_price or (trade.plan or {}).get("oco"))
+        protective = plan.get("oco") and not plan.get("oco_limit")
+        keep = remaining > 0 and bool(limit or protective)
         release = trade.collateral if pending else ZERO
         reserve = _reserve(trade, trade.limit_price, remaining) if keep else ZERO
         cost = _reserve(trade, result.avg_fill_price, filled)
@@ -209,15 +219,34 @@ class Exchange:
             # Stops and short limit entries can gap beyond the reservation.
             wallet.liquidity = original
             return await self._cancel(wallet, trade, ts, "insufficient_usdt")
+        if pending and cost + reserve > release and self.monitor:
+            # A stop can gap through its reservation while other cross positions
+            # need cash. Do not use the additional cash pledged to those lots.
+            if cost + reserve - release > self.monitor.spendable(wallet.available, self.trades, ts):
+                wallet.liquidity = original
+                return await self._cancel(wallet, trade, ts, "cross_margin")
+        if trade.product == "futures":
+            gross = result.avg_fill_price * filled + (trade.limit_price * remaining if keep else ZERO)
+            try:
+                risk.admit(self.trades, trade, gross / PAIRS[trade.symbol].quote_per_usdt)
+            except APIError as error:
+                if not pending:
+                    raise
+                wallet.liquidity = original
+                return await self._cancel(wallet, trade, ts, error.code)
         if pending and keep and trade.product == "futures" and self.active_count >= MAX_ACTIVE:
             wallet.liquidity = original
             return await self._cancel(wallet, trade, ts, "too_many_active")
         if pending and trade.side == "SELL":
             holding = await self._holding(trade.symbol)
             holding.locked -= filled if keep else trade.quantity
+        if plan.get("oco_limit") and not plan.get("oco_leg"):
+            # A quote touching the limit is insufficient. An earlier order may
+            # have exhausted this frame's depth, leaving the stop in force.
+            trade.plan = {**plan, "oco_leg": "limit", "triggered_at": ts}
         facts = dict(fill_facts(result), remaining=number(remaining), resting=keep, sample=frame.at)
         if keep:
-            # A partial perpetual entry creates its own isolated lot. Its parent
+            # A partial perpetual entry creates its own lot. Its parent
             # keeps the original id so cancellation affects only the unfilled size.
             parent = trade
             trade = Trade(id=uuid4(), user_id=self.user_id, symbol=parent.symbol, product=parent.product,
@@ -243,18 +272,25 @@ class Exchange:
         self.active_count += 1
         trade.status = "ACTIVE"
         trade.plan = {**(trade.plan or {}), "next_funding": _next_funding(ts), "funding": "0"}
+        if is_cross(trade):
+            trade.plan["risk_mark"] = number(frame.mark)
+            if self.monitor:
+                self.monitor.observe(frame)
         if trade.plan.get("trail_pct"):
             trade.plan["extreme"] = number(frame.mark)
         trade.collateral, trade.fee = margin_cost(trade)
         if keep:
             self.children.append(trade)
+        if not pending:
+            self.trades.append(trade)
         opened = self._book(wallet, trade, "OPEN", release - trade.collateral - trade.fee, ts, fee=trade.fee, **facts)
         # A resting order can gap through its protective level on the fill itself.
         reason = check(trade, frame)
         if reason:
             self._close(wallet, trade, frame, ts, reason)
         elif not pending:
-            inbox.warn(self, trade, ts, frame)
+            edges = risk.summary(self, wallet, self.trades, ts)["edges"] if is_cross(trade) else {}
+            self._warn(trade, ts, edges)
         return opened
 
     async def _place(self, wallet, intent, now):
@@ -281,10 +317,21 @@ class Exchange:
                 raise APIError("invalid_trigger", "Buy stops must exceed ask and sell stops must be below bid")
             trade.plan["stop_price"] = number(stop)
             basis = trade.limit_price or stop
+        if intent.get("oco"):
+            # One reservation for two mutually exclusive legs. Require both
+            # sides to rest so the order cannot immediately cross either way.
+            if (not trade.limit_price or not trade.plan.get("stop_price")
+                    or any(intent.get(k) for k in PROTECTION)
+                    or (trade.limit_price >= frame.quote.ask if buy else trade.limit_price <= frame.quote.bid)):
+                raise APIError("invalid_oco", "Use a resting limit and an opposite stop")
+            trade.plan.update(oco=True, oco_limit=number(trade.limit_price))
         if product == "futures":
             if intent["leverage"] not in LEVERAGES:
                 raise APIError("invalid_leverage", "Unsupported practice leverage")
             trade.leverage = intent["leverage"]
+            trade.plan.update(margin_mode=intent.get("margin_mode", "isolated"),
+                              position_mode=intent.get("position_mode", "hedge"))
+            risk.admit(self.trades, trade, (trade.limit_price or basis) * qty / pair.quote_per_usdt)
             trade.plan.update(_protection(trade, intent, basis))
         if product == "spot" and any(intent.get(k) for k in PROTECTION):
             if side != "SELL" or trade.limit_price or trade.plan.get("stop_price"):
@@ -338,6 +385,13 @@ class Exchange:
         allocated = share(funding)
         payout, fee = futures_payout(trade, price, closed, margin)
         realized = payout - margin - open_fee + allocated
+        if is_cross(trade):
+            payout, relief = risk.settle(wallet, trade, self.trades, payout, rest)
+            plan = trade.plan
+            # A final gap loss may exhaust the pool before the closing fee.
+            # A fee we could not collect must not earn a referral rebate.
+            fee = max(ZERO, fee - relief)
+            realized += relief
         trade.realized_pnl = (trade.realized_pnl or ZERO) + realized
         trade.exit_price = price
         if rest:
@@ -356,12 +410,18 @@ class Exchange:
 
     def _fund(self, wallet, trade, frame):
         value = frame.mark * trade.quantity / PAIRS[trade.symbol].quote_per_usdt
-        rate = -FUNDING_RATE if trade.side == "LONG" else FUNDING_RATE
-        delta = max(-trade.collateral, cash(value * rate))
-        trade.collateral += delta
+        rate = risk.funding_rate(frame.book)
+        delta = cash(value * (-rate if trade.side == "LONG" else rate))
+        if not is_cross(trade):
+            delta = max(-trade.collateral, delta)
+        if trade.collateral + delta < 0:
+            offset = Decimal(trade.plan.get("cross_offset", "0")) - trade.collateral - delta
+            trade.plan = {**trade.plan, "cross_offset": number(offset)}
+        trade.collateral = max(ZERO, trade.collateral + delta)
         trade.plan = {**trade.plan, "adjusted": True, "next_funding": _next_funding(frame.at),
                       "funding": number(Decimal(trade.plan.get("funding", "0")) + delta)}
-        self._book(wallet, trade, "FUNDING", ZERO, frame.at, price=number(frame.mark), funding=number(delta))
+        self._book(wallet, trade, "FUNDING", ZERO, frame.at, price=number(frame.mark), funding=number(delta),
+                   funding_rate=number(rate))
 
     async def _event(self, wallet, trade, frame, reason):
         ts = frame.at
@@ -374,9 +434,11 @@ class Exchange:
             self._book(wallet, trade, "EXPIRED", payout, ts, fee=ZERO,
                        price=number(frame.mark), realized_pnl=number(trade.realized_pnl))
         elif trade.status == "PENDING":
-            if reason == "TRIGGER":
+            if reason == "OCO_STOP":
+                trade.plan = {**trade.plan, "oco_leg": "stop", "triggered_at": ts}
+            elif reason == "TRIGGER":
                 trade.plan = {**trade.plan, "triggered_at": ts}
-            elif (trade.plan or {}).get("oco"):
+            elif (trade.plan or {}).get("oco") and not trade.plan.get("oco_limit"):
                 trade.plan = {**trade.plan, "exit": reason}
             await self._match(wallet, trade, frame, ts)
         else:
@@ -387,6 +449,24 @@ class Exchange:
                     return
             self._close(wallet, trade, frame, ts, reason)
 
+    def _warn(self, trade, now, edges):
+        edge = edges.get(trade.symbol) if is_cross(trade) else None
+        inbox.warn(self, trade, now, self.frame(trade.symbol, now), edge=Decimal(edge) if edge else None)
+
+    async def _liquidate_pool(self, wallet, ts, frames):
+        # Freeze all cross exits at the same instant. Only consume depth from
+        # the trigger tick. Missing depth is retried at the next actual quote.
+        lots = risk.cross_lots(self.trades)
+        for t in lots:
+            t.plan = {**t.plan, "exit": "LIQUIDATED"}
+            t.checked_at = ts
+            if t.symbol in frames:
+                self._close(wallet, t, frames[t.symbol], ts, "LIQUIDATED")
+        for t in self.trades:
+            if t.status == "PENDING" and is_cross(t):
+                await self._cancel(wallet, t, ts, "cross_margin")
+        return lots
+
     async def synchronize(self) -> tuple[Wallet, int, list[Trade]]:
         """Replay the earliest event across orders before making the next decision."""
         wallet, now = await self._lock()
@@ -395,6 +475,7 @@ class Exchange:
             .order_by(Trade.created_at, Trade.id)
         ))
         self.active_count = len(trades)
+        self.trades = trades
         self.children = []
         queue = []
         serial = count()
@@ -405,6 +486,8 @@ class Exchange:
                 last = self.frame(symbol, now)
                 windows[symbol] = await self.tape.replay(self.session, symbol, first, last.at) if first < last.at else []
 
+        self.monitor = CrossReplay(self.tape, trades, windows) if any(map(is_cross, trades)) else None
+
         def schedule(t):
             if t.status not in ACTIVE:
                 return
@@ -412,21 +495,35 @@ class Exchange:
                 event = synthetic_event(t, now)
                 if event:
                     ts, reason = event
-                    heapq.heappush(queue, (ts, next(serial), t, self.tape.frame(t.symbol, ts), reason))
-                elif now - t.checked_at >= 60 or (t.plan or {}).get("trail_pct"):
+                    heapq.heappush(queue, (ts, priority(t), t, self.tape.frame(t.symbol, ts), reason))
+                elif is_cross(t) or now - t.checked_at >= 60 or (t.plan or {}).get("trail_pct"):
                     t.checked_at = now
             else:
                 for frame in windows[t.symbol]:
                     if frame.at > t.checked_at:
                         reason = check(t, frame)
                         if reason:
-                            heapq.heappush(queue, (frame.at, next(serial), t, frame, reason))
+                            heapq.heappush(queue, (frame.at, priority(t), t, frame, reason))
                             return
-                t.checked_at = self.frames[t.symbol].at
+                t.checked_at = max(t.checked_at, self.frames[t.symbol].at)
+
+        def priority(t):
+            return t.created_at, (t.plan or {}).get("queued_at_sequence", 0), next(serial)
 
         for trade in trades:
             schedule(trade)
-        while queue:
+        while True:
+            if self.monitor:
+                breach = self.monitor.advance(wallet.available, trades, queue[0][0] if queue else now)
+                if breach is not None:
+                    lots = await self._liquidate_pool(wallet, *breach)
+                    queue = [event for event in queue if not is_cross(event[2])]
+                    heapq.heapify(queue)
+                    for t in lots:
+                        schedule(t)
+                    continue
+            if not queue:
+                break
             ts, _, trade, frame, reason = heapq.heappop(queue)
             trade.checked_at = ts
             await self._event(wallet, trade, frame, reason)
@@ -436,9 +533,12 @@ class Exchange:
                 schedule(child)
             self.children.clear()
         current = [t for t in trades if t.status in ACTIVE]
+        if self.monitor:
+            self.monitor.remember(current)
+        edges = risk.summary(self, wallet, current, now)["edges"] if self.monitor else {}
         for trade in current:
             if trade.status == "ACTIVE":
-                inbox.warn(self, trade, now, self.frame(trade.symbol, now))
+                self._warn(trade, now, edges)
         await self.session.flush()
         return wallet, now, current
 
@@ -461,6 +561,8 @@ class Exchange:
         if plan.get("exit"):
             raise APIError("not_active", "An automatic close is already in progress", 409)
         if action == "margin":
+            if is_cross(trade):
+                raise APIError("cross_margin", "Cross margin already shares the trading balance", 409)
             delta = Decimal(intent["amount"])
             if delta <= 0:
                 raise APIError("invalid_quantity", "Enter a positive margin increase")
@@ -475,7 +577,7 @@ class Exchange:
         raise APIError("invalid_action", "Unknown command")
 
     async def execute(self, request_id: UUID, intent: dict) -> dict:
-        wallet, now, _ = await self.synchronize()
+        wallet, now, trades = await self.synchronize()
         previous = await self.session.scalar(
             select(Entry).where(Entry.user_id == self.user_id, Entry.request_id == request_id)
         )
@@ -486,6 +588,8 @@ class Exchange:
         else:
             if "quoted_at" in intent and not 0 <= now - intent["quoted_at"] <= 16:
                 raise APIError("stale_price", "Refresh the price before trading", 409)
+            available = wallet.available
+            guard = risk.summary(self, wallet, trades, now) if risk.cross_lots(trades) else None
             if intent["action"] == "place":
                 entry = await self._place(wallet, intent, now)
             elif intent["action"] in ("copy_start", "strategy_start", "trader_copy"):
@@ -500,6 +604,14 @@ class Exchange:
                 entry = await assets.move(self, wallet, intent, now)
             else:
                 entry = await self._manage(wallet, intent, now)
+            if (guard and intent["action"] != "close"
+                    and available - wallet.available > Decimal(guard["spendable"])):
+                code = "risk_stale" if guard["stale"] else "cross_margin"
+                raise APIError(code, "Trading cash is backing open cross positions", 409)
+            if intent["action"] == "place" and intent.get("margin_mode") == "cross":
+                after = risk.summary(self, wallet, self.trades, now)
+                if after["cross_ratio"] is not None and Decimal(after["cross_ratio"]) >= 100:
+                    raise APIError("cross_margin", "The new position would exhaust cross margin", 409)
             entry.request_id, entry.intent = request_id, intent
         await self.session.commit()
         reference = entry.trade_id or (entry.detail or {}).get("copy_id") or entry.request_id

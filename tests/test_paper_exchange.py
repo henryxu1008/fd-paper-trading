@@ -319,6 +319,7 @@ async def test_expiry_uses_exact_expiry_tick_and_shared_wallet(venue):
     opened = await wallet(v)
     assert len(opened["active"]) == 2 and Decimal(opened["available"]) < 10000
     v.clock.now = NOW + 86400
+    await v.app.state.exchange_sweeper.sweep()
     final = await wallet(v)
     assert not final["active"]
     expiry = final["history"]["entries"][:2]
@@ -329,7 +330,7 @@ async def test_expiry_uses_exact_expiry_tick_and_shared_wallet(venue):
 
 
 async def test_restart_settles_at_expiry_before_any_account_request(venue):
-    """Portfolio reads also run matching, so inspect the database before making one."""
+    """Inspect durable settlement before making the first account request."""
     from sqlalchemy import select
 
     from fd_paper_trading.paper_exchange.models import Entry, Trade
@@ -555,6 +556,7 @@ async def test_stop_limit_latches_and_oco_reserves_spot_once(venue):
     trigger = quote_at(BTC, NOW).ask + Decimal("5")
     stop = await submit(v, order(stop_price=str(trigger), limit_price="48000"))
     v.clock.now += 3600
+    await v.app.state.exchange_sweeper.sweep()
     trail = await wallet(v)
     active = trail["active"][0]
     assert active["id"] == stop["id"] and active["plan"]["triggered_at"] > NOW
@@ -564,6 +566,7 @@ async def test_stop_limit_latches_and_oco_reserves_spot_once(venue):
     await submit(v, order(quoted_at=v.clock.now, side="SELL", take_profit=str(mark + 5), stop_loss=str(mark - 5)))
     assert Decimal((await wallet(v))["holdings"][0]["available"]) == 0
     v.clock.now += 600
+    await v.app.state.exchange_sweeper.sweep()
     final = await wallet(v)
     assert not final["holdings"] and not final["active"]
     assert final["history"]["entries"][0]["plan"]["exit"] in {"TAKE_PROFIT", "STOP_LOSS"}
@@ -599,6 +602,7 @@ async def test_funding_applies_once_to_isolated_margin(venue):
     opened = await submit(v, order(product="futures", side="SHORT", leverage=2))
     state = await wallet(v)
     v.clock.now = state["active"][0]["plan"]["next_funding"]
+    await v.app.state.exchange_sweeper.sweep()
     after = await wallet(v)
     assert (await wallet(v))["history"] == after["history"]
     row = after["history"]["entries"][0]
@@ -679,6 +683,7 @@ async def test_recorded_book_staleness_cancel_and_gap_protection(venue):
                           stop_loss="90", quantity="2", quoted_at=v.clock.now))
     await publish(NOW + 25, 85)
     await publish(NOW + 30, 100)
+    await v.app.state.exchange_sweeper.sweep()
     state = await wallet(v)
     assert not state["active"]
     assert [e["kind"] for e in state["history"]["entries"][:2]] == ["STOP_LOSS", "OPEN"]

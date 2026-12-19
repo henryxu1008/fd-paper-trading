@@ -1,0 +1,46 @@
+.contract-controls, .risk-limits, .risk-calculator {
+  display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr);
+}
+.contract-controls { gap: 8px; }
+.contract-modes, .contract-tools {
+  display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 12px;
+}
+.contract-modes select { flex: 1 1 auto; font-weight: 600; padding: 6px 3px; min-height: 32px; }
+.contract-modes select:disabled { color: var(--sub); cursor: not-allowed; }
+.contract-tools button { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; color: var(--gold); }
+.contract-tools svg, .contract-controls small svg { flex-shrink: 0; }
+.contract-controls small { font-size: 12px; display: flex; gap: 4px; color: var(--sub); line-height: 1.5; }
+.contract-funding { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; font-size: 12px; color: var(--sub); }
+.contract-funding b { text-align: right; font-variant-numeric: tabular-nums; color: var(--text); font-weight: 500; }
+.risk-limits p, .risk-calculator p { font-size: 13px; line-height: 1.6; color: var(--sub); }
+.risk-limits table { border-collapse: collapse; width: 100%; text-align: right; font-size: 13px; }
+.risk-limits th { color: var(--sub); font-weight: 500; }
+.risk-limits th, .risk-limits td { border-bottom: 1px solid var(--line); padding: 10px 4px; }
+.risk-limits :is(th,td):first-child { text-align: left; }
+.risk-limits tr[aria-current=true] { background: var(--raised); color: var(--gold); }
+.risk-limits .form-row { flex-wrap: wrap; }
+.risk-result {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: space-between;
+  background: var(--raised); border-radius: 8px; padding: 14px; font-size: 14px;
+}
+.risk-result output { font-weight: 700; font-size: 18px; color: var(--gold); overflow-wrap: anywhere; }
+.risk-calculator .estimate { row-gap: 10px; padding-block: 4px; }
+.risk-calculator .estimate > div { font-size: 13px; }
+.risk-monitor { border-bottom: 1px solid var(--line); padding: 14px 16px; }
+.risk-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; }
+.risk-title span { margin-left: 5px; font-size: 13px; }
+.risk-monitor dl { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); margin-block: 12px; }
+.risk-monitor dt, .risk-monitor small { font-size: 12px; color: var(--sub); line-height: 1.5; }
+.risk-monitor small + small { margin-inline-start: 4px; }
+.risk-monitor dd { margin-top: 4px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.risk-monitor meter { display: block; width: 100%; height: 4px; margin-top: 6px; border: 0; border-radius: 4px; background: var(--line); }
+.risk-monitor meter::-webkit-meter-bar { background: var(--line); border: 0; }
+.risk-monitor meter::-webkit-meter-optimum-value { background: var(--green); }
+.risk-monitor meter::-webkit-meter-suboptimum-value { background: var(--gold); }
+.risk-monitor meter::-webkit-meter-even-less-good-value { background: var(--red); }
+.contract-detail small { display: block; margin-top: 4px; color: var(--sub); font-size: 12px; }
+@media (max-width: 740px) {
+  .contract-modes select, .contract-tools button { min-height: 36px; font-size: 13px; }
+  .risk-monitor dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .risk-limits table { font-size: 12px; }
+}

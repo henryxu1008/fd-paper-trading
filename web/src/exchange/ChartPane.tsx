@@ -1,53 +1,97 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import {
-  ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type ISeriesApi, type LogicalRange,
+  ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type ISeriesApi,
   type MouseEventParams, type Time, type UTCTimestamp,
 } from "lightweight-charts";
 import { useT } from "./language";
 import { fmt, utc } from "./format";
 import type { Candle } from "./types";
-import { atPoint, cyan, type StudyLine } from "./indicators";
+import { atPoint, cyan, type oscillators, type StudyLine } from "./indicators";
+import { renderDrawings, type ChartControls, type Target } from "./chartDrawings";
 
-type PaneMode = "candles" | "area" | "MACD" | "KDJ" | "RSI";
+type PaneMode = "candles" | "area" | typeof oscillators[number];
 type Overlay = ISeriesApi<"Line"> | ISeriesApi<"Histogram">;
 const up = "#0ecb81", down = "#f6465d";
-const sublabels = { MACD: "MACD (12,26,9)", KDJ: "KDJ (9,3,3)", RSI: "RSI" };
+const sublabels = { MACD: "MACD (12,26,9)", KDJ: "KDJ (9,3,3)", RSI: "RSI", ATR: "ATR (14)", ADX: "ADX (14)" };
 
-/** All panes have one slot per bar (including warm-up whitespace). Pan or zoom from any pane. */
+function digitsFor(mode: PaneMode, scale: number) {
+  if (mode === "KDJ" || mode === "RSI" || mode === "ADX") return 2;
+  return mode === "MACD" || mode === "ATR" ? scale + 1 : scale;
+}
+
+type Peer = { bars: () => Candle[]; cursor: (time?: Time) => void };
+
+// Copy bar indexes only between panes of the same market. In comparison mode
+// history lengths and trading sessions can differ, even at the same interval.
+export function linkedRange(range: { from: number; to: number }, source: Candle[], target: Candle[]) {
+  if (source === target) return range;
+  const slots = new Map(target.map((bar, i) => [bar.time, i]));
+  let first: number | undefined, last: number | undefined;
+  for (let i = Math.max(0, Math.floor(range.from)); i <= Math.min(source.length - 1, Math.ceil(range.to)); i++) {
+    const index = slots.get(source[i].time);
+    if (index === undefined) continue;
+    first ??= index - i;
+    last = index - i;
+  }
+  return first === undefined || last === undefined ? null : { from: range.from + first, to: range.to + last };
+}
+
 export class ChartGroup {
-  charts = new Set<IChartApi>();
-  private syncing = false;
-  private range: LogicalRange | null = null;
+  private charts = new Map<IChartApi, Peer>();
+  private source?: IChartApi;
 
-  connect(chart: IChartApi) {
-    this.charts.add(chart);
+  point(chart: IChartApi, time?: Time) {
+    for (const [peer, { cursor }] of this.charts) if (peer !== chart) cursor(time);
+  }
+
+  private sync(target: IChartApi) {
+    const source = this.source;
+    if (!source || source === target || !target.timeScale().width()) return;
+    const range = source.timeScale().getVisibleLogicalRange();
+    if (!range) return;
+    const aligned = linkedRange(range, this.charts.get(source)!.bars(), this.charts.get(target)!.bars());
+    const scale = target.timeScale();
+    const previous = scale.getVisibleLogicalRange();
+    if (aligned && (!previous || Math.abs(previous.from - aligned.from) > 0.01 || Math.abs(previous.to - aligned.to) > 0.01))
+      scale.setVisibleLogicalRange(aligned);
+  }
+
+  connect(chart: IChartApi, el: HTMLElement, peer: Peer) {
+    this.charts.set(chart, peer);
     const scale = chart.timeScale();
-    if (this.range) scale.setVisibleLogicalRange(this.range);
-    const change = (range: LogicalRange | null) => {
-      if (this.syncing || !range || !scale.width()) return;
-      this.syncing = true;
-      this.range = range;
-      try {
-        for (const other of this.charts) {
-          if (other === chart) continue;
-          const peer = other.timeScale();
-          const previous = peer.getVisibleLogicalRange();
-          if (previous && (Math.abs(previous.from - range.from) > 0.01 || Math.abs(previous.to - range.to) > 0.01))
-            peer.setVisibleLogicalRange(range);
-        }
-      } finally { this.syncing = false; }
+    // A linked zoom can itself emit range-change events after the next frame.
+    // Only relay from the pane that owns the gesture, avoiding feedback loops.
+    this.source ??= chart;
+    const lead = () => { this.source = chart; };
+    const change = () => {
+      if (this.source === chart && scale.width())
+        for (const other of this.charts.keys()) this.sync(other);
     };
+    const refresh = () => this.sync(chart);
+    el.addEventListener("pointerdown", lead, true);
+    el.addEventListener("wheel", lead, { capture: true, passive: true });
     scale.subscribeVisibleLogicalRangeChange(change);
-    return () => {
-      scale.unsubscribeVisibleLogicalRangeChange(change);
-      this.charts.delete(chart);
+    scale.subscribeSizeChange(refresh);
+    refresh();
+    return {
+      refresh,
+      detach: () => {
+        el.removeEventListener("pointerdown", lead, true);
+        el.removeEventListener("wheel", lead, true);
+        scale.unsubscribeVisibleLogicalRangeChange(change);
+        scale.unsubscribeSizeChange(refresh);
+        this.charts.delete(chart);
+        if (this.source === chart) this.source = this.charts.keys().next().value;
+      },
     };
   }
 
   reset() {
-    for (const chart of this.charts) {
-      chart.timeScale().resetTimeScale();
+    this.source = this.charts.keys().next().value;
+    this.source?.timeScale().resetTimeScale();
+    for (const chart of this.charts.keys()) {
       chart.priceScale("right").applyOptions({ autoScale: true });
+      this.sync(chart);
     }
   }
 }
@@ -64,7 +108,7 @@ function makePane(el: HTMLDivElement, mode: PaneMode, scale: number, group: Char
     rightPriceScale: { borderColor: "#292f36", minimumWidth: 75, scaleMargins: { top: primary ? 0.16 : 0.24, bottom: 0.1 } },
     handleScroll: { vertTouchDrag: false },
   });
-  const precision = mode === "KDJ" || mode === "RSI" ? 2 : mode === "MACD" ? scale + 1 : scale;
+  const precision = digitsFor(mode, scale);
   const priceFormat = { type: "price" as const, precision, minMove: 10 ** -precision };
   const candle = mode === "candles" ? chart.addCandlestickSeries({
     upColor: up, downColor: down, wickUpColor: up, wickDownColor: down, borderVisible: false, priceFormat,
@@ -73,11 +117,40 @@ function makePane(el: HTMLDivElement, mode: PaneMode, scale: number, group: Char
     lineColor: cyan, lineWidth: 2, topColor: "#25b9d64a", bottomColor: "#25b9d600", priceFormat,
   }) : null;
   const overlays = new Map<string, Overlay>();
-  let detach: (() => void) | undefined;
-  const hover = (event: MouseEventParams) => onTime(event.time);
+  let link: ReturnType<ChartGroup["connect"]> | undefined;
+  const series = candle ?? area;
+  let controls: ChartControls | undefined;
+  let bars: Candle[] = [];
+  const hover = (event: MouseEventParams) => {
+    onTime(event.time);
+    // Programmatic crosshairs must never be relayed back to the source.
+    if (event.sourceEvent || !event.point) group.point(chart, event.time);
+  };
+  const cursor = (time?: Time) => {
+    const bar = bars.find(b => b.time === time);
+    onTime(bar?.time as Time | undefined);
+    if (!series) return;
+    if (bar && chart.timeScale().width()) chart.setCrosshairPosition(Number(bar.close), time!, series);
+    else chart.clearCrosshairPosition();
+  };
+  const priceAt = (y: number) => {
+    const price = series?.coordinateToPrice(y);
+    return price == null ? 0 : Number(price.toFixed(scale));
+  };
+  const pick = (x: number, y: number) => {
+    const { width, height } = chart.paneSize();
+    if (!controls?.pick || !bars.length || x < 0 || y < 0 || x >= width || y >= height) return;
+    const price = priceAt(y);
+    const stamp = chart.timeScale().coordinateToTime(x);
+    const time = typeof stamp === "number" ? stamp :
+      (chart.timeScale().coordinateToLogical(x) ?? 0) <= 0 ? bars[0].time : bars[bars.length - 1].time;
+    if (price > 0) controls.pick({ time, price });
+  };
   chart.subscribeCrosshairMove(hover);
 
   function draw(data: Candle[], lines: StudyLine[]) {
+    const shifted = bars.length !== data.length || bars[0]?.time !== data[0]?.time;
+    bars = data;
     const times = data.map(bar => bar.time as UTCTimestamp);
     candle?.setData(data.map((b, i) => ({ time: times[i], open: Number(b.open), high: Number(b.high),
       low: Number(b.low), close: Number(b.close) })));
@@ -108,20 +181,104 @@ function makePane(el: HTMLDivElement, mode: PaneMode, scale: number, group: Char
         return study.bars ? { time, value, color: value >= 0 ? up : down } : { time, value };
       }));
     }
-    detach ??= group.connect(chart);
+    if (!link) link = group.connect(chart, el, { bars: () => bars, cursor });
+    else if (shifted) link.refresh();
   }
-  return { draw, destroy: () => {
-    detach?.();
+
+  // Lightweight Charts asks primitives to refresh on price scale or viewport changes.
+  // Keep DOM drag targets aligned even when scaling the vertical axis by hand.
+  const handles = {
+    updateAllViews() {
+      if (!controls?.position || !series) return;
+      const { width, height } = chart.paneSize();
+      el.parentElement?.querySelectorAll<HTMLElement>(".chart-handle").forEach(handle => {
+        const price = Number(handle.dataset.price);
+        const y = series.priceToCoordinate(price);
+        if (y === null || handle.dataset.drag) return;
+        handle.style.width = width + "px";
+        handle.style.top = Math.max(14, Math.min(height - 14, y)) + "px";
+        handle.dataset.edge = y < 0 ? "↑" : y > height ? "↓" : "";
+      });
+    },
+  };
+  series?.attachPrimitive(handles);
+  let clearDrawings: (() => void) | undefined;
+  let first: number | undefined;
+  function interact(next?: ChartControls) {
+    if (!series) return;
+    const redraw = next?.drawings !== controls?.drawings || next?.start !== controls?.start || first !== bars[0]?.time;
+    first = bars[0]?.time;
+    controls = next;
+    if (redraw) {
+      clearDrawings?.();
+      clearDrawings = next && renderDrawings(chart, series, bars, next.drawings, next.start);
+    }
+    handles.updateAllViews();
+  }
+  return { draw, priceAt, interact, pick, destroy: () => {
+    link?.detach();
     chart.unsubscribeCrosshairMove(hover);
     chart.remove();
   } };
 }
 
-export function Pane({ mode, candles, precision, lines, group }: {
+function DragHandle({ target, price, priceAt, change }: {
+  target: Target; price: string; priceAt: (y: number) => number; change: ChartControls["change"];
+}) {
+  const t = useT();
+  const [preview, setPreview] = useState<number>();
+  const tp = target === "take_profit";
+  const cancel = (event: PointerEvent<HTMLButtonElement>) => {
+    const line = event.currentTarget.parentElement!;
+    line.style.removeProperty("transform");
+    delete line.dataset.drag;
+    setPreview(undefined);
+  };
+  const atPointer = (event: PointerEvent<HTMLButtonElement>) => {
+    const line = event.currentTarget.parentElement!;
+    const distance = event.clientY - Number(line.dataset.drag);
+    if (Math.abs(distance) < 3) return Number(price);
+    const y = parseFloat(line.style.top) + distance;
+    return y >= 0 && y < line.parentElement!.clientHeight - 24 ? priceAt(y) : 0;
+  };
+  return <div className={"chart-handle " + (tp ? "tp" : "sl")} data-price={price}>
+    <button aria-label={(tp ? t("拖动止盈线", "Drag take profit") : t("拖动止损线", "Drag stop loss")) + " " + price}
+      onPointerDown={e => {
+        if (e.button !== 0 || !e.isPrimary) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        e.currentTarget.parentElement!.dataset.drag = String(e.clientY);
+      }}
+      onPointerMove={e => {
+        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        const line = e.currentTarget.parentElement!;
+        const next = atPointer(e);
+        if (next > 0) {
+          line.style.transform = "translateY(" + (e.clientY - Number(line.dataset.drag)) + "px)";
+          setPreview(next);
+        }
+      }}
+      onPointerCancel={cancel}
+      onLostPointerCapture={cancel}
+      onPointerUp={e => {
+        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        // A rapid drag may end before React has painted the last move.
+        const next = atPointer(e);
+        cancel(e);
+        if (next > 0) change(target, next);
+      }}
+      onClick={e => { if (!e.detail) change(target, Number(price)); }}>
+      {tp ? "TP" : "SL"} {preview ?? price}
+    </button>
+  </div>;
+}
+
+export function Pane({ mode, candles, precision, lines, group, controls }: {
   mode: PaneMode; candles: Candle[]; precision: number; lines: StudyLine[]; group: ChartGroup;
+  controls?: ChartControls;
 }) {
   const t = useT();
   const element = useRef<HTMLDivElement>(null);
+  const down = useRef<{ x: number; y: number; id: number }>();
   const instance = useRef<ReturnType<typeof makePane>>();
   const [time, setTime] = useState<Time>();
   const primary = mode === "candles" || mode === "area";
@@ -133,12 +290,32 @@ export function Pane({ mode, candles, precision, lines, group }: {
   useLayoutEffect(() => {
     instance.current?.draw(candles, lines);
   }, [candles, lines, mode, group, precision]);
+  useLayoutEffect(() => { instance.current?.interact(controls); });
   const index = time ? candles.findIndex(b => b.time === time) : candles.length - 1;
   const selected = candles[index] || candles[candles.length - 1];
-  const digits = !primary && mode !== "MACD" ? 2 : precision + (mode === "MACD" ? 1 : 0);
-  return <div className={"chart-pane" + (primary ? " main-pane" : " sub-pane")}>
+  const digits = digitsFor(mode, precision);
+  return <div className={"chart-pane" + (primary ? " main-pane" : " sub-pane") + (controls?.pick ? " picking" : "")}>
     <div className="chart-target" ref={element} role="img"
+      onPointerDown={e => {
+        // v4 coalesces two quick clicks into a double click, dropping a distant
+        // second anchor. Handle pointer taps and leave panning to the chart.
+        down.current = controls?.pick && e.isPrimary && e.button === 0
+          ? { id: e.pointerId, x: e.clientX, y: e.clientY } : undefined;
+      }}
+      onPointerCancel={() => { down.current = undefined; }}
+      onPointerUp={e => {
+        const start = down.current;
+        down.current = undefined;
+        if (!start || e.pointerId !== start.id || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5) return;
+        const bounds = e.currentTarget.getBoundingClientRect();
+        instance.current?.pick(e.clientX - bounds.left, e.clientY - bounds.top);
+      }}
       aria-label={mode === "candles" ? t("K 线图", "Candlestick chart") : mode === "area" ? t("分时图", "Line chart") : mode} />
+    {controls?.position && (["take_profit", "stop_loss"] as const).map(target => {
+      const price = controls.position?.plan?.[target];
+      return price && <DragHandle key={controls.position!.id + target + price} target={target} price={price}
+        priceAt={y => instance.current?.priceAt(y) ?? 0} change={controls.change} />;
+    })}
     <div className="legend" aria-hidden>
       {!primary && <b>{sublabels[mode]}</b>}
       {lines.map(series => <span key={series.label} style={{ color: series.color }}>

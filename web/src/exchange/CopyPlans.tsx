@@ -34,7 +34,7 @@ export function CopySetup(props: Setup) {
   const [mirror, setMirror] = useState(false);
   const [failed, setFailed] = useState(false);
   const market = snapshot?.markets.find(m => m.symbol === symbol);
-  const available = portfolio?.available ?? "0";
+  const available = portfolio?.risk?.spendable ?? portfolio?.available ?? "0";
   const validBudget = validAmount(budget) && new Decimal(budget).gte(10) && new Decimal(budget).lte(available);
   const capped = trader || mode === "fixed";
   const expired = own && snapshot && snapshot.time >= props.expires;

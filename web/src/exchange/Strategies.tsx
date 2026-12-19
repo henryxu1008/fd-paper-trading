@@ -75,7 +75,7 @@ function Preview({ result, spec, start, disabled }: {
   const { snapshot, portfolio, stale, busy, unavailable } = useExchange();
   const market = snapshot?.markets.find(m => m.symbol === spec.symbol);
   const expired = !!snapshot && snapshot.time >= result.end + result.interval;
-  const insufficient = new Decimal(spec.budget).gt(portfolio?.available ?? "0");
+  const insufficient = new Decimal(spec.budget).gt(portfolio?.risk?.spendable ?? portfolio?.available ?? "0");
   return <>
     <div className="strategy-market">
       {market && <AssetIcon market={market} size={36} />}
@@ -176,7 +176,7 @@ function Builder({ catalog, markets, wallet, started }: {
           <input inputMode="decimal" value={budget} maxLength={16} onChange={e => setBudget(e.target.value.trim())} />
         </label>
       </div>
-      <div className="form-row">{t("交易可用", "Trading available")}<b>{amount(wallet.available)} USDT</b></div>
+      <div className="form-row">{t("交易可用", "Trading available")}<b>{amount((wallet.risk?.spendable ?? wallet.available))} USDT</b></div>
       {error && <p role="alert" className="down">{error}</p>}
       <button className="outline" disabled={!!error || test.isFetching}>
         <IconChartAreaLine size={18} />{test.isFetching ? t("回测中…", "Testing…") : t("运行回测", "Run backtest")}
