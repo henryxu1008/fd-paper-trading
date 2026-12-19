@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
-import { ColorType, createChart, type UTCTimestamp } from "lightweight-charts";
+import { CopyPlans, CopySetup, displayName } from "./CopyPlans";
+import { EquityCurve } from "./EquityCurve";
 import { IconArrowUpRight, IconCheck, IconUserPlus } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { useExchange } from "./data";
@@ -16,6 +17,7 @@ interface Example {
   template: "sma_cross" | "rsi_reversion" | "macd_cross" | "bollinger_breakout" | "dca";
   params: Record<string, number>;
   equity: number[];
+  position: string;
   return_pct: number;
   drawdown_pct: number;
   trades: number;
@@ -27,6 +29,8 @@ interface Ranking {
   initial: string;
   fee: string;
   leaders: Example[];
+  source?: string;
+  waiting?: string[];
 }
 
 function strategy({ template, params: p }: Example, t: Translate) {
@@ -39,36 +43,6 @@ function strategy({ template, params: p }: Example, t: Translate) {
   }
 }
 
-function Curve({ example, start, interval }: { example: Example; start: number; interval: number }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const { equity, return_pct: change } = example;
-  const t = useT();
-  useLayoutEffect(() => {
-    if (!ref.current) return;
-    const node = ref.current;
-    const chart = createChart(node, {
-      width: node.clientWidth, height: node.clientHeight, autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: "transparent" }, attributionLogo: false },
-      grid: { vertLines: { visible: false }, horzLines: { visible: false } },
-      rightPriceScale: { visible: false, scaleMargins: { top: 0.09, bottom: 0.08 } },
-      timeScale: { visible: false, fixLeftEdge: true, fixRightEdge: true },
-      crosshair: { horzLine: { visible: false }, vertLine: { visible: false } },
-      handleScroll: false, handleScale: false,
-    });
-    const color = change >= 0 ? "#0ecb81" : "#ff6073";
-    const area = chart.addAreaSeries({
-      lineColor: color, lineWidth: 2, topColor: color + "42", bottomColor: color + "04",
-      priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
-    });
-    area.setData(equity.map((value, i) => ({ time: (start + i * interval) as UTCTimestamp, value })));
-    chart.timeScale().fitContent();
-    return () => chart.remove();
-  }, [equity, start, interval, change]);
-  return <div className="demo-curve" ref={ref} role="img" aria-label={
-    t("模拟权益曲线", "Practice equity") + " " + fmt(equity[0]) + " → " + fmt(equity[equity.length - 1]) + " USDT"
-  } />;
-}
-
 export default function Leaders() {
   const t = useT();
   const { signedIn, portfolio, snapshot, walletFailed, refresh } = useExchange();
@@ -76,8 +50,10 @@ export default function Leaders() {
   const [params, setParams] = useSearchParams();
   const mine = params.get("tab") === "mine";
   const owner = portfolio?.user.id;
-  const board = useQuery({
-    queryKey: ["exchange", "leaders"], staleTime: 60_000, refetchInterval: 300_000,
+  const plans = portfolio?.copies ?? [];
+  const [setup, setSetup] = useState<Example>();
+  const board = useQuery<Ranking>({
+    queryKey: ["exchange", "leaders"], staleTime: 60_000, refetchInterval: query => query.state.data?.waiting?.length ? 5000 : 60_000,
     queryFn: async ({ signal }) => (await api.get<Ranking>("/exchange/leaders", { signal, timeout: 10000 })).data,
   });
   const key = ["exchange", "portfolio", "following", owner];
@@ -95,32 +71,37 @@ export default function Leaders() {
   const tracked = follows.data ?? [];
   if (!data || (signedIn && (!owner || !follows.data))) {
     const retry = board.isError || follows.isError || walletFailed;
-    return <Loading retry={retry ? () => {
+    return <>{plans.length > 0 && <CopyPlans plans={plans} />}<Loading retry={retry ? () => {
       if (owner) void follows.refetch();
       void board.refetch();
       refresh();
-    } : undefined} />;
+    } : undefined} /></>;
   }
   const list = data.leaders.filter(row => !mine || tracked.includes(row.id));
+  const total = new Set([...tracked, ...plans.map(p => p.leader)]).size;
   return <section className="demo-leaders">
     <h1>{t("模拟跟单", "Demo traders")}</h1>
-    <p>{t("按近三周模拟收益率排序。跟单仅关注演示交易员的表现，不会自动下单或占用练习金。",
-      "Ranked by simulated three-week return. Following tracks a demo trader without placing orders or using your balance.")}</p>
+    <p>{t("关注仅收藏交易员。启用自动跟单后，独立预算将跟随示例的现货成交信号。关闭浏览器后，本机服务仍会执行。",
+      "Watch a trader or enable automatic spot copying with a separate budget. Copying continues while the local service runs.")}</p>
     <div className="category-tabs">
       <button aria-pressed={!mine} onClick={() => setParams({})}>{t("交易员排行", "Leaderboard")}</button>
       <button aria-pressed={mine} onClick={() => setParams({ tab: "mine" })}>{t("我的跟单", "Following")}
-        {owner && " (" + tracked.length + ")"}</button>
+        {owner && " (" + total + ")"}</button>
     </div>
     {(change.isError || follows.isError || board.isError) && <p role="alert" className="down">
       {t("更新失败，请重试。", "Could not update. Please retry.")}</p>}
-    {!list.length && <div className="empty">
+    {plans.length > 0 && <CopyPlans plans={plans} />}
+    {!!data.waiting?.length && <p role="status">{t("等待完整的收盘行情，暂不排行或开新计划", "Waiting for completed bars")} · {data.waiting.map(displayName).join(", ")}</p>}
+    {setup && <CopySetup leader={setup.id} symbol={setup.symbol} position={setup.position} close={() => setSetup(undefined)} />}
+    {!list.length && !plans.length && !data.waiting?.length && <div className="empty">
       <p>{t("你还没有关注演示交易员。", "You are not following any demo traders.")}</p>
       <button className="primary" onClick={() => setParams({})}>{t("查看排行", "View leaderboard")}</button>
     </div>}
     <div className="demo-grid">{list.map(row => {
       const market = snapshot?.markets.find(m => m.symbol === row.symbol);
       const active = tracked.includes(row.id);
-      const name = row.id.charAt(0).toUpperCase() + row.id.slice(1);
+      const name = displayName(row.id);
+      const copying = plans.some(p => p.leader === row.id);
       return <article key={row.id} className="panel">
         <div className="demo-top">
           {market && <AssetIcon market={market} size={40} />}
@@ -131,24 +112,28 @@ export default function Leaders() {
         <div className="demo-performance">
           <div><small>{t("21 日收益率", "21-day return")}</small>
             <strong className={tone(row.return_pct)}>{signed(row.return_pct)}%</strong></div>
-          <Curve example={row} start={data.start} interval={data.interval} />
+          <EquityCurve values={row.equity} start={data.start} interval={data.interval} />
         </div>
         <dl>
           <div><dt>{t("最大回撤", "Max drawdown")}</dt><dd>{fmt(row.drawdown_pct)}%</dd></div>
           <div><dt>{t("成交笔数", "Trades")}</dt><dd>{row.trades}</dd></div>
           <div><dt>{t("每次买入", "Buy size")}</dt><dd>{amount(row.params.quantity)} {market?.base}</dd></div>
         </dl>
-        {owner ? <button className={active ? "outline" : "primary"} aria-pressed={active}
+        <p className="leader-pos">{Number(row.position) > 0 ? t("示例持仓 ", "Leader holds ") + amount(row.position) + " " + market?.base : t("示例空仓", "Leader is flat")}</p>
+        {owner ? <div className="copy-buttons"><button className="outline" aria-pressed={active}
           disabled={change.isPending || follows.isFetching}
           onClick={() => change.mutate({ id: row.id, enabled: !active })}>
           {active ? <IconCheck size={17} /> : <IconUserPlus size={17} />}
-          {active ? t("取消跟单", "Unfollow") : t("跟单", "Follow")} {name}
-        </button> : <Link className="primary" to="/login" state={{ from: "/copy-trading" }}>
+          {active ? t("取消关注", "Unfollow") : t("关注", "Watch")} {name}
+        </button>
+        <button className="primary" aria-label={t("自动跟单 ", "Copy ") + name} disabled={copying || !market?.open}
+          onClick={() => setSetup(row)}>{copying ? t("已启用", "Enabled") : t("自动跟单", "Auto copy")}</button>
+        </div> : <Link className="primary" to="/login" state={{ from: "/copy-trading" }}>
           {t("登录后跟单", "Log in to follow")}</Link>}
       </article>;
     })}</div>
-    <p className="demo-method">{t("回测区间", "Backtest window")} · {utc(data.start, true)} — {utc(data.end, true)} UTC</p>
-    <p>{t(`使用已收盘的 4 小时模拟 K 线，以 ${amount(data.initial)} USDT 起步。按收盘价成交，单边手续费 ${amount(Number(data.fee) * 100)}%，不计滑点。图表展示模拟权益，历史结果不能预测未来。`,
-      `Each template starts with ${amount(data.initial)} USDT and trades at completed 4-hour synthetic closes. A ${amount(Number(data.fee) * 100)}% fee applies per fill with no slippage. Charts show simulated equity. Past outcomes cannot predict future returns.`)}</p>
+    <p className="demo-method">{data.source === "public" ? "Binance Spot" : t("模拟行情", "Synthetic")} · {t("回测区间", "Backtest window")} · {utc(data.start, true)} — {utc(data.end, true)} UTC</p>
+    <p>{t(`使用已收盘的 4 小时 K 线，以 ${amount(data.initial)} USDT 起步。按收盘价成交，单边手续费 ${amount(Number(data.fee) * 100)}%，不计滑点。实际跟单按盘口逐档撮合，可能产生滑点。历史结果不能预测未来。`,
+      `Each template starts with ${amount(data.initial)} USDT and trades at completed 4-hour closes. A ${amount(Number(data.fee) * 100)}% fee applies per fill with no slippage. Copy fills can incur slippage. Past outcomes cannot predict future returns.`)}</p>
   </section>;
 }

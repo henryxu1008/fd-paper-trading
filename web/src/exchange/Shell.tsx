@@ -151,7 +151,7 @@ function Footer({ onHelp }: { onHelp: () => void }) {
   return <footer className="site-footer">
     <div className="footer-columns">
       <div><Brand /><p>{t("多市场模拟交易平台", "Multi-market paper trading")}</p>
-        <p>{t("所有交易均由本机模拟。练习金没有现金价值，不能充值或提现。", "All fills are simulated locally. Practice credits have no cash value. No deposits or withdrawals.")}</p>
+        <p>{t("交易和充提均由本机模拟。练习金没有现金价值。", "Trading, deposits and withdrawals are simulated locally. Practice credits have no cash value.")}</p>
       </div>
       <section><h4>{t("探索", "Explore")}</h4>
         <Link to="/markets">{t("行情", "Markets")}</Link>

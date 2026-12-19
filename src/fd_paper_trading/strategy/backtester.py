@@ -222,6 +222,10 @@ class BacktestResult:
     #: when no overlay was configured (record shape preserved exactly).
     risk_config: dict | None = None
     risk_triggers: list[dict] | None = None
+    # Filled position, not raw strategy intentions. Use the delta to copy only
+    # executions that actually passed the replay's inventory and cash checks.
+    ending_position: Decimal = Decimal(0)
+    last_bar_delta: Decimal = Decimal(0)
 
 
 def _bar_date(bar: Bar) -> date:
@@ -328,6 +332,7 @@ async def replay(
                 peak_value = mark if peak_value is None else max(peak_value, mark)
             cooldown.tick()
 
+        position_before = portfolio.position
         for signal in ctx.signals:
             if cooldown.suppressed(_symbol_of(bars, ctx)) and signal.side == "BUY":
                 continue  # cooldown: suppress re-entry for the cooling symbol
@@ -351,4 +356,5 @@ async def replay(
         cost_summary=totals.to_dict() if model.enabled else None,
         risk_config=risk_cfg.to_dict() if risk_cfg is not None else None,
         risk_triggers=risk_triggers or None,
+        ending_position=portfolio.position, last_bar_delta=portfolio.position - position_before,
     )

@@ -3,7 +3,7 @@
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Numeric, String, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Numeric, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..persistence.base import ExchangeBase
@@ -30,6 +30,9 @@ class Wallet(ExchangeBase):
     sequence: Mapped[int] = mapped_column(BigInteger)
     # Per-wallet consumption of a displayed depth snapshot, bounded by the catalogue.
     liquidity: Mapped[dict | None] = mapped_column(JSONB)
+    funding: Mapped[Decimal] = mapped_column(_CASH, server_default="0")
+    net_flow: Mapped[Decimal] = mapped_column(_CASH, server_default="0")
+    reset_at: Mapped[int] = mapped_column(BigInteger, server_default="0")
 
 
 class Holding(ExchangeBase):
@@ -121,3 +124,57 @@ class VenueConfig(ExchangeBase):
     __table_args__ = (CheckConstraint("id = 1"),)
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     source: Mapped[str] = mapped_column(String(32))
+
+
+class CopyPlan(ExchangeBase):
+    """One funded, long-only spot sleeve. Never borrows cash or manual inventory."""
+
+    __tablename__ = "exchange_copy_plans"
+    __table_args__ = (
+        Index("uq_exchange_copy_active", "user_id", "leader", unique=True,
+              postgresql_where=text("status <> 'STOPPED'")),
+        CheckConstraint("status IN ('RUNNING','PAUSED','SELLING','EXITING','STOPPED')"),
+        CheckConstraint("budget > 0 AND cash >= 0 AND quantity >= 0 AND cost_basis >= 0"),
+        CheckConstraint("quantity > 0 OR cost_basis = 0"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_wallets.user_id"))
+    leader: Mapped[str] = mapped_column(String(32))
+    symbol: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(12))
+    budget: Mapped[Decimal] = mapped_column(_CASH)
+    fixed: Mapped[Decimal | None] = mapped_column(_CASH)
+    stop_pct: Mapped[Decimal | None] = mapped_column(_CASH)
+    take_pct: Mapped[Decimal | None] = mapped_column(_CASH)
+    cash: Mapped[Decimal] = mapped_column(_CASH)
+    quantity: Mapped[Decimal] = mapped_column(_CASH)
+    avg_price: Mapped[Decimal] = mapped_column(_PRICE)
+    cost_basis: Mapped[Decimal] = mapped_column(_CASH)
+    realized_pnl: Mapped[Decimal] = mapped_column(_CASH)
+    fees: Mapped[Decimal] = mapped_column(_CASH)
+    fills: Mapped[int]
+    started_at: Mapped[int] = mapped_column(BigInteger)
+    last_bar: Mapped[int] = mapped_column(BigInteger)
+    reason: Mapped[str | None] = mapped_column(String(24))
+
+
+class Balance(ExchangeBase):
+    """Non-tradable teaching currencies held outside spendable USDT."""
+
+    __tablename__ = "exchange_balances"
+    __table_args__ = (CheckConstraint("amount >= 0"),)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_wallets.user_id"), primary_key=True)
+    asset: Mapped[str] = mapped_column(String(8), primary_key=True)
+    amount: Mapped[Decimal] = mapped_column(_CASH)
+
+
+class EquityPoint(ExchangeBase):
+    """One observed valuation per UTC hour, adjusted for external flows."""
+
+    __tablename__ = "exchange_equity"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_wallets.user_id"), primary_key=True)
+    hour: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    at: Mapped[int] = mapped_column(BigInteger)
+    equity: Mapped[Decimal] = mapped_column(_CASH)
+    pnl: Mapped[Decimal] = mapped_column(_CASH)

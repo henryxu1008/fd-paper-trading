@@ -1,0 +1,70 @@
+import { useMemo } from "react";
+import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "../api/client";
+import { amount, fmt, signed, tone, utc } from "./format";
+import { useT } from "./language";
+import { AssetActions } from "./AssetActions";
+import { EquityCurve } from "./EquityCurve";
+import type { Portfolio } from "./types";
+
+interface Point { time: number; equity: string; pnl: string }
+
+export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
+  const t = useT();
+  const series = useQuery<Point[]>({
+    queryKey: ["exchange", "portfolio", "performance", w.user.id, w.reset_at, Math.floor(w.time / 3600)],
+    queryFn: async ({ signal }) => (await api.get<Point[]>("/exchange/performance", { signal })).data,
+    enabled: w.pnl != null, staleTime: 300_000,
+  });
+  const curve = useMemo(() => {
+    const data = Array.isArray(series.data) ? series.data : [];
+    return { times: data.map(p => p.time), values: data.map(p => Number(p.pnl)) };
+  }, [series.data]);
+  const balances = [
+    [t("交易可用", "Trading"), w.available, "#f0b90b"],
+    [t("资金账户", "Funding"), w.funding_account ?? "0", "#76aaff"],
+    [t("挂单冻结", "Reserved"), w.reserved, "#e58076"],
+    [t("现货市值", "Spot"), w.spot, "#0ecb81"],
+    [t("合约权益", "Perpetuals"), w.futures, "#ad92ef"],
+    [t("期权内在价值", "Options"), w.options, "#ffa25c"],
+    [t("跟单权益", "Copy equity"), w.copy_value ?? "0", "#29c6de"],
+    [t("其他货币", "Currencies"), w.converted ?? "0", "#d68ccc"],
+  ];
+  const pnl = w.pnl ?? "0";
+  return <section className="panel asset-overview">
+    <div className="asset-top">
+      <div>
+        <p>{t("账户总权益", "Total equity")} · {t("模拟 USDT", "Practice USDT")}</p>
+        <strong>{fmt(w.equity, 4)}</strong>
+      </div>
+      <AssetActions wallet={w} />
+    </div>
+    <div className="asset-body">
+      <div>
+        <div className="allocation" aria-hidden>{balances.map(([label, value, color]) =>
+          Number(value) > 0 && <span key={label} style={{ flexGrow: Number(value), background: color }} />)}</div>
+        <dl className="balance-grid">{balances.map(([label, value, color]) =>
+          <div key={label}><dt><i style={{ background: color }} />{label}</dt><dd>{amount(value)}</dd></div>)}</dl>
+      </div>
+      <div className="account-returns">
+        <div className="return-metrics">
+          <div><p>{t("累计净损益", "Net P&L")}</p><b className={tone(pnl)}>{signed(pnl, 4)}</b></div>
+          <div><p>{t("累计净充值", "Net deposits")}</p><b>{amount(w.net_flow ?? "0")}</b></div>
+        </div>
+        {curve.times.length > 1 ? <>
+          <EquityCurve {...curve} start={0} interval={3600} />
+          <small>{t("近 30 天损益采样", "30-day P&L samples")} · {utc(curve.times[0], true).slice(0, 10)} – {utc(curve.times[curve.times.length - 1], true).slice(0, 16)} UTC</small>
+        </> : <p className="sample-note">{series.isError ? t("损益历史加载失败。", "P&L history unavailable.") :
+          t("按小时记录实际查看过的权益。跨两个时段后显示近 30 天损益曲线。", "Hourly observations since reset. A 30-day P&L graph appears after two samples.")}</p>}
+      </div>
+    </div>
+    {!!w.currencies?.length && <div className="currency-list">{w.currencies.map(row =>
+      <span key={row.asset}><b>{row.asset}</b> {amount(row.amount)} <small>≈ {amount(row.value)} USDT</small></span>)}</div>}
+    <div className="asset-links">
+      <Link to="/trade/BTCUSDT">{t("现货交易", "Spot")}</Link><Link to="/futures/BTCUSDT">{t("永续合约", "Perpetuals")}</Link>
+      <Link to="/options/BTCUSDT">{t("期权交易", "Options")}</Link>
+      <Link to="/copy-trading?tab=mine">{t("我的跟单", "Following")} ({w.copies?.length ?? 0})</Link>
+    </div>
+  </section>;
+}

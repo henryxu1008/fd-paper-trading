@@ -5,18 +5,20 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...auth.dependencies import get_current_user, get_session
+from ...paper_exchange.assets import RATES
 from ...paper_exchange.catalogue import (
     FUTURES_FEE, GRANT, LEVERAGES, QUANTITY_STEP, SPOT_FEE, TICKERS, TIMEFRAMES,
 )
 from ...paper_exchange.leaders import EXAMPLES, leaderboard
 from ...paper_exchange.models import Following
-from ...paper_exchange.portfolio import history, portfolio
+from ...paper_exchange.portfolio import export_csv, history, performance, portfolio
 from ...paper_exchange.rules import FUNDING_INTERVAL, FUNDING_RATE, PREMIUM_RATES, liquidation_preview, number
 from ...paper_exchange.service import Exchange, resolve_pair
 from ...persistence.models import User
@@ -27,6 +29,9 @@ router = APIRouter(prefix="/exchange", tags=["local paper exchange"])
 
 _Amount = Annotated[str, StringConstraints(strict=True, pattern=r"^(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,6})?$")]
 _Symbol = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Z]{5,12}$")]
+_Asset = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Z]{2,8}$")]
+_Section = Literal["all", "assets", "trading", "copy"]
+_Money = Annotated[str, StringConstraints(strict=True, pattern=r"^(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,8})?$")]
 
 
 class Command(BaseModel):
@@ -36,6 +41,37 @@ class Command(BaseModel):
 
 class Quoted(Command):
     quoted_at: StrictInt = Field(ge=0)
+
+
+class CopyStart(Quoted):
+    leader: str = Field(min_length=1, max_length=32)
+    budget: _Amount
+    fixed: _Amount | None = None
+    stop_pct: _Amount | None = None
+    take_pct: _Amount | None = None
+    mirror: StrictBool = False
+
+
+class CopyCommand(Command):
+    operation: Literal["pause", "resume", "stop"]
+
+
+class CashCommand(Command):
+    operation: Literal["deposit", "withdraw", "transfer_in", "transfer_out"]
+    amount: _Money
+
+
+class Convert(Quoted):
+    operation: Literal["convert"]
+    from_asset: _Asset
+    to_asset: _Asset
+    amount: _Money
+
+
+class Reset(Command):
+    operation: Literal["reset"]
+    expected_sequence: StrictInt = Field(ge=1)
+    confirm: Literal["RESET"]
 
 
 class Place(Quoted):
@@ -125,6 +161,7 @@ async def _snapshot(state, symbol, timeframe, limit=240):
         "funding_rate": str(FUNDING_RATE), "funding_interval": FUNDING_INTERVAL,
         "quantity_step": str(QUANTITY_STEP), "leverages": LEVERAGES, "tickers": TICKERS,
         "premiums": {str(k): str(v) for k, v in PREMIUM_RATES.items()},
+        "rates": {symbol: number(rate) for symbol, rate in RATES.items()},
     }
     return data
 
@@ -153,7 +190,7 @@ async def replay(
 @router.get("/leaders")
 async def demo_leaders(request: Request, response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    return await asyncio.to_thread(leaderboard, request.app.state.exchange_clock())
+    return await leaderboard(request.app.state.exchange_clock(), request.app.state.exchange_tape)
 
 
 @router.websocket("/stream")
@@ -232,10 +269,50 @@ async def wallet(
 
 @router.get("/history")
 async def ledger(
-    response: Response, before: int = Query(ge=1, le=2**63 - 1), exchange: Exchange = Depends(_exchange),
+    response: Response, before: int | None = Query(None, ge=1, le=2**63 - 1),
+    section: _Section = "all", leader: str | None = None, symbol: _Symbol | None = None,
+    exchange: Exchange = Depends(_exchange),
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
-    return await history(exchange, before)
+    return await history(exchange, before, section, leader, symbol)
+
+
+@router.get("/history.csv")
+async def download_history(
+    section: _Section = "all", leader: str | None = None, symbol: _Symbol | None = None,
+    exchange: Exchange = Depends(_exchange),
+) -> StreamingResponse:
+    return StreamingResponse(export_csv(exchange, section, leader, symbol), media_type="text/csv", headers={
+        "Cache-Control": "private, no-store", "Content-Disposition": 'attachment; filename="fd-paper-ledger.csv"',
+    })
+
+
+@router.get("/performance")
+async def account_performance(response: Response, exchange: Exchange = Depends(_exchange)) -> list[dict]:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await performance(exchange)
+
+
+@router.post("/copies", dependencies=[Depends(_limit_orders)])
+async def copy_start(payload: CopyStart, exchange: Exchange = Depends(_exchange)) -> dict:
+    fields = payload.model_dump(exclude={"request_id"}, exclude_none=True)
+    return await exchange.execute(payload.request_id, {"action": "copy_start", **fields})
+
+
+@router.post("/copies/{plan_id}", dependencies=[Depends(_limit_orders)])
+async def copy_control(plan_id: UUID, payload: CopyCommand, exchange: Exchange = Depends(_exchange)) -> dict:
+    return await exchange.execute(payload.request_id, {
+        "action": "copy_control", "id": str(plan_id), "operation": payload.operation,
+    })
+
+
+@router.post("/assets", dependencies=[Depends(_limit_orders)])
+async def change_assets(
+    payload: Annotated[CashCommand | Convert | Reset, Field(discriminator="operation")],
+    exchange: Exchange = Depends(_exchange),
+) -> dict:
+    fields = payload.model_dump(exclude={"request_id"})
+    return await exchange.execute(payload.request_id, {"action": "asset", **fields})
 
 
 @router.post("/orders", dependencies=[Depends(_limit_orders)])

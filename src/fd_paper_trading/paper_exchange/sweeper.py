@@ -4,9 +4,12 @@ import asyncio
 import logging
 from contextlib import suppress
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
-from .models import Trade
+from ..persistence.models import User
+from .copying import Copier, active
+from .leaders import STEP
+from .models import CopyPlan, Trade
 from .service import ACTIVE, Exchange
 
 log = logging.getLogger(__name__)
@@ -28,10 +31,17 @@ class ExchangeSweeper:
 
     async def sweep(self) -> None:
         factory = self.app.state.db.session_factory
+        now = self.app.state.exchange_clock()
+        due = select(CopyPlan.user_id).join(User, User.id == CopyPlan.user_id).where(
+            User.is_active, CopyPlan.status != "STOPPED",
+            or_(CopyPlan.status.in_(("EXITING", "SELLING")), CopyPlan.stop_pct.is_not(None),
+                CopyPlan.take_pct.is_not(None),
+                (CopyPlan.status == "RUNNING") & (CopyPlan.last_bar < now - now % STEP)),
+        )
         async with factory() as session:
-            owners = (await session.scalars(
-                select(Trade.user_id).where(Trade.status.in_(ACTIVE)).distinct()
-            )).all()
+            copying = set(await session.scalars(due))
+            owners = copying.union(await session.scalars(
+                select(Trade.user_id).where(Trade.status.in_(ACTIVE)).distinct()))
         # Bound write concurrency independently of the number of active wallets.
         slots = asyncio.Semaphore(4)
 
@@ -39,7 +49,11 @@ class ExchangeSweeper:
             try:
                 async with slots, factory() as session:
                     exchange = Exchange(session, owner, self.app.state.exchange_clock, self.app.state.exchange_tape)
-                    await exchange.synchronize()
+                    wallet, timestamp, _ = await exchange.synchronize()
+                    if owner in copying:
+                        copier = Copier(exchange, wallet, timestamp)
+                        for plan in await active(exchange):
+                            await copier.advance(plan)
                     await session.commit()
             except Exception:
                 log.exception("Could not settle a local exchange wallet")

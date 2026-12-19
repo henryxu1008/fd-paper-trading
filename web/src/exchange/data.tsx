@@ -26,6 +26,7 @@ interface ExchangeData {
   unavailable: boolean;
   busy: boolean;
   checking: boolean;
+  actionError?: string;
   placed?: Result;
   run: (action: Action) => Promise<boolean>;
   refresh: () => void;
@@ -41,16 +42,19 @@ export function useExchange() {
 function readPending(owner: string): Pending | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(pendingKey + owner) || "null");
-    if (value?.request_id && value.owner === owner && ["place", "close", "cancel", "protect", "margin"].includes(value.action?.action)) return value;
+    if (value?.request_id && value.owner === owner &&
+      ["place", "close", "cancel", "protect", "margin", "asset", "copy_start", "copy_control"].includes(value.action?.action)) return value;
   } catch { /* An invalid record cannot be sent. */ }
   return null;
 }
 
 async function send({ request_id, action }: Pending) {
-  const url = action.action === "place" ? "" : "/" + encodeURIComponent(action.id) + "/" + action.action;
+  const url = action.action === "asset" ? "/assets" :
+    action.action === "copy_start" ? "/copies" : action.action === "copy_control" ? "/copies/" + encodeURIComponent(action.id) :
+    action.action === "place" ? "/orders" : "/orders/" + encodeURIComponent(action.id) + "/" + action.action;
   const payload = action.action === "place" ? action.order :
     Object.fromEntries(Object.entries(action).filter(([k]) => k !== "action" && k !== "id"));
-  return (await api.post<Result>(base + "/orders" + url, { ...payload, request_id }, { timeout: 10000 })).data;
+  return (await api.post<Result>(base + url, { ...payload, request_id }, { timeout: 10000 })).data;
 }
 
 function latestAccount(current: Portfolio | undefined, next: Portfolio) {
@@ -224,13 +228,15 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   }
 
   const run = async (action: Action) => {
-    if (!owner || unknown || unavailable || (stale && action.action !== "cancel")) return false;
+    const needsQuote = action.action === "place" || "quoted_at" in action;
+    if (!owner || unknown || unavailable || (stale && needsQuote)) return false;
     return submit({ owner, request_id: crypto.randomUUID(), action });
   };
 
   return <Context.Provider value={{
     snapshot: market.data, timeframe, portfolio: token ? account.data : undefined, signedIn: !!token,
     busy: busy || unknown, checking: unknown && !busy, placed,
+    actionError: notice?.error ? notice.text : undefined,
     streaming, stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,
   }}>
     {children}

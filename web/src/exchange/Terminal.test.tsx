@@ -111,12 +111,12 @@ describe("local trading experience", () => {
       return { data: { enabled, id: "atlas" } };
     });
     app("spot", "/copy-trading");
-    fireEvent.click(await screen.findByRole("button", { name: "跟单 Atlas" }));
-    await screen.findByRole("button", { name: "取消跟单 Atlas" });
+    fireEvent.click(await screen.findByRole("button", { name: "关注 Atlas" }));
+    await screen.findByRole("button", { name: "取消关注 Atlas" });
     expect(mock.put).toHaveBeenCalledWith("/exchange/following/atlas", { enabled: true }, expect.anything());
     click("我的跟单 (1)");
-    await waitFor(() => expect(button("取消跟单 Atlas")).toBeEnabled());
-    click("取消跟单 Atlas");
+    await waitFor(() => expect(button("取消关注 Atlas")).toBeEnabled());
+    click("取消关注 Atlas");
     expect(await screen.findByText("你还没有关注演示交易员。")).toBeVisible();
     expect(mock.post).not.toHaveBeenCalled();
   });

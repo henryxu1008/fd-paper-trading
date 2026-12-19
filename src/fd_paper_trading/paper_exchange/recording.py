@@ -35,6 +35,12 @@ class RecordedTape:
     name = "public"
     tick = 1
 
+    def completed(self, symbol: str, end: int, limit: int) -> list[dict]:
+        rows = self.data.candles(PAIRS[symbol], "4h", 300)
+        if self.data.closed.get((symbol, "4h"), 0) < end - TIMEFRAMES["4h"]:
+            return []
+        return [r for r in rows if r["time"] < end][-limit:]
+
     def __init__(self):
         self.data = PublicData()
         self.latest = {}

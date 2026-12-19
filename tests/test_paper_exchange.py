@@ -44,6 +44,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
         assert venue.state.db.local_schemas == (LocalExerciseBase.metadata, ExchangeBase.metadata)
         assert classic.state.db.local_schemas == (LocalExerciseBase.metadata,)
         assert set(ExchangeBase.metadata.tables) == {
+            "exchange_copy_plans", "exchange_balances", "exchange_equity",
             "exchange_quotes", "exchange_venue",
             "exchange_wallets", "exchange_holdings", "exchange_trades", "exchange_entries", "exchange_following",
         }
@@ -102,7 +103,9 @@ async def wallet(v, auth=None):
     entries = data["history"]["entries"]
     balance = sum(Decimal(row["amount"]) for row in entries)
     assert balance == Decimal(data["available"]) == Decimal(entries[0]["balance"]) >= 0
-    assert sum(Decimal(data[key]) for key in ("spot", "futures", "options", "reserved", "available")) == Decimal(data["equity"])
+    components = ("spot", "futures", "options", "reserved", "available", "converted", "funding_account", "copy_value")
+    assert sum(Decimal(data[key]) for key in components) == Decimal(data["equity"])
+    assert Decimal(data["pnl"]) == Decimal(data["equity"]) - 10000 - Decimal(data["net_flow"])
     return data
 
 
@@ -652,3 +655,258 @@ async def test_recorded_book_staleness_cancel_and_gap_protection(venue):
     # Restarted marks can value a position but may not authorize another fill.
     tape.ready.clear()
     await submit(v, order(quoted_at=v.clock.now, quantity="2"), status=409)
+
+
+async def command(v, path, status=200, auth=None, **fields):
+    data = {"request_id": str(uuid4()), **fields}
+    r = await v.client.post(BASE + path, headers=auth or v.auth, json=data)
+    assert r.status_code == status, r.text
+    return r.json()
+
+
+async def test_funded_copy_is_opt_in_isolated_idempotent_and_uses_shared_depth(venue):
+    v = venue
+    await v.client.put(BASE + "/following/kai", headers=v.auth, json={"enabled": True})
+    await submit(v, order(symbol="LTCUSDT", quantity="1"))
+    initial = await wallet(v)
+    assert initial["copies"] == []
+    args = dict(leader="kai", budget="1000", fixed="200", mirror=True, **manage())
+    first, second = await asyncio.gather(*(command(v, "/copies", **args) for _ in range(2)))
+    assert first["id"] == second["id"] and first["replayed"] != second["replayed"]
+    ident = first["id"]
+    path = "/copies/" + ident
+    state = await wallet(v)
+    plan = state["copies"][0]
+    assert Decimal(state["available"]) == Decimal(initial["available"]) - 1000
+    assert state["holdings"] == initial["holdings"] and plan["fills"] == 1
+    assert Decimal("800") <= Decimal(plan["cash"]) < Decimal("800.001")
+    assert Decimal(plan["quantity"]) > 0
+    await submit(v, order(symbol="LTCUSDT", side="SELL", quantity="2"), status=400)
+    await command(v, "/copies", 409, **{**args, "request_id": str(uuid4())})
+    await command(v, path, 404, auth=await user(v.client), operation="stop")
+    await command(v, path, operation="pause")
+    assert (await wallet(v))["copies"][0]["status"] == "PAUSED"
+    await command(v, path, operation="resume")
+    await command(v, path, operation="stop")
+    state = await wallet(v)
+    assert not state["copies"] and state["holdings"] == initial["holdings"]
+    rows = (await v.client.get(BASE + "/history?section=copy&leader=kai", headers=v.auth)).json()["entries"]
+    assert [r["kind"] for r in rows] == [
+        "COPY_STOP", "COPY_SELL", "COPY_EXIT", "COPY_RESUME", "COPY_PAUSE", "COPY_BUY", "COPY_START",
+    ]
+    assert all(r["copy_id"] == ident for r in rows)
+    assert "realized_pnl" not in rows[0]
+    assert Decimal(rows[0]["plan_pnl"]) == Decimal(rows[1]["realized_pnl"])
+    assert Decimal(rows[0]["plan_pnl"]) == Decimal(state["available"]) - Decimal(initial["available"])
+    assert Decimal(rows[1]["fee"]) > 0 and rows[-2]["fills"]
+    # Minimum fixed spend includes fees. Rounding to lots must not suppress it.
+    minimum = await command(v, "/copies", leader="kai", budget="10", fixed="1", mirror=True, quoted_at=NOW)
+    small = (await wallet(v))["copies"][0]
+    assert small["fills"] == 1 and Decimal(9) <= Decimal(small["cash"]) < Decimal("9.001")
+    await command(v, "/copies/" + minimum["id"], operation="stop")
+
+
+async def test_copy_restarts_without_browser_and_consumes_each_closed_signal_once(venue):
+    from fd_paper_trading.paper_exchange.sweeper import ExchangeSweeper
+    from fd_paper_trading.paper_exchange.leaders import STEP
+
+    v = venue
+    opened = await command(v, "/copies", leader="kai", budget="1000", quoted_at=NOW)
+    assert (await wallet(v))["copies"][0]["fills"] == 0
+    v.clock.now = MONDAY + DAY
+    worker = ExchangeSweeper(v.app)
+    await asyncio.gather(worker.sweep(), worker.sweep())
+    state = await wallet(v)
+    plan = state["copies"][0]
+    assert plan["fills"] == 1
+    assert Decimal(plan["quantity"]) == Decimal("0.8")
+    assert plan["last_bar"] == v.clock.now
+    v.clock.now += STEP
+    await worker.sweep()
+    assert (await wallet(v))["copies"][0]["fills"] == 1
+    path = "/copies/" + opened["id"]
+    await command(v, path, operation="pause")
+    v.clock.now = MONDAY + 2 * DAY
+    await worker.sweep()
+    await command(v, path, operation="resume")
+    await worker.sweep()
+    assert (await wallet(v))["copies"][0]["fills"] == 1
+    await command(v, path, operation="stop")
+
+
+async def test_copy_loss_cut_applies_to_isolated_budget_even_while_paused(venue):
+    v = venue
+    # Spot fee and spread alone exceed this deliberately tiny threshold.
+    plan = await command(v, "/copies", leader="kai", budget="500", fixed="250",
+                         stop_pct="0.001", mirror=True, quoted_at=NOW)
+    await command(v, "/copies/" + plan["id"], operation="pause")
+    await v.app.state.exchange_sweeper.sweep()
+    state = await wallet(v)
+    assert state["copies"] == [] and not state["holdings"]
+    assert state["history"]["entries"][0]["reason"] == "STOP_LOSS"
+    assert 9990 < Decimal(state["available"]) < 10000
+
+
+async def test_cash_transfer_conversion_withdrawal_and_reset_conserve_equity(venue):
+    v = venue
+    start = await wallet(v)
+    request = dict(operation="deposit", amount="150", request_id=str(uuid4()))
+    await command(v, "/assets", **request)
+    assert (await command(v, "/assets", **request))["replayed"]
+    await command(v, "/assets", operation="transfer_in", amount="50")
+    await command(v, "/assets", operation="transfer_out", amount="20")
+    await command(v, "/assets", operation="withdraw", amount="40")
+    state = await wallet(v)
+    assert Decimal(state["funding_account"]) == 80 and Decimal(state["available"]) == 10030
+    assert Decimal(state["equity"]) == 10110 and Decimal(state["pnl"]) == 0
+    fx = dict(operation="convert", quoted_at=NOW, from_asset="USDT", to_asset="JPY", amount="100")
+    await command(v, "/assets", **fx)
+    state = await wallet(v)
+    assert Decimal(state["currencies"][0]["amount"]) == 15000
+    assert Decimal(state["equity"]) == 10110
+    await command(v, "/assets", 400, **{**fx, "from_asset": "JPY", "to_asset": "USDT", "amount": "14999.99999999"})
+    await command(v, "/assets", 409, operation="reset", expected_sequence=state["sequence"], confirm="RESET")
+    await command(v, "/assets", **{**fx, "from_asset": "JPY", "to_asset": "USDT", "amount": "15000"})
+    await command(v, "/assets", 409, operation="reset", expected_sequence=start["sequence"], confirm="RESET")
+    state = await wallet(v)
+    await command(v, "/assets", operation="reset", expected_sequence=state["sequence"], confirm="RESET")
+    reset = await wallet(v)
+    assert Decimal(reset["equity"]) == 10000 and Decimal(reset["net_flow"]) == 0
+    assert reset["history"]["entries"][0]["kind"] == "RESET" and len(reset["history"]["entries"]) == 8
+
+
+async def test_asset_guards_conversion_and_filtered_export_are_owner_scoped(venue):
+    v = venue
+    await command(v, "/assets", 422, operation="deposit", amount="100", address="unsupported")
+    await command(v, "/assets", 400, operation="withdraw", amount="10")
+    await command(v, "/assets", 400, operation="transfer_out", amount="10001")
+    await command(v, "/assets", 422, operation="reset", expected_sequence=1)
+    await command(v, "/assets", 422, operation="deposit", amount="-1")
+    await command(v, "/copies", 400, leader="kai", budget="20", fixed="25", quoted_at=NOW)
+    await command(v, "/copies", 400, leader="kai", budget="15000", quoted_at=NOW)
+    await command(v, "/copies", 404, leader="unknown", budget="100", quoted_at=NOW)
+    await command(v, "/assets", 400, operation="convert", amount="1", quoted_at=NOW,
+                  from_asset="USDT", to_asset="USD")
+    await command(v, "/assets", operation="convert", amount="50", quoted_at=NOW,
+                  from_asset="USDT", to_asset="BTC")
+    state = await wallet(v)
+    assert Decimal(state["holdings"][0]["quantity"]) > 0 and Decimal(state["available"]) >= 9950
+    await command(v, "/assets", 400, operation="convert", amount="99999", quoted_at=NOW,
+                  from_asset="BTC", to_asset="USDT")
+    await command(v, "/assets", 409, operation="reset", expected_sequence=state["sequence"], confirm="RESET")
+    await submit(v, order())
+    csv = (await v.client.get(BASE + "/history.csv?section=assets", headers=v.auth))
+    assert csv.status_code == 200 and "text/csv" in csv.headers["content-type"]
+    assert csv.text.count(",BTCUSDT,spot,BUY,") == 1
+    assert len(csv.text.splitlines()) == 3 and ",USDT," in csv.text
+    other = await user(v.client)
+    assert len((await v.client.get(BASE + "/history.csv", headers=other)).text.splitlines()) == 1
+    assert (await v.client.get(BASE + "/history.csv")).status_code == 401
+    v.clock.now += 3600
+    await wallet(v)
+    points = (await v.client.get(BASE + "/performance", headers=v.auth)).json()
+    assert [p["time"] for p in points] == [NOW, v.clock.now]
+    assert not (await v.client.get(BASE + "/performance", headers=other)).json()
+
+
+async def test_transfer_competes_with_copy_for_the_same_cash(venue):
+    v = venue
+    await wallet(v)
+    transfer, start = await asyncio.gather(
+        v.client.post(BASE + "/assets", headers=v.auth, json={
+            "request_id": str(uuid4()), "operation": "transfer_out", "amount": "9000",
+        }),
+        v.client.post(BASE + "/copies", headers=v.auth, json={
+            "request_id": str(uuid4()), "budget": "9000", "leader": "kai", "quoted_at": NOW,
+        }),
+    )
+    assert sorted([transfer.status_code, start.status_code]) == [200, 400]
+    state = await wallet(v)
+    assert Decimal(state["available"]) == 1000 and Decimal(state["equity"]) == 10000
+    assert Decimal(state["funding_account"]) + Decimal(state["copy_value"]) == 9000
+    assert state["sequence"] == 2
+    if start.is_success:
+        await command(v, "/copies/" + start.json()["id"], operation="stop")
+
+
+async def test_public_copy_waits_for_closed_bars_and_settles_once_across_feed_gaps(venue):
+    import time
+
+    from fd_paper_trading.paper_exchange.leaders import STEP
+    from fd_paper_trading.paper_exchange.recording import RecordedTape
+
+    v = venue
+    tape = v.app.state.exchange_tape = RecordedTape()
+    symbol = "LTCUSDT"
+    end = NOW - NOW % STEP
+
+    async def publish(ts):
+        v.clock.now = ts
+        tape.data.accept({"stream": "ltcusdt@ticker", "data": {
+            "E": ts * 1000, "c": "40", "o": "40", "h": "41", "l": "39", "v": "100",
+        }}, ts)
+        tape.data.accept({"stream": "ltcusdt@depth20", "data": {
+            "lastUpdateId": ts, "asks": [["41", "10"]], "bids": [["39", "1"]],
+        }}, ts)
+        async with v.app.state.db.session_factory() as session:
+            await tape.record(session, ts)
+
+    await publish(NOW)
+    key = symbol, "4h"
+    tape.data.bars[key] = time.monotonic(), [
+        dict(time=end - i * STEP, open="40", close="40", high="41", low="39", volume=1)
+        for i in range(140, 0, -1)
+    ]
+    args = dict(leader="kai", budget="500", fixed="100", mirror=True, quoted_at=NOW)
+    ranking = (await v.client.get(BASE + "/leaders")).json()
+    assert not ranking["leaders"] and "kai" in ranking["waiting"]
+    await command(v, "/copies", 409, **args)
+    tape.data.closed[key] = end - STEP
+    ranking = (await v.client.get(BASE + "/leaders")).json()
+    assert [row["id"] for row in ranking["leaders"]] == ["kai"]
+    plan = await command(v, "/copies", **args)
+    qty = Decimal((await wallet(v))["copies"][0]["quantity"])
+    assert 2 < qty < 3
+    v.clock.now += 10
+    path = "/copies/" + plan["id"]
+    stop = dict(request_id=str(uuid4()), operation="stop")
+    await command(v, path, **stop)
+    assert (await wallet(v))["copies"][0]["status"] == "EXITING"
+    sweep = v.app.state.exchange_sweeper.sweep
+    await publish(NOW + 11)
+    await sweep()
+    await sweep()
+    partial = await wallet(v)
+    assert Decimal(partial["copies"][0]["quantity"]) == qty - 1
+    assert Decimal(partial["available"]) == 9500
+    for ts in [NOW + 12, NOW + 13]:
+        await publish(ts)
+        await sweep()
+    assert (await command(v, path, **stop))["replayed"]
+    result = await wallet(v)
+    rows = result["history"]["entries"]
+    assert not result["copies"] and [r["kind"] for r in rows].count("COPY_STOP") == 1
+    assert sum(Decimal(r["realized_pnl"]) for r in rows if r["kind"] == "COPY_SELL") == (
+        Decimal(result["available"]) - 10000
+    )
+
+
+async def test_copy_tracks_filled_entries_and_exits_then_reuses_its_own_cash(venue):
+    from fd_paper_trading.paper_exchange.leaders import STEP
+
+    v = venue
+    v.clock.now = MONDAY
+    # The synthetic XRP 3/9 crossover goes long, flat, long on these UTC closes.
+    plan = await command(v, "/copies", leader="nova", budget="100", quoted_at=MONDAY)
+    sweep = v.app.state.exchange_sweeper.sweep
+    for index, fills, long in [(1, 1, True), (2, 1, True), (7, 2, False), (15, 3, True)]:
+        v.clock.now = MONDAY + index * STEP
+        await sweep()
+        state = await wallet(v)
+        copy = state["copies"][0]
+        assert copy["fills"] == fills and bool(Decimal(copy["quantity"])) == long
+        assert copy["status"] == "RUNNING" and Decimal(state["available"]) == 9900
+        assert Decimal(state["pnl"]) == Decimal(copy["pnl"])
+    await command(v, "/copies/" + plan["id"], operation="stop")
+    rows = (await wallet(v))["history"]["entries"]
+    assert sum(Decimal(r["realized_pnl"]) for r in rows if r["kind"] == "COPY_SELL") == Decimal(rows[0]["plan_pnl"])

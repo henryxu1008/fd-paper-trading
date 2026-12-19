@@ -1,4 +1,4 @@
-"""A public, read-only showcase of built-in templates on the local price history."""
+"""Rankings and copy decisions from the same completed bars and actual template fills."""
 
 import asyncio
 from decimal import Decimal
@@ -8,8 +8,8 @@ from ..execution.costs import CostModel
 from ..marketdata.provider import Bar
 from ..strategy.backtester import build_evaluator, replay
 from ..strategy.spec import TemplateSpec
-from .catalogue import DAY, GRANT, PAIRS, SPOT_FEE, TICK, TIMEFRAMES
-from .market import candles
+from .catalogue import DAY, GRANT, SPOT_FEE, TIMEFRAMES
+from .tape import SYNTHETIC, Tape
 
 # Fixed examples. The endpoint accepts no strategy payload, code or external data.
 EXAMPLES = {
@@ -25,45 +25,44 @@ STEP = TIMEFRAMES["4h"]
 WINDOW = 21 * DAY
 
 
-def _series(symbol: str, end: int) -> list[Bar]:
-    rows = candles(PAIRS[symbol], end - TICK, "4h", WINDOW // STEP)
-    return [
-        Bar(
-            ts=row["time"], open=Decimal(row["open"]), high=Decimal(row["high"]),
-            low=Decimal(row["low"]), close=Decimal(row["close"]), volume=Decimal(str(row["volume"])),
-        )
-        for row in rows
-    ]
-
-
-async def _rank(end: int) -> list[dict]:
-    results = []
-    for name, (symbol, template, params) in EXAMPLES.items():
-        spec = TemplateSpec(kind="template", symbol=symbol, template=template, params=params)
-        run = await replay(
-            _series(symbol, end), build_evaluator(spec), GRANT,
-            costs=COSTS, asset_class="crypto", settlement_rule="T+0",
-        )
-        # Start at the actual grant, including it in the displayed curve.
-        equity = [float(GRANT), *(float(value) for _, value in run.equity_points)]
-        results.append({
-            "id": name, "symbol": symbol, "template": template, "params": params,
-            "equity": equity, "return_pct": round(run.stats["total_return"] * 100, 4),
-            "drawdown_pct": round(run.stats["max_drawdown"] * 100, 4),
-            "trades": run.stats["trade_count"],
-        })
-    return sorted(results, key=lambda row: (-row["return_pct"], row["id"]))
-
-
-@lru_cache(maxsize=2)
-def _completed(end: int) -> dict:
-    # Called on a worker thread. Cache the result, never the replay coroutine.
+@lru_cache(maxsize=36)
+def _score(name: str, bars: tuple[Bar, ...]) -> dict:
+    symbol, template, params = EXAMPLES[name]
+    spec = TemplateSpec(kind="template", symbol=symbol, template=template, params=params)
+    run = asyncio.run(replay(
+        list(bars), build_evaluator(spec), GRANT, measure_from=len(bars) - WINDOW // STEP,
+        costs=COSTS, asset_class="crypto", settlement_rule="T+0",
+    ))
     return {
-        "start": end - WINDOW, "end": end, "interval": STEP,
-        "initial": str(GRANT), "fee": str(SPOT_FEE), "leaders": asyncio.run(_rank(end)),
+        "id": name, "symbol": symbol, "template": template, "params": params,
+        "equity": [float(GRANT), *(float(value) for _, value in run.equity_points)],
+        "return_pct": round(run.stats["total_return"] * 100, 4),
+        "drawdown_pct": round(run.stats["max_drawdown"] * 100, 4),
+        "trades": run.stats["trade_count"], "position": str(run.ending_position),
+        "delta": str(run.last_bar_delta), "end": bars[-1].ts + STEP,
     }
 
 
-def leaderboard(now: int) -> dict:
-    """Only score closed candles. An unfinished 4h bar cannot change the ranking."""
-    return _completed(now - now % STEP)
+async def example(tape: Tape, name: str, end: int) -> dict | None:
+    symbol, _, params = EXAMPLES[name]
+    # Align scheduled buys to UTC. A rolling 126-bar window alone would make
+    # every last candle a DCA buy (126 is divisible by six).
+    count = WINDOW // STEP + (end // STEP) % params.get("interval_bars", 1)
+    rows = (await asyncio.to_thread(tape.completed, symbol, end, count) if tape is SYNTHETIC
+            else tape.completed(symbol, end, count))
+    if len(rows) != count or any(r["time"] != end - (count - i) * STEP for i, r in enumerate(rows)):
+        return None
+    bars = tuple(Bar(ts=r["time"], open=Decimal(r["open"]), high=Decimal(r["high"]), low=Decimal(r["low"]),
+                     close=Decimal(r["close"]), volume=Decimal(str(r["volume"]))) for r in rows)
+    return await asyncio.to_thread(_score, name, bars)
+
+
+async def leaderboard(now: int, tape: Tape = SYNTHETIC) -> dict:
+    end = now - now % STEP
+    results = await asyncio.gather(*(example(tape, name, end) for name in EXAMPLES))
+    ranked = sorted((row for row in results if row), key=lambda row: (-row["return_pct"], row["id"]))
+    return {
+        "start": end - WINDOW, "end": end, "interval": STEP, "source": tape.name,
+        "initial": str(GRANT), "fee": str(SPOT_FEE), "leaders": ranked,
+        "waiting": [name for name, row in zip(EXAMPLES, results) if row is None],
+    }

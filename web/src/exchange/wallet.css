@@ -1,18 +1,11 @@
 .wallet { width: min(1300px, 100%); margin: 12px auto; }
-.page-top, .balances, .balances dl, .balances nav, .profile dl > div, .ledger-nav {
+.page-top, .profile dl > div, .ledger-nav {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
 }
-.balances { padding: 28px; margin-top: 18px; }
-.balances > div { font-size: 14px; }
-.balances strong { font-size: clamp(28px, 3vw, 38px); font-weight: 700; }
-.balances dl { width: 100%; order: 3; border-top: 1px solid var(--line); padding-top: 20px; }
-.balances dt { font-size: 13px; margin-bottom: 5px; }
-.balances dd { font-size: 16px; font-weight: 600; }
-.balances nav { gap: 10px; }
 .wallet-note { margin-top: 14px; font-size: 13px; }
 .profile.panel { margin: 32px auto; max-width: 500px; }
 .profile dl > div { border-bottom: 1px solid var(--line); padding: 15px 0; font-size: 14px; }
@@ -45,11 +38,6 @@
 .ledger-ids dd { user-select: all; }
 .entry-detail .entry-change { font-weight: 650; }
 @media (max-width: 700px) {
-  .balances { padding: 16px; }
-  .balances dl { display: grid; grid-template-columns: 1fr 1fr; overflow-wrap: anywhere; }
-  .balances dd { font-size: 14px; }
-  .balances nav { order: 4; width: 100%; justify-content: start; margin-top: 6px; gap: 6px; }
-  .balances nav a { flex: 1; font-size: 13px; padding: 6px; }
   .activity .category-tabs { padding-inline: 6px; gap: 0 4px; font-size: 13px; }
   .activity .category-tabs button { flex: 1 0 auto; padding-inline: 1px; gap: 2px; min-height: 44px; }
   .activity .category-tabs .zero-count { display: none; }
@@ -65,4 +53,50 @@
 }
 @media (max-width: 370px) {
   .activity .category-tabs { font-size: 12px; }
+}
+
+.asset-overview { margin: 18px 0; padding: 24px 26px 16px; }
+.asset-top, .asset-actions, .asset-links, .currency-list, .ledger-tools, .return-metrics {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+}
+.asset-top, .return-metrics { justify-content: space-between; }
+.asset-overview p, .balance-grid dt { font-size: 13px; color: var(--sub); }
+.asset-top strong { font-size: clamp(26px, 3vw, 38px); overflow-wrap: anywhere; }
+.asset-body {
+  display: grid; grid-template-columns: minmax(0, 2.6fr) minmax(255px, 1fr);
+  gap: 28px; margin-block: 22px; align-items: center;
+}
+.allocation { display: flex; border-radius: 6px; overflow: hidden; height: 7px; background: var(--line); gap: 2px; }
+.allocation span { min-width: 4px; }
+.balance-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 20px 10px; margin-top: 20px; }
+.balance-grid dt i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+.balance-grid dd { margin-top: 4px; font-weight: 600; overflow-wrap: anywhere; }
+.account-returns { border-left: 1px solid var(--line); padding-left: 24px; min-width: 0; }
+.return-metrics b { display: block; margin-top: 5px; font-size: 17px; overflow-wrap: anywhere; }
+.account-returns small { font-size: 11px; }
+.account-returns .demo-curve { height: 70px; min-width: 0; }
+.account-returns .sample-note { padding: 12px; background: var(--bg); border-radius: 6px; margin-top: 12px; line-height: 1.6; }
+.asset-links, .currency-list { border-top: 1px solid var(--line); padding-top: 14px; gap: 12px 22px; font-size: 13px; }
+.asset-links a { color: var(--gold); }
+.currency-list { margin-bottom: 14px; }
+.currency-list b { margin-right: 6px; }
+.ledger-tools { padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.ledger-tools select { padding: 7px; font-size: 13px; }
+.ledger-tools .outline { font-size: 13px; min-height: 32px; padding: 5px 10px; }
+.ledger-tools button:last-of-type { margin-left: auto; }
+@media (max-width: 980px) {
+  .asset-overview { padding: 18px; }
+  .asset-body { gap: 18px; grid-template-columns: minmax(0,1fr); }
+  .account-returns { padding: 16px 0 0; border-left: 0; border-top: 1px solid var(--line); }
+}
+@media (max-width: 680px) {
+  .asset-overview { padding: 15px; }
+  .balance-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+  .asset-actions { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; width: 100%; }
+  .asset-actions > button { font-size: 12px; min-height: 37px; padding-inline: 3px; gap: 3px; }
+  .asset-actions > button:last-of-type { grid-column: span 2; }
+  .asset-links, .ledger-tools { gap: 9px; }
+  .ledger-tools { padding: 10px; }
+  .ledger-tools select { flex: 1; min-width: 92px; max-width: 100%; }
+  .ledger-tools button:last-of-type { margin-left: 0; }
 }

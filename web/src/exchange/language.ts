@@ -23,7 +23,20 @@ export const sideLabel: Record<Side, Words> = {
   BUY: ["买入", "Buy"], SELL: ["卖出", "Sell"], LONG: ["开多", "Long"], SHORT: ["开空", "Short"],
   CALL: ["看涨", "Call"], PUT: ["看跌", "Put"],
 };
+export const copyReason: Record<string, Words> = {
+  MANUAL: ["手动结束", "Manual exit"], MIRROR: ["同步已有持仓", "Mirror existing position"],
+  SIGNAL: ["策略成交", "Strategy fill"], TAKE_PROFIT: ["触发止盈", "Take profit"],
+  STOP_LOSS: ["触发止损", "Stop loss"], NO_DEPTH: ["深度不足", "Insufficient depth"],
+  TOO_SMALL: ["余额或下单量不足", "Insufficient balance or size"],
+};
 export const eventLabel: Record<EventKind, Words> = {
+  COPY_START: ["启用自动跟单", "Copy started"], COPY_PAUSE: ["暂停跟单", "Copy paused"],
+  COPY_RESUME: ["恢复跟单", "Copy resumed"], COPY_EXIT: ["申请结束跟单", "Copy exit requested"],
+  COPY_STOP: ["跟单结算", "Copy settled"], COPY_BUY: ["跟单买入", "Copy buy"],
+  COPY_SELL: ["跟单卖出", "Copy sell"], COPY_SKIP: ["跳过跟单", "Copy skipped"],
+  DEPOSIT: ["模拟充值", "Practice deposit"], WITHDRAW: ["模拟提现", "Practice withdrawal"],
+  TRANSFER_IN: ["转入交易账户", "Transfer to trading"], TRANSFER_OUT: ["转入资金账户", "Transfer to funding"],
+  CONVERT: ["货币兑换", "Conversion"], RESET: ["重置练习金", "Practice reset"],
   GRANT: ["初始练习金", "Practice credit"], HOLD: ["挂单冻结", "Order placed"],
   MARGIN: ["追加保证金", "Margin added"], PARTIAL_CLOSE: ["部分平仓", "Partial close"],
   FUNDING: ["资金费结算", "Funding"], PROTECT: ["调整止盈止损", "Protection updated"],
@@ -34,6 +47,16 @@ export const eventLabel: Record<EventKind, Words> = {
 };
 
 const errors: Record<string, Words> = {
+  invalid_copy: ["请检查预算、每笔金额和保护比例。", "Check the budget, buy amount and percentages."],
+  already_copying: ["已存在该交易员的跟单计划。", "An active plan already exists."],
+  copy_state: ["计划状态已变化，请刷新。", "The plan changed. Refresh and try again."],
+  wallet_changed: ["余额已变化，请重新核对。", "Review your updated balances."],
+  wallet_in_use: ["请先清空持仓和委托、结束跟单并将其他货币换回 USDT。", "Close trades, stop copying and convert currency balances first."],
+  invalid_conversion: ["请核对兑换币种和金额。", "Check the currencies and amount."],
+  currency_dust: ["剩余金额低于可兑换精度，请选择 100%。", "Select 100% to avoid leaving a non-convertible balance."],
+  insufficient_asset: ["该币种余额不足。", "Insufficient currency balance."],
+  insufficient_funding: ["资金账户余额不足。", "Insufficient funding balance."],
+  minimum_conversion: ["单次兑换至少等值 10 USDT。", "Minimum conversion is 10 USDT."],
   invalid_protection: ["请核对止盈、止损方向和移动比例。", "Check protective prices and trailing percentage."],
   feed_stale: ["行情过期，已暂停交易。仍可撤单。", "Trading paused for stale data. You can still cancel orders."],
   no_depth: ["本档盘口已用尽，请等待新报价。", "Depth exhausted. Wait for a fresh quote."],
