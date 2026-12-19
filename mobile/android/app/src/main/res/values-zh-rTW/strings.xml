@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">FD Paper</string>
+    <string name="synthetic">合成行情 ▾</string>
+    <string name="quotes">公開行情 ▾</string>
+    <string name="switch_title">切換模擬盤？</string>
+    <string name="switch_hint">切換會關閉目前頁面，需要重新登入。兩個環境都只模擬交易。</string>
+    <string name="switch_venue">切換</string>
+    <string name="locked_on">生物鎖已開</string>
+    <string name="locked_off">生物鎖已關</string>
+    <string name="enable_lock">啟用生物辨識鎖</string>
+    <string name="disable_lock">關閉生物辨識鎖</string>
+    <string name="unlock">解鎖 FD Paper</string>
+    <string name="lock_hint">切到背景會自動鎖定。解鎖不能代替登入或確認交易。</string>
+    <string name="unavailable">請先在系統設定中啟用強生物辨識。</string>
+    <string name="alerts_on">通知已開</string>
+    <string name="alerts_off">通知已關</string>
+    <string name="enable_alerts">允許本機通知？</string>
+    <string name="alert_hint">在此模擬盤頁面開啟期間提示新訊息。通知不含帳戶或訂單資訊。</string>
+    <string name="allow">允許</string>
+    <string name="settings">系統設定</string>
+    <string name="alert_blocked">通知已被系統阻擋。請在系統設定允許後，再回到 FD Paper 開啟通知。</string>
+    <string name="legacy">請更新 Android System WebView 以啟用裝置通知。</string>
+    <string name="channel">模擬盤訊息</string>
+    <string name="notice">有新訊息，請開啟應用程式查看。</string>
+    <string name="offline">無法連線至本機模擬盤連接埠 %1$d。請檢查電腦服務和 USB 連接埠轉送。重新連線不會送出訂單。</string>
+    <string name="retry">重新連線</string>
+</resources>

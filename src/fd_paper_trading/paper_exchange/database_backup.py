@@ -20,7 +20,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from ..persistence.base import create_database
 from .accounting import inspect_wallet
@@ -99,6 +99,17 @@ class Instance:
             self.sql("""
                 BEGIN;
                 UPDATE api_tokens SET revoked_at = now() WHERE revoked_at IS NULL;
+                DO $cleanup$
+                BEGIN
+                    IF to_regclass('exchange_developer_keys') IS NOT NULL THEN
+                        UPDATE exchange_developer_keys SET revoked_at = floor(extract(epoch FROM now()))
+                          WHERE revoked_at IS NULL;
+                    END IF;
+                    IF to_regclass('exchange_webhooks') IS NOT NULL THEN
+                        UPDATE exchange_webhooks SET sealed = NULL, lease = NULL, lease_until = NULL,
+                          next_attempt = NULL WHERE sealed IS NOT NULL;
+                    END IF;
+                END $cleanup$;
                 DELETE FROM exchange_sessions;
                 DELETE FROM exchange_recovery;
                 DELETE FROM exchange_authenticators WHERE last_counter IS NULL;
@@ -195,6 +206,21 @@ def isolated(source):
         _docker("stop", "--time", "5", container, timeout=30)
 
 
+async def audit_webhook_secrets(session, factor_key):
+    # Archives predating V3.4 have no subscription table. Restore validation
+    # must never send network requests to any receiver.
+    if not await session.scalar(text("SELECT to_regclass('exchange_webhooks') IS NOT NULL")):
+        return
+    from .webhooks import Subscription, signer
+
+    active = select(Subscription).where(Subscription.sealed.is_not(None))
+    for hook in await session.scalars(active):
+        try:
+            signer(hook, Fernet(factor_key) if factor_key else None)
+        except (InvalidToken, ValueError, TypeError):
+            raise BackupError("Restore the original venue key to read webhook secrets.") from None
+
+
 async def audit_restored(url, source, factor_key=None):
     database = create_database(url)
     try:
@@ -208,6 +234,7 @@ async def audit_restored(url, source, factor_key=None):
                         raise InvalidToken
                 except (ValueError, InvalidToken):
                     raise BackupError("Restore the original authenticator key before activating this backup.") from None
+            await audit_webhook_secrets(session, factor_key)
             wallets = list(await session.scalars(select(Wallet)))
             failures = 0
             for wallet in wallets:

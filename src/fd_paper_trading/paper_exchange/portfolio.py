@@ -117,7 +117,7 @@ def _active(trade: Trade, mark: Decimal, fresh: bool, value: Decimal) -> dict:
     }
 
 
-async def observed_portfolio(exchange: Exchange) -> dict:
+async def observed_portfolio(exchange: Exchange, *, positions_only=False) -> dict:
     """Initialize once and record at most one observation per hour.
 
     A shared wallet lock protects a consistent view while allowing concurrent
@@ -130,7 +130,7 @@ async def observed_portfolio(exchange: Exchange) -> dict:
         await session.flush()
     now = exchange.clock()
     now -= now % exchange.tape.tick
-    result = await portfolio(exchange, wallet, now)
+    result = await portfolio(exchange, wallet, now, positions_only=positions_only)
     hour = now // 3600
     if await session.get(EquityPoint, (wallet.user_id, hour)) is None:
         await session.execute(insert(EquityPoint).values(
@@ -140,7 +140,7 @@ async def observed_portfolio(exchange: Exchange) -> dict:
     return result
 
 
-async def portfolio(exchange: Exchange, wallet: Wallet, now: int) -> dict:
+async def portfolio(exchange: Exchange, wallet: Wallet, now: int, *, positions_only=False) -> dict:
     """Project committed balances, positions and risk without matching or writing."""
     book = await valuation.snapshot(exchange, wallet, now)
     values = valuation.evaluate(book)
@@ -161,14 +161,17 @@ async def portfolio(exchange: Exchange, wallet: Wallet, now: int) -> dict:
         if trade.product == "futures":
             item.update(risk.position(trade, metrics))
         active.append(item)
-    plans = [copying.summary(p, book.frames[p.symbol]) for p in book.plans]
     net_pnl = values.equity - GRANT - wallet.net_flow
-    return {
+    result = {
         "risk": metrics, "time": now, "currency": "USDT", "equity": number(values.equity),
         "sequence": wallet.sequence, "source": exchange.tape.name,
         **{key: number(value) for key, value in values.buckets.items()},
-        "copies": plans, "currencies": book.currencies, "net_flow": number(wallet.net_flow),
+        "currencies": book.currencies, "net_flow": number(wallet.net_flow),
         "pnl": number(net_pnl), "reset_at": wallet.reset_at,
-        "inbox": await inbox.summary(exchange),
-        "holdings": positions, "active": active, "history": await history(exchange),
+        "holdings": positions, "active": active,
     }
+    if not positions_only:
+        result["copies"] = [copying.summary(p, book.frames[p.symbol]) for p in book.plans]
+        result["inbox"] = await inbox.summary(exchange)
+        result["history"] = await history(exchange)
+    return result

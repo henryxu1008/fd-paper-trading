@@ -2,7 +2,7 @@
 
 [本机指南](../../README.local-paper.md) · [策略中心](./strategies.md) · [保证金与风险](./risk.md)
 
-所有功能都使用本机练习账户。公开行情实例只读取报价。不同实例的登录、账本、跟单和排行相互隔离。发布到 main 以拉取请求的后端、前端和端到端检查通过为准。
+所有功能都使用本机练习账户。公开行情实例只读取报价。不同实例的登录、账本、跟单和排行相互隔离。发布到 main 以拉取请求的后端、前端、端到端、容器及 Android 检查通过为准。
 
 ## 已交付的基础
 
@@ -16,7 +16,7 @@
 
 ## V2.5 至 V3.4 交付计划
 
-版本按依赖关系排列。P0 表示其他功能依赖的基础能力，P1 表示核心功能扩展，P2 表示体验或集成扩展。仍以本机模拟交易为边界。[V2.5 和 V2.6](https://github.com/henryxu1008/fd-paper-trading/pull/13) 已交付。[V2.7 和 V2.8](https://github.com/henryxu1008/fd-paper-trading/pull/14) 已交付。[V2.9 和 V3.0](https://github.com/henryxu1008/fd-paper-trading/pull/15) 已交付。本次覆盖 V3.1 和 V3.2，后续计划为 V3.3 和 V3.4。
+版本按依赖关系排列。P0 表示其他功能依赖的基础能力，P1 表示核心功能扩展，P2 表示体验或集成扩展。仍以本机模拟交易为边界。[V2.5 和 V2.6](https://github.com/henryxu1008/fd-paper-trading/pull/13) 已交付。[V2.7 和 V2.8](https://github.com/henryxu1008/fd-paper-trading/pull/14) 已交付。[V2.9 和 V3.0](https://github.com/henryxu1008/fd-paper-trading/pull/15) 已交付。[V3.1 和 V3.2](https://github.com/henryxu1008/fd-paper-trading/pull/16) 已交付。本次覆盖 V3.3 和 V3.4。Android 调试构建和仿真测试纳入 CI，真机验收单独跟踪，尚未完成。
 
 | 版本 | 优先级 | 交付内容 | 验收重点 |
 | --- | --- | --- | --- |
@@ -66,6 +66,8 @@
 - V3.0 对应[采集、计算、调度与监控](./platform.md)和[容器部署及重启演练](./containers.md)。
 - V3.1 对应[AI 交易助手](http://127.0.0.1:38981/assistant)和[离线分析、来源与策略草案](./assistant.md)。
 - V3.2 对应[专业运营后台](http://127.0.0.1:38981/admin)和[分权、活动与经营分析](./governance.md)。
+- V3.3 对应[移动设置](http://127.0.0.1:38981/mobile)、[手势、设备通知与断线恢复](./device.md)及 [Android 安装与真机验收](./mobile.md)。
+- V3.4 对应[开放平台](http://127.0.0.1:38981/developer)、[权限与接口](./developer.md)、[本机 Webhook](./webhooks.md)和 [Python SDK](../../sdk/python/README.md)。
 - [本机验证脚本](../../scripts/test-paper-exchange.ps1)使用独立临时数据库。加上 `-Browser` 会构建并运行桌面和手机端浏览器测试。
 
 ## 架构与交付顺序
@@ -74,3 +76,4 @@
 2. 自动执行复用现有计划、后台调度、盘口深度、幂等请求及资金流水。公开业绩从已有记录汇总，避免为每位交易员单独扫描账本。
 3. 抽出独立的账户估值快照，钱包与情景重估共享仓位及定价规则。监控查询独立于撮合循环，管理端复用既有授权和审计。
 4. 各入口覆盖四种界面语言和窄屏。使用临时数据库验证资金守恒、隔离和重放，运行前端单测与桌面、移动端浏览器测试，再验证 GitHub CI 及合并结果。
+5. 原生客户端复用同一交易页面、账户和撮合接口。开发者密钥和浏览器会话分开授权，写入共用交易指令、请求编号及风控。回调从已提交的账本读取，独立调度，不在撮合事务内等待网络。

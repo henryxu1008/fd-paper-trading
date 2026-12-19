@@ -3,6 +3,7 @@
 import csv
 import io
 from decimal import Decimal
+from uuid import UUID
 
 from sqlalchemy import Numeric, String, case, cast, func, literal, or_, select
 
@@ -42,7 +43,7 @@ def ledger_events(exchange: Exchange, *columns, symbol, product, source):
     return query
 
 
-def _order_query(exchange, limit, *, start, end, before, status, **filters):
+def _order_query(exchange, limit, *, start, end, before, status, order_id=None, **filters):
     # A partial GTC fill creates a child trade. The parent owns the residual and
     # the cancel endpoint. Group BEFORE paging so even late closes stay together.
     parent = Trade.plan["parent_id"].astext
@@ -53,7 +54,22 @@ def _order_query(exchange, limit, *, start, end, before, status, **filters):
          & (cast(Entry.detail["remaining"].astext, Numeric) > 0)).label("ioc_partial"),
         case((parent.is_(None), func.coalesce(Trade.created_at, Entry.occurred_at))).label("created_at"),
         case((parent.is_(None), Trade.status)).label("root"), **filters,
-    ).cte()
+    )
+    if order_id is not None:
+        # A position or earlier receipt may identify a child fill. Resolve it
+        # within the same owner and snapshot before selecting the full timeline.
+        if not order_id.startswith("copy-"):
+            try:
+                trade_id = UUID(order_id)
+            except ValueError:
+                raise APIError("not_found", "Order not found", 404) from None
+            order_id = (
+                select(func.coalesce(parent, cast(Trade.id, String)))
+                .where(Trade.user_id == exchange.user_id, Trade.id == trade_id)
+                .correlate(None).scalar_subquery()
+            )
+        links = links.where(key == order_id)
+    links = links.cte()
     root = func.max(links.c.root)
     state = case(
         (func.bool_or(links.c.ioc_partial), "PARTIAL"),

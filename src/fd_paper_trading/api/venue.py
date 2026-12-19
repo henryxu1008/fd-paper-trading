@@ -19,8 +19,8 @@ from ..paper_exchange.workshop import Workshop
 from ..persistence.base import ExchangeBase
 from .routes import (
     exchange_accounting, exchange_admin, exchange_assistant, exchange_bots, exchange_community,
-    exchange_research, exchange_review, exchange_security, exchange_social, exchange_strategies,
-    exchange_support, paper_exchange,
+    exchange_developer, exchange_research, exchange_review, exchange_security, exchange_social,
+    exchange_strategies, exchange_support, exchange_webhooks, paper_exchange,
 )
 
 
@@ -42,6 +42,8 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     state.social_limiter = RateLimiter(rate=1, burst=12)
     state.bot_preview_limiter = RateLimiter(rate=5, burst=15)
     state.access_limiter = RateLimiter(rate=0.2, burst=10)
+    state.developer_limiter = RateLimiter(rate=5, burst=15)
+    state.developer_owner_limiter = RateLimiter(rate=10, burst=30)
     state.telemetry = Telemetry()
     state.exchange_workshop = Workshop(state.telemetry)
     state.exchange_lab = Laboratory(state.db.session_factory, state.exchange_tape, state.telemetry)
@@ -54,7 +56,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     for module in (
         paper_exchange, exchange_social, exchange_accounting, exchange_review, exchange_security,
         exchange_admin, exchange_support, exchange_strategies, exchange_research, exchange_bots,
-        exchange_community, exchange_assistant,
+        exchange_community, exchange_assistant, exchange_developer, exchange_webhooks,
     ):
         app.include_router(module.router, prefix="/api/v1")
 

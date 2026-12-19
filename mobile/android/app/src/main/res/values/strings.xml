@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">FD Paper</string>
+    <string name="synthetic">Simulated ▾</string>
+    <string name="quotes">Public ▾</string>
+    <string name="switch_title">Switch practice venue?</string>
+    <string name="switch_hint">The current tab closes. You must sign in again. Both venues use simulated trades.</string>
+    <string name="switch_venue">Switch</string>
+    <string name="locked_on">Lock on</string>
+    <string name="locked_off">Lock off</string>
+    <string name="enable_lock">Enable biometric lock</string>
+    <string name="disable_lock">Turn off biometric lock</string>
+    <string name="unlock">Unlock FD Paper</string>
+    <string name="lock_hint">The lock protects this app when it leaves the foreground. It cannot sign you in or authorize trades.</string>
+    <string name="unavailable">Set up strong biometric authentication in device settings first.</string>
+    <string name="alerts_on">Alerts on</string>
+    <string name="alerts_off">Alerts off</string>
+    <string name="enable_alerts">Allow private notifications?</string>
+    <string name="alert_hint">While this venue is open, show a generic alert for new messages. No account or order details appear.</string>
+    <string name="allow">Allow</string>
+    <string name="settings">Device settings</string>
+    <string name="alert_blocked">Device settings block notifications. After allowing them, enable alerts again in FD Paper.</string>
+    <string name="legacy">Update Android System WebView to use device notifications.</string>
+    <string name="channel">Practice messages</string>
+    <string name="notice">New message. Open the app to view it.</string>
+    <string name="offline">Cannot connect to the local simulator on port %1$d. Check the desktop service and USB forwarding. Reconnecting will not submit orders.</string>
+    <string name="retry">Reconnect</string>
+</resources>

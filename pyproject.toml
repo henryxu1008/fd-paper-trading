@@ -66,6 +66,7 @@ paper-exchange = [
     "prometheus-client>=0.22,<1",
     "opentelemetry-sdk>=1.39,<2",
     "pycasbin>=2,<3",
+    "standardwebhooks>=1.4.2,<2",
     "scikit-learn>=1.6,<2",
     "pandas-market-calendars>=5.7.2,<6",
 ]

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { IconBell, IconChartCandle, IconHome, IconTrendingUp, IconWallet, IconX } from "@tabler/icons-react";
 import { useExchange } from "./data";
+import { notifyDevice } from "./device";
 import { useT } from "./language";
 import { messageTitle } from "./messageFormat";
 import type { Portfolio } from "./types";
@@ -47,8 +48,11 @@ export function NewMessage() {
     const prev = seen.current;
     seen.current = owner && inbox ? { owner, id: inbox.latest_id } : undefined;
     if (!owner || prev?.owner !== owner || !inbox?.unread || pathname === "/messages") setItem(undefined);
-    else if (inbox.latest_id > prev.id) setItem(inbox);
-  }, [owner, inbox, pathname]);
+    else if (inbox.latest_id > prev.id) {
+      setItem(inbox);
+      void notifyDevice(owner, t);
+    }
+  }, [owner, inbox, pathname, t]);
   useEffect(() => {
     if (!item) return;
     const timer = window.setTimeout(() => setItem(undefined), 5200);

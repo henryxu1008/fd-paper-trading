@@ -1,0 +1,91 @@
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { IconChevronsRight } from "@tabler/icons-react";
+import { useSwipeable } from "react-swipeable";
+import { Dialog } from "./Dialog";
+import { utc } from "./format";
+import { mobileText } from "./locales/mobile";
+import { productLabel, sideLabel, useT } from "./language";
+import type { Action } from "./types";
+import "./device.css";
+
+export type Prepared = {
+  command: Extract<Action, { action: "place" }>;
+  cash: string;
+  price: string;
+  owner: string;
+};
+
+export function SwipeRail({ disabled, open }: { disabled: boolean; open: () => void }) {
+  const w = mobileText(useT());
+  const [progress, set] = useState(0);
+  const cancelled = useRef(false);
+  const gestures = useSwipeable({
+    delta: 10, swipeDuration: 2200,
+    onSwiping: e => set(cancelled.current || disabled ? 0 : Math.max(0, Math.min(120, e.deltaX))),
+    onSwipedRight: e => {
+      if (!disabled && !cancelled.current && e.deltaX >= 86 && e.absY < 36 && e.absX > 3 * e.absY) open();
+    },
+    onTouchEndOrOnMouseUp: () => set(0),
+  });
+  return <div {...gestures} className="swipe-rail" aria-disabled={disabled}
+    onTouchStartCapture={e => { cancelled.current = e.touches.length !== 1; }}
+    onTouchMoveCapture={e => { if (e.touches.length !== 1) cancelled.current = true; }}
+    onTouchCancel={() => { cancelled.current = true; set(0); }}>
+    <IconChevronsRight size={22} style={{ transform: "translateX(" + progress + "px)" }} />
+    {w("swipePlace")}
+  </div>;
+}
+
+export function Preview({ value, now, close, confirm }: {
+  value: Prepared; now: number; close: () => void; confirm: () => void;
+}) {
+  const t = useT(), w = mobileText(t);
+  const [expired, setExpired] = useState(false);
+  const sent = useRef(false);
+  const order = value.command.order;
+  const valid = !expired && now >= order.quoted_at && now - order.quoted_at <= 12;
+  useEffect(() => {
+    const expire = () => setExpired(true);
+    const timer = window.setTimeout(expire, 12000);
+    document.addEventListener("visibilitychange", expire);
+    window.addEventListener("pagehide", expire);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", expire);
+      window.removeEventListener("pagehide", expire);
+    };
+  }, []);
+  const terms = order.product === "options" ? [order.duration + " s", "Δ " + order.offset_ticks] : [
+    order.limit_price ? t("限价", "Limit") + " " + order.limit_price : t("市价", "Market"),
+    order.stop_price && t("触发价", "Trigger price") + " " + order.stop_price,
+    order.take_profit && t("止盈", "Take profit") + " " + order.take_profit,
+    order.stop_loss && t("止损", "Stop loss") + " " + order.stop_loss,
+    order.trail_pct && t("移动止损", "Trailing stop") + " " + order.trail_pct + "%",
+    ...(order.product === "futures" ? [order.leverage + "×", order.margin_mode, order.position_mode] : [
+      order.oco && "OCO", order.time_in_force, order.post_only && "Post Only",
+      order.queue && t("模拟盘口排队", "Simulate queue"), order.display_quantity && t("冰山委托", "Iceberg") + " " + order.display_quantity,
+      order.twap_slices && "TWAP " + order.twap_slices + " × " + order.twap_interval + " s",
+    ]),
+  ];
+  return createPortal(<Dialog title={w("preview")} close={close}>
+    <div className="swipe-preview">
+      <strong>{order.symbol} · {t(...productLabel[order.product])} · {t(...sideLabel[order.side])}</strong>
+      <dl>
+        <div><dt>{t("数量", "Quantity")}</dt><dd>{order.quantity}</dd></div>
+        <div><dt>{t("标记价", "Mark price")}</dt><dd>{value.price}</dd></div>
+        <div><dt>{w("terms")}</dt><dd>{terms.filter(Boolean).join(" · ")}</dd></div>
+        <div><dt>{order.product === "spot" && order.side === "SELL" ? t("预计到账", "Est. proceeds")
+          : t("预计占用", "Est. required")}</dt><dd>{value.cash} USDT</dd></div>
+        <div><dt>{w("quote")}</dt><dd>{utc(order.quoted_at)} UTC</dd></div>
+      </dl>
+      <p>{valid ? w("estimate") : w("expired")}</p>
+      <button type="button" className="primary" disabled={!valid} onClick={() => {
+        if (valid && !sent.current && !document.hidden) {
+          sent.current = true;
+          confirm();
+        }
+      }}>{w("confirm")}</button>
+    </div>
+  </Dialog>, document.body);
+}

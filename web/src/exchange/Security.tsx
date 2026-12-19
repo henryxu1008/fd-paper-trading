@@ -29,6 +29,10 @@ const labels: Record<string, [string, string]> = {
   authenticator_disabled: ["已停用验证器", "Authenticator disabled"],
   backups_replaced: ["已更换备用码", "Backup codes replaced"],
   backup_used: ["已使用备用码", "Backup code used"],
+  developer_create: ["已创建开发密钥", "Developer key created"],
+  developer_revoke: ["已撤销开发密钥", "Developer key revoked"],
+  webhook_create: ["已启用 Webhook", "Webhook enabled"],
+  webhook_revoke: ["已停用 Webhook", "Webhook disabled"],
 };
 
 type Operation = { type: "recovery"; renew: boolean } | { type: "revoke"; session?: Session };

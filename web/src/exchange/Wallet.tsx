@@ -264,6 +264,8 @@ export function ProfilePage() {
       <Link className="outline" to="/orders">{t("订单中心", "Order center")}</Link>
       <Link className="outline" to="/review">{t("交易复盘", "Trade review")}</Link>
       <Link className="outline" to="/security">{t("安全中心", "Security")}</Link>
+      <Link className="outline" to="/mobile">{t("移动设置", "Mobile settings")}</Link>
+      <Link className="outline" to="/developer">{t("开放平台", "Developer platform")}</Link>
       {(wallet.user.is_admin || permissions.length > 0) && <Link className="outline" to="/admin">{t("管理后台", "Administration")}</Link>}
       <Link className="outline" to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
       <Link className="outline" to="/messages">{t("消息中心", "Messages")}</Link>

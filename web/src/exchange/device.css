@@ -1,0 +1,17 @@
+.device-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,310px),1fr)); gap: 16px; margin-bottom: 16px; }
+.device-grid .panel { display: flex; flex-direction: column; align-items: flex-start; padding: 22px; gap: 18px; }
+.device-grid h2, .device-grid label, .device-grid a { display: flex; gap: 9px; align-items: center; font-size: 16px; }
+.device-grid h2 svg { color: var(--gold); }
+.device-grid a { margin-top: auto; font-size: 14px; }
+.device-grid p, .device-page > p, .swipe-preview { font-size: 14px; line-height: 1.65; }
+.device-grid label { cursor: pointer; font-size: 14px; }
+.device-grid input { width: 19px; height: 19px; accent-color: var(--gold); }
+.swipe-rail { color: var(--sub); touch-action: pan-y; position: relative; user-select: none;
+  -webkit-user-select: none; border-radius: 9px; background: var(--raised); border: 1px solid var(--line);
+  min-height: 48px; font-size: 13px; padding: 12px 14px 12px 40px; text-align: center; margin-block: 9px; }
+.swipe-rail[aria-disabled=true] { opacity: .48; }
+.swipe-rail svg { color: var(--gold); position: absolute; left: 10px; top: calc(50% - 11px); }
+.swipe-preview { display: grid; gap: 16px; }
+.swipe-preview dl > div { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
+.swipe-preview dd { text-align: right; overflow-wrap: anywhere; }
+.swipe-preview .primary { min-height: 44px; }

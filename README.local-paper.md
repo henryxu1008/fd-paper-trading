@@ -249,11 +249,23 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 由[本机管理员](#本机管理员授权)在[管理后台](http://127.0.0.1:38981/admin)分配运营、经营分析、审计、社区审核或客服角色。使用 [PyCasbin](https://github.com/apache/casbin-pycasbin) 分别授权页面操作与导出。角色变更会撤销该用户的现有凭据。访问[活动中心](http://127.0.0.1:38981/activities)查看生效中的公告与活动。详见[角色矩阵、经营口径与变更审计](./docs/paper-exchange/governance.md)。
 
+## V3.3 移动体验
+
+访问[移动设置](http://127.0.0.1:38981/mobile)开启手势预览和设备通知。右滑只打开预览，明确确认后才发送模拟订单。断网或切后台后重新核对报价与账户，不自动重发。设备通知不含账户、金额或品种。详见[移动设置与断网行为](./docs/paper-exchange/device.md)。
+
+[Android 调试客户端](./docs/paper-exchange/mobile.md)通过 USB 端口转发连接这台电脑，支持系统生物识别锁。CI 的 `fd-paper-android-debug` 产物提供调试 APK。iOS 继续使用现有的浏览器与主屏幕安装方式。
+
+## V3.4 开放平台
+
+在[开放平台](http://127.0.0.1:38981/developer)创建只读或模拟交易密钥，管理到期与撤销，查看本机 Webhook 投递进度。初次接入建议使用只读密钥和 [Python SDK](./sdk/python/README.md) 读取行情与资产。请妥善保存仅显示一次的密钥。激活备份恢复会撤销开发密钥和回调授权。
+
+[接口、权限、限流与重试](./docs/paper-exchange/developer.md) · [本机接收器、签名与事件去重](./docs/paper-exchange/webhooks.md)
+
 ## 代码与运行边界
 
 - `scripts/start-paper-exchange.ps1` 最终调用 `scripts/start-paper-local.ps1 -Exchange` 和 `python -m fd_paper_trading.local_paper --port 38981 --exchange`。只有显式本机模拟模式和指定的回环 PostgreSQL 数据库能挂载 `/api/v1/exchange`。本机入口不挂载实盘配置、自定义策略执行接口或 MCP。
 - [模拟行情与交易](./src/fd_paper_trading/paper_exchange/)复用仓库的模拟撮合、平均成本、逐仓计算和模板回测。NumPy 生成可重放的逐笔序列。钱包事务使用 PostgreSQL 行锁，同一账户的请求编号有唯一约束。本机表按运行模式单独注册，通用 Alembic 元数据不含练习表。
-- [页面入口](./web/src/exchange/main.tsx)通过 `paper-exchange` 模式单独构建到 `web/dist-exchange`。使用 React、TanStack Query、Zustand、TradingView Lightweight Charts、technicalindicators、decimal.js、Tabler Icons、cryptocurrency-icons、react-circular-progressbar、qrcode.react、Split Grid 及 React Hotkeys Hook。[许可证与声明](./web/public/third-party/)随构建提供。站内品牌和插图为 FD Paper 专用。
+- [页面入口](./web/src/exchange/main.tsx)通过 `paper-exchange` 模式单独构建到 `web/dist-exchange`。使用 React、TanStack Query、Zustand、TradingView Lightweight Charts、technicalindicators、decimal.js、Tabler Icons、cryptocurrency-icons、react-circular-progressbar、qrcode.react、Split Grid、React Hotkeys Hook 及 react-swipeable。[许可证与声明](./web/public/third-party/)随构建提供。站内品牌和插图为 FD Paper 专用。
 - [经典工作台](http://127.0.0.1:38981/classic/)沿用同一登录身份，保留原来的独立账户、BTC 场景和黄金练习数据。手动改价和自动撮合各用自己的账本，两边不转账。如果要使用原 `38581` 实例的数据，按照下一节启动原实例。
 - 交互参考 [GATAS](https://gatasexchange.com/)。不接入外部账户或下单接口。费率、时段、生成行情、跟单和结算均是本项目练习规则，不代表参考站内部规则。本机版本未做公网部署验收。
 

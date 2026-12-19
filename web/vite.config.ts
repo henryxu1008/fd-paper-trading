@@ -12,7 +12,7 @@ export default defineConfig(({ mode }) => ({
       name: "local-paper-exchange-entry",
       // Keep all exchange-only assets out of the default and classic builds.
       generateBundle() {
-        for (const fileName of ["offline.html", "fd-paper-180.png", "fd-paper-192.png", "fd-paper-512.png"]) {
+        for (const fileName of ["device-notifications.js", "offline.html", "fd-paper-180.png", "fd-paper-192.png", "fd-paper-512.png"]) {
           const source = readFileSync(new URL("./src/exchange/pwa/" + fileName, import.meta.url));
           this.emitFile({ type: "asset", fileName, source });
         }
@@ -44,6 +44,7 @@ export default defineConfig(({ mode }) => ({
         // Never put HTML for a live session, API responses or orders in a
         // service worker cache. An offline reload only shows a reconnect page.
         cacheId: "fd-paper", inlineWorkboxRuntime: true,
+        importScripts: ["/device-notifications.js"],
         clientsClaim: true, skipWaiting: true,
         navigateFallback: null,
         globPatterns: ["offline.html", "fd-paper-*.png"],

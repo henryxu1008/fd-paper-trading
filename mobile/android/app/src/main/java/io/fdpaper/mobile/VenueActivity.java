@@ -1,0 +1,226 @@
+package io.fdpaper.mobile;
+
+import android.Manifest;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.fragment.app.FragmentActivity;
+
+/** Native controls live outside the page and cannot be driven by the message bridge. */
+public final class VenueActivity extends FragmentActivity implements VenueBrowser.Owner {
+    private static final int STRONG = BiometricManager.Authenticators.BIOMETRIC_STRONG;
+    private AppLock lock;
+    private Venue venue;
+    private BiometricPrompt prompt;
+    private VenueBrowser browser;
+    private FrameLayout host;
+    private Button alerts, toggle, selector;
+    private AlertDialog dialog;
+
+    private final ActivityResultLauncher<String> permission =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                if (granted && Alerts.allowed(this)) {
+                    Alerts.toggle(this, venue, true);
+                    syncButtons();
+                } else {
+                    settings();
+                }
+            });
+
+    @Override protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        setContentView(R.layout.venue);
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.root), (root, insets) -> {
+            Insets inset = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+            root.setPadding(inset.left, inset.top, inset.right, inset.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+
+        lock = new AppLock(getPreferences(MODE_PRIVATE).getBoolean("locked", false));
+        venue = getPreferences(MODE_PRIVATE).getBoolean("public", false) ? Venue.PUBLIC : Venue.SYNTHETIC;
+        host = findViewById(R.id.web_host);
+        alerts = findViewById(R.id.alerts);
+        toggle = findViewById(R.id.lock);
+        selector = findViewById(R.id.venue);
+        toggle.setOnClickListener(v -> authenticate());
+        findViewById(R.id.unlock).setOnClickListener(v -> authenticate());
+        findViewById(R.id.retry).setOnClickListener(v -> connect());
+        alerts.setOnClickListener(v -> requestAlerts());
+        selector.setOnClickListener(v -> switchVenue());
+        prompt = new BiometricPrompt(this, getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+            @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                lock.authenticated();
+                getPreferences(MODE_PRIVATE).edit().putBoolean("locked", lock.enabled()).apply();
+                render();
+            }
+
+            @Override public void onAuthenticationError(int code, CharSequence message) {
+                lock.cancel();
+                render();
+            }
+        });
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (active() && browser != null && browser.view.canGoBack()) browser.view.goBack();
+                else finish();
+            }
+        });
+    }
+
+    private void authenticate() {
+        if (BiometricManager.from(this).canAuthenticate(STRONG) != BiometricManager.BIOMETRIC_SUCCESS) {
+            Toast.makeText(this, R.string.unavailable, Toast.LENGTH_LONG).show();
+            return;
+        }
+        AppLock.Request request = lock.begin();
+        if (request == null) return;
+        int title = switch (request) {
+            case ENABLE -> R.string.enable_lock;
+            case DISABLE -> R.string.disable_lock;
+            case UNLOCK -> R.string.unlock;
+        };
+        prompt.authenticate(new BiometricPrompt.PromptInfo.Builder()
+                .setTitle(getString(title))
+                .setDescription(getString(R.string.lock_hint))
+                .setAllowedAuthenticators(STRONG)
+                .setNegativeButtonText(getString(android.R.string.cancel))
+                .build());
+    }
+
+    private void switchVenue() {
+        if (!active()) return;
+        dialog = new AlertDialog.Builder(this).setTitle(R.string.switch_title)
+                .setMessage(R.string.switch_hint).setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.switch_venue, (d, which) -> {
+                    if (!active()) return;
+                    venue = venue == Venue.PUBLIC ? Venue.SYNTHETIC : Venue.PUBLIC;
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("public", venue == Venue.PUBLIC).apply();
+                    syncButtons();
+                    connect();
+                }).show();
+    }
+
+    private void requestAlerts() {
+        if (!active()) return;
+        if (!VenueBrowser.hasBridge()) {
+            Toast.makeText(this, R.string.legacy, Toast.LENGTH_LONG).show();
+        } else if (Alerts.enabled(this, venue)) {
+            Alerts.toggle(this, venue, false);
+            syncButtons();
+        } else {
+            dialog = new AlertDialog.Builder(this).setTitle(R.string.enable_alerts)
+                    .setMessage(R.string.alert_hint).setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.allow, (d, which) -> {
+                        if (!active()) return;
+                        if (Alerts.needsPermission(this)) {
+                            permission.launch(Manifest.permission.POST_NOTIFICATIONS);
+                        } else if (Alerts.allowed(this)) {
+                            Alerts.toggle(this, venue, true);
+                            syncButtons();
+                        } else {
+                            settings();
+                        }
+                    }).show();
+        }
+    }
+
+    private void settings() {
+        dialog = new AlertDialog.Builder(this).setMessage(R.string.alert_blocked)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.settings, (d, which) -> startActivity(new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))))
+                .show();
+    }
+
+    private void syncButtons() {
+        if (Alerts.enabled(this, venue) && !Alerts.allowed(this)) Alerts.toggle(this, venue, false);
+        alerts.setText(Alerts.enabled(this, venue) ? R.string.alerts_on : R.string.alerts_off);
+        toggle.setText(lock.enabled() ? R.string.locked_on : R.string.locked_off);
+        selector.setText(venue == Venue.SYNTHETIC ? R.string.synthetic : R.string.quotes);
+    }
+
+    @Override public boolean active() { return lock.visible() && !isFinishing() && !isDestroyed(); }
+
+    @Override public void notifyUser() { Alerts.post(this); }
+
+    private void render() {
+        if (isFinishing() || isDestroyed()) return;
+        boolean visible = active();
+        findViewById(R.id.curtain).setVisibility(visible ? View.GONE : View.VISIBLE);
+        findViewById(R.id.content).setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
+        if (!visible) return;
+        syncButtons();
+        if (browser == null) connect();
+        else browser.view.onResume();
+    }
+
+    private void connect() {
+        if (!active()) return;
+        closeBrowser();
+        findViewById(R.id.offline).setVisibility(View.GONE);
+        host.setVisibility(View.VISIBLE);
+        browser = new VenueBrowser(this, venue, this);
+        host.addView(browser.view);
+        browser.view.loadUrl(venue.origin + "/");
+    }
+
+    @Override public void offline() {
+        ((TextView) findViewById(R.id.help)).setText(getString(R.string.offline, venue.port));
+        host.setVisibility(View.GONE);
+        findViewById(R.id.offline).setVisibility(View.VISIBLE);
+    }
+
+    private void closeBrowser() {
+        if (browser == null) return;
+        host.removeAllViews();
+        browser.destroy();
+        browser = null;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        lock.resume();
+        render();
+    }
+
+    @Override protected void onPause() {
+        lock.pause();
+        render();
+        if (dialog != null) dialog.dismiss();
+        if (browser != null) browser.view.onPause();
+        super.onPause();
+    }
+
+    @Override protected void onStop() {
+        lock.cancel();
+        prompt.cancelAuthentication();
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        closeBrowser();
+        super.onDestroy();
+    }
+}
