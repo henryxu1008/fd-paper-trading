@@ -14,6 +14,7 @@ from ..api.errors import APIError
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User
 from . import access
+from .demo_records import DemoRun, latest
 from .execution import TERMINAL, Venue, merge_receipt
 from .sandbox import Sandbox, SandboxError
 
@@ -105,7 +106,8 @@ async def overview(db: AsyncSession, uid: UUID) -> dict:
     )
     active = await db.scalars(query.where(SandboxOrder.status.not_in(TERMINAL)))
     recent = await db.scalars(query.where(SandboxOrder.status.in_(TERMINAL)).limit(30))
-    return {"owner_id": uid, "connections": connections, "orders": [row.public() for row in (*active, *recent)]}
+    return {"owner_id": uid, "connections": connections, "orders": [row.public() for row in (*active, *recent)],
+            "okx_rehearsal": await latest(db, uid)}
 
 
 async def check(db: AsyncSession, uid: UUID, venue: Venue) -> dict:
@@ -127,9 +129,21 @@ class SandboxOrders:
     venue: Venue
 
     async def place(self, request_id: UUID, fields: dict) -> dict:
+        if await self.db.get(DemoRun, (self.uid, request_id)):
+            raise APIError("sandbox_conflict", "Reserved for an OKX Demo rehearsal", 409)
+        return await self._place(request_id, fields)
+
+    async def rehearse(self, run: DemoRun) -> dict:
+        if (self.venue != "okx" or run.user_id != self.uid or run.started_at is not None
+                or _require(self.uid, self.venue).binding != run.binding):
+            raise APIError("sandbox_conflict", "Simulation review changed", 409)
+        fields = {k: run.proposal[k] for k in ("symbol", "side", "price", "quantity")}
+        return await self._place(run.request_id, fields, run)
+
+    async def _place(self, request_id: UUID, fields: dict, run: DemoRun | None = None) -> dict:
         previous = await self.db.get(SandboxOrder, (self.uid, request_id))
         if previous:
-            if previous.venue != self.venue or any(getattr(previous, k) != v for k, v in fields.items()):
+            if run or previous.venue != self.venue or any(getattr(previous, k) != v for k, v in fields.items()):
                 raise APIError("sandbox_conflict", "Request ID already used for a different order", 409)
             return previous.public()
 
@@ -137,12 +151,14 @@ class SandboxOrders:
         if not conn.enabled:
             raise APIError("sandbox_disabled", "New simulation orders are disabled", 403)
         now = access.now()
+        if run:
+            run.started_at, run.retry_at = now, now + 45
         row = SandboxOrder(
             user_id=self.uid, venue=self.venue, request_id=request_id, client_id=uuid4().hex,
             binding=conn.binding, created_at=now, updated_at=now, status="submitting", revision=0, **fields,
         )
         self.db.add(row)
-        return await self._send(conn.client, row, "place")
+        return await self._send(conn.client, row, "place", run)
 
     async def lookup(self, order_id: str) -> dict:
         return await self._manage(UUID(order_id), "fetch")
@@ -151,7 +167,7 @@ class SandboxOrders:
         return await self._manage(order_id, "cancel")
 
     async def _manage(self, order_id: UUID, operation: Operation) -> dict:
-        row = await self.db.get(SandboxOrder, (self.uid, order_id), with_for_update=True)
+        row = await self.db.get(SandboxOrder, (self.uid, order_id), with_for_update=True, populate_existing=True)
         if not row or row.venue != self.venue:
             raise _failure("not_found")
         if row.status in TERMINAL:
@@ -164,10 +180,14 @@ class SandboxOrders:
         if (row.busy_until or 0) > access.now() or (operation == "cancel" and row.status not in ("open", "partial")):
             raise APIError("sandbox_busy", "Check the outstanding request first", 409)
         if operation == "cancel":
+            if not row.venue_order_id:
+                raise APIError("sandbox_busy", "Check the original order before canceling", 409)
             row.status = "cancel_pending"
-        return await self._send(conn.client, row, operation)
+        run = await self.db.get(DemoRun, (self.uid, order_id), populate_existing=True)
+        return await self._send(conn.client, row, operation, run)
 
-    async def _send(self, client: Sandbox, row: SandboxOrder, operation: Operation) -> dict:
+    async def _send(self, client: Sandbox, row: SandboxOrder, operation: Operation,
+                    run: DemoRun | None = None) -> dict:
         # Commit intent before transmission. A crash between commit and response
         # can only be recovered via lookup; replays never call place a second time.
         row.revision += 1
@@ -180,11 +200,15 @@ class SandboxOrders:
         reply = None
         try:
             if operation == "place":
-                reply = await client.place(row.client_id, row.symbol, row.side, row.quantity, row.price)
+                args = (row.client_id, row.symbol, row.side, row.quantity, row.price)
+                reply = await client.place(*args, post_only=True) if run else await client.place(*args)
             elif operation == "cancel":
-                reply = await client.cancel(row.client_id, row.symbol)
+                reply = await client.cancel(row.client_id, row.symbol, row.venue_order_id)
             else:
-                reply = await client.fetch(row.client_id, row.symbol)
+                expected = dict(side=row.side, price=row.price, quantity=row.quantity, created_at=row.created_at,
+                                product="spot", margin_mode="cash")
+                reply = await client.fetch(row.client_id, row.symbol, row.venue_order_id,
+                                           expected=expected, post_only=run is not None)
         except SandboxError as exc:
             failure = exc.code
 
@@ -204,6 +228,9 @@ class SandboxOrders:
             row.updated_at = access.now()
         elif operation == "fetch" or failure != "unavailable":
             error = _failure(failure)
+        if run and not error and (reply or row.status == "rejected"):
+            await self.db.refresh(run, with_for_update=True)
+            run.observe(operation, row)
         # An ambiguous cancel remains pending. Neither a timeout nor a missing
         # venue order is evidence of a successful cancellation.
         await self.db.commit()

@@ -20,9 +20,12 @@ router = APIRouter(prefix="/exchange/venues", tags=["external accounts"], depend
 Name = Annotated[str, Path(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
 
 
-class Consent(Confirm):
-    confirmation: str = Field(min_length=1, max_length=40, repr=False)
+class AccountReview(Confirm):
     review_id: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+class Consent(AccountReview):
+    confirmation: str = Field(min_length=1, max_length=40, repr=False)
 
 
 class Ticket(Consent):
@@ -60,8 +63,8 @@ def boundary():
 async def consent(request, db, owner, name, payload):
     await access.confirm(request, owner, payload.current_password)
     a = control.target(owner.id, name)
-    if isinstance(payload, Consent):
-        if payload.confirmation != "LIVE " + name:
+    if isinstance(payload, AccountReview):
+        if isinstance(payload, Consent) and payload.confirmation != "LIVE " + name:
             raise VenueError("confirmation")
         ctl = await db.get(Control, (a.owner, a.binding))
         if payload.review_id != control.review_id(request.app.state, a, ctl):
@@ -69,16 +72,21 @@ async def consent(request, db, owner, name, payload):
     return a
 
 
-async def account_status(db, state, a, row):
+def checklist(status):
+    return [dict(id=k, passed=v) for k, v in status.items()]
+
+
+async def account_status(db, state, a, row, shared, rehearsed):
     ctl = await db.get(Control, (a.owner, a.binding))
     armed = control.armed(state, a, ctl)
-    rehearsed = await control.rehearsed(db, a)
     query = scoped(VenueOrder, a).order_by(VenueOrder.created_at.desc())
     active = list(await db.scalars(query.where(VenueOrder.status.not_in(TERMINAL))))
     recent = await db.scalars(query.where(VenueOrder.status.in_(TERMINAL)).limit(30))
-    writable = bool(a.can_write and control.operator(state) and state.public_quotes and rehearsed
-                    and control.fresh(row) and not any(o.status in control.UNCERTAIN for o in active)
-                    and not (ctl and ctl.halted and active))
+    settled = not any(o.status in control.UNCERTAIN for o in active) and not (ctl and ctl.halted and active)
+    writable = bool(a.can_write and control.operator(state) and rehearsed and control.fresh(row) and settled)
+    verified = control.checked_at(state, a, ctl)
+    checks = dict(**shared, credentials=a.has_key_pair, limits=a.has_limits, verified_keys=verified is not None,
+                  rehearsal=rehearsed, reconciliation=control.fresh(row), orders_checked=settled)
     plans = []
     for p in await db.scalars(scoped(Plan, a)):
         paused = p.status == "active" and (not armed or p.epoch != ctl.epoch)
@@ -87,6 +95,7 @@ async def account_status(db, state, a, row):
                           status="paused" if paused else p.status))
     logs = await db.scalars(scoped(VenueAudit, a).order_by(VenueAudit.id.desc()).limit(30))
     row.update(review_id=control.review_id(state, a, ctl),
+               checks=checklist(checks), keys_checked_at=verified,
                armed=armed, halted=bool(ctl and ctl.halted), rehearsed=rehearsed, writable=writable, plans=plans,
                orders=[o.public() for o in (*active, *recent)], audit=[dict(at=r.at, action=r.action) for r in logs])
 
@@ -98,17 +107,46 @@ async def overview(request: Request, db: DB, owner: Owner) -> dict:
         configured = venue_accounts.accounts(owner.id)
         page = await venue_accounts.overview(db, owner.id, configured)
         rows = page["accounts"]
-        for a, row in zip(configured, rows, strict=True):
-            await account_status(db, state, a, row)
-        checks = dict(operator=control.operator(state), public_quotes=state.public_quotes,
-                      credentials=bool(rows) and all(r["can_write"] for r in rows),
-                      rehearsal=bool(rows) and all(r["rehearsed"] for r in rows),
-                      reconciliation=bool(rows) and all(control.fresh(r) for r in rows),
+        shared = dict(public_quotes=state.public_quotes, operator=control.operator(state),
                       device=False, backup=False)
-        checks.update(control.manual_evidence())
+        shared.update(control.manual_evidence())
+        # Evidence belongs to an owner and a venue, independent of the number of aliases.
+        proofs = {}
+        for a, row in zip(configured, rows, strict=True):
+            if a.venue not in proofs:
+                proofs[a.venue] = await control.rehearsed(db, a)
+            await account_status(db, state, a, row, shared, proofs[a.venue])
+        checks = dict(shared)
+        for key in ("credentials", "limits", "verified_keys", "rehearsal", "reconciliation", "orders_checked"):
+            checks[key] = bool(rows) and all(any(c["id"] == key and c["passed"] for c in r["checks"]) for r in rows)
         return dict(**page, owner_id=owner.id, public_quotes=state.public_quotes,
                     sources=await venue_plans.sources(db, owner.id) if state.public_quotes else [],
-                    checks=[dict(id=k, passed=v) for k, v in checks.items()])
+                    checks=checklist(checks), checked_at=access.now())
+
+
+@router.get("/release-report")
+async def release_report(request: Request, db: DB, owner: Owner) -> dict:
+    """A point-in-time checklist. Do not export account IDs, balances, orders or credential fingerprints."""
+    page = await overview(request, db, owner)
+    proof = await control.demo_result(db, owner.id)
+    return dict(
+        version="4.5", checked_at=page["checked_at"], public_quotes=page["public_quotes"],
+        checks=page["checks"], accounts=[
+            dict(venue=row["venue"], checks=row["checks"], keys_checked_at=row["keys_checked_at"],
+                 synced_at=row["synced_at"], armed=row["armed"], halted=row["halted"])
+            for row in page["accounts"]
+        ],
+        okx_demo={k: proof[k] for k in ("result", "started_at", "observed_at", "cancel_at", "finished_at", "expires_at")}
+        if proof else None,
+    )
+
+
+@router.post("/{name}/check-keys", dependencies=[Depends(_limit_orders)])
+async def check_keys(name: Name, payload: AccountReview, request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        a = await consent(request, db, owner, name, payload)
+        await control.check_keys(db, request.app.state, a, request.state.exchange_session_id)
+    return {"ok": True}
 
 
 @router.post("/{name}/sync")

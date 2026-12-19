@@ -17,7 +17,8 @@ import { journalJa } from "./journal";
 import { disciplineJa } from "./discipline";
 import { connectionsJa } from "./connections";
 import { liveJa } from "./venues";
+import { rehearsalJa } from "./rehearsal";
 
 export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
-  ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa };
+  ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...rehearsalJa };

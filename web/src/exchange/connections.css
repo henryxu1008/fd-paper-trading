@@ -34,7 +34,27 @@
 .venue-orders dd { user-select: all; margin-bottom: 5px; }
 .venue-uncertain { background: #f0b90b0a; border-left: 3px solid var(--gold); align-items: flex-start; }
 .venue-review { overflow-wrap: anywhere; }
+.demo-rehearsal { padding: 18px 20px; display: grid; gap: 12px; min-width: 0; }
+.demo-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.demo-heading h2 { margin-bottom: 5px; }
+.demo-rehearsal button { min-height: 44px; }
+.demo-rehearsal p, .demo-rehearsal dt, .demo-rehearsal small { font-size: 13px; }
+.demo-result { padding: 14px; background: var(--bg); border-radius: 8px; display: grid; gap: 10px; }
+.demo-rehearsal :is(dl, ol) { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.demo-rehearsal :is(dt, small) { color: var(--sub); display: block; }
+.demo-rehearsal :is(dd, small) { font-variant-numeric: tabular-nums; }
+.demo-receipt { border-top: 1px solid var(--line); padding-top: 14px; }
+.demo-receipt ol { grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0; margin: 14px 0; }
+.demo-receipt li { display: flex; align-items: center; gap: 8px; }
+.demo-receipt li b {
+  display: grid; place-items: center; min-width: 26px; height: 26px; border-radius: 50%;
+  background: var(--raised); color: var(--sub); font-size: 13px;
+}
+.demo-receipt li.complete b { color: var(--gold); background: #f0b90b14; }
 @media (max-width: 760px) {
+  .demo-rehearsal { padding: 14px; }
+  .demo-rehearsal :is(dl, ol) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .demo-rehearsal button { flex: 1 0 auto; }
   .venue-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .venue-layout .panel { padding: 14px; gap: 12px; }
   .venue-list button[aria-pressed] { padding: 10px 12px; }
@@ -45,5 +65,6 @@
   .venue-orders details { text-align: right; }
 }
 @media (max-width: 370px) {
+  .demo-receipt ol { grid-template-columns: minmax(0, 1fr); }
   .venue-ticket fieldset { grid-template-columns: minmax(0, 1fr); }
 }

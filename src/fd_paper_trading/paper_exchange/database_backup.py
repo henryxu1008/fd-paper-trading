@@ -113,6 +113,14 @@ class Instance:
                     -- initiate trades. Do not set halted: that would request cancellation.
                     IF to_regclass('exchange_venue_controls') IS NOT NULL THEN
                         UPDATE exchange_venue_controls SET permit = NULL WHERE permit IS NOT NULL;
+                        IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+                                   AND table_name = 'exchange_venue_controls' AND column_name = 'keys_version') THEN
+                            UPDATE exchange_venue_controls SET keys_version = NULL, keys_checked_at = NULL;
+                        END IF;
+                    END IF;
+                    IF to_regclass('exchange_demo_rehearsals') IS NOT NULL THEN
+                        DELETE FROM exchange_demo_rehearsals WHERE started_at IS NULL;
+                        UPDATE exchange_demo_rehearsals SET invalidated = true;
                     END IF;
                     IF to_regclass('exchange_venue_plans') IS NOT NULL THEN
                         UPDATE exchange_venue_plans SET status = 'paused' WHERE status = 'active';

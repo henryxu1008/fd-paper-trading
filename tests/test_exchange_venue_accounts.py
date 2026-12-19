@@ -78,6 +78,10 @@ def test_operator_config_omits_secrets_and_defaults_to_read_only(configure, monk
     assert active.can_write and active.max_order == Decimal(100)
     assert active.key_id() != active.key_id(write=True)
     assert active.binding == account.binding
+    monkeypatch.setenv("FD_SANDBOX_OKX_KEY", "dummy-FD_FIXTURE_WRITER_KEY")
+    with pytest.raises(VenueError, match="configuration"):
+        service.accounts(uid)
+    monkeypatch.delenv("FD_SANDBOX_OKX_KEY")
     monkeypatch.delenv("FD_FIXTURE_WRITER_PASSPHRASE")
     assert not service.accounts(uid)[0].can_write
     monkeypatch.delenv("FD_VENUE_ACCOUNTS_FILE")

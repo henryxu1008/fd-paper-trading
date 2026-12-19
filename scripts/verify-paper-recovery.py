@@ -18,6 +18,7 @@ from fd_paper_trading.api.app import create_app
 from fd_paper_trading.paper_exchange import venue_accounts, venue_control, venue_orders
 from fd_paper_trading.paper_exchange.access import Recovery
 from fd_paper_trading.paper_exchange.authenticator import Authenticator
+from fd_paper_trading.paper_exchange.demo_records import DemoRun
 from fd_paper_trading.paper_exchange.database_backup import (
     DATABASE, BackupError, _docker, audit_restored, isolated, pin_local_docker, read, save, verify,
 )
@@ -36,6 +37,10 @@ def seed_external(session, uid, instance, now):
     scope = dict(owner=uid, binding=account.binding)
     state = SimpleNamespace(exchange_instance=instance)
     control = venue_control.Control(**scope, permit=venue_control.permit(state, account), epoch=uuid4(), halted=False)
+    control.keys_version, control.keys_checked_at = control.permit, now
+    for started in (None, now):
+        session.add(DemoRun(user_id=uid, session_id=uuid4(), binding="drill", started_at=started,
+                            proposal={"quantity": "0.00004", "price": "50000"}, finished_at=started))
     plan = venue_control.Plan(**scope, id=uuid4(), source_id=uuid4(), epoch=control.epoch, status="active",
                               kind="copy", symbol="BTCUSDT", budget=Decimal(100), used=Decimal(60), cursor=3)
     venue_control.audit(session, account, "plan_authorize", plan.id)
@@ -76,6 +81,9 @@ async def check_external(url, seeded):
                 SimpleNamespace(exchange_instance=uuid4()), account
             )
             assert control.permit is None and not control.halted
+            assert control.keys_version is None and control.keys_checked_at is None
+            demo = (await session.scalars(select(DemoRun))).one()
+            assert demo.started_at and demo.invalidated
             paused = await session.get(venue_control.Plan, plan.id)
             assert paused.status == "paused" and paused.cursor == plan.cursor and paused.used == plan.used
             audit = await session.scalar(select(venue_control.VenueAudit).where(
@@ -197,12 +205,20 @@ def drill(directory):
         assert sandbox.sql("SELECT cardinality(backup_digests) FROM exchange_authenticators") == "0"
         assert sandbox.sql("SELECT count(*) FROM exchange_venue_controls WHERE permit IS NOT NULL", saved) == "1"
         assert sandbox.sql("SELECT status FROM exchange_venue_plans", saved) == "active"
+        assert sandbox.sql("SELECT count(*) FROM exchange_demo_rehearsals WHERE NOT invalidated", saved) == "2"
         asyncio.run(check_external(url, external))
+        assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
+        # V4.4 snapshots have controls without the new verification fields.
+        sandbox.sql("ALTER TABLE exchange_venue_controls DROP COLUMN keys_version, DROP COLUMN keys_checked_at")
+        prior = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
+                        "--no-owner", "--no-privileges", "--exclude-table=exchange_demo_*", DATABASE)
+        sandbox.activate(prior)
         assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
         # A pre-V3.9 archive has no external accounts. Exercise the same
         # activation cleanup on that schema in this disposable instance.
         legacy = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
-                         "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_*", DATABASE)
+                         "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_*",
+                         "--exclude-table=exchange_demo_*", DATABASE)
         assert verify(legacy, VENUE, factor_key) == expected
         sandbox.activate(legacy)
         assert sandbox.sql("SELECT to_regclass('exchange_venue_controls') IS NULL") == "t"

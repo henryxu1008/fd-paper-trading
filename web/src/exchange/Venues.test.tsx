@@ -7,6 +7,8 @@ import { endpoint, type Account, type Overview, type Plan } from "./venueModel";
 import Venues from "./Venues";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+const downloadBlob = vi.hoisted(() => vi.fn());
+vi.mock("./CsvButton", async importOriginal => ({ ...await importOriginal<typeof import("./CsvButton")>(), downloadBlob }));
 vi.mock("../api/client", () => ({ api }));
 vi.mock("./data", () => ({ useExchange: () => ({ signedIn: true, portfolio: wallet }) }));
 
@@ -81,6 +83,29 @@ it("makes no mutations by default and keeps the release checks visible without a
   expect(screen.getByText("已核验")).toBeVisible();
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
+});
+
+it("separates permission checks from live authorization and exports only the server report", async () => {
+  account.can_write = account.armed = account.writable = false;
+  account.max_daily = account.max_order = "0";
+  account.checks = [{ id: "credentials", passed: true }, { id: "limits", passed: false },
+    { id: "verified_keys", passed: false }];
+  await show();
+  click("发布验收");
+  expect(screen.getByText("交易所权限核验")).toBeVisible();
+  expect(screen.getByRole("link", { name: "前往模拟盘验收" })).toHaveAttribute("href", "/connections?venue=okx");
+  click("核验密钥权限");
+  expect(api.post).not.toHaveBeenCalled();
+  await confirm();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(endpoint + "/primary/check-keys",
+    { current_password: code, review_id: account.review_id }, expect.anything());
+  await waitFor(() => expect(button("导出脱敏验收记录")).toBeEnabled());
+  const data = new Blob(["{}"]);
+  api.get.mockResolvedValueOnce({ data });
+  click("导出脱敏验收记录");
+  await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(data, "release-4.5.json"));
+  expect(api.get).toHaveBeenLastCalledWith(endpoint + "/release-report", expect.objectContaining({ responseType: "blob" }));
 });
 
 it("separates accounts, incomplete valuations and margin alerts without granting execution rights", async () => {

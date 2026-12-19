@@ -175,7 +175,8 @@ async def test_timeout_reconciles_by_original_client_id_without_touching_paper_f
     assert partial["status"] == "partial" and Decimal(partial["filled"]) == Decimal("0.001")
     assert partial["venue_order_id"] == "1234"
     assert remote.fetch.await_count == 2
-    remote.fetch.assert_awaited_with(placed["client_id"], "ETHUSDT")
+    assert remote.fetch.await_args.args == (placed["client_id"], "ETHUSDT", None)
+    assert remote.fetch.await_args.kwargs["expected"]["price"] == placed["price"]
     assert (await call(v))["orders"] == [partial]
     assert before == await wallet(v)
     events = (await profile(v, v.auth))["events"]
@@ -216,7 +217,7 @@ async def test_disabled_trading_still_allows_cancel_and_a_late_fill_wins(venue, 
     terminal = await call(v, path + "/refresh", {})
     assert terminal["status"] == outcome and Decimal(terminal["filled"]) == Decimal(filled)
     await call(v, path + "/cancel", VERIFY, status=409, code="sandbox_terminal")
-    remote.cancel.assert_awaited_once_with(placed["client_id"], "BTCUSDT")
+    remote.cancel.assert_awaited_once_with(placed["client_id"], "BTCUSDT", "1234")
     assert (await call(v))["orders"] == [terminal]
 
 
@@ -268,4 +269,6 @@ async def test_interrupted_placement_is_reconciled_without_a_second_post(venue, 
     assert (await call(v, BINANCE, body))["status"] == "cancel_pending"
     remote.place.assert_awaited_once()
     remote.cancel.assert_awaited_once()
-    remote.fetch.assert_awaited_once_with(pending["client_id"], "BTCUSDT")
+    remote.fetch.assert_awaited_once()
+    assert remote.fetch.await_args.args == (pending["client_id"], "BTCUSDT", None)
+    assert remote.fetch.await_args.kwargs["expected"]["quantity"] == body["quantity"]

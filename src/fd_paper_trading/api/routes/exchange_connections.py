@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ...paper_exchange import access, connections
+from ...paper_exchange import access, connections, demo_rehearsal
 from ...paper_exchange.execution import Venue, orders_for
 from ...paper_exchange.service import Exchange
 from .exchange_security import DB, Owner, Verify, private
@@ -23,6 +23,10 @@ class Empty(BaseModel):
 
 class Confirm(Verify):
     current_password: str = Field(min_length=1, max_length=128, repr=False)
+
+
+class Rehearsal(Confirm):
+    confirmation: Literal["OKX DEMO"]
 
 
 class LimitOrder(Confirm):
@@ -43,6 +47,23 @@ class LimitOrder(Confirm):
 @router.get("")
 async def overview(db: DB, owner: Owner) -> dict:
     return await connections.overview(db, owner.id)
+
+
+@router.post("/okx/rehearsals/preview", dependencies=[Depends(_limit_orders)])
+async def preview(payload: Empty, request: Request, db: DB, owner: Owner) -> dict:
+    return await demo_rehearsal.preview(db, request.app.state, owner.id, request.state.exchange_session_id)
+
+
+@router.post("/okx/rehearsals/{request_id}/run", dependencies=[Depends(_limit_orders)])
+async def rehearse(request_id: UUID, payload: Rehearsal, request: Request, db: DB, owner: Owner) -> dict:
+    await access.confirm(request, owner, payload.current_password)
+    return await demo_rehearsal.execute(db, owner.id, request.state.exchange_session_id, request_id, resume=False)
+
+
+@router.post("/okx/rehearsals/{request_id}/resume", dependencies=[Depends(_limit_orders)])
+async def resume(request_id: UUID, payload: Confirm, request: Request, db: DB, owner: Owner) -> dict:
+    await access.confirm(request, owner, payload.current_password)
+    return await demo_rehearsal.execute(db, owner.id, request.state.exchange_session_id, request_id, resume=True)
 
 
 @router.post("/{venue}/check", dependencies=[Depends(_limit_orders)])

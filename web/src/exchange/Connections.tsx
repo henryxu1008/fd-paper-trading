@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconArrowRight, IconPlugConnected, IconRefresh } from "@tabler/icons-react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { Protected, Table } from "./Wallet";
@@ -11,6 +11,7 @@ import { utc } from "./format";
 import { sideLabel, useT } from "./language";
 import { connectionText } from "./locales/connections";
 import { ConfirmOrder, ConnectionTicket, type Intent } from "./ConnectionTicket";
+import { DemoRehearsal } from "./DemoRehearsal";
 import {
   awaiting, connectionError, endpoint, pairs, resting, venues, type Connection, type Order, type Snapshot, type Ticket,
 } from "./connectionOrders";
@@ -74,11 +75,13 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
   const { walletFailed } = useExchange();
   const cache = useQueryClient();
   const queryKey = ["exchange", "portfolio", "connections", user.id];
-  const query = useQuery({
+  const query = useQuery<Snapshot>({
     queryKey, gcTime: 0, retry: false,
+    refetchInterval: result => result.state.data?.okx_rehearsal?.result === "pending" ? 15000 : false,
     queryFn: async ({ signal }) => (await api.get<Snapshot>(endpoint, { signal, timeout: 10000 })).data,
   });
-  const [selected, setSelected] = useState<Connection["venue"]>();
+  const [params] = useSearchParams();
+  const [selected, setSelected] = useState<Connection["venue"] | undefined>(params.get("venue") === "okx" ? "okx" : undefined);
   const [intent, setIntent] = useState<Intent>();
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState("");
@@ -144,6 +147,8 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
       </div>
     </div>
     <p>{w("mode")}</p>
+    {venue === "okx" && <DemoRehearsal key={user.id} email={user.email} enabled={enabled} configured={configured}
+      disabled={locked} receipt={state.okx_rehearsal} reload={() => query.refetch()} />}
     <div className="venue-layout">
       <div className="panel venue-list">
         <h2><IconPlugConnected size={20} />{w("venue")}</h2>
