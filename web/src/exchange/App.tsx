@@ -15,6 +15,7 @@ import "./exchange.css";
 
 const Terminal = lazy(() => import("./Terminal"));
 const Leaders = lazy(() => import("./Leaders"));
+const Messages = lazy(() => import("./Messages"));
 const cache = new QueryClient({
   defaultOptions: { queries: {
     retry: (count, err) => count < 1 && !(isAxiosError(err) && err.response && err.response.status < 500),
@@ -41,6 +42,7 @@ export default function ExchangeApp() {
             <Route path="login" element={<Auth key="login" />} />
             <Route path="register" element={<Auth key="register" register />} />
             <Route path={pages.account} element={<ProfilePage />} />
+            <Route path={pages.messages} element={<Suspense fallback={<Loading />}><Messages /></Suspense>} />
             <Route path={pages.wallet} element={<Wallet />} />
             {(["spot", "futures", "options"] as const).map(product => {
               const path = products[product];

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#0b0e11">
+    <title>FD Paper</title>
+    <style>
+      body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+        background: #0b0e11; color: #eaecef; font: 16px/1.6 system-ui, sans-serif; }
+      main { padding: 28px; max-width: 27rem; text-align: center; }
+      img { display: block; margin: 0 auto 12px; border-radius: 14px; }
+      h1 { font-size: 1.55rem; margin: 28px 0 8px; }
+      p { color: #a9b4c0; margin: 0 0 24px; }
+      button { color: #0b0e11; background: #f0b90b; padding: 10px 32px; font: inherit; font-weight: 650;
+        border: 0; border-radius: 8px; cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img src="/fd-paper-192.png" width="62" height="62" alt="">
+      <b>FD Paper</b>
+      <h1>暂时无法连接模拟服务</h1>
+      <p>行情和交易需要连接服务。请检查网络和本机服务，恢复后先核对未确认的订单。</p>
+      <button onclick="location.reload()">重新连接</button>
+    </main>
+    <script>
+      const languages = {
+        en: ["Simulator unavailable", "Check your connection and the local simulator. Review any unconfirmed orders after reconnecting.", "Reconnect"],
+        ja: ["シミュレーターに接続できません", "ネットワークとローカルサービスを確認してください。再接続後、未確認の注文を確認してください。", "再接続"],
+        "zh-TW": ["暫時無法連線模擬服務", "行情和交易需要連線。請檢查網路和本機服務，恢復後先核對未確認的訂單。", "重新連線"]
+      };
+      let lang;
+      try { lang = JSON.parse(localStorage.getItem("fd-exchange-language"))?.state?.lang; } catch {}
+      if (Object.hasOwn(languages, lang)) {
+        document.documentElement.lang = lang;
+        document.querySelectorAll("h1,p,button").forEach((node, i) => node.textContent = languages[lang][i]);
+      }
+    </script>
+  </body>
+</html>

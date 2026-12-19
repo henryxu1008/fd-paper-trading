@@ -6,6 +6,7 @@ export const pages = {
   leaders: "/copy-trading",
   wallet: "/wallet",
   account: "/account",
+  messages: "/messages",
 };
 export const products: Record<Product, string> = { spot: "/trade", futures: "/futures", options: "/options" };
 

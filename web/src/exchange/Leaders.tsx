@@ -133,7 +133,8 @@ export default function Leaders() {
       </article>;
     })}</div>
     <p className="demo-method">{data.source === "public" ? "Binance Spot" : t("模拟行情", "Synthetic")} · {t("回测区间", "Backtest window")} · {utc(data.start, true)} — {utc(data.end, true)} UTC</p>
-    <p>{t(`使用已收盘的 4 小时 K 线，以 ${amount(data.initial)} USDT 起步。按收盘价成交，单边手续费 ${amount(Number(data.fee) * 100)}%，不计滑点。实际跟单按盘口逐档撮合，可能产生滑点。历史结果不能预测未来。`,
-      `Each template starts with ${amount(data.initial)} USDT and trades at completed 4-hour closes. A ${amount(Number(data.fee) * 100)}% fee applies per fill with no slippage. Copy fills can incur slippage. Past outcomes cannot predict future returns.`)}</p>
+    <p>{t("使用已收盘的 4 小时 K 线，以 {initial} USDT 起步。按收盘价成交，单边手续费 {fee}%，不计滑点。实际跟单按盘口逐档撮合，可能产生滑点。历史结果不能预测未来。",
+      "Each template starts with {initial} USDT and trades at completed 4-hour closes. A {fee}% fee applies per fill with no slippage. Copy fills can incur slippage. Past outcomes cannot predict future returns.")
+      .replace("{initial}", amount(data.initial)).replace("{fee}", amount(Number(data.fee) * 100))}</p>
   </section>;
 }

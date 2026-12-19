@@ -4,7 +4,9 @@ import { IconChevronDown, IconHeadset, IconLogout, IconMessageCircleFilled, Icon
 import { useAuth } from "../store/auth";
 import { useExchange } from "./data";
 import { findMarkets, pairName } from "./format";
-import { useLanguage, useT } from "./language";
+import { htmlLang, useLanguage, useT } from "./language";
+import { LanguageSelect } from "./LanguageSelect";
+import { Bell, MobileDock, NewMessage } from "./Navigation";
 import { AssetIcon, Brand, Change, Closed, Quote, usePopover } from "./ui";
 import { FAQ } from "./help";
 
@@ -72,6 +74,7 @@ function Profile() {
     {open && <div className="dropdown" onClick={() => setOpen(false)}>
       <p>{portfolio?.user.email}</p>
       <Link to="/account">{t("账户中心", "Account")}</Link>
+      <Link to="/messages">{t("消息中心", "Messages")}</Link>
       <Link to="/wallet">{t("我的钱包", "Wallet")}</Link>
       <Link to="/wallet?tab=history">{t("资金流水", "Ledger")}</Link>
       <Link to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
@@ -82,13 +85,12 @@ function Profile() {
 
 function Header({ onHelp }: { onHelp: () => void }) {
   const t = useT();
-  const { lang, set } = useLanguage();
   const { signedIn, snapshot } = useExchange();
   const { open, setOpen, root } = usePopover();
   const { pathname, search } = useLocation();
   const symbol = snapshot?.markets.find(m => pathname.toUpperCase().endsWith("/" + m.symbol))?.symbol;
   const from = ["/login", "/register"].includes(pathname) ? "/" : pathname + search;
-  return <header className="site-header">
+  return <header className={"site-header" + (signedIn ? " authenticated" : "")}>
     <Brand />
     <nav aria-label={t("主要导航", "Main navigation")}>
       <Link to="/trade/BTCUSDT?side=buy">{t("买币", "Buy crypto")}</Link>
@@ -105,7 +107,7 @@ function Header({ onHelp }: { onHelp: () => void }) {
         {open && <div className="dropdown" onClick={() => setOpen(false)}>
           <Link to="/copy-trading">{t("模拟跟单", "Demo traders")}</Link>
           <Link to="/#faq">{t("常见问题", "FAQ")}</Link>
-          <Link to="/#app">{t("移动网页版", "Mobile web")}</Link>
+          <Link to="/#app">{t("安装应用", "Install app")}</Link>
           <Link to="/wallet">{t("我的钱包", "Wallet")}</Link>
           <Link to="/account">{t("账户中心", "Account")}</Link>
           <a href="/classic/">{t("经典工作台", "Classic workspace")}</a>
@@ -117,11 +119,10 @@ function Header({ onHelp }: { onHelp: () => void }) {
       <button className="outline help-trigger" onClick={onHelp} aria-label={t("帮助中心", "Help center")}>
         <IconHeadset size={17} /><span>{t("帮助中心", "Help")}</span>
       </button>
-      <select aria-label="Language" value={lang} onChange={e => set(e.target.value === "zh" ? "zh" : "en")}>
-        <option value="zh">中文</option><option value="en">English</option>
-      </select>
+      <LanguageSelect />
       {signedIn ? <>
         <Link className="primary wallet-link" to="/wallet">{t("我的钱包", "Wallet")}</Link>
+        <Bell />
         <Profile />
       </> : <>
         <Link className="outline" to="/login" state={{ from }}>{t("登录", "Log in")}</Link>
@@ -169,7 +170,8 @@ function Footer({ onHelp }: { onHelp: () => void }) {
       <section><h4>{t("服务", "Services")}</h4>
         <Link to="/wallet">{t("我的钱包", "Wallet")}</Link>
         <Link to="/account">{t("账户中心", "Account")}</Link>
-        <Link to="/#app">{t("移动网页版", "Mobile web")}</Link>
+        <Link to="/#app">{t("安装应用", "Install app")}</Link>
+        <Link to="/messages">{t("消息中心", "Messages")}</Link>
         <a href="/classic/">{t("经典工作台", "Classic workspace")}</a>
       </section>
       <section><h4>{t("支持", "Support")}</h4>
@@ -220,7 +222,7 @@ export default function Shell() {
   const help = useRef<HTMLDialogElement>(null);
   const showHelp = () => help.current?.showModal();
   useEffect(() => {
-    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    document.documentElement.lang = htmlLang(lang);
     document.title = t("FD Paper · 多市场模拟交易", "FD Paper · Multi-market simulator");
   }, [lang, t]);
   useEffect(() => {
@@ -244,6 +246,8 @@ export default function Shell() {
         <button onClick={refresh}>{t("刷新", "Refresh")}</button></div>}
     <main><Outlet /></main>
     <Footer onHelp={showHelp} />
+    <MobileDock />
+    <NewMessage />
     {["/", "/login", "/register"].includes(pathname) && <FloatingHelp key={pathname} open={showHelp} />}
     <dialog ref={help} className="help-dialog" onClick={e => { if (e.target === help.current) help.current?.close(); }}>
       <div>

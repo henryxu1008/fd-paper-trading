@@ -1,5 +1,6 @@
 import type { Market, Product } from "./types";
 import { products } from "./routes";
+import { translate } from "./language";
 
 export const pairName = (m: Market) => m.base + "/" + m.quote;
 export const routeFor = (p: Product, symbol: string) => products[p] + "/" + symbol;
@@ -24,8 +25,11 @@ export const amount = (value: number | string | null | undefined) => fmt(value, 
 export const utc = (time: number, full = false) => new Date(time * 1000).toISOString().slice(full ? 0 : 11, 19).replace("T", " ");
 export const period = (seconds: number) => seconds >= 3600 ? seconds / 3600 + "h" : seconds / 60 + "m";
 
+const searchKey = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[\s\/-]/g, "");
+
 export function findMarkets(markets: Market[], term: string) {
-  const q = term.trim().toLowerCase().replace(/[\s\/-]/g, "");
+  const q = searchKey(term);
   if (!q) return markets;
-  return markets.filter(m => [m.symbol, m.name_zh, m.name].some(v => v.toLowerCase().replace(/[\s\/-]/g, "").includes(q)));
+  return markets.filter(m => searchKey(m.symbol).includes(q) ||
+    Object.values(translate).some(t => searchKey(t(m.name_zh, m.name)).includes(q)));
 }

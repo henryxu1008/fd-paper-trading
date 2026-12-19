@@ -178,3 +178,40 @@ class EquityPoint(ExchangeBase):
     at: Mapped[int] = mapped_column(BigInteger)
     equity: Mapped[Decimal] = mapped_column(_CASH)
     pnl: Mapped[Decimal] = mapped_column(_CASH)
+
+
+class Message(ExchangeBase):
+    """A private event snapshot. Reading it never changes a trading entry."""
+
+    __tablename__ = "exchange_messages"
+    __table_args__ = (
+        Index("ix_exchange_messages_user", "user_id", "id"),
+        Index("ix_exchange_messages_unread", "user_id", "id", postgresql_where=text("read_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_wallets.user_id"))
+    kind: Mapped[str] = mapped_column(String(24))
+    category: Mapped[str] = mapped_column(String(12))
+    occurred_at: Mapped[int] = mapped_column(BigInteger)
+    read_at: Mapped[int | None] = mapped_column(BigInteger)
+    detail: Mapped[dict] = mapped_column(JSONB)
+
+
+class PriceAlert(ExchangeBase):
+    """Only active alerts exist here. Firing atomically replaces an alert with a message."""
+
+    __tablename__ = "exchange_alerts"
+    __table_args__ = (
+        UniqueConstraint("user_id", "symbol", "direction", "target"),
+        CheckConstraint("direction IN ('above', 'below') AND target > 0"),
+        Index("ix_exchange_alerts_replay", "symbol", "checked_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_wallets.user_id"))
+    symbol: Mapped[str] = mapped_column(String(16))
+    direction: Mapped[str] = mapped_column(String(5))
+    target: Mapped[Decimal] = mapped_column(_PRICE)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    checked_at: Mapped[int] = mapped_column(BigInteger)

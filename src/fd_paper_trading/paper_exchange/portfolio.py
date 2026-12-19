@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from sqlalchemy import or_, select
 
-from . import assets, copying
+from . import assets, copying, inbox
 from .catalogue import DAY, GRANT, PAIRS
 from .models import Entry, EquityPoint, Holding, Trade, Wallet
 from .rules import ZERO, cash, futures_value, number, option_payout, threshold
@@ -167,6 +167,7 @@ async def portfolio(exchange: Exchange) -> dict:
         "copies": plans, "currencies": currencies, "converted": number(converted),
         "funding_account": number(wallet.funding), "net_flow": number(wallet.net_flow),
         "pnl": number(net_pnl), "reset_at": wallet.reset_at,
+        "inbox": await inbox.summary(exchange),
         "holdings": positions, "active": active, "history": await history(exchange),
     }
     await exchange.session.commit()

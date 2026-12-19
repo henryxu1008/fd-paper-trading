@@ -1,0 +1,110 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useAuth } from "../store/auth";
+import { ExchangeProvider } from "./data";
+import { btc, quotes, wallet } from "./fixtures.testdata";
+import Messages from "./Messages";
+import type { Message } from "./messageFormat";
+import type { Portfolio } from "./types";
+
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn() }));
+vi.mock("../api/client", () => ({ api }));
+const fill: Message = {
+  id: 20, time: btc.observed_at, read: false, kind: "BUY", category: "trade", price: btc.price,
+  symbol: btc.symbol, quantity: "1.5", side: "BUY", product: "spot", sequence: 5,
+};
+const arrival: Message = {
+  id: 22, time: btc.observed_at + 4, read: false, kind: "PRICE_ABOVE", category: "price",
+  symbol: btc.symbol, target: "51000", price: "51001", product: "spot",
+};
+let cache: QueryClient;
+let account: Portfolio;
+let page: { items: Message[]; latest_id: number; unread: number; before: number | null };
+
+function LoginRedirect() {
+  return <span>{useLocation().state.from}</span>;
+}
+
+function renderMessages() {
+  return render(<QueryClientProvider client={cache}>
+    <MemoryRouter initialEntries={["/messages?symbol=BTCUSDT"]}
+      future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <ExchangeProvider>
+        <Routes>
+          <Route path="/messages" element={<Messages />} />
+          <Route path="/login" element={<LoginRedirect />} />
+        </Routes>
+      </ExchangeProvider>
+    </MemoryRouter>
+  </QueryClientProvider>);
+}
+
+beforeEach(() => {
+  useAuth.getState().setToken("local-fixture");
+  cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  account = { ...wallet, inbox: { latest_id: 20, unread: 1, alerts: 0 } };
+  page = { items: [fill], unread: 1, latest_id: 20, before: null };
+  api.get.mockImplementation(async (path: string) => ({
+    data: path.endsWith("markets") ? quotes : path.endsWith("portfolio") ? account :
+      path.endsWith("messages") ? page : [],
+  }));
+  api.post.mockResolvedValue({ data: {} });
+});
+afterEach(() => {
+  cleanup();
+  cache.clear();
+  useAuth.getState().logout();
+  vi.resetAllMocks();
+});
+
+const button = (name: string) => screen.getByRole("button", { name });
+
+it("returns guests to the selected market without querying a private inbox", async () => {
+  useAuth.getState().logout();
+  renderMessages();
+  expect(await screen.findByText("/messages?symbol=BTCUSDT")).toBeVisible();
+  expect(api.get.mock.calls.every(([path]) => path.endsWith("markets"))).toBe(true);
+});
+
+it("refreshes on background notices and marks only through the latest known message", async () => {
+  renderMessages();
+  const link = await screen.findByRole("link", { name: "资金流水 #5" });
+  expect(link).toHaveAttribute("href", "/wallet?tab=history&symbol=BTCUSDT");
+  page = { ...page, items: [arrival, fill], latest_id: 22, unread: 2 };
+  account = { ...account, inbox: { latest_id: 22, unread: 2, alerts: 0, kind: "PRICE_ABOVE" } };
+  cache.setQueryData(["exchange", "portfolio"], account);
+  expect(await screen.findByText("目标价 51,000 USDT")).toBeVisible();
+  expect(screen.getByText("价格 51,001 USDT")).toBeVisible();
+  fireEvent.click(button("全部已读"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/messages/read", { through: 22 }, expect.anything()));
+});
+
+it("uses cursor pagination and clears the previous cursor on an unread filter change", async () => {
+  page.before = 20;
+  renderMessages();
+  fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/exchange/messages",
+    expect.objectContaining({ params: { category: "all", before: 20, unread: false } })));
+  fireEvent.click(button("仅未读 · 1"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/exchange/messages",
+    expect.objectContaining({ params: { category: "all", before: undefined, unread: true } })));
+});
+
+it("rejects a wrong-side or off-tick price and submits a correctly rounded one-shot alert", async () => {
+  renderMessages();
+  const field = await screen.findByRole("textbox", { name: "目标价" });
+  for (const value of ["55000.001", "50000", "49999", "Infinity"]) {
+    fireEvent.change(field, { target: { value } });
+    expect(button("创建提醒")).toBeDisabled();
+  }
+  fireEvent.click(button("跌至"));
+  fireEvent.click(button("−3%"));
+  expect(field).toHaveValue("48500.00");
+  fireEvent.click(button("创建提醒"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/alerts", {
+    symbol: btc.symbol, target: "48500.00", direction: "below",
+  }, expect.anything()));
+  await waitFor(() => expect(field).toHaveValue(""));
+});

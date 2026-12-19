@@ -1,0 +1,62 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, NavLink, useLocation } from "react-router-dom";
+import { IconBell, IconChartCandle, IconHome, IconTrendingUp, IconWallet, IconX } from "@tabler/icons-react";
+import { useExchange } from "./data";
+import { useT } from "./language";
+import { messageTitle } from "./messageFormat";
+import type { Portfolio } from "./types";
+
+function Badge() {
+  const { portfolio } = useExchange();
+  const unread = portfolio?.inbox?.unread ?? 0;
+  return unread ? <b className="inbox-count">{unread > 99 ? "99+" : unread}</b> : null;
+}
+
+export function Bell() {
+  const t = useT();
+  return <NavLink to="/messages" className="icon-button inbox-bell" title={t("消息中心", "Messages")}>
+    <IconBell size={21} /><span className="sr-only">{t("消息中心", "Messages")}</span><Badge />
+  </NavLink>;
+}
+
+export function MobileDock() {
+  const t = useT();
+  const { pathname } = useLocation();
+  const trading = /^\/(trade|futures|options)\//.test(pathname);
+  if (["/login", "/register"].includes(pathname)) return null;
+  return <nav className="mobile-dock" aria-label={t("快捷导航", "Quick navigation")}>
+    <NavLink to="/"><IconHome />{t("首页", "Home")}</NavLink>
+    <NavLink to="/markets"><IconTrendingUp />{t("行情", "Markets")}</NavLink>
+    <NavLink to={trading ? pathname : "/trade/BTCUSDT"}><IconChartCandle />{t("交易", "Trade")}</NavLink>
+    <NavLink to="/messages"><IconBell />{t("消息", "Inbox")}<Badge /></NavLink>
+    <NavLink to="/wallet"><IconWallet />{t("钱包", "Wallet")}</NavLink>
+  </nav>;
+}
+
+// Announce a new arrival once per open session. A reconnect with an unchanged
+// cursor, or another user's first portfolio, must not repeat old messages.
+export function NewMessage() {
+  const { portfolio } = useExchange();
+  const { pathname } = useLocation();
+  const t = useT();
+  const owner = portfolio?.user.id;
+  const inbox = portfolio?.inbox;
+  const seen = useRef<{ owner: string; id: number }>();
+  const [item, setItem] = useState<Portfolio["inbox"]>();
+  useEffect(() => {
+    const prev = seen.current;
+    seen.current = owner && inbox ? { owner, id: inbox.latest_id } : undefined;
+    if (!owner || prev?.owner !== owner || !inbox?.unread || pathname === "/messages") setItem(undefined);
+    else if (inbox.latest_id > prev.id) setItem(inbox);
+  }, [owner, inbox, pathname]);
+  useEffect(() => {
+    if (!item) return;
+    const timer = window.setTimeout(() => setItem(undefined), 5200);
+    return () => window.clearTimeout(timer);
+  }, [item]);
+  if (!item?.kind || !owner || seen.current?.owner !== owner || pathname === "/messages") return null;
+  return <div className="arrival" role="status">
+    <Link to="/messages"><IconBell size={17} />{item.symbol} · {messageTitle(item.kind, t)}</Link>
+    <button aria-label={t("关闭", "Close")} onClick={() => setItem(undefined)}><IconX size={16} /></button>
+  </div>;
+}

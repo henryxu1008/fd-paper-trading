@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { IconChevronDown, IconArrowRight, IconArrowsExchange, IconArrowDown, IconArrowUp } from "@tabler/icons-react";
 import { useExchange } from "./data";
+import { IconBellPlus } from "@tabler/icons-react";
 import { useT, productLabel } from "./language";
 import { fmt, pairName, routeFor, tone, utc } from "./format";
 import { AssetIcon, Change, Closed, Loading, Quote, Star } from "./ui";
@@ -46,6 +47,10 @@ function PairHeader({ market: m, product, choose }: { market: Market; product: P
         <small>{t(...productLabel[product])}</small>
         <Closed market={m} />
         <Star market={m} />
+        <Link className="icon-button price-link" to={"/messages?symbol=" + m.symbol}
+          aria-label={t("设置价格提醒", "Set price alert")} title={t("设置价格提醒", "Set price alert")}>
+          <IconBellPlus size={18} />
+        </Link>
       </h1>
       <div className="headline-price">
         <strong className={tone(m.change_pct)}>{m.observed_at ? fmt(m.price, m.precision) : "—"}</strong>

@@ -2,11 +2,12 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { CircularProgressbar, buildStyles } from "react-circular-progressbar";
 import "react-circular-progressbar/dist/styles.css";
-import { IconArrowRight, IconChartCandle, IconCoins, IconShieldCheck } from "@tabler/icons-react";
+import { IconChartCandle, IconCoins, IconShieldCheck } from "@tabler/icons-react";
 import { useExchange } from "./data";
 import { useT } from "./language";
 import { fmt } from "./format";
 import { Ticker } from "./Shell";
+import { InstallButton } from "./Install";
 import { Markets, Trending } from "./Markets";
 import { FAQ } from "./help";
 import hero from "./art/hero.webp";
@@ -25,7 +26,7 @@ function Distribution() {
   if (!rows.length) return null;
   return <section className="distribution">
     <h2>{t("24 小时市场涨跌分布", "24-hour market breadth")}</h2>
-    <p>{t("全部 " + rows.length + " 个交易对", "All " + rows.length + " pairs")}</p>
+    <p>{t("全部 {count} 个交易对", "All {count} pairs").replace("{count}", String(rows.length))}</p>
     <div>{groups.map(({ name, count, color }) => {
       const pct = Math.round(count / rows.length * 100);
       return <div key={name}>
@@ -89,11 +90,11 @@ export default function Home() {
       </div>
     </section>
     <section className="mobile-info panel" id="app">
-      <div><h2>{t("用手机布局查看行情", "Markets in a mobile layout")}</h2>
+      <div><h2>{t("把 FD Paper 放到主屏幕", "Add FD Paper to your home screen")}</h2>
         <p>{t("在窄屏上，交易、图表、盘口和市场分开显示。点击交易对名称即可快速切换品种。",
           "On smaller screens, switch between the order ticket, chart, order book and markets. Tap a pair to change instruments.")}</p>
-        <Link className="primary" to="/futures/XAUUSD">{t("打开交易页", "Open trading")}<IconArrowRight size={18} /></Link>
-        <p>{t("本站仅在本机运行。缩窄浏览器窗口即可使用手机布局。", "This site runs on this computer. Narrow the browser window to use the mobile layout.")}</p>
+        <InstallButton className="primary" />
+        <p>{t("安装后仍需连接本机服务才能查看行情和交易。", "After installation, connect to the local service for quotes and trading.")}</p>
       </div>
       <img loading="lazy" src={mobile} width="1024" height="1536" alt={t("手机上的行情图表", "Market charts on a phone")} />
     </section>

@@ -386,3 +386,104 @@ body:has(dialog[open]) { overflow: hidden; }
   .risk-pair { grid-template-columns: minmax(0,1fr); }
   .money-form { gap: 12px; }
 }
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.inbox-bell, .mobile-dock a { position: relative; }
+.inbox-bell.active, .price-link:hover { color: var(--gold); }
+.inbox-count {
+  position: absolute;
+  top: -3px;
+  left: 55%;
+  background: #e2465d;
+  font: 700 11px/16px system-ui, sans-serif;
+  min-width: 16px;
+  text-align: center;
+  padding-inline: 4px;
+  border-radius: 10px;
+  color: #fff;
+}
+.arrival {
+  position: fixed;
+  z-index: 12;
+  inset: 76px 20px auto auto;
+  max-width: calc(100vw - 24px);
+  background: var(--raised);
+  color: var(--text);
+  border: 1px solid #3a454f;
+  border-radius: 10px;
+  box-shadow: 0 6px 24px #0007;
+  display: flex;
+  align-items: center;
+  padding: 4px 8px 4px 14px;
+  font-size: 14px;
+}
+.arrival a { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.arrival a svg { color: var(--gold); }
+.arrival button { width: 36px; height: 36px; color: var(--sub); }
+.mobile-dock { display: none; }
+@media (min-width: 951px) and (max-width: 1240px) {
+  .site-header.authenticated { gap: 12px; padding-inline: 16px; }
+  .authenticated .header-right { gap: 6px; }
+  .authenticated .header-right select { width: 102px; }
+  .authenticated .help-trigger span { display: none; }
+}
+@media (max-width: 700px) {
+  :root { --dock-height: calc(62px + env(safe-area-inset-bottom)); }
+  html { scroll-padding-bottom: calc(var(--dock-height) + 12px); }
+  body { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  .site-header.authenticated .wallet-link, .site-header.authenticated .inbox-bell { display: none; }
+  .authenticated .user-menu > button { padding-inline: 5px; min-width: 34px; }
+  .authenticated .user-menu > button svg:last-child { display: none; }
+  .site-header .header-right select { width: 96px; }
+  .mobile-dock {
+    position: fixed;
+    z-index: 9;
+    inset: auto 0 0;
+    height: var(--dock-height);
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    background: var(--panel);
+    border-top: 1px solid var(--line);
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .mobile-dock a {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    color: var(--sub);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .mobile-dock .active { color: var(--gold); }
+  .mobile-dock svg { width: 22px; height: 22px; }
+  .mobile-dock .inbox-count { top: 4px; }
+  .site-footer { padding-bottom: calc(var(--dock-height) + 24px); }
+  body:has(.mobile-dock) .floating-help { bottom: calc(var(--dock-height) + 12px); }
+  body:has(input:focus) .mobile-dock, body:has(.charts.expanded) .mobile-dock { display: none; }
+  .arrival { inset: auto 12px calc(var(--dock-height) + 12px) auto; font-size: 13px; }
+  body:has(.notice, .ex-alert) .arrival { display: none; }
+}
+@media (max-width: 515px) {
+  .site-header.authenticated { grid-template-columns: minmax(0,1fr) auto auto auto auto; }
+  .site-header.authenticated > .brand { grid-column: 1; }
+  .authenticated .site-search { grid-column: 2; }
+  .authenticated .help-trigger { grid-column: 3; }
+  .authenticated .header-right select { grid-column: 4; }
+  .authenticated .user-menu { grid-row: 1; grid-column: 5; }
+  .authenticated nav { grid-row: 2; }
+}
+@media (max-width: 392px) {
+  .site-header.authenticated { gap: 4px; }
+  .site-header .header-right select { width: 84px; font-size: 12px; padding-inline: 4px; }
+  .site-header .brand { font-size: 17px; gap: 5px; }
+  html[lang="ja"] .site-header nav { font-size: 11px; }
+}
+@media (max-width: 356px) {
+  .site-header.authenticated .help-trigger { display: none; }
+}
+@media (pointer: coarse) {
+  .input-row input, .auth-form input, .filter-input input, .search-field input { font-size: 16px; }
+  .dropdown a, .dropdown button { min-height: 42px; }
+}

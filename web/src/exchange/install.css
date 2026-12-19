@@ -1,0 +1,5 @@
+.install-guide dl { padding: 0 16px; border: 1px solid var(--line); border-radius: 10px; }
+.install-guide dt { display: flex; align-items: center; gap: 10px; padding-top: 14px; font-weight: 600; }
+.install-guide dt svg { color: var(--gold); width: 20px; height: 20px; }
+.install-guide dd { padding: 5px 0 14px 30px; color: var(--sub); font-size: 14px; line-height: 1.6; }
+.install-guide dd + dt { border-top: 1px solid var(--line); }

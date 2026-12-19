@@ -1,0 +1,195 @@
+"""Private notifications. All producers serialize on the existing exchange wallet lock."""
+
+from decimal import Decimal
+from typing import TYPE_CHECKING
+from uuid import UUID, uuid4
+
+from sqlalchemy import func, select, update
+
+from ..api.errors import APIError
+from .catalogue import PAIRS, Pair
+from .market import first_crossing
+from .models import Entry, Message, PriceAlert, Trade, Wallet
+from .rules import number, threshold
+from .tape import SYNTHETIC, Frame
+
+if TYPE_CHECKING:
+    from .service import Exchange
+
+FILLS = {
+    "BUY", "SELL", "OPEN", "CLOSED", "PARTIAL_CLOSE", "TAKE_PROFIT", "STOP_LOSS",
+    "TRAILING", "PREMIUM", "EXPIRED", "LIQUIDATED", "COPY_BUY", "COPY_SELL",
+}
+
+
+def _emit(exchange: "Exchange", kind: str, category: str, ts: int, **detail) -> None:
+    exchange.session.add(Message(user_id=exchange.user_id, kind=kind, category=category,
+                                 occurred_at=ts, detail=detail))
+
+
+def on_entry(exchange: "Exchange", entry: Entry, trade: Trade | None) -> None:
+    """Capture immutable fill facts in the same transaction, never on an HTTP retry."""
+    if entry.kind not in FILLS:
+        return
+    facts = entry.detail
+    category = "risk" if entry.kind == "LIQUIDATED" else "option" if entry.kind == "EXPIRED" else "trade"
+    fields = {k: facts[k] for k in ("quantity", "price", "leader", "copy_id") if k in facts}
+    if trade:
+        fields.update(symbol=trade.symbol, product=trade.product, side=trade.side, trade_id=str(trade.id))
+        if trade.expires_at:
+            fields["expires_at"] = trade.expires_at
+        if entry.kind == "PREMIUM":
+            fields["price"] = number(trade.entry_price)
+    else:
+        fields.update(symbol=facts["symbol"], product=facts["product"], side=facts["side"])
+    _emit(exchange, entry.kind, category, entry.occurred_at, sequence=entry.sequence, **fields)
+
+
+def warn(exchange: "Exchange", trade: Trade, now: int, frame: Frame) -> None:
+    """Warn once per live position. A settled position never gets a late warning."""
+    plan = trade.plan or {}
+    if trade.status != "ACTIVE" or plan.get("warned") or plan.get("exit"):
+        return
+    details = dict(symbol=trade.symbol, product=trade.product, side=trade.side,
+                   trade_id=str(trade.id), quantity=number(trade.quantity))
+    if trade.product == "options":
+        lead = 15 if trade.expires_at - trade.created_at <= 60 else 60
+        if not 0 < trade.expires_at - now <= lead:
+            return
+        _emit(exchange, "OPTION_DUE", "option", now, expires_at=trade.expires_at, **details)
+    elif trade.product == "futures" and frame.tradable and PAIRS[trade.symbol].is_open(now):
+        edge = threshold(trade)
+        if edge is None or abs(frame.mark - edge) * 100 > frame.mark * 2:
+            return
+        _emit(exchange, "LIQUIDATION_RISK", "risk", now, price=number(frame.mark),
+              liquidation_price=number(edge), **details)
+    else:
+        return
+    trade.plan = {**plan, "warned": True}
+
+
+def _alert_row(alert: PriceAlert) -> dict:
+    return {"id": str(alert.id), "symbol": alert.symbol, "direction": alert.direction,
+            "target": number(alert.target.normalize()), "created_at": alert.created_at}
+
+
+async def active(exchange: "Exchange") -> list[PriceAlert]:
+    return list(await exchange.session.scalars(select(PriceAlert).where(
+        PriceAlert.user_id == exchange.user_id
+    ).order_by(PriceAlert.created_at.desc(), PriceAlert.id)))
+
+
+async def alerts(exchange: "Exchange") -> list[dict]:
+    return [_alert_row(row) for row in await active(exchange)]
+
+
+async def create(exchange: "Exchange", pair: Pair, direction: str, target: Decimal) -> dict:
+    _, now = await exchange._lock()
+    frame = exchange.frame(pair.symbol, now).require()
+    if not pair.is_open(now):
+        raise APIError("market_closed", "Market is closed", 409)
+    if (target <= 0 or target % pair.price_step or
+            (target <= frame.mark if direction == "above" else target >= frame.mark)):
+        raise APIError("invalid_alert", "Check target, tick size and direction")
+    existing = await active(exchange)
+    if any(a.symbol == pair.symbol and a.direction == direction and a.target == target for a in existing):
+        raise APIError("duplicate_alert", "Alert already active", 409)
+    if len(existing) >= 30:
+        raise APIError("too_many_alerts", "At most 30 active alerts", 409)
+    alert = PriceAlert(id=uuid4(), user_id=exchange.user_id, symbol=pair.symbol, direction=direction,
+                       target=target, created_at=now, checked_at=frame.at)
+    exchange.session.add(alert)
+    await exchange.session.commit()
+    return _alert_row(alert)
+
+
+async def cancel(exchange: "Exchange", alert_id: UUID) -> None:
+    await exchange._lock()
+    row = await exchange.session.scalar(select(PriceAlert).where(
+        PriceAlert.user_id == exchange.user_id, PriceAlert.id == alert_id))
+    if not row:
+        raise APIError("alert_missing", "No such active alert", 404)
+    await exchange.session.delete(row)
+    await exchange.session.commit()
+
+
+async def advance(exchange: "Exchange", now: int) -> None:
+    """Check the first crossing, even if quotes reversed while the worker was down."""
+    rows = await active(exchange)
+    samples = {}
+    for alert in rows:
+        symbol = alert.symbol
+        below = alert.direction == "below"
+        if exchange.tape is SYNTHETIC:
+            hit = first_crossing(PAIRS[symbol], alert.checked_at, now, alert.target, below=below)
+            frame = exchange.tape.frame(symbol, hit) if hit else None
+            until = now
+        else:
+            until = exchange.frame(symbol, now).at
+            if until <= alert.checked_at:
+                continue
+            if symbol not in samples:
+                start = min(a.checked_at for a in rows if a.symbol == symbol)
+                samples[symbol] = await exchange.tape.replay(exchange.session, symbol, start, until)
+            frame = next((f for f in samples[symbol] if f.at > alert.checked_at and
+                          (f.mark <= alert.target if below else f.mark >= alert.target)), None)
+        if frame:
+            _emit(exchange, "PRICE_BELOW" if below else "PRICE_ABOVE", "price", frame.at,
+                  symbol=symbol, product="spot", target=number(alert.target.normalize()),
+                  price=number(frame.mark), alert_id=str(alert.id))
+            await exchange.session.delete(alert)
+        elif until - alert.checked_at >= 60 or exchange.tape is not SYNTHETIC:
+            alert.checked_at = until
+
+
+async def summary(exchange: "Exchange") -> dict:
+    user = exchange.user_id
+    unread = select(func.count()).select_from(Message).where(
+        Message.user_id == user, Message.read_at.is_(None)).scalar_subquery()
+    count = select(func.count()).select_from(PriceAlert).where(PriceAlert.user_id == user).scalar_subquery()
+    last = select(Message.id, Message.kind, Message.detail["symbol"].astext.label("symbol")).where(
+        Message.user_id == user).order_by(Message.id.desc()).limit(1).cte()
+    row = (await exchange.session.execute(select(
+        unread.label("unread"), count.label("alerts"),
+        func.coalesce(select(last.c.id).scalar_subquery(), 0).label("latest_id"),
+        select(last.c.kind).scalar_subquery().label("kind"), select(last.c.symbol).scalar_subquery().label("symbol"),
+    ))).mappings().one()
+    return dict(row)
+
+
+async def messages(exchange: "Exchange", category: str, unread: bool, before: int | None) -> dict:
+    # All producers and mark_read take the wallet's write lock. Share it for
+    # this short read so the badge and the page reflect the same read state.
+    # A GET must not initialize a new wallet or grant practice funds.
+    await exchange.session.scalar(select(Wallet.user_id).where(
+        Wallet.user_id == exchange.user_id).with_for_update(read=True))
+    info = await summary(exchange)
+    query = select(Message).where(Message.user_id == exchange.user_id, Message.id <= info["latest_id"])
+    if before is not None:
+        query = query.where(Message.id < before)
+    if unread:
+        query = query.where(Message.read_at.is_(None))
+    if category != "all":
+        query = query.where(Message.category == category)
+    rows = list(await exchange.session.scalars(query.order_by(Message.id.desc()).limit(31)))
+    items = [{"id": r.id, "time": r.occurred_at, "kind": r.kind, "category": r.category,
+              "read": r.read_at is not None, **r.detail} for r in rows[:30]]
+    return {**info, "items": items, "before": items[-1]["id"] if len(rows) > 30 else None}
+
+
+async def mark_read(exchange: "Exchange", item: int | None, through: int | None) -> dict:
+    if (item is None) == (through is None):
+        raise APIError("invalid_message", "Choose one message or a read-through cursor")
+    await exchange._lock()
+    # Reject unknown and foreign cursors. A click can never clear a later arrival.
+    if await exchange.session.scalar(select(Message.id).where(
+        Message.user_id == exchange.user_id, Message.id == (item or through)
+    )) is None:
+        raise APIError("not_found", "Unknown message", 404)
+    await exchange.session.execute(update(Message).where(
+        Message.user_id == exchange.user_id, Message.read_at.is_(None),
+        Message.id == item if item is not None else Message.id <= through,
+    ).values(read_at=exchange.clock()))
+    result = await summary(exchange)
+    await exchange.session.commit()
+    return result

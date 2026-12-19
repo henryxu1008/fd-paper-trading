@@ -8,7 +8,9 @@ import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { useExchange } from "./data";
 import { amount, pairName, routeFor, signed, tone, utc } from "./format";
-import { eventLabel, sideLabel, useLanguage, useT } from "./language";
+import { eventLabel, sideLabel, useT } from "./language";
+import { LanguageSelect } from "./LanguageSelect";
+import { InstallButton } from "./Install";
 import { AssetIcon, Loading } from "./ui";
 import { AssetOverview } from "./AssetOverview";
 import { EntryDetail } from "./EntryDetail";
@@ -46,7 +48,10 @@ function LedgerTable({ wallet }: { wallet: Portfolio }) {
   const [params] = useSearchParams();
   const [section, setSection] = useState(() => ["assets", "copy", "trading"].includes(params.get("section") ?? "") ? params.get("section")! : "all");
   const [leader, setLeader] = useState(section === "copy" ? params.get("leader") ?? undefined : undefined);
-  const [symbol, setSymbol] = useState("");
+  const [symbol, setSymbol] = useState(() => {
+    const pair = params.get("symbol") ?? "";
+    return /^[A-Z]{5,12}$/.test(pair) ? pair : "";
+  });
   const { snapshot } = useExchange();
   const [downloading, setDownloading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -218,7 +223,7 @@ export function Activity({ product }: { product?: Product }) {
   </section>;
 }
 
-function Protected({ children }: { children: (p: Portfolio) => ReactNode }) {
+export function Protected({ children }: { children: (p: Portfolio) => ReactNode }) {
   const { signedIn, portfolio, refresh, walletFailed } = useExchange();
   const { pathname, search } = useLocation();
   if (!signedIn) return <Navigate to="/login" replace state={{ from: pathname + search }} />;
@@ -240,7 +245,6 @@ export function Wallet() {
 
 export function ProfilePage() {
   const t = useT();
-  const { lang, set } = useLanguage();
   const logout = useAuth(s => s.logout);
   const navigate = useNavigate();
   return <Protected>{wallet => <div className="profile panel">
@@ -248,11 +252,12 @@ export function ProfilePage() {
     <dl><div><dt>{t("邮箱", "Email")}</dt><dd>{wallet.user.email}</dd></div>
       <div><dt>{t("注册日期", "Registered")}</dt><dd>{wallet.user.created_at.slice(0, 10)}</dd></div>
       <div><dt>{t("模式", "Mode")}</dt><dd>{t("本机模拟交易", "Local simulation")}</dd></div>
-      <div><dt>{t("显示语言", "Language")}</dt><dd><select aria-label={t("显示语言", "Display language")} value={lang}
-        onChange={e => set(e.target.value === "zh" ? "zh" : "en")}><option value="zh">中文</option><option value="en">English</option></select></dd></div>
+      <div><dt>{t("显示语言", "Language")}</dt><dd><LanguageSelect label={t("显示语言", "Display language")} /></dd></div>
     </dl>
     <Link className="primary" to="/wallet">{t("我的钱包", "Wallet")}</Link>
     <Link className="outline" to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
+    <Link className="outline" to="/messages">{t("消息中心", "Messages")}</Link>
+    <InstallButton />
     <a href="/classic/" className="outline">{t("经典工作台 · 独立资金账户", "Classic workspace · Separate balances")}</a>
     <button className="outline" onClick={() => { logout(); navigate("/"); }}><IconLogout size={16} />{t("退出登录", "Log out")}</button>
   </div>}</Protected>;
