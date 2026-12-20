@@ -375,3 +375,118 @@ def test_swap_order_ids_are_only_taken_from_explicit_native_order_id():
     assert "order_id" not in _event(common, "BTCUSDT", "swap", "fill", False)
     assert _event(dict(common, ordId="19"), "BTCUSDT", "swap", "fill", False)["order_id"] == "19"
     assert "order_id" not in _event(dict(common, ordId="0"), "BTCUSDT", "swap", "fill", False)
+
+
+async def test_verified_partial_before_opening_covers_only_unitemized_historical_fills(account, monkeypatch):
+    from fd_paper_trading.paper_exchange import access
+    from test_exchange_venue_accounts import balance
+
+    v = account
+    now = access.now()
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    cutoff = now - 2 * 86400
+    order = remote_order(at=cutoff, status="partial", quantity="1", filled="0.4", price="10")
+    old = fill(at=cutoff - 10, quantity="0.1", price="10", fee="-0.01")
+    data.update(events=[order, old])
+    await post(v, "sync")
+    row, = (await read(v, environment="live"))["items"]
+    path = "/imported/" + row["reference"]
+    assert row["attention"] is None
+    detail = await read(v, path)
+    assert detail["attributed"] == "0.1" and detail["opening_unitemized"] == "0.3"
+
+    now += 10
+    order.update(at=now, filled="0.5")
+    data.update(events=[order])
+    await post(v, "sync")
+    # An order increase after the anchor still needs its own receipt.
+    assert "fill_mismatch" in (await desk(v))["changes"]
+    assert (await read(v, path))["order"]["attention"] == "fill_mismatch"
+    trade = fill(at=now, id="78", quantity="0.1", price="10", fee="0")
+    data.update(events=[order, trade, trade], balances=[balance("USDT", "999", "1"), balance("BTC", "0.1", "10")])
+    for _ in range(2):
+        now += 5
+        await post(v, "sync")
+        assert (await desk(v))["matched"]
+        detail = await read(v, path)
+        assert not detail["order"]["attention"] and detail["order"]["filled"] == "0.5"
+        assert detail["attributed"] == "0.2" and detail["opening_unitemized"] == "0.3"
+        assert detail["fees"] == [dict(asset="USDT", amount="-0.01")]
+    # Late historical evidence replaces only the undocumented portion.
+    data.update(events=[order, fill(at=cutoff, id="79", quantity="0.3", price="10", fee="-0.02")])
+    await post(v, "sync")
+    assert (await desk(v))["matched"]
+    detail = await read(v, path)
+    assert detail["attributed"] == "0.5" and detail.get("opening_unitemized") is None
+    assert detail["fees"] == [dict(asset="USDT", amount="-0.03")]
+    data.update(events=[order, fill(at=cutoff, id="80", quantity="0.1", price="10", fee="0")])
+    await post(v, "sync")
+    assert "fill_mismatch" in (await desk(v))["changes"]
+    assert (await read(v, path))["order"]["attention"] == "fill_mismatch"
+
+
+async def test_post_opening_partial_never_seeds_a_synthetic_fill_baseline(account, monkeypatch):
+    from fd_paper_trading.paper_exchange import access
+
+    v = account
+    now = access.now()
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    data.update(events=[remote_order(at=now, status="partial", quantity="1", filled="0.4")])
+    for _ in range(2):
+        await post(v, "sync")
+        now += 10
+        assert "fill_mismatch" in (await desk(v))["changes"]
+    row, = (await read(v, environment="live"))["items"]
+    detail = await read(v, "/imported/" + row["reference"])
+    assert row["attention"] == "fill_mismatch"
+    assert detail["attributed"] == "0" and detail.get("opening_unitemized") is None
+
+
+async def test_upgrade_preserves_partial_evidence_before_first_replacement(account, monkeypatch):
+    from fd_paper_trading.paper_exchange import access, venue_accounts as service
+    from test_exchange_venue_accounts import balance
+
+    v = account
+    a, = service.accounts(v.uid)
+    now = access.now()
+    monkeypatch.setattr(access, "now", lambda: now)
+    prior = now - 3 * 86400
+    partial = remote_order(at=prior, status="partial", quantity="1", filled="0.4", price="10")
+    async with v.state.db.session_factory() as db:
+        db.add(service.VenueSnapshot(
+            user_id=v.uid, binding=a.binding, synced_at=now - 60, cursor=now - 60, revision=1,
+            read_key=a.key_id(), data=dict(complete=True, matched=True, changes=[], positions=[],
+                                           balances=[balance("USDT", "1000", "1")]),
+        ))
+        db.add(service.VenueEvent(user_id=v.uid, binding=a.binding, event_key="order:spot:BTCUSDT:42",
+                                  at=prior, data=partial))
+        await db.commit()
+    completed = dict(partial, status="filled", at=now - 5, filled="1")
+    trade = fill(at=now - 5, quantity="0.6", price="10", fee="0")
+    v.client_stub.read.return_value.update(
+        events=[completed, trade], balances=[balance("USDT", "994", "1"), balance("BTC", "0.6", "10")],
+    )
+    await post(v, "sync")
+    assert (await desk(v))["matched"]
+    row, = (await read(v, environment="live"))["items"]
+    detail = await read(v, "/imported/" + row["reference"])
+    assert row["status"] == "filled" and not row["attention"]
+    assert detail["attributed"] == "0.6" and detail["opening_unitemized"] == "0.4"
+    assert detail["fees"] == [dict(asset="USDT", amount="0")]
+
+
+async def test_opening_fill_with_opposite_side_cannot_support_a_partial_order(account):
+    from fd_paper_trading.paper_exchange import access
+
+    v = account
+    old = access.now() - 120
+    order = remote_order(at=old, status="partial", quantity="1", filled="0.4", price="10")
+    trade = fill(at=old, side="SELL", quantity="0.4", price="10")
+    v.client_stub.read.return_value.update(events=[order, trade])
+    for _ in range(2):
+        await post(v, "sync")
+        assert "fill_mismatch" in (await desk(v))["changes"]
+    row, = (await read(v, environment="live"))["items"]
+    assert row["attention"] == "fill_mismatch"

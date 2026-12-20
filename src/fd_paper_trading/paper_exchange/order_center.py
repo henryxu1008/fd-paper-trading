@@ -172,6 +172,7 @@ async def detail(exchange, origin, reference):
         amendments = [attempt.public() for attempt in attempts]
     return dict(
         owner_id=owner, order=order, events=events, amendments=amendments,
+        opening_unitemized=format(row.opening_unitemized, "f") if row.opening_unitemized else None,
         attributed=local["filled"] if local else format(attributed, "f") if row.environment == "live" else None,
         fees=[dict(asset=k, amount=format(v, "f")) for k, v in sorted(fees.items())],
     )

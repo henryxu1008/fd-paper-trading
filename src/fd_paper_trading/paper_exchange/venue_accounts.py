@@ -44,6 +44,26 @@ class VenueEvent(ExchangeBase):
     event_key: Mapped[str] = mapped_column(String(112), primary_key=True)
     at: Mapped[int] = mapped_column(BigInteger)
     data: Mapped[dict] = mapped_column(JSONB)
+    opening_fill: Mapped[dict | None] = mapped_column(JSONB)
+
+
+async def anchor_partial_orders(db, account, opening):
+    """Freeze only signed, strictly pre-opening observations of existing orders.
+
+    This amount is evidence about earlier executions, never a synthetic fill,
+    commission, tradable inventory or cash movement.
+    """
+    rows = await db.scalars(select(VenueEvent).where(
+        VenueEvent.user_id == account.owner, VenueEvent.binding == account.binding,
+        VenueEvent.data["kind"].astext == "order", VenueEvent.data["status"].astext == "partial",
+        VenueEvent.at < opening, VenueEvent.opening_fill["filled"].astext.is_(None),
+    ))
+    for row in rows:
+        data = row.data
+        if (data.get("side") and data.get("filled") and data.get("quantity")
+                and 0 < Decimal(data["filled"]) < Decimal(data["quantity"])):
+            row.opening_fill = dict(at=row.at, side=data["side"], filled=data["filled"])
+    await db.flush()
 
 
 # Only explicitly modeled fields can cross into the database and the browser.
@@ -253,6 +273,9 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
         row = saved.get(key)
         before = order_history.imported_state(row.data) if row else None
         if event.kind == "order":
+            if row and row.opening_fill and row.opening_fill["side"] != event.side:
+                matched = False
+                continue
             # Older imports did not store native activation terms. Once
             # supplied, these terms must remain bound to the same order even
             # if a cancellation changes the exchange's client identifier.
@@ -415,6 +438,10 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
 
     changes, accepted = [], []
     movements = data.pop("movements")
+    if row.synced_at and "ledger" not in row.data and "balances" in row.data:
+        # A first upgrade sync can replace a partial order with a terminal
+        # report. Capture the earlier observation before that replacement.
+        await anchor_partial_orders(db, account, row.synced_at)
     if not await _history(db, account, events, caught_up=through is None, accepted=accepted):
         changes.append("event_conflict")
         data["complete"] = False

@@ -12,6 +12,7 @@ async def upgrade(connection: AsyncConnection, source: str) -> None:
         "ALTER TABLE exchange_venue_controls ADD COLUMN IF NOT EXISTS keys_checked_at BIGINT",
         "ALTER TABLE exchange_venue_orders ADD COLUMN IF NOT EXISTS routing JSONB",
         "ALTER TABLE exchange_venue_orders ADD COLUMN IF NOT EXISTS review_revision BIGINT",
+        "ALTER TABLE exchange_venue_events ADD COLUMN IF NOT EXISTS opening_fill JSONB",
         """INSERT INTO exchange_operations (id, enrollment_open, claims_open, revision)
            VALUES (1, TRUE, TRUE, 1) ON CONFLICT DO NOTHING""",
         """CREATE INDEX IF NOT EXISTS ix_exchange_entries_time ON exchange_entries (occurred_at)""",

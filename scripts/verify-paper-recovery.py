@@ -86,6 +86,13 @@ def seed_external(session, uid, instance, now):
         data=dict(kind="fill", id="42", order_id="123", product="spot", symbol="BTCUSDT", side="BUY", fee="-0.01",
                   fee_asset="USDT", at=now, quantity="0.0004", price="20000", status="filled"),
     )
+    partial = venue_accounts.VenueEvent(
+        user_id=uid, binding=account.binding, at=now - 600, event_key="order:spot:BTCUSDT:125",
+        data=dict(kind="order", id="125", product="spot", symbol="BTCUSDT", side="BUY", at=now - 600,
+                  quantity="1", filled="0.4", price="10", status="partial"),
+        opening_fill=dict(at=now - 600, side="BUY", filled="0.4"),
+    )
+    session.add(partial)
     snapshot.data["ledger"] = True
     posting = venue_book.posting(dict(kind="deposit", id="payment", at=now, asset="USDT", amount="1", fee="0"))
     day = venue_statement.VenueDay(
@@ -127,6 +134,8 @@ async def check_external(url, seeded, *, legacy=False):
             assert stored.data["changes"] == ["restore_required"]
             history = await session.get(venue_accounts.VenueEvent, (*key, event.event_key))
             assert history.data == event.data
+            partial = await session.get(venue_accounts.VenueEvent, (*key, "order:spot:BTCUSDT:125"))
+            assert partial.opening_fill == (None if legacy else dict(at=partial.at, side="BUY", filled="0.4"))
             for order in orders:
                 record = await session.get(venue_control.VenueOrder, (account.owner, order.request_id))
                 expected_order = order.public()
@@ -287,6 +296,7 @@ def drill(directory):
         # empty journal without synthesizing past confirmations or grants.
         sandbox.sql("UPDATE exchange_venue_snapshots SET data = data - 'ledger'")
         sandbox.sql("ALTER TABLE exchange_venue_orders DROP COLUMN routing, DROP COLUMN review_revision")
+        sandbox.sql("ALTER TABLE exchange_venue_events DROP COLUMN opening_fill")
         previous = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
                            "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_order_changes*",
                            "--exclude-table=exchange_venue_days*", "--exclude-table=exchange_venue_postings*",

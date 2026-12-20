@@ -38,6 +38,7 @@ export interface Detail {
   amendments?: { request_id: string; at: number; previous: Terms; proposed: Terms;
     status: "confirmed" | "superseded" | "not_sent" | "pending"; resolved_at: number | null }[];
   owner_id: string; order: CenterOrder; events: Receipt[]; attributed: string | null;
+  opening_unitemized?: string | null;
   fees: { asset: string; amount: string }[];
 }
 

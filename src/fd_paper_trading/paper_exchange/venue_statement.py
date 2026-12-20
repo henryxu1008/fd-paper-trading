@@ -329,6 +329,7 @@ async def reconcile(db, account, previous, data, accepted, movements, observed_a
                     observed_from=None, cash_through=None):
     """A fresh balance can never replace the opening of an unresolved statement."""
     from .order_index import receipt_gap
+    from .venue_accounts import anchor_partial_orders
 
     days = _query(VenueDay, account)
     first = await db.scalar(days.order_by(VenueDay.day).limit(1))
@@ -353,6 +354,8 @@ async def reconcile(db, account, previous, data, accepted, movements, observed_a
         data["complete"] = False
         changes.append("incomplete")
     else:
+        if initial:
+            await anchor_partial_orders(db, account, requested)
         gap = await receipt_gap(db, account, first.opened_at if first else requested)
         # The order index checks cumulative quantity across days. A late
         # order proof can resolve a prior close even without a new posting.

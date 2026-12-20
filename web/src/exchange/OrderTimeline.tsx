@@ -109,6 +109,7 @@ export function OrderTimeline({ owner, item, stale, back, pin }: {
         <dd>{row.filled ?? "—"} / {row.quantity ?? "—"} {row.product === "swap" ? w("contracts") : ""}</dd>
         {row.price != null && <><dt>{t("价格", "Price")}</dt><dd>{row.price} USDT</dd></>}
         {info.attributed != null && <><dt>{w("linked")}</dt><dd>{info.attributed}</dd></>}
+        {info.opening_unitemized && <><dt>{w("openingUnitemized")}</dt><dd>{info.opening_unitemized}</dd></>}
         {!!info.fees.length && <><dt>{w("fees")}</dt>
           <dd>{info.fees.map(f => <div key={f.asset}>{f.amount} {f.asset}</div>)}</dd></>}
         {row.origin !== "imported" && <><dt>{w("full")}</dt><dd><code>{row.reference}</code></dd></>}

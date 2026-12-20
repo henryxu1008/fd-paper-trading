@@ -74,8 +74,11 @@ it("uses the current alias for a verified live binding and displays signed fees 
   Object.assign(row, { origin: "live", environment: "live", account: "previous", current_account: "desk" });
   response.fees = [{ asset: "BTC", amount: "-0.0001" }, { asset: "USDT", amount: "0.004" }];
   response.attributed = "0.5";
+  response.opening_unitemized = "0.125";
   show();
   const button = await screen.findByRole("button", { name: "核验原单" });
+  expect(screen.getByText("期初已成交（无逐笔明细）")).toBeVisible();
+  expect(screen.getByText("0.125")).toBeVisible();
   expect(screen.getByText("-0.0001 BTC")).toBeVisible();
   expect(screen.getByText("0.004 USDT")).toBeVisible();
   expect(screen.getByRole("link", { name: "前往原订单页" })).toHaveAttribute("href", "/venues?tab=orders&account=desk");

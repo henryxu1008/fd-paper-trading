@@ -56,6 +56,7 @@ const labels = {
   noRecords: ["没有符合条件的订单", "No matching orders", "該当する注文はありません"],
   noEvents: ["仅有历史快照，没有可用的状态变更记录。", "Only a historical snapshot is available.", "過去のスナップショットのみです。"],
   linked: ["已关联成交量", "Attributed fills", "関連付け済み約定数量"],
+  openingUnitemized: ["期初已成交（无逐笔明细）", "Opening fills without receipts", "期首の約定数量（明細なし）"],
   fees: ["手续费变动", "Fee changes", "手数料の増減"],
   cumulative: ["累计成交", "Cumulative fills", "累計約定"],
   place_intent: ["保存下单请求", "Placement recorded", "注文依頼を記録"],
