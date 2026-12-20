@@ -46,13 +46,15 @@ async def watch(database, source, *, once=False, port=None):
     registry = CollectorRegistry()
     metrics = ServiceMetrics(registry)
     server = None
-    if port:
-        server, _ = start_http_server(port, addr="127.0.0.1", registry=registry)
     previous = None
     try:
         while True:
             view = await poll(database, source)
             metrics.record(view)
+            # Labeled gauges are created by record(). The first scrape must
+            # include them, including when the first poll reports a DB error.
+            if port and server is None:
+                server, _ = start_http_server(port, addr="127.0.0.1", registry=registry)
             reasons = [key for key in REASONS if key in view["alerts"]]
             if reasons != previous or once:
                 cleared = sorted(set(previous or []) - set(reasons))

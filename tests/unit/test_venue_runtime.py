@@ -1,5 +1,6 @@
 """Exercise launcher configuration without a real database or listening socket."""
 
+import asyncio
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -8,10 +9,38 @@ import pytest
 from cryptography.fernet import Fernet
 
 from fd_paper_trading import local_paper
+from fd_paper_trading.paper_exchange import observer
 from fd_paper_trading.venue_runtime import read_runtime
 
 DSN = "postgresql+asyncpg://demo:private-value@127.0.0.1:38982/paper_trading_local"
 POSIX = pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+
+
+@pytest.mark.parametrize("alerts", [[], ["worker"], ["database"]])
+async def test_observer_first_scrape_includes_all_labeled_alerts(monkeypatch, alerts):
+    """Sample at the instant the HTTP listener opens, before any later poll."""
+    opened, first, server = asyncio.Event(), {}, Mock()
+
+    def listen(port, *, addr, registry):
+        assert addr == "127.0.0.1" and port == 9124
+        for code in observer.REASONS:
+            first[code] = registry.get_sample_value("paper_service_alert", {"reason": code})
+        first["processed"] = registry.get_sample_value("paper_checks", {"outcome": "processed"})
+        opened.set()
+        return server, None
+
+    monkeypatch.setattr(observer, "poll", AsyncMock(return_value={"alerts": alerts, "processed": 7}))
+    monkeypatch.setattr(observer, "start_http_server", listen)
+    task = asyncio.create_task(observer.watch(None, "local_synthetic", port=9124))
+    try:
+        await asyncio.wait_for(opened.wait(), timeout=5)
+        assert first == {**{code: int(code in alerts) for code in observer.REASONS}, "processed": 7}
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    server.shutdown.assert_called_once()
+    server.server_close.assert_called_once()
 
 
 @pytest.fixture
