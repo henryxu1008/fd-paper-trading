@@ -1,6 +1,7 @@
 import type { Translate } from "../language";
 
 const messages = {
+  opening_pending: ["期初附近的流水待核对，请再次同步余额。", "Receipts near the opening are pending. Sync balances again.", "期首付近の入出金が未確認です。残高を再同期してください。"],
   reserved: ["原预留金额", "Original reservation", "当初の確保額"],
   intraday_gap: ["日内余额变动缺少对应流水。", "An intraday balance change lacks matching receipts.", "日中の残高変動に対応する明細がありません。"],
   instruction: ["委托类型", "Order type", "注文タイプ"],

@@ -14,6 +14,7 @@ from .venue_client_transport import VenueError
 
 DAY = 86_400
 PENDING = -1
+OPENING = -2
 
 
 class VenueDay(ExchangeBase):
@@ -25,7 +26,10 @@ class VenueDay(ExchangeBase):
     reference: Mapped[UUID] = mapped_column(default=uuid4, unique=True)
     opened_at: Mapped[int] = mapped_column(BigInteger)
     through: Mapped[int] = mapped_column(BigInteger)
+    observed_from: Mapped[int | None] = mapped_column(BigInteger)
+    cash_through: Mapped[int | None] = mapped_column(BigInteger)
     opening: Mapped[dict] = mapped_column(JSONB)
+    boundary: Mapped[dict | None] = mapped_column(JSONB)
     closing: Mapped[dict] = mapped_column(JSONB)
     lines: Mapped[list] = mapped_column(JSONB)
     points: Mapped[list] = mapped_column(JSONB)
@@ -44,7 +48,7 @@ class VenuePosting(ExchangeBase):
     binding: Mapped[str] = mapped_column(String(64), primary_key=True)
     event_key: Mapped[str] = mapped_column(String(112), primary_key=True)
     at: Mapped[int] = mapped_column(BigInteger)
-    # NULL = seen in opening history. -1 = prefix received without closing evidence.
+    # NULL = included in the opening. Negative values await settlement evidence.
     day: Mapped[int | None]
     data: Mapped[dict] = mapped_column(JSONB)
 
@@ -58,18 +62,19 @@ def _mark(view, at):
     return dict(at=at, usdt=book.money(value), unpriced=unpriced)
 
 
-def _open(db, account, at, view, prior=None):
+def _open(db, account, at, view, prior=None, *, requested=None):
     closing = book.amounts(view)
     start = prior.closing if prior else closing
+    opened_at = prior.through if prior else (at if requested is None else requested)
     day = VenueDay(owner=account.owner, binding=account.binding, day=at // DAY,
-                   opened_at=prior.through if prior else at, through=at, opening=start, closing=closing,
+                   opened_at=opened_at, through=at, opening=start, closing=closing,
                    lines=book.statement(start, closing, []), points=[_mark(view, at)], count=0,
                    blocked=False, issues=[])
     db.add(day)
     return day
 
 
-async def _ingest(db, account, accepted, movements, opening):
+async def _ingest(db, account, accepted, movements, opening, requested):
     """History overlap can cross both a day boundary and the first complete snapshot."""
     rows = {key: value for key, value in accepted if value["kind"] != "order"}
     enrichable = set(rows)
@@ -92,52 +97,143 @@ async def _ingest(db, account, accepted, movements, opening):
                                     and item == {**existing.data, "millisecond": item["millisecond"]})
                     if (key in enrichable or more_precise) and existing.at == data["at"]:
                         existing.data = item
-                        if existing.day is not None:
+                        if existing.day is not None and existing.day != OPENING:
                             existing.day = PENDING
                     else:
                         conflicts = True
                 continue
-            day = None if opening is None or data["at"] < opening else PENDING
+            if opening is None:
+                day = None if data["at"] < requested else OPENING
+            else:
+                day = None if data["at"] < opening else PENDING
             db.add(VenuePosting(owner=account.owner, binding=account.binding, event_key=key, day=day,
                                 at=data["at"], data=item))
     await db.flush()
     return conflicts
 
 
-async def _assign(db, account, current):
-    """A late receipt belongs to the first close that observed its settlement interval."""
-    pending = await db.scalars(_query(VenuePosting, account).where(VenuePosting.day == PENDING))
-    pending = list(pending)
-    if not pending:
-        return {}
-    earliest = min(p.at for p in pending)
-    spans = list(await db.scalars(_query(VenueDay, account).where(
-        VenueDay.through >= earliest,
-    ).order_by(VenueDay.day)))
-    closes = [d.through for d in spans]
-    changed = {}
-    for p in pending:
-        index = bisect_left(closes, p.at)
-        # Reads include the second in which balances arrived. The two
-        # observations can share that second even when the account has changed.
-        destination = spans[index] if index < len(spans) else current
-        p.day = destination.day
-        changed[p.day] = destination
+async def _items(db, account, day, *limits):
+    return list(await db.scalars(select(VenuePosting.data).where(
+        VenuePosting.owner == account.owner, VenuePosting.binding == account.binding,
+        VenuePosting.day == day.day, *limits,
+    ).order_by(*_order())))
+
+
+def _read_start(day):
+    return day.through if day.observed_from is None else day.observed_from
+
+
+async def _rollover(db, account, earlier, later, changed):
+    """The final sample can precede a payment during the same read.
+
+    Only move a whole, ordered group if both statements corroborate the
+    cutoff. Never net unexplained differences from different periods.
+    """
+    window = VenuePosting.at.between(_read_start(earlier), earlier.through)
+    rows = list(await db.scalars(_query(VenuePosting, account).where(
+        VenuePosting.day == earlier.day, window,
+    ).order_by(*_order())))
+    if not rows or earlier.boundary:
+        return
+    lines = book.statement(later.opening, later.closing, await _items(db, account, later))
+    cash = earlier.through if earlier.cash_through is None else earlier.cash_through
+    chosen = book.receipts_after_sample([p.data for p in rows], lines, cash)
+    if not chosen:
+        return
+    prior = await _items(db, account, earlier, ~window)
+    prior.extend(p.data for i, p in enumerate(rows) if i not in chosen)
+    if any(Decimal(r["difference"]) for r in book.statement(earlier.opening, earlier.closing, prior)):
+        return
+    for i in chosen:
+        rows[i].day = later.day
+    changed[earlier.day], changed[later.day] = earlier, later
     await db.flush()
+
+
+async def _assign(db, account, current, previous):
+    """A late receipt belongs to the first close that observed its settlement interval."""
+    pending = list(await db.scalars(_query(VenuePosting, account).where(VenuePosting.day == PENDING)))
+    changed, boundaries = {}, {}
+    if previous:
+        boundaries[previous.day] = (previous, current)
+    if pending:
+        earliest = min(p.at for p in pending)
+        spans = list(await db.scalars(_query(VenueDay, account).where(
+            VenueDay.through >= earliest,
+        ).order_by(VenueDay.day)))
+        closes = [d.through for d in spans]
+        for p in pending:
+            index = bisect_left(closes, p.at)
+            destination = spans[index] if index < len(spans) else current
+            p.day = destination.day
+            changed[p.day] = destination
+            if index + 1 < len(spans) and p.at >= _read_start(destination):
+                boundaries[destination.day] = (destination, spans[index + 1])
+        await db.flush()
+    for key in sorted(boundaries):
+        await _rollover(db, account, *boundaries[key], changed)
     return changed
 
 
+async def _opening(db, account, first, current, initial, requested, cash_through, changed):
+    """Settle opening uncertainty against the first independent balance.
+
+    Keep the original comparison when a history page is late. A subsequent
+    unrelated balance change must never be able to consume the same proof.
+    """
+    if not initial and not first.boundary:
+        return
+    rows = list(await db.scalars(_query(VenuePosting, account).where(
+        VenuePosting.day == OPENING,
+    ).order_by(*_order())))
+    if initial:
+        for p in rows:
+            if p.at < requested:
+                p.day = None  # prefix of a partial import before this opening
+        if count := sum(p.day == OPENING for p in rows):
+            first.boundary = dict(cash=cash_through, count=count, through=first.through)
+            changed[first.day] = first
+        return
+
+    check = first.boundary
+    target = current
+    if "day" in check:
+        target = await db.get(VenueDay, (account.owner, account.binding, check["day"]))
+    if target is None or len(rows) != check["count"]:
+        return  # A partial restore cannot certify the opening.
+    until = check.get("until", current.through)
+    entries = await _items(db, account, target, VenuePosting.at <= until)
+    lines = book.statement(target.opening, check.get("closing", current.closing), entries)
+    chosen = book.receipts_after_sample([p.data for p in rows], lines, check["cash"])
+    if not chosen and requested <= check["through"]:
+        # A repeated unchanged sample within the same second cannot
+        # establish on which side of the opening a receipt settled.
+        return
+    if chosen is None:
+        if "day" not in check:
+            first.boundary = dict(check, day=target.day, until=until, closing=target.closing)
+        return
+    for i, p in enumerate(rows):
+        p.day = target.day if i in chosen else None
+    first.boundary = None
+    changed[first.day] = first
+    changed[target.day] = target
+    await db.flush()
+
+
+def _order():
+    return (VenuePosting.at, VenuePosting.data["millisecond"].as_integer().nulls_last(), VenuePosting.event_key)
+
+
 async def _sum(db, account, day, previous, observed_from, cash_through):
-    rows = await db.scalars(select(VenuePosting.data).where(
-        VenuePosting.owner == account.owner, VenuePosting.binding == account.binding, VenuePosting.day == day.day,
-    ).order_by(VenuePosting.at, VenuePosting.data["millisecond"].as_integer().nulls_last(),
-               VenuePosting.event_key))
-    items = list(rows)
+    items = await _items(db, account, day)
     day.lines = book.statement(day.opening, day.closing, items)
     day.count = len(items)
     day.gaps = book.checkpoints(day.gaps, previous, day.lines, items, day.through,
                                 observed_from=observed_from, cash_through=cash_through)
     issues = []
+    if day.boundary:
+        issues.append("opening_pending")
     if day.gaps:
         issues.append("intraday_gap")
     if any(p.get("incomplete") for p in items):
@@ -167,13 +263,15 @@ async def reconcile(db, account, previous, data, accepted, movements, observed_a
         changes.append("balance_mismatch")
     if latest and observed_at < latest.through:
         changes.append("clock_regressed")
-    if await _ingest(db, account, accepted, movements, first.opened_at if first else None):
+    initial = first is None
+    requested = observed_at if observed_from is None else observed_from
+    if await _ingest(db, account, accepted, movements, first.opened_at if first else None, requested):
         changes.append("event_conflict")
     if changes or not data["complete"]:
         data["complete"] = False
         changes.append("incomplete")
     else:
-        gap = await receipt_gap(db, account, first.opened_at if first else observed_at)
+        gap = await receipt_gap(db, account, first.opened_at if first else requested)
         # The order index checks cumulative quantity across days. A late
         # order proof can resolve a prior close even without a new posting.
         if not gap:
@@ -183,8 +281,9 @@ async def reconcile(db, account, previous, data, accepted, movements, observed_a
                     day.issues = [issue for issue in day.issues if issue != "fill_mismatch"]
                     day.blocked = bool(day.issues)
         previous_close = latest.closing if latest else book.amounts(data)
-        if not latest or latest.day < observed_at // DAY:
-            latest = _open(db, account, observed_at, data, latest)
+        previous_day = latest if latest and latest.day < observed_at // DAY else None
+        if not latest or previous_day:
+            latest = _open(db, account, observed_at, data, latest, requested=requested)
             first = first or latest
         else:
             latest.through, latest.closing = observed_at, book.amounts(data)
@@ -193,8 +292,11 @@ async def reconcile(db, account, previous, data, accepted, movements, observed_a
             points = latest.points
             replace = len(points) > 1 and points[-1]["at"] // 300 == observed_at // 300
             latest.points = points[:len(points) - int(replace)] + [_mark(data, observed_at)]
+        latest.observed_from = requested
+        latest.cash_through = observed_at if cash_through is None else cash_through
         await db.flush()
-        changed = await _assign(db, account, latest)
+        changed = await _assign(db, account, latest, previous_day)
+        await _opening(db, account, first, latest, initial, requested, latest.cash_through, changed)
         if latest.closing != previous_close:
             changed[latest.day] = latest
         for day in changed.values():

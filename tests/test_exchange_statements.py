@@ -226,7 +226,7 @@ async def test_first_partial_observation_does_not_become_opening_or_double_charg
     data.update(complete=False, balances=[balance("USDT", "1", "1")])
     await post(v, "sync")
     assert not (await report(v))["days"]
-    at = access.now()
+    at = access.now() - 1  # strictly before the opening observation
     data.update(complete=True, balances=[balance("USDT", "51", "1")],
                 movements=[change(i, "1", at) for i in range(50)])
     await post(v, "sync")
@@ -484,3 +484,192 @@ def test_cash_and_position_observations_keep_distinct_time_bounds():
                                  dict(asset="SWAP:BTCUSDT", amount="1", role="trade")])
     lines = book.statement(opening, balances, [receipt])
     assert book.checkpoints(gaps, balances, lines, [receipt], 110) == [gaps[0]]
+
+
+@pytest.mark.parametrize(("elapsed", "carry"), [(0, True), (10, True), (10, False)])
+async def test_opening_history_includes_a_transfer_after_the_balance_was_sampled(
+    account, monkeypatch, elapsed, carry,
+):
+    v = account
+    a, = service.accounts(v.uid)
+    opening = now = 1_800_000_000
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    data["movements"] = [
+        change(1, "13", opening - 1),
+        change(2, "7", opening, millisecond=100),
+        change(3, "70", opening, millisecond=900),
+    ]
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        assert (await statements.report(db, a))["statement"]["count"] == 0
+        assert (await service.latest(db, a))["changes"] == ["opening_pending"]
+        now += elapsed
+        # Overlap can omit the receipt on the next read.
+        data.update(balances=[balance("USDT", "1070" if carry else "1000", "1")], movements=[])
+        await service.sync(db, a)
+        assert (await service.latest(db, a))["matched"]
+        for _ in range(2):
+            item = (await statements.report(db, a))["statement"]
+            assert not item["blocked"] and not item["gaps"]
+            assert by_asset(item)["USDT"]["external"] == ("70" if carry else "0")
+            assert [e["id"] for e in item["entries"]] == (["3"] if carry else [])
+            data["movements"] = [change(3, "70", opening, millisecond=900)]
+            now += 2
+            await service.sync(db, a)
+        if not carry:
+            # An unreceipted change much later cannot reuse opening history.
+            now += 90
+            data["balances"] = [balance("USDT", "1070", "1")]
+            await service.sync(db, a)
+            assert not (await service.latest(db, a))["matched"]
+
+
+async def test_opening_uncertainty_survives_partial_history_restart_and_midnight(account, monkeypatch):
+    v = account
+    a, = service.accounts(v.uid)
+    midnight = 1_800_000_000 // statements.DAY * statements.DAY
+    now = midnight - 2
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    data.update(complete=False, movements=[change(7, "800", now)])
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        now += 1
+        data.update(complete=True, movements=[change(1, "70", now)])
+        await service.sync(db, a)
+        assert (await service.latest(db, a))["changes"] == ["opening_pending"]
+        # Another read of the same balance within the same second is no proof.
+        await service.sync(db, a)
+        assert not (await service.latest(db, a))["matched"]
+    async with v.state.db.session_factory() as db:
+        now = midnight + 10
+        data.update(movements=[], balances=[balance("USDT", "1100", "1")])
+        await service.sync(db, a)
+        assert not (await service.latest(db, a))["matched"]
+        now += 10
+        # The next observed amount alone happens to match the pending
+        # receipt. It cannot justify the first independent observation.
+        data.update(balances=[balance("USDT", "1070", "1")])
+        await service.sync(db, a)
+        item = await statements.report(db, a)
+        assert item["unresolved"] and item["statement"]["count"] == 0
+        now += 10
+        data["movements"] = [change(2, "30", midnight + 5), change(3, "-30", midnight + 12)]
+        await service.sync(db, a)
+        assert (await service.latest(db, a))["matched"]
+        page = await statements.report(db, a)
+        assert not page["unresolved"] and len(page["days"]) == 2
+        assert page["statement"]["count"] == 3
+        assert by_asset(page["statement"])["USDT"]["external"] == "70"
+        day = page["days"][-1]["day"]
+        assert (await statements.report(db, a, day))["statement"]["count"] == 0
+
+
+@pytest.mark.parametrize(("milliseconds", "expected"), [((100, 900), {1}), ((900, 100), None),
+                                                         ((None, None), {1}), ((100, 100), {1})])
+def test_opening_requires_a_whole_receipt_and_a_possible_time_order(milliseconds, expected):
+    from fd_paper_trading.paper_exchange import venue_book as book
+
+    at = 1_800_000_000
+    rows = [book.posting(change(i, amount, at, fee=fee, millisecond=ms))
+            for i, (amount, fee, ms) in enumerate([("7", "0", milliseconds[0]), ("71", "-1", milliseconds[1])])]
+    lines = book.statement({"USDT": "1000"}, {"USDT": "1070"}, [])
+    assert book.receipts_after_sample(rows, lines, at) == expected
+    lines = book.statement({"USDT": "1000"}, {"USDT": "1071"}, [])
+    assert book.receipts_after_sample(rows, lines, at) is None
+
+
+def test_opening_checks_all_assets_and_rejects_ambiguous_receipts():
+    from fd_paper_trading.paper_exchange import venue_book as book
+
+    at = 1_800_000_000
+    change_a = book.posting(change(1, "10", at, fee="0"))
+    change_b = book.posting(change(2, "10", at, fee="0"))
+    lines = book.statement({"USDT": "1000"}, {"USDT": "1010"}, [])
+    assert book.receipts_after_sample([change_a, change_b], lines, at) is None
+    trade = book.posting(event("fill", product="spot", order_id="25", quantity="1", price="10",
+                               side="SELL", at=at, fee="0"))
+    assert book.receipts_after_sample([trade], lines, at) is None
+    lines = book.statement({"USDT": "1000", "BTC": "1"}, {"USDT": "1010"}, [])
+    assert book.receipts_after_sample([trade], lines, at) == {0}
+    # Movements after the cash read cannot already be part of its opening,
+    # even if they precede the end of the slower positions read.
+    unchanged = book.statement({"USDT": "1000"}, {"USDT": "1000"}, [])
+    assert book.receipts_after_sample([change_a], unchanged, at - 1) is None
+
+
+def test_large_opening_group_preserves_ties_and_complete_batches():
+    from fd_paper_trading.paper_exchange import venue_book as book
+
+    at = 1_800_000_000
+    lines = book.statement({"USDT": "1000"}, {"USDT": "1005"}, [])
+    events = [book.posting(change(i, "1", at, fee="0", millisecond=i)) for i in range(15)]
+    assert book.receipts_after_sample(events, lines, at) == set(range(10, 15))
+    assert book.receipts_after_sample([e | {"millisecond": 3} for e in events], lines, at) is None
+
+
+@pytest.mark.parametrize("timing", ["before", "after", "late", "unexplained"])
+@pytest.mark.parametrize("latency", [0, 2])
+async def test_last_sample_of_the_day_does_not_steal_the_next_settlement(account, monkeypatch, timing, latency):
+    v = account
+    a, = service.accounts(v.uid)
+    midnight = 1_800_000_000 // statements.DAY * statements.DAY
+    now = midnight - 20
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        now = midnight - 1 - latency
+        receipt = change(7, "70", now + latency // 2, millisecond=912)
+
+        async def read(*args, **kwargs):
+            nonlocal now
+            start = now
+            now += latency
+            return data | dict(observed_from=start, observed_at=now)
+
+        v.client_stub.read.side_effect = read
+        if timing in {"before", "after"}:
+            data["movements"] = [receipt]
+        if timing == "before":
+            data["balances"] = [balance("USDT", "1070", "1")]
+        await service.sync(db, a)
+        now = midnight + 5
+        v.client_stub.read.side_effect = None
+        data.update(balances=[balance("USDT", "1070", "1")], movements=[receipt] if timing == "late" else [])
+        await service.sync(db, a)
+        current = await statements.report(db, a)
+        previous = await statements.report(db, a, midnight // statements.DAY - 1)
+        assert (await service.latest(db, a))["matched"] == (timing != "unexplained")
+        assert previous["statement"]["count"] == int(timing == "before")
+        assert current["statement"]["count"] == int(timing in {"after", "late"})
+        if timing != "unexplained":
+            assert current["unresolved"] is None
+            assert all(by_asset(s["statement"])["USDT"]["difference"] == "0" for s in (previous, current))
+
+
+async def test_late_opening_receipt_inside_the_acquisition_window_remains_eligible(account, monkeypatch):
+    v = account
+    a, = service.accounts(v.uid)
+    start = now = 1_800_000_000
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+
+    async def slow(*args, **kwargs):
+        nonlocal now
+        now += 8
+        return data | dict(observed_from=start + 1, observed_at=start + 4)
+
+    async with v.state.db.session_factory() as db:
+        v.client_stub.read.side_effect = slow
+        await service.sync(db, a)
+        v.client_stub.read.side_effect = None
+        now += 10
+        data.update(movements=[change(1, "70", start + 2), change(2, "1", start)],
+                    balances=[balance("USDT", "1070", "1")])
+        await service.sync(db, a)
+        assert (await service.latest(db, a))["matched"]
+        item = (await statements.report(db, a))["statement"]
+        assert item["opened_at"] == start + 1
+        assert [r["id"] for r in item["entries"]] == ["1"]

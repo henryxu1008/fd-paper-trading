@@ -199,3 +199,83 @@ def checkpoints(prior, previous, lines, postings, at, *, observed_from=None, cas
                     gap["observed_from"] = requested
                 outstanding.append(gap)
         return outstanding
+
+
+def receipts_after_sample(receipts, lines, cash_through):
+    """Identify the unique chronological suffix missing from the sampled balance.
+
+    History can be newer than the balance sampled in the same second. Match
+    a whole receipt across all its currencies. A payment already in the
+    opening cannot also explain an unrelated later movement.
+    """
+    with localcontext() as ctx:
+        ctx.prec = 120
+        changes, earliest, latest = [], [], []
+        required, excluded = set(), set()
+        assets = set()
+        for index, item in enumerate(receipts):
+            if item.get("incomplete"):
+                return None
+            legs = defaultdict(Decimal)
+            for leg in item["legs"]:
+                legs[leg["asset"]] += Decimal(leg["amount"])
+            changes.append(legs)
+            assets.update(legs)
+            at = item["at"]
+            earliest.append((at, item.get("millisecond", 0)))
+            latest.append((at, item.get("millisecond", 999)))
+            # Cash and contracts can be acquired on separate requests.
+            for asset, value in legs.items():
+                if not value:
+                    continue
+                if asset.startswith("SWAP:"):
+                    if at < cash_through:
+                        excluded.add(index)
+                elif at > cash_through:
+                    required.add(index)
+
+        missing = {r["asset"]: Decimal(r["difference"]) for r in lines if r["asset"] in assets}
+        if not any(missing.values()) and not required:
+            return set()
+        if required & excluded:
+            return None
+        pending = {k: v for k, v in missing.items() if v}
+        candidates = set(range(len(changes)))
+        if len(changes) > 12:
+            # Never guess a split within a crowded tie. Whole batches with
+            # strictly ordered timestamps can still prove a unique cutoff.
+            cutoff = None
+            last_excluded = max(excluded, default=-1)
+            first_required = min(required, default=len(changes))
+            untimed = {p["at"] for p in receipts if "millisecond" not in p}
+            for i in reversed(range(len(changes))):
+                for asset, value in changes[i].items():
+                    pending[asset] = pending.get(asset, 0) - value
+                    if not pending[asset]:
+                        del pending[asset]
+                if not pending and last_excluded < i <= first_required:
+                    same_second = i and earliest[i - 1][0] == earliest[i][0]
+                    if cutoff is not None or (same_second and (
+                        earliest[i][0] in untimed or latest[i - 1] >= earliest[i]
+                    )):
+                        return None
+                    cutoff = i
+            return set(range(cutoff, len(changes))) if cutoff is not None else None
+
+        match = None
+        optional = candidates - required - excluded
+        for n in range(len(optional) + 1):
+            for part in combinations(optional, n):
+                chosen = required.union(part)
+                if not chosen:
+                    continue
+                # Untimed receipts may occur anywhere within their second.
+                before = max((earliest[i] for i in candidates - chosen), default=(-1, 0))
+                if before > min(latest[i] for i in chosen):
+                    continue
+                if all(sum(changes[i].get(asset, 0) for i in chosen) == missing.get(asset, 0)
+                       for asset in assets):
+                    if match is not None:
+                        return None
+                    match = chosen
+        return match
