@@ -41,13 +41,16 @@ class VenueClient:
     async def identity(self, write: bool = False) -> str:
         self._write = None
         self._account = {}
+        self._balance_window = None
         self._prepared = None
         require(type(write) is bool, "permissions")
         permissions = await self._wire.request("permissions", {})
         if self._wire.binance:
             require(isinstance(permissions, dict), "permissions")
             _permissions(permissions, write)
+            requested = int(time.time())
             row = await self._wire.request("account", {"omitZeroBalances": "true"})
+            self._balance_window = requested, int(time.time())
             require(isinstance(row, dict) and row.get("accountType") == "SPOT", "unsupported")
             if write:
                 require(row.get("canTrade") is True, "permissions")
@@ -80,7 +83,8 @@ class VenueClient:
         from .venue_client_read import read_account
 
         self._grant(False)
-        return await read_account(self._wire, self._account, since, history_symbols=history_symbols)
+        return await read_account(self._wire, self._account, since, history_symbols=history_symbols,
+                                  balance_window=self._balance_window)
 
     async def preflight(self, fields: dict) -> dict | None:
         """Run every remote read before the service rechecks its local kill switch."""

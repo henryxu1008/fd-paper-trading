@@ -117,22 +117,29 @@ def _event(row, symbol, product, kind, binance):
 
 
 class _Import:
-    def __init__(self, wire, account, since):
-        self.wire, self.account = wire, account
-        now = int(time.time())
-        require(type(since) is int and 0 <= since <= now)
-        start = since or now - _DAY + 1
+    def __init__(self, wire, account, since, balance_window):
+        self.wire, self.account, self.since = wire, account, since
+        self.cash_through = None
+        self.instruments = []
+        self.positions = []
+        self.prices = {"USDT": "1"}
+        self.events = {}
+        self.order_updates = {}
+        if wire.binance:
+            # The account identity call already supplied the cash balances.
+            require(balance_window)
+            self._observation(*balance_window)
+
+    def _observation(self, requested, now):
+        self.observed_from, self.observed_at = requested, now
+        require(type(self.since) is int and 0 <= self.since <= now and requested <= now)
+        start = self.since or now - _DAY + 1
         # One sync covers at most seven days. Never silently skip a gap
         # outside the OKX three-month history or cross a truncated page.
         self.start = max(start, now - 89 * _DAY)
         self.complete = self.start == start
         self.end = min(now, self.start + 7 * _DAY - 1)
         self.catchup = self.end < now
-        self.instruments = []
-        self.positions = []
-        self.prices = {"USDT": "1"}
-        self.events = {}
-        self.order_updates = {}
 
     def _add(self, row, symbol, product, kind, *, pending=False):
         event = _event(row, symbol, product, kind, self.wire.binance)
@@ -275,16 +282,21 @@ class _Import:
         return size
 
     async def okx(self):
-        balances = _one(await self.wire.request("account", {}))
         swaps = self.account.get("acctLv") in ("2", "3", "4")
         require(swaps or self.account.get("acctLv") == "1", "unsupported")
+        # Keep the related observations together, before any history pages.
+        requested = int(time.time())
+        balances = _one(await self.wire.request("account", {}))
+        self.cash_through = int(time.time())
+        positions = _rows(await self.wire.request("positions", {"instType": "SWAP"})) if swaps else []
+        self._observation(requested, int(time.time()) if swaps else self.cash_through)
         await read_markets(*(self._okx_market(s, "spot") for s in self.wire.adapter.symbols))
         if swaps:
             contracts = {}
             if self.wire.adapter.swaps:
                 sizes = await read_markets(*(self._okx_market(s, "swap") for s in SWAPS))
                 contracts = {f"{okx_id(s)}-SWAP": (s, size) for s, size in zip(SWAPS, sizes, strict=True)}
-            for row in _rows(await self.wire.request("positions", {"instType": "SWAP"})):
+            for row in positions:
                 qty = Decimal(_num(row["pos"], signed=True))
                 if not qty:
                     continue
@@ -338,18 +350,21 @@ class _Import:
         movements, covered = await read_movements(self.wire, self.start, self.end)
         self.complete &= covered
         snapshot = dict(balances=balances, instruments=self.instruments, positions=self.positions,
+                        observed_from=self.observed_from, observed_at=self.observed_at,
                         movements=[m.model_dump() for m in movements],
                         events=list(self.events.values()), complete=self.complete and not self.catchup)
+        if self.cash_through is not None:
+            snapshot["cash_through"] = self.cash_through
         if self.complete and self.catchup:
             snapshot["history_through"] = self.end
         return snapshot
 
 
-async def read_account(wire, account, since, *, history_symbols=()):
+async def read_account(wire, account, since, *, history_symbols=(), balance_window=None):
     try:
         with localcontext() as ctx:
             ctx.prec = 72
-            return await _Import(wire, account, since).run(history_symbols)
+            return await _Import(wire, account, since, balance_window).run(history_symbols)
     except VenueError:
         raise
     except Exception:

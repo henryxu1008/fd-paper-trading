@@ -34,7 +34,9 @@ test("trace an unexplained close to the scoped order and a single support case",
     return route.fulfill({ json: { owner_id: snapshot.owner_id, account: account.id, days: [today, prior],
       more: false, unresolved: today, statement: {
         ...(current ? today : prior), reference, ticket_id: writes.length ? 52 : null, opened_at: prior.through,
-        issues: current ? ["ledger_difference"] : [], count: 1, offset: 0,
+        issues: current ? ["ledger_difference", "intraday_gap"] : [], count: 1, offset: 0,
+        gaps: current ? [{ asset: "USDT", observed_from: through - 3, at: through, observed: "300",
+          expected: "304.99", difference: "-4.99" }] : [],
         points: current ? [point(-3000, "325"), point(-2000, "314"), point(-900, "318"), today.closing] : [prior.closing],
         lines: [{ asset: "USDT", opening: "325", trade: "-20", pnl: "0", funding: "0", external: "0", fee: "-0.01",
           expected: "304.99", closing: current ? "300" : "304.99", difference: current ? "-4.99" : "0" }],
@@ -49,6 +51,7 @@ test("trace an unexplained close to the scoped order and a single support case",
   const button = (name: string) => panel.getByRole("button", { name, exact: true });
   await expect(panel.locator(".statement-panel")).toContainText("-4.99");
   await expect(panel).toContainText("11:45:00.007");
+  await expect(panel.locator(".statement-issue")).toContainText("11:59:57 – ");
   await expect(panel.getByRole("img", { name: /已估值资产曲线/ })).toBeVisible();
   await expect(panel.getByRole("link", { name: "#73" })).toHaveAttribute("href",
     "/order-center?environment=live&account=qa-only&symbol=ETHUSDT&q=73");

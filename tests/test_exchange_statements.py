@@ -362,3 +362,125 @@ def test_same_instant_replay_keeps_fee_and_principal_atomic():
     # have been observed because the withdrawal also charged a fee of 1.
     gaps = [dict(asset="USDT", at=at, observed=value) for value in ("1012", "990")]
     assert book.checkpoints(gaps, opening, lines, events, at) == gaps[1:]
+
+
+@pytest.mark.parametrize("provider", ["binance", "okx"])
+async def test_balances_have_their_own_acquisition_window_before_slow_history(wire, monkeypatch, provider):
+    from types import SimpleNamespace
+    from fd_paper_trading.paper_exchange import venue_client, venue_client_read
+
+    _, handlers = wire
+    (binance_read if provider == "binance" else okx_read)(handlers)
+    path = ("GET", "/api/v3/account" if provider == "binance" else "/api/v5/account/balance")
+    history = ("GET", "/api/v3/exchangeInfo" if provider == "binance" else "/api/v5/public/instruments")
+    response, markets = handlers[path], handlers[history]
+    start = now = int(time.time())
+
+    def balances(_):
+        nonlocal now
+        now = start + 2
+        return response
+
+    def slow(req):
+        nonlocal now
+        now = start + 15
+        return markets(req) if callable(markets) else markets
+
+    clock = SimpleNamespace(time=lambda: now, monotonic=time.monotonic)
+    monkeypatch.setattr(venue_client, "time", clock)
+    monkeypatch.setattr(venue_client_read, "time", clock)
+    handlers[path], handlers[history] = balances, slow
+    if provider == "okx":
+        positions = handlers["GET", "/api/v5/account/positions"]
+
+        def swaps(_):
+            nonlocal now
+            now = start + 4
+            return positions
+
+        handlers["GET", "/api/v5/account/positions"] = swaps
+    api = client(provider)
+    await api.identity()
+    result = await api.read(start - 60)
+    assert now == start + 15
+    assert result["observed_from"] == start
+    if provider == "okx":
+        assert result["cash_through"] == start + 2 and result["observed_at"] == start + 4
+    else:
+        assert result["observed_at"] == start + 2
+
+
+@pytest.mark.parametrize("reports_window", [True, False])
+async def test_late_transfer_during_balance_read_across_midnight_does_not_advance_history_cursor(
+    account, monkeypatch, reports_window,
+):
+    v = account
+    a, = service.accounts(v.uid)
+    midnight = 1800000000 // statements.DAY * statements.DAY
+    opening = now = midnight - 90
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+
+    async def capture(*args, **kwargs):
+        nonlocal now
+        # Read began before midnight. Cash arrived before the balance
+        # response. Paginating history finished another 15 seconds later.
+        now = midnight + 17
+        timing = dict(observed_from=midnight - 1, observed_at=midnight + 2) if reports_window else {}
+        return data | dict(balances=[balance("USDT", "1070", "1")]) | timing
+
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        now = midnight - 3
+        v.client_stub.read.side_effect = capture
+        await service.sync(db, a)
+        row = await db.get(service.VenueSnapshot, (v.uid, a.binding))
+        assert row.cursor == opening
+        item = (await statements.report(db, a))["statement"]
+        assert item["blocked"] and item["day"] == midnight // statements.DAY
+        assert item["through"] == item["gaps"][0]["at"] == midnight + (2 if reports_window else 17)
+        if reports_window:
+            assert item["gaps"][0]["observed_from"] == midnight - 1
+        now = midnight + 25
+        v.client_stub.read.side_effect = None
+        data.update(balances=[balance("USDT", "1070", "1")], movements=[change(9, "70", midnight + 1)])
+        await service.sync(db, a)
+        assert v.client_stub.read.await_args.args[0] == opening - 60
+        assert (await service.latest(db, a))["matched"]
+        assert not (await statements.report(db, a))["unresolved"]
+        now = midnight + 40
+        v.client_stub.read.side_effect = lambda *args, **kwargs: data | dict(observed_at=now + 1)
+        with pytest.raises(VenueError, match="unavailable"):
+            await service.sync(db, a)
+        await db.refresh(row)
+        assert row.cursor == midnight + 25 and not row.data["matched"]
+
+
+def test_checkpoint_accepts_only_states_reached_during_the_balance_read():
+    from fd_paper_trading.paper_exchange import venue_book as book
+
+    events = [book.posting(change(i, amount, at, fee="0")) for i, (amount, at) in enumerate(
+        [("555", 90), ("-555", 91), ("70", 101), ("-70", 102), ("85", 110), ("-85", 111)],
+    )]
+    opening = {"USDT": "1000"}
+    lines = book.statement(opening, opening, events)
+    gaps = [dict(asset="USDT", at=103, observed_from=100, observed=observed)
+            for observed in ("1555", "1070", "1085")]
+    assert book.checkpoints(gaps, opening, lines, events, 120) == [gaps[0], gaps[2]]
+
+
+def test_cash_and_position_observations_keep_distinct_time_bounds():
+    from fd_paper_trading.paper_exchange import venue_book as book
+
+    opening = {"USDT": "1000", "SWAP:BTCUSDT": "0"}
+    balances = {"USDT": "1070", "SWAP:BTCUSDT": "1"}
+    lines = book.statement(opening, balances, [])
+    gaps = book.checkpoints([], opening, lines, [], 106, observed_from=100, cash_through=102)
+    assert [(g["asset"], g["observed_from"], g["at"]) for g in gaps] == [
+        ("USDT", 100, 102), ("SWAP:BTCUSDT", 102, 106),
+    ]
+    # Only the position was acquired while this settlement was visible.
+    receipt = dict(at=104, legs=[dict(asset="USDT", amount="70", role="pnl"),
+                                 dict(asset="SWAP:BTCUSDT", amount="1", role="trade")])
+    lines = book.statement(opening, balances, [receipt])
+    assert book.checkpoints(gaps, balances, lines, [receipt], 110) == [gaps[0]]

@@ -132,7 +132,7 @@ def _within_second(millis, levels, opening, observed):
     return False
 
 
-def checkpoints(prior, previous, lines, postings, at):
+def checkpoints(prior, previous, lines, postings, at, *, observed_from=None, cash_through=None):
     """Preserve unexplained cash observations even if today's net change later becomes zero.
 
     Only a receipt can close a gap. Replay in event order and group legs of
@@ -155,25 +155,28 @@ def checkpoints(prior, previous, lines, postings, at):
                 millis[asset].append(receipt.get("millisecond"))
                 values[asset].append(balances[asset])
 
-        def evidenced(asset, observed, when):
-            # An unrelated round trip earlier or later in the day cannot
-            # explain this observation. Balance snapshots resolve to seconds.
-            # Receipts may also carry finer-grained settlement timestamps.
-            instants = times[asset]
-            start = bisect_left(instants, when)
+        def evidenced(asset, observed, when, requested):
+            # A balance can have been sampled at any point during its read,
+            # never during a subsequent history request. Keep changes from
+            # different seconds ordered, even when several seconds overlap.
+            instants, levels = times[asset], values[asset]
+            start = bisect_left(instants, when if requested is None else requested)
             end = bisect_right(instants, when, lo=start)
-            levels = values[asset]
             if observed in levels[max(start - 1, 0):end]:
                 return True
-            if end - start < 2:
-                return False
-            initial = levels[start - 1] if start else Decimal(by_asset[asset]["opening"])
-            return _within_second(millis[asset][start:end], levels[start:end], initial, observed)
+            while start < end:
+                stop = bisect_right(instants, instants[start], start, end)
+                if stop - start > 1:
+                    initial = levels[start - 1] if start else Decimal(by_asset[asset]["opening"])
+                    if _within_second(millis[asset][start:stop], levels[start:stop], initial, observed):
+                        return True
+                start = stop
+            return False
 
         outstanding = []
         for gap in prior:
             asset = gap["asset"]
-            if evidenced(asset, Decimal(gap["observed"]), gap["at"]):
+            if evidenced(asset, Decimal(gap["observed"]), gap["at"], gap.get("observed_from")):
                 continue
             outstanding.append(gap)
         for asset, row in by_asset.items():
@@ -181,7 +184,18 @@ def checkpoints(prior, previous, lines, postings, at):
             delta = observed - Decimal(previous.get(asset, "0"))
             # An event can precede the reported balance. Only retain an
             # unexplained observation when the balance itself moved further.
-            if delta * difference > 0 and not evidenced(asset, observed, at):
-                outstanding.append(dict(asset=asset, at=at, observed=row["closing"], expected=row["expected"],
-                                        difference=row["difference"]))
+            # OKX returns trading balances and swap positions on separate
+            # requests. A later positions read cannot explain earlier cash.
+            requested, through = observed_from, at
+            if cash_through is not None:
+                if asset.startswith("SWAP:"):
+                    requested = cash_through
+                else:
+                    through = cash_through
+            if delta * difference > 0 and not evidenced(asset, observed, through, requested):
+                gap = dict(asset=asset, at=through, observed=row["closing"], expected=row["expected"],
+                           difference=row["difference"])
+                if requested is not None and requested < through:
+                    gap["observed_from"] = requested
+                outstanding.append(gap)
         return outstanding

@@ -118,7 +118,7 @@ async def _assign(db, account, current):
     changed = {}
     for p in pending:
         index = bisect_left(closes, p.at)
-        # Reads include the second in which the request started. The two
+        # Reads include the second in which balances arrived. The two
         # observations can share that second even when the account has changed.
         destination = spans[index] if index < len(spans) else current
         p.day = destination.day
@@ -127,7 +127,7 @@ async def _assign(db, account, current):
     return changed
 
 
-async def _sum(db, account, day, previous):
+async def _sum(db, account, day, previous, observed_from, cash_through):
     rows = await db.scalars(select(VenuePosting.data).where(
         VenuePosting.owner == account.owner, VenuePosting.binding == account.binding, VenuePosting.day == day.day,
     ).order_by(VenuePosting.at, VenuePosting.data["millisecond"].as_integer().nulls_last(),
@@ -135,7 +135,8 @@ async def _sum(db, account, day, previous):
     items = list(rows)
     day.lines = book.statement(day.opening, day.closing, items)
     day.count = len(items)
-    day.gaps = book.checkpoints(day.gaps, previous, day.lines, items, day.through)
+    day.gaps = book.checkpoints(day.gaps, previous, day.lines, items, day.through,
+                                observed_from=observed_from, cash_through=cash_through)
     issues = []
     if day.gaps:
         issues.append("intraday_gap")
@@ -146,7 +147,8 @@ async def _sum(db, account, day, previous):
     day.issues, day.blocked = issues, bool(issues)
 
 
-async def reconcile(db, account, previous, data, accepted, movements, started, changes):
+async def reconcile(db, account, previous, data, accepted, movements, observed_at, changes, *,
+                    observed_from=None, cash_through=None):
     """A fresh balance can never replace the opening of an unresolved statement."""
     from .order_index import receipt_gap
 
@@ -163,7 +165,7 @@ async def reconcile(db, account, previous, data, accepted, movements, started, c
         first = latest = _open(db, account, previous.synced_at, legacy)
     if not book.balanced(data):
         changes.append("balance_mismatch")
-    if latest and started < latest.through:
+    if latest and observed_at < latest.through:
         changes.append("clock_regressed")
     if await _ingest(db, account, accepted, movements, first.opened_at if first else None):
         changes.append("event_conflict")
@@ -171,7 +173,7 @@ async def reconcile(db, account, previous, data, accepted, movements, started, c
         data["complete"] = False
         changes.append("incomplete")
     else:
-        gap = await receipt_gap(db, account, first.opened_at if first else started)
+        gap = await receipt_gap(db, account, first.opened_at if first else observed_at)
         # The order index checks cumulative quantity across days. A late
         # order proof can resolve a prior close even without a new posting.
         if not gap:
@@ -181,22 +183,23 @@ async def reconcile(db, account, previous, data, accepted, movements, started, c
                     day.issues = [issue for issue in day.issues if issue != "fill_mismatch"]
                     day.blocked = bool(day.issues)
         previous_close = latest.closing if latest else book.amounts(data)
-        if not latest or latest.day < started // DAY:
-            latest = _open(db, account, started, data, latest)
+        if not latest or latest.day < observed_at // DAY:
+            latest = _open(db, account, observed_at, data, latest)
             first = first or latest
         else:
-            latest.through, latest.closing = started, book.amounts(data)
+            latest.through, latest.closing = observed_at, book.amounts(data)
             # One priced observation per five-minute bucket. Keep the
             # opening point when there is a second sample in its bucket.
             points = latest.points
-            replace = len(points) > 1 and points[-1]["at"] // 300 == started // 300
-            latest.points = points[:len(points) - int(replace)] + [_mark(data, started)]
+            replace = len(points) > 1 and points[-1]["at"] // 300 == observed_at // 300
+            latest.points = points[:len(points) - int(replace)] + [_mark(data, observed_at)]
         await db.flush()
         changed = await _assign(db, account, latest)
         if latest.closing != previous_close:
             changed[latest.day] = latest
         for day in changed.values():
-            await _sum(db, account, day, previous_close if day is latest else day.closing)
+            await _sum(db, account, day, previous_close if day is latest else day.closing,
+                       observed_from if day is latest else None, cash_through if day is latest else None)
         if gap and "fill_mismatch" not in latest.issues:
             latest.issues = [*latest.issues, "fill_mismatch"]
             latest.blocked = True

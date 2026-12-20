@@ -25,7 +25,7 @@ type Receipt = {
 };
 type Statement = Day & { opened_at: number; points: Point[]; count: number; reference: string; issues: string[];
   lines: Amounts[]; entries: Receipt[]; offset: number;
-  gaps: { asset: string; at: number; observed: string; expected: string; difference: string }[] };
+  gaps: { asset: string; at: number; observed_from?: number; observed: string; expected: string; difference: string }[] };
 type Page = { owner_id: string; account: string; days: Day[]; more: boolean; unresolved: Day | null; statement: Statement | null };
 
 function Curve({ days, item }: { days: Day[]; item: Statement }) {
@@ -76,7 +76,8 @@ function Issue({ item, disabled, refresh, path }: {
   return <div className="statement-issue">
     <div>
       {item.issues.map(issue => <p key={issue} className="gold">{liveLabel(issue, t)}</p>)}
-      {item.gaps?.map((gap, i) => <p key={i}>{time(gap.at)} UTC · {gap.asset} · {gap.expected} → {gap.observed}
+      {item.gaps?.map((gap, i) => <p key={i}>
+        {gap.observed_from != null && time(gap.observed_from) + " – "}{time(gap.at)} UTC · {gap.asset} · {gap.expected} → {gap.observed}
         {" · "}{w("difference")} <b className="down">{gap.difference}</b></p>)}
       {item.blocked && <p>{w("ticketHint")}</p>}
       {error && <p role="alert" className="down">{error}</p>}

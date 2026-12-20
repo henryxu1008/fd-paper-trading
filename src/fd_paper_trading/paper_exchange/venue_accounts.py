@@ -129,6 +129,9 @@ class Snapshot(Record):
     movements: list[Movement] = Field(default_factory=list, max_length=11000)
     complete: bool
     history_through: int | None = None
+    observed_from: int | None = Field(default=None, ge=0, le=9999999999)
+    observed_at: int | None = Field(default=None, ge=0, le=9999999999)
+    cash_through: int | None = Field(default=None, ge=0, le=9999999999)
 
 
 def _validate(raw: dict) -> tuple[dict, list[Event], int | None]:
@@ -361,8 +364,20 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
             if await client.identity(write=False) != account.uid:
                 identity_mismatch = True
                 raise VenueError("conflict")
-            data, events, through = _validate(await client.read(since, history_symbols=history_symbols))
-            if through is not None and (data["complete"] or not since + 60 < through <= started):
+            raw = await client.read(since, history_symbols=history_symbols)
+            received = access.now()
+            data, events, through = _validate(raw)
+            # Older adapters provide only a completed read. Never confuse
+            # the cursor's start time with when the balance was observed.
+            observed = data.pop("observed_at")
+            observed = received if observed is None else observed
+            requested = data.pop("observed_from")
+            requested = observed if requested is None else requested
+            cash_through = data.pop("cash_through")
+            cash_through = observed if cash_through is None else cash_through
+            if not started <= requested <= cash_through <= observed <= received:
+                raise VenueError("unavailable")
+            if through is not None and (data["complete"] or not since + 60 < through <= observed):
                 raise VenueError("unavailable")
     except VenueError as exc:
         error = exc.code
@@ -408,7 +423,8 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
         # original cursor so the next pull cannot skip the late receipt.
         changes.append("event_conflict")
         data["complete"] = False
-    await venue_statement.reconcile(db, account, row, data, accepted, movements, started, changes)
+    await venue_statement.reconcile(db, account, row, data, accepted, movements, observed, changes,
+                                    observed_from=requested, cash_through=cash_through)
     if through is not None and set(changes) <= {"incomplete", "restore_required"}:
         # An explicitly complete prefix of a longer catch-up advances only
         # that interval. The trading gate stays closed until caught up.
