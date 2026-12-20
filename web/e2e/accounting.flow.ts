@@ -1,13 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { registerForExchange } from "./exchangeRegistration";
 
 test("reconcile practice funding, inspect a posting and export the daily statement", async ({ page }, info) => {
   const errors: Error[] = [];
   page.on("pageerror", error => errors.push(error));
-  await page.goto("/register");
-  await page.getByLabel("邮箱", { exact: true }).fill("accounting-" + crypto.randomUUID() + "@example.invalid");
-  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
-  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await registerForExchange(page, "/register", crypto.randomUUID());
   await expect(page.locator("#order")).toBeVisible();
 
   await page.goto("/wallet");
