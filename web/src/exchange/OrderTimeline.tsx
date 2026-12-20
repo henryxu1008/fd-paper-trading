@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { IconArrowLeft, IconArrowUpRight, IconRefresh } from "@tabler/icons-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
@@ -33,13 +33,15 @@ function Timeline({ info }: { info: Detail }) {
   </>;
 }
 
-export function OrderTimeline({ owner, item, stale, back, reload }: {
-  owner: string; item: CenterOrder; stale: boolean; back: () => void; reload: (row: CenterOrder) => Promise<unknown>;
+export function OrderTimeline({ owner, item, stale, back, pin }: {
+  owner: string; item: CenterOrder; stale: boolean; back: () => void; pin: (row: CenterOrder) => void;
 }) {
   const t = useT(), w = orderText(t), label = connectionText(t);
   const key = rowKey(item);
+  const cache = useQueryClient();
+  const detailKey = ["exchange", "portfolio", "order-detail", owner, key];
   const query = useQuery({
-    queryKey: ["exchange", "portfolio", "order-detail", owner, key], retry: false, gcTime: 0,
+    queryKey: detailKey, retry: false, gcTime: 0,
     queryFn: async ({ signal }) => (await api.get<Detail>(path + "/" + key, { signal })).data,
     refetchInterval: result => result.state.data?.order.busy ? 5000 : false,
   });
@@ -54,6 +56,9 @@ export function OrderTimeline({ owner, item, stale, back, reload }: {
   async function recover() {
     if (sending.current || !valid || !target || disabled || row.busy) return;
     sending.current = true;
+    // Pin while the user is viewing this order. A late response may update
+    // the active list, never the selection or the new environment.
+    pin(row);
     setPending(true);
     setResult(undefined);
     const token = useAuth.getState().token;
@@ -64,7 +69,10 @@ export function OrderTimeline({ owner, item, stale, back, reload }: {
       if (token === useAuth.getState().token)
         setResult({ ok: false, message: row.origin === "live" ? venueError(e, t) : connectionError(e, t) });
     } finally {
-      if (token === useAuth.getState().token) await Promise.all([query.refetch(), reload(row)]);
+      if (token === useAuth.getState().token) await Promise.all([
+        cache.invalidateQueries({ queryKey: detailKey, exact: true }),
+        cache.invalidateQueries({ queryKey: ["exchange", "portfolio", "order-center", owner] }),
+      ]);
       setPending(false);
       sending.current = false;
     }

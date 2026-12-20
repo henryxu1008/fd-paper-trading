@@ -157,7 +157,7 @@ function Center({ owner }: { owner: string }) {
         </div>}
       </section>
       {item && <OrderTimeline key={rowKey(item)} owner={owner} item={item} stale={stale} back={() => select("")}
-        reload={row => { setPinned(row); setSelected(rowKey(row)); return query.refetch(); }} />}
+        pin={row => { setPinned(row); setSelected(rowKey(row)); }} />}
     </div>}
   </section>;
 }

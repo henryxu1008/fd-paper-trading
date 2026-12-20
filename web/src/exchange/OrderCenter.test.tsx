@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { wallet } from "./fixtures.testdata";
@@ -51,6 +51,23 @@ it("recovers a demo original only on explicit request, with no new ticket or cre
   expect(api.post).toHaveBeenCalledWith("/exchange/connections/binance/orders/" + row.reference + "/refresh",
     {}, expect.anything());
   expect(screen.getByRole("link", { name: "前往原订单页" })).toHaveAttribute("href", "/connections?venue=binance");
+});
+
+it("does not reopen a demo receipt after a delayed lookup when the user switched to paper", async () => {
+  let finish!: () => void;
+  const lookupDone = new Promise<void>(resolve => { finish = resolve; });
+  api.post.mockReturnValue(lookupDone);
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "核验原单" }));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  list.items = [];
+  fireEvent.change(screen.getByRole("combobox", { name: "执行环境" }), { target: { value: "paper" } });
+  expect(await screen.findByText("没有符合条件的订单")).toBeVisible();
+  await act(async () => { finish(); await lookupDone; });
+  await waitFor(() => expect(cache.isFetching()).toBe(0));
+  expect(screen.getByRole("combobox", { name: "执行环境" })).toHaveValue("paper");
+  expect(screen.queryByRole("complementary")).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
 
 it("uses the current alias for a verified live binding and displays signed fees by currency", async () => {
