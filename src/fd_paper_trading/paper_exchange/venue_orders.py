@@ -4,7 +4,7 @@ from uuid import UUID, uuid5
 
 from sqlalchemy import func, select
 
-from . import access, order_history
+from . import access, order_history, venue_accounts
 from .execution import TERMINAL, merge_receipt
 from .venue_client import VenueError
 from .venue_inventory import inventory
@@ -212,6 +212,7 @@ async def transmit(db, state, a, order, client, operation):
             # when the lookup below must report an ambiguous order outcome.
             await access.locked_user(db, a.owner)
             await invalidate_access(db, a)
+    await access.locked_user(db, a.owner)
     await db.refresh(order, with_for_update=True)
     if order.revision != revision:
         raise VenueError("conflict")
@@ -233,6 +234,8 @@ async def transmit(db, state, a, order, client, operation):
         db, order, a.adapter, operation, before, account=a.id,
         failed=bool(error and order.status != "rejected"),
     )
+    if Decimal(order.filled or "0") > (before[1] or 0):
+        await venue_accounts.invalidate_fill(db, a)
     audit(db, a, order.status, order.request_id)
     await db.commit()
     if error:

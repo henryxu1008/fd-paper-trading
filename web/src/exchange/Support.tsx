@@ -46,7 +46,11 @@ function Desk({ uid, staff, admin }: { uid: string; staff: boolean; admin: boole
   const cache = useQueryClient();
   const [view, setView] = useState(staff ? "open" : "all");
   const [offset, setOffset] = useState(0);
-  const [selected, setSelected] = useState<number | "new">();
+  const [params] = useSearchParams();
+  const [selected, setSelected] = useState<number | "new" | undefined>(() => {
+    const id = params.get("ticket") ?? "";
+    return !staff && /^[1-9]\d{0,9}$/.test(id) && Number(id) <= 2147483647 ? Number(id) : undefined;
+  });
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

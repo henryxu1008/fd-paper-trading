@@ -14,7 +14,7 @@ from test_exchange_connections import BINANCE, VERIFY, call, configure as enable
 from test_exchange_developer import api, auth, payload
 from test_exchange_security import api_token
 from test_exchange_venue_accounts import configure, entry, event
-from test_exchange_venue_execution import account, armed, desk, post, ticket
+from test_exchange_venue_execution import account, armed, desk, post, sync_fills, ticket
 from test_paper_exchange import BASE, NOW, command, order, submit, user, venue, wallet
 
 PATH = BASE + "/order-center"
@@ -244,10 +244,12 @@ async def test_same_number_on_two_accounts_binding_replacement_and_owner_isolati
 async def test_ambiguous_venue_id_never_charges_two_distinct_intents(armed):
     v = armed
     v.client_stub.place.return_value = Snapshot("filled", "42", "0.001")
-    for _ in range(2):
-        await post(v, "orders", ticket())
-    v.client_stub.read.return_value.update(events=[fill()])
+    await post(v, "orders", ticket())
+    await post(v, "orders", ticket(), 409)
+    await sync_fills(v, fee="-0.000001", total="0.000999")
+    await post(v, "orders", ticket())
     await post(v, "sync")
+    assert "fill_mismatch" in (await desk(v))["changes"]
     result = await read(v, view="attention", q="42")
     assert len(result["items"]) == 2
     for item in result["items"]:

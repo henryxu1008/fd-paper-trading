@@ -16,7 +16,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select, text
 
 from fd_paper_trading.api.app import create_app
-from fd_paper_trading.paper_exchange import order_history, venue_accounts, venue_control, venue_orders
+from fd_paper_trading.paper_exchange import order_history, venue_accounts, venue_book, venue_control, venue_orders, venue_statement
 from fd_paper_trading.paper_exchange.access import Recovery
 from fd_paper_trading.paper_exchange.authenticator import Authenticator
 from fd_paper_trading.paper_exchange.demo_records import DemoRun
@@ -76,7 +76,16 @@ def seed_external(session, uid, instance, now):
         data=dict(kind="fill", id="42", order_id="123", product="spot", symbol="BTCUSDT", side="BUY", fee="-0.01",
                   fee_asset="USDT", at=now, quantity="0.0004", price="20000", status="filled"),
     )
-    session.add_all([control, plan, snapshot, event, *orders])
+    snapshot.data["ledger"] = True
+    posting = venue_book.posting(dict(kind="deposit", id="payment", at=now, asset="USDT", amount="1", fee="0"))
+    day = venue_statement.VenueDay(
+        **scope, day=now // 86400, opened_at=now - 60, through=now, opening={"USDT": "99"}, closing={"USDT": "100"},
+        lines=venue_book.statement({"USDT": "99"}, {"USDT": "100"}, [posting]), count=1, issues=[], blocked=False,
+        points=[dict(at=now, usdt="100", unpriced=[])],
+    )
+    session.add_all([control, plan, snapshot, event, *orders, day, venue_statement.VenuePosting(
+        **scope, event_key="deposit:payment", at=now, day=day.day, data=posting,
+    )])
     for order in orders:
         order_history.record(session, order, account.adapter, "fetch", account.id)
     return account, control, plan, snapshot, event, orders
@@ -121,6 +130,24 @@ async def check_external(url, seeded, *, legacy=False):
                 else:
                     assert (change.status, change.filled, change.account) == (order.status, order.filled, account.id)
                 assert await venue_orders.duplicate(session, account, order.request_id, order.fields, plan.id)
+            original = (await venue_statement.report(session, account))["statement"]
+            if legacy:
+                assert not original
+            else:
+                assert original["count"] == 1 and original["entries"][0]["id"] == "payment"
+            # Repeated post-cutover observations without the missing debit
+            # must not clear reconciliation. Roll back this synthetic probe.
+            view = dict(snapshot.data, balances=[dict(snapshot.data["balances"][0], total="98", free="78")])
+            for _ in range(2):
+                changes = []
+                await venue_statement.reconcile(session, account, stored, view, [], [], snapshot.synced_at, changes)
+                assert {"ledger_difference", "restore_required", "USDT -2"} <= set(changes)
+                assert (await venue_statement.report(session, account))["unresolved"]
+            movements = [dict(kind="transfer", at=snapshot.synced_at, asset="USDT", amount="-2", id="late", fee="0")]
+            changes = []
+            await venue_statement.reconcile(session, account, stored, view, [], movements, snapshot.synced_at, changes)
+            assert not changes and not (await venue_statement.report(session, account))["unresolved"]
+            await session.rollback()
     finally:
         await db.engine.dispose()
 
@@ -242,8 +269,10 @@ def drill(directory):
         assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
         # V4.8 archives have orders but no transition log. Startup adds the
         # empty journal without synthesizing past confirmations or grants.
+        sandbox.sql("UPDATE exchange_venue_snapshots SET data = data - 'ledger'")
         previous = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
-                           "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_order_changes*", DATABASE)
+                           "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_order_changes*",
+                           "--exclude-table=exchange_venue_days*", "--exclude-table=exchange_venue_postings*", DATABASE)
         sandbox.activate(previous)
         assert sandbox.sql("SELECT to_regclass('exchange_venue_order_changes') IS NULL") == "t"
         asyncio.run(upgrade_legacy(url))

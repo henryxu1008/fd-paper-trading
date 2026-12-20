@@ -9,6 +9,7 @@ from .order_wire import _BINANCE_STATES, _OKX_STATES
 from .venue_adapter import MAX_SPOT, SWAPS, okx_id, valid_spot_symbol
 from .venue_markets import read_markets, spot_rules, swap_rules
 from .venue_client_transport import VenueError, require
+from .venue_cash import read_movements
 
 _ASSET = re.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 _NUMBER = re.compile(r"-?[0-9]{1,24}(?:\.[0-9]{1,24})?")
@@ -92,6 +93,13 @@ def _event(row, symbol, product, kind, binance):
         client = row.get("clientOrderId" if binance else "clOrdId")
         if isinstance(client, str) and re.fullmatch(r"[a-f0-9]{32}", client):
             event["client_id"] = client
+    if kind == "funding":
+        event["cash_change"] = _num(row["balChg"], signed=True)
+    if kind in ("fill", "liquidation"):
+        if binance and row.get("quoteQty") is not None:
+            event["quote"] = _num(row["quoteQty"], positive=True)
+        if product == "swap" and row.get("fillPnl") not in ("", None):
+            event["pnl"] = _num(row["fillPnl"], signed=True)
     if kind == "fill":
         # Trade IDs, bill IDs and client IDs are not venue order IDs. Never
         # infer a link when the venue omits its assigned order identifier.
@@ -312,13 +320,16 @@ class _Import:
                 # equity and never count borrowing capacity as a free balance.
                 total = Decimal(_num(row["eq"]))
                 free = min(Decimal(_num(row["availBal"])), total)
-            if total:
+            if total or (not binance and Decimal(_num(row["cashBal"]))):
                 result = dict(asset=asset, free=format(free, "f"), locked=format(total - free, "f"),
                               total=format(total, "f"), price=self.prices.get(asset))
                 if not binance:
                     result["cash"] = _num(row["cashBal"])
                 balances.append(result)
+        movements, covered = await read_movements(self.wire, self.start, self.end)
+        self.complete &= covered
         snapshot = dict(balances=balances, instruments=self.instruments, positions=self.positions,
+                        movements=[m.model_dump() for m in movements],
                         events=list(self.events.values()), complete=self.complete and not self.catchup)
         if self.complete and self.catchup:
             snapshot["history_through"] = self.end

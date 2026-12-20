@@ -153,6 +153,30 @@ def _fills(owner):
     ).where(e.user_id == owner, d["kind"].astext == "fill", d["order_id"].astext.is_not(None)).group_by(*by_order).cte()
 
 
+def _fill_join(f, r):
+    return and_(~r.ambiguous, f.binding == r.binding, f.product == r.product,
+                f.symbol == r.symbol, f.order_id == r.venue_order_id)
+
+
+def _fill_difference(f, r, live):
+    return or_(
+        f.side != r.side, f.last_side != r.side, f.incomplete, f.total > cast(r.quantity, Numeric),
+        and_(live, func.coalesce(f.total, 0) != cast(r.filled, Numeric)),
+    )
+
+
+async def receipt_gap(db, account, opened_at):
+    """Use the same exact linkage and quantity checks as the order center."""
+    orders, fills = union_all(*_external(account.owner)).cte(), _fills(account.owner)
+    r, f = orders.c, fills.c
+    query = select(literal(True)).select_from(orders).outerjoin(fills, _fill_join(f, r)).where(
+        r.binding == account.binding, func.greatest(r.at, f.at) >= opened_at,
+        or_(r.conflict, _fill_difference(f, r, True),
+            and_(r.status.in_(("partial", "filled")), r.filled.is_(None))),
+    ).limit(1)
+    return bool(await db.scalar(query))
+
+
 def index(exchange, accounts):
     """Only the internal columns used for joins contain bindings. Callers must whitelist the result."""
     owner = exchange.user_id
@@ -168,11 +192,7 @@ def index(exchange, accounts):
     live = r.origin.in_(("live", "imported"))
     environment = case((live, "live"), else_=r.origin)
     ready = func.coalesce(a.ready, False)
-    count = cast(r.filled, Numeric)
-    discrepancy = or_(
-        f.side != r.side, f.last_side != r.side, f.incomplete, f.total > cast(r.quantity, Numeric),
-        and_(live, func.coalesce(f.total, 0) != count),
-    )
+    discrepancy = _fill_difference(f, r, live)
     reason = case(
         (r.status.in_(("unknown", "cancel_pending", "submitting", "rejected", "LIQUIDATED")), func.lower(r.status)),
         (c.operation == "unverified", "unverified"),
@@ -192,6 +212,4 @@ def index(exchange, accounts):
         c.origin == r.origin, c.reference == r.reference,
     )).outerjoin(directory, and_(
         a.demo == (r.origin == "demo"), a.binding == r.binding, or_(live, a.venue == r.venue),
-    )).outerjoin(fills, and_(
-        live, ~r.ambiguous, f.binding == r.binding, f.product == r.product, f.symbol == r.symbol, f.order_id == r.venue_order_id,
-    )).cte()
+    )).outerjoin(fills, and_(live, _fill_join(f, r))).cte()

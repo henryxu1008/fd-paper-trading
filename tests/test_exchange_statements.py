@@ -1,0 +1,256 @@
+"""Synthetic, isolated reconciliation proof. No user keys or exchange traffic."""
+import time
+from datetime import UTC, datetime
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+
+from fd_paper_trading.paper_exchange import access, venue_accounts as service, venue_statement as statements
+from fd_paper_trading.paper_exchange.venue_client import VenueError
+from test_exchange_venue_accounts import balance, configure, entry, event
+from test_exchange_venue_client import binance_read, client, ok, okx_read, wire
+from test_exchange_venue_execution import PATH, account, armed, desk, post, ticket
+from test_paper_exchange import BASE, user, venue, wallet
+
+
+def change(id, amount, at, asset="USDT", **extra):
+    return dict(id=str(id), kind="transfer", amount=amount, at=at, asset=asset) | extra
+
+
+async def report(v, query="", auth=None, expected=200):
+    response = await v.client.get(PATH + "/desk/statements" + query, headers=auth or v.auth)
+    assert response.status_code == expected, response.text
+    if response.is_success:
+        assert "no-store" in response.headers["cache-control"]
+    else:
+        assert "statement" not in response.json()
+    assert all(s not in response.text for s in ("dummy-", "123456789", "binding", "read_key"))
+    return response.json()
+
+
+def by_asset(statement):
+    return {r["asset"]: r for r in statement["lines"]}
+
+
+async def test_cash_reader_spot_wallet_only_and_no_raw_fields_or_mutating_calls(wire):
+    calls, handlers = wire
+    binance_read(handlers)
+    at = int(time.time()) - 10
+    row = dict(id="88", coin="USDT", walletType=0, status=1, amount="10", insertTime=at * 1000,
+               address="forbidden", txId="forbidden")
+    handlers["GET", "/sapi/v1/capital/deposit/hisrec"] = [row, row | {"walletType": 1}, row | {"status": 0}]
+    handlers["GET", "/sapi/v1/capital/withdraw/history"] = [row | dict(
+        status=6, completeTime=datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%d %H:%M:%S"), transactionFee="0.5")]
+    handlers["GET", "/sapi/v1/asset/transfer"] = lambda r: dict(total=1, rows=[dict(
+        type=r.url.query["type"], status="CONFIRMED", amount="5", asset="BTC", timestamp=at * 1000,
+        tranId=44 if r.url.query["type"] == "MAIN_FUNDING" else 45,
+    )])
+    api = client()
+    await api.identity()
+    raw = await api.read(at - 1)
+    assert raw["movements"] == [
+        change(88, "10", at, kind="deposit", fee="0"), change(88, "-10", at, kind="withdrawal", fee="-0.5"),
+        change(44, "-5", at, "BTC", fee="0"), change(45, "5", at, "BTC", fee="0"),
+    ]
+    assert raw["complete"] and all(c.method == "GET" for c in calls)
+    assert "forbidden" not in str(raw)
+    handlers["GET", "/sapi/v1/capital/deposit/hisrec"] = [row, row | {"amount": "12"}]
+    await api.identity()
+    with pytest.raises(VenueError, match="conflict"):
+        await api.read(at - 1)
+
+
+async def test_okx_distinguishes_funding_pnl_from_cash_and_trading_account_transfers(wire):
+    calls, handlers = wire
+    okx_read(handlers)
+    at = int(time.time()) - 4
+    path = "GET", "/api/v5/account/bills-archive"
+    original = handlers[path]
+    bill = dict(type="1", subType="11", billId="123", ts=str(at * 1000), ccy="BTC", balChg="0.7")
+    handlers[path] = lambda r: ok(bill) if r.url.query.get("type") == "1" else original(r)
+    api = client("okx")
+    await api.identity()
+    raw = await api.read(0)
+    assert raw["movements"] == [change(123, "0.7", at, "BTC", fee="0")]
+    assert all(e["cash_change"] == "0" and e["fee"] == "-0.018" for e in raw["events"] if e["kind"] == "funding")
+    assert all(c.method == "GET" for c in calls)
+    bill["subType"] = "12"
+    await api.identity()
+    with pytest.raises(VenueError):
+        await api.read(0)
+
+
+async def test_exact_native_amounts_fees_duplicates_curve_and_ticket_access(armed):
+    v = armed
+    data = v.client_stub.read.return_value
+    at = access.now()
+    fill = event("fill", product="spot", quantity="0.01", price="100.123", quote="1.001", fee="-0.001",
+                 fee_asset="BTC", order_id="12", at=at)
+    data.update(events=[fill, fill], movements=[
+        change(61, "0.01", at, "OTHER", kind="deposit"), change(62, "-3", at, fee="-0.01", kind="withdrawal"),
+    ], balances=[balance("BTC", "0.009", "100.12"), balance("USDT", "995.989", "1"), balance("OTHER", "0.01", None)])
+    for _ in range(2):
+        await post(v, "sync")
+    page = await report(v)
+    item = page["statement"]
+    assert item["count"] == 3 and len(item["entries"]) == 3 and not item["blocked"]
+    assert item["points"][-1]["unpriced"] == ["OTHER"]
+    assert Decimal(item["points"][-1]["usdt"]) == Decimal("996.89008")
+    assert item["points"][-1]["usdt"] == (await desk(v))["total_usdt"]
+    lines = by_asset(item)
+    assert lines["USDT"] == dict(asset="USDT", opening="1000", trade="-1.001", fee="-0.01", external="-3",
+                                 expected="995.989", closing="995.989", funding="0", pnl="0", difference="0")
+    assert lines["BTC"]["fee"] == "-0.001" and lines["BTC"]["difference"] == "0"
+    await post(v, f"statements/{item['reference']}/ticket", expected=409)
+    assert (await desk(v))["writable"] and await wallet(v) == v.initial
+    data["balances"][1] = balance("USDT", "995.999", "1")
+    await post(v, "sync")
+    await post(v, "sync")
+    page = await report(v)
+    assert page["unresolved"]["day"] == item["day"]
+    assert by_asset(page["statement"])["USDT"]["difference"] == "0.010"
+    assert not (await desk(v))["writable"]
+    await post(v, "orders", ticket(), 409)
+    v.client_stub.place.assert_not_called()
+    other = await user(v.client)
+    await report(v, auth=other, expected=404)
+    path = f"statements/{item['reference']}/ticket"
+    await post(v, path, expected=404, auth=other)
+    await post(v, f"statements/{uuid4()}/ticket", expected=404)
+    case = await post(v, path)
+    assert case == await post(v, path)
+    info = await v.client.get(BASE + "/support/" + str(case["ticket_id"]), headers=v.auth)
+    assert info.status_code == 200 and info.json()["category"] == "assets" and item["reference"] in info.text
+    assert all(s not in info.text for s in ("BTC", "995.999", "desk", "dummy-"))
+    assert not (await desk(v))["matched"]
+    data["movements"].append(change(63, "0.010", at))
+    await post(v, "sync")
+    assert (await desk(v))["writable"]
+    assert case == await post(v, path)
+    assert (await report(v))["statement"]["ticket_id"] == case["ticket_id"]
+
+
+async def test_partial_history_and_gap_crossing_utc_midnight_require_correct_date_receipt(account, monkeypatch):
+    v = account
+    a, = service.accounts(v.uid)
+    now = 1_800_000_000 // statements.DAY * statements.DAY - 600
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        opening = now
+        now += 200
+        first = now // statements.DAY
+        data.update(balances=[balance("USDT", "1011", "1")])
+        await service.sync(db, a)
+        checkpoint = await db.get(service.VenueSnapshot, (v.uid, a.binding))
+        assert checkpoint.cursor == opening
+        now += 800
+        await service.sync(db, a)
+        page = await statements.report(db, a)
+        assert page["unresolved"]["day"] == first
+        assert by_asset(page["statement"])["USDT"]["opening"] == "1011"
+        assert not (await service.latest(db, a))["matched"]
+        data["movements"] = [change("late", "11", opening + 10)]
+        await service.sync(db, a)
+        assert (await service.latest(db, a))["matched"]
+        page = await statements.report(db, a, first)
+        assert not page["unresolved"] and page["statement"]["entries"][0]["id"] == "late"
+        now += 9 * statements.DAY
+        through = now - 2 * statements.DAY
+        data.update(complete=False, history_through=through, movements=[change(5, "2", through - 1)],
+                    balances=[balance("USDT", "1234", "1")])
+        await service.sync(db, a)
+        assert not (await service.latest(db, a))["matched"]
+        assert (await statements.report(db, a))["statement"]["count"] == 0
+        data.pop("history_through")
+        data.update(complete=True, movements=[], balances=[balance("USDT", "1013", "1")])
+        await service.sync(db, a)
+        assert v.client_stub.read.await_args.args[0] == through - 60
+        assert (await service.latest(db, a))["matched"]
+        assert (await statements.report(db, a))["statement"]["count"] == 1
+
+
+async def test_cumulative_order_proof_and_restored_cash_are_independent_of_market_price(armed):
+    v = armed
+    a, = service.accounts(v.uid)
+    data = v.client_stub.read.return_value
+    async with v.state.db.session_factory.begin() as db:
+        row = await db.get(service.VenueSnapshot, (v.uid, a.binding))
+        row.data = dict(row.data, complete=False, matched=False, changes=["restore_required"])
+    at = access.now()
+    order = event("order", product="spot", filled="0.1", quantity="0.1", price="10", fee=None, fee_asset=None, at=at)
+    data.update(events=[order], balances=[balance("USDT", "999", "1"), balance("BTC", "0.1", "10")])
+    for _ in range(2):
+        await post(v, "sync")
+        row = await desk(v)
+        assert {"restore_required", "fill_mismatch", "ledger_difference"} <= set(row["changes"])
+        assert not row["writable"]
+    data["events"].append(event("fill", product="spot", order_id="473", quantity="0.1", price="10", fee="0", at=at))
+    data["balances"][1]["price"] = "21.11"
+    await post(v, "sync")
+    assert (await desk(v))["writable"]
+    assert not (await report(v))["unresolved"]
+
+
+async def test_cash_position_and_funding_checks_ignore_unrealized_equity(armed):
+    v = armed
+    at = access.now()
+    v.client_stub.read.return_value.update(
+        balances=[dict(balance("USDT", "1008", "1"), cash="1001.99")],
+        positions=[dict(symbol="BTCUSDT", side="SHORT", quantity="1", mark_price="61000", leverage="2",
+                        notional="610", margin_mode="cross", liquidation_price="90000", margin_ratio="1.5")],
+        events=[event("fill", order_id="51", side="SELL", at=at, pnl="2"),
+                event("funding", quantity=None, price=None, status="settled", side=None, fee="-0.02", cash_change="0", at=at)],
+    )
+    await post(v, "sync")
+    item = (await report(v))["statement"]
+    assert not item["blocked"] and item["points"][-1]["usdt"] == "1008"
+    assert by_asset(item)["SWAP:BTCUSDT"]["trade"] == "-1"
+    assert by_asset(item)["USDT"]["pnl"] == "2"
+    assert by_asset(item)["USDT"]["funding"] == "0"
+    assert next(e for e in item["entries"] if e["kind"] == "funding")["payment"] == "-0.02"
+
+
+async def test_first_partial_observation_does_not_become_opening_or_double_charge_old_history(account):
+    v = account
+    data = v.client_stub.read.return_value
+    data.update(complete=False, balances=[balance("USDT", "1", "1")])
+    await post(v, "sync")
+    assert not (await report(v))["days"]
+    at = access.now()
+    data.update(complete=True, balances=[balance("USDT", "51", "1")],
+                movements=[change(i, "1", at) for i in range(50)])
+    await post(v, "sync")
+    assert (await report(v))["statement"]["count"] == 0
+    data.update(balances=[balance("USDT", "102", "1")],
+                movements=[change(i, "1", access.now()) for i in range(50, 101)])
+    await post(v, "sync")
+    item = (await report(v))["statement"]
+    assert not item["blocked"] and item["count"] == 51 and len(item["entries"]) == 50
+    last = (await report(v, "?offset=50"))["statement"]["entries"]
+    assert len(last) == 1 and last[0] not in item["entries"]
+    await report(v, "?offset=-1", expected=422)
+    await report(v, "?day=0", expected=404)
+
+
+async def test_partial_execution_invalidates_previous_cash_until_missing_order_id_arrives(armed):
+    from fd_paper_trading.paper_exchange.order_wire import Snapshot
+
+    v = armed
+    v.client_stub.place.return_value = Snapshot("partial", "41", "0.0002")
+    await post(v, "orders", ticket())
+    assert (await desk(v))["changes"] == ["resync_fill"]
+    await post(v, "orders", ticket(), 409)
+    v.client_stub.place.assert_awaited_once()
+    trade = event("fill", product="spot", quantity="0.0002", price="50000", at=access.now(), fee="0")
+    data = v.client_stub.read.return_value
+    data.update(balances=[balance("USDT", "990", "1"), balance("BTC", "0.0002", "50000")], events=[trade])
+    await post(v, "sync")
+    assert {"fill_mismatch", "missing_receipt"} <= set((await desk(v))["changes"])
+    trade["order_id"] = "41"
+    await post(v, "sync")
+    assert (await desk(v))["writable"]
+    item = (await report(v))["statement"]
+    assert not item["blocked"] and item["count"] == 1 and item["entries"][0]["order_id"] == "41"

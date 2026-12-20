@@ -3,8 +3,8 @@ import { ColorType, createChart, type UTCTimestamp } from "lightweight-charts";
 import { useT } from "./language";
 import { fmt } from "./format";
 
-export function EquityCurve({ values, start, interval, times }: {
-  values: number[]; start: number; interval: number; times?: number[];
+export function EquityCurve({ values, start, interval, times, label }: {
+  values: number[]; start: number; interval: number; times?: number[]; label?: string;
 }) {
   const change = values[values.length - 1] - values[0];
   const equity = values;
@@ -32,6 +32,6 @@ export function EquityCurve({ values, start, interval, times }: {
     return () => chart.remove();
   }, [equity, start, interval, change, times]);
   return <div className="demo-curve" ref={ref} role="img" aria-label={
-    t("模拟权益曲线", "Practice equity") + " " + fmt(equity[0]) + " → " + fmt(equity[equity.length - 1]) + " USDT"
+    (label ?? t("模拟权益曲线", "Practice equity")) + " " + fmt(equity[0]) + " → " + fmt(equity[equity.length - 1]) + " USDT"
   } />;
 }

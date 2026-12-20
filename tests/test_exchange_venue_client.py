@@ -311,6 +311,9 @@ async def test_preflight_cannot_authorize_changed_terms_or_another_key(wire):
 
 
 def binance_read(handlers):
+    handlers["GET", "/sapi/v1/capital/deposit/hisrec"] = []
+    handlers["GET", "/sapi/v1/capital/withdraw/history"] = []
+    handlers["GET", "/sapi/v1/asset/transfer"] = dict(total=0, rows=[])
     now = (int(time.time()) - 10) * 1000
     handlers["GET", "/api/v3/exchangeInfo"] = {"symbols": [
         dict(symbol=s, baseAsset=s[:-4], quoteAsset="USDT", status="TRADING", orderTypes=["LIMIT"],
@@ -411,7 +414,7 @@ def okx_read(handlers):
         uTime=now, cTime=now, state="filled",
     ))
     handlers["GET", "/api/v5/trade/fills-history"] = fills
-    handlers["GET", "/api/v5/account/bills-archive"] = lambda r: ok(dict(
+    handlers["GET", "/api/v5/account/bills-archive"] = lambda r: ok() if r.url.query.get("type") == "1" else ok(dict(
         instType="SWAP", instId=r.url.query["instId"], subType="173", billId="9", ts=now, balChg="0",
         pnl="-0.018", ccy="USDT",
     ))

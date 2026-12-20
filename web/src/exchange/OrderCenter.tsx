@@ -41,15 +41,23 @@ function OrderRow({ row, current, select }: { row: CenterOrder; current: boolean
 function Center({ owner }: { owner: string }) {
   const t = useT(), w = orderText(t);
   const [params] = useSearchParams();
-  const [filters, setFilters] = useState<Filters>(() => ({ environment: environments.find(v => params.get("environment") === v) }));
+  const [filters, setFilters] = useState<Filters>(() => {
+    const environment = environments.find(v => params.get("environment") === v);
+    const account = params.get("account") ?? "", symbol = params.get("symbol") ?? "", q = params.get("q") ?? "";
+    return {
+      environment,
+      account: environment === "live" && /^[a-z][a-z0-9_-]{0,31}$/.test(account) ? account : undefined,
+      symbol: /^[A-Z0-9_.-]{1,16}$/.test(symbol) ? symbol : undefined, q: /^[A-Za-z0-9_.:-]{1,64}$/.test(q) ? q : undefined,
+    };
+  });
   const [pages, setPages] = useState<string[]>([]);
   const [selected, setSelected] = useState("");
   // A successful lookup can move a row out of the active filter. Keep
   // the final receipt visible until the user changes selection or page.
   const [pinned, setPinned] = useState<CenterOrder>();
   const [expanded, setExpanded] = useState(false);
-  const [symbol, setSymbol] = useState("");
-  const [id, setId] = useState("");
+  const [symbol, setSymbol] = useState(filters.symbol ?? "");
+  const [id, setId] = useState(filters.q ?? "");
   const region = useRef<HTMLDivElement>(null);
   const cache = useQueryClient();
   const { walletFailed } = useExchange();

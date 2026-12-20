@@ -180,7 +180,7 @@ async def test_uid_errors_partial_results_and_outages_preserve_cursor_and_block_
         assert (await service.latest(db, account))["matched"]
 
 
-async def test_quantities_require_stable_recheck_and_conflicting_fills_are_not_overwritten(venue, configure, remote):
+async def test_repeated_balance_needs_receipt_and_conflicting_fills_are_not_overwritten(venue, configure, remote):
     uid = UUID((await wallet(venue))["user"]["id"])
     configure(entry(uid))
     [account] = service.accounts(uid)
@@ -193,6 +193,9 @@ async def test_quantities_require_stable_recheck_and_conflicting_fills_are_not_o
         await service.sync(db, account)
         changed = await service.latest(db, account)
         assert "BTC +0.1" in changed["changes"] and not changed["matched"]
+        await service.sync(db, account)
+        assert "ledger_difference" in (await service.latest(db, account))["changes"]
+        update["movements"] = [dict(id="1", kind="transfer", at=access.now(), asset="BTC", amount="0.1")]
         await service.sync(db, account)
         assert (await service.latest(db, account))["matched"]
         read.return_value = update | {"events": [event("fill", fee="-9000")]}

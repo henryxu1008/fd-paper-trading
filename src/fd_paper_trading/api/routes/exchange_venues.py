@@ -4,10 +4,11 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import Field, StrictBool
 
 from ...paper_exchange import access, vault_runtime, venue_accounts, venue_control as control, venue_orders, venue_plans
+from ...paper_exchange import venue_statement
 from ...paper_exchange.execution import TERMINAL
 from ...paper_exchange.venue_adapter import Symbol
 from ...paper_exchange.venue_client import VenueError
@@ -153,6 +154,19 @@ async def check_keys(name: Name, payload: AccountReview, request: Request, db: D
         a = await consent(request, db, owner, name, payload)
         await control.check_keys(db, request.app.state, a, request.state.exchange_session_id)
     return {"ok": True}
+
+
+@router.get("/{name}/statements")
+async def statements(name: Name, db: DB, owner: Owner, day: int | None = Query(None, ge=0, le=115741),
+                     offset: int = Query(0, ge=0, le=2**31 - 1), before: int | None = Query(None, ge=0, le=115741)) -> dict:
+    with boundary():
+        return await venue_statement.report(db, control.target(owner.id, name), day, offset, before)
+
+
+@router.post("/{name}/statements/{reference}/ticket", dependencies=[Depends(_limit_orders)])
+async def discrepancy(name: Name, reference: UUID, payload: Empty, db: DB, owner: Owner) -> dict:
+    with boundary():
+        return await venue_statement.ticket(db, control.target(owner.id, name), reference)
 
 
 @router.post("/{name}/sync")
