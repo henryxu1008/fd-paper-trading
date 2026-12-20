@@ -29,6 +29,7 @@ class VenueDay(ExchangeBase):
     closing: Mapped[dict] = mapped_column(JSONB)
     lines: Mapped[list] = mapped_column(JSONB)
     points: Mapped[list] = mapped_column(JSONB)
+    gaps: Mapped[list] = mapped_column(JSONB, default=list)
     count: Mapped[int]
     blocked: Mapped[bool]
     issues: Mapped[list] = mapped_column(JSONB)
@@ -124,14 +125,17 @@ async def _assign(db, account, current):
     return changed
 
 
-async def _sum(db, account, day):
+async def _sum(db, account, day, previous):
     rows = await db.scalars(select(VenuePosting.data).where(
         VenuePosting.owner == account.owner, VenuePosting.binding == account.binding, VenuePosting.day == day.day,
-    ))
+    ).order_by(VenuePosting.at, VenuePosting.event_key))
     items = list(rows)
     day.lines = book.statement(day.opening, day.closing, items)
     day.count = len(items)
+    day.gaps = book.checkpoints(day.gaps, previous, day.lines, items, day.through)
     issues = []
+    if day.gaps:
+        issues.append("intraday_gap")
     if any(p.get("incomplete") for p in items):
         issues.append("missing_receipt")
     if any(Decimal(line["difference"]) for line in day.lines):
@@ -153,8 +157,7 @@ async def reconcile(db, account, previous, data, accepted, movements, started, c
     if not first and legacy.get("ledger"):
         changes.append("checkpoint_missing")
     if not first and previous.synced_at and "ledger" not in legacy and "balances" in legacy:
-        if legacy.get("matched") or restored:
-            first = latest = _open(db, account, previous.synced_at, legacy)
+        first = latest = _open(db, account, previous.synced_at, legacy)
     if not book.balanced(data):
         changes.append("balance_mismatch")
     if latest and started < latest.through:
@@ -174,6 +177,7 @@ async def reconcile(db, account, previous, data, accepted, movements, started, c
                 if "fill_mismatch" in day.issues:
                     day.issues = [issue for issue in day.issues if issue != "fill_mismatch"]
                     day.blocked = bool(day.issues)
+        previous_close = latest.closing if latest else book.amounts(data)
         if not latest or latest.day < started // DAY:
             latest = _open(db, account, started, data, latest)
             first = first or latest
@@ -186,10 +190,11 @@ async def reconcile(db, account, previous, data, accepted, movements, started, c
             latest.points = points[:len(points) - int(replace)] + [_mark(data, started)]
         await db.flush()
         changed = await _assign(db, account, latest)
-        changed[latest.day] = latest
+        if latest.closing != previous_close:
+            changed[latest.day] = latest
         for day in changed.values():
-            await _sum(db, account, day)
-        if gap:
+            await _sum(db, account, day, previous_close if day is latest else day.closing)
+        if gap and "fill_mismatch" not in latest.issues:
             latest.issues = [*latest.issues, "fill_mismatch"]
             latest.blocked = True
         await db.flush()
@@ -231,7 +236,7 @@ async def report(db, account, day=None, offset=0, before=None):
     )
     items = await db.scalars(query.limit(50).offset(offset))
     result.update(statement=dict(**_brief(chosen), reference=chosen.reference, opened_at=chosen.opened_at,
-                                 issues=chosen.issues, lines=chosen.lines, points=chosen.points, count=chosen.count,
+                                 issues=chosen.issues, gaps=chosen.gaps, lines=chosen.lines, points=chosen.points, count=chosen.count,
                                  entries=[p.data for p in items], offset=offset))
     return result
 

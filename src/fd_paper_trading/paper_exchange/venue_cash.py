@@ -36,6 +36,7 @@ def _settled(row, action):
     if action == "transfers":
         if row["status"] != "CONFIRMED":
             return None
+        require(isinstance(row["amount"], str) and not row["amount"].startswith("-"))
         return Movement(id=str(row["tranId"]), kind="transfer", asset=row["asset"], at=row["timestamp"] // 1000,
                         amount=_negative(row["amount"]) if row["type"] == "MAIN_FUNDING" else row["amount"])
     withdrawal = action == "withdrawals"
@@ -64,6 +65,7 @@ async def read_movements(wire, start: int, end: int):
         window = dict(startTime=str(start * 1000), endTime=finish)
         for action, direction in (("deposits", None), ("withdrawals", None),
                                   ("transfers", "MAIN_FUNDING"), ("transfers", "FUNDING_MAIN")):
+            seen = set()
             for page in range(5):
                 if direction:
                     raw = await wire.request(action, dict(window, type=direction, current=str(page + 1), size="100"))
@@ -77,6 +79,11 @@ async def read_movements(wire, start: int, end: int):
                     rows = await wire.request(action, dict(window, limit="1000", offset=str(page * 1000)))
                     require(isinstance(rows, list) and len(rows) <= 1000)
                     done = len(rows) < 1000
+                # Offset pagination may shift while new receipts arrive.
+                # Never call an overlapping page a complete history.
+                current = {str(row["tranId" if direction else "id"]) for row in rows}
+                require(seen.isdisjoint(current), "conflict")
+                seen.update(current)
                 for row in rows:
                     add(_settled(row, action))
                 if done:
@@ -87,9 +94,13 @@ async def read_movements(wire, start: int, end: int):
         # OKX trading balances change at the transfer between funding and
         # trading accounts. Deposits into the separate funding account do not count twice.
         fields = dict(type="1", begin=str(start * 1000), end=finish, limit="100")
+        seen = set()
         for _ in range(5):
             rows = await wire.request("bills", fields)
             require(isinstance(rows, list) and len(rows) <= 100)
+            current = {row["billId"] for row in rows}
+            require(seen.isdisjoint(current), "conflict")
+            seen.update(current)
             for row in rows:
                 require(row["type"] == "1" and row["subType"] in ("11", "12"))
                 item = Movement(id=row["billId"], kind="transfer", at=int(row["ts"]) // 1000,

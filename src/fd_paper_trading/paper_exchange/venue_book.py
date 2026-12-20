@@ -99,3 +99,40 @@ def statement(opening, closing, postings):
             result.append(dict(asset=asset, opening=start, closing=end, expected=money(expected),
                                difference=money(Decimal(end) - expected), **{k: money(v) for k, v in sums.items()}))
     return result
+
+
+def checkpoints(prior, previous, lines, postings, at):
+    """Preserve unexplained cash observations even if today's net change later becomes zero.
+
+    Only a receipt can close a gap. Replay in event order and group legs of
+    the same receipt before comparing, including fees paid in the base asset.
+    """
+    with localcontext() as ctx:
+        ctx.prec = 120
+        by_asset = {r["asset"]: r for r in lines}
+        balances = {r["asset"]: Decimal(r["opening"]) for r in lines}
+        reached = defaultdict(set)
+        for receipt in postings:
+            changed = set()
+            for leg in receipt["legs"]:
+                asset = leg["asset"]
+                if Decimal(leg["amount"]):
+                    balances[asset] += Decimal(leg["amount"])
+                    changed.add(asset)
+            for asset in changed:
+                reached[asset].add(balances[asset])
+        outstanding = []
+        for gap in prior:
+            asset = gap["asset"]
+            if Decimal(gap["observed"]) in reached[asset]:
+                continue
+            outstanding.append(gap)
+        for asset, row in by_asset.items():
+            observed, difference = Decimal(row["closing"]), Decimal(row["difference"])
+            delta = observed - Decimal(previous.get(asset, "0"))
+            # An event can precede the reported balance. Only retain an
+            # unexplained observation when the balance itself moved further.
+            if delta * difference > 0 and observed not in reached[asset]:
+                outstanding.append(dict(asset=asset, at=at, observed=row["closing"], expected=row["expected"],
+                                        difference=row["difference"]))
+        return outstanding

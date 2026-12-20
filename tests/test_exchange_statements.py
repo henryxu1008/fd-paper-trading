@@ -39,7 +39,7 @@ async def test_cash_reader_spot_wallet_only_and_no_raw_fields_or_mutating_calls(
     at = int(time.time()) - 10
     row = dict(id="88", coin="USDT", walletType=0, status=1, amount="10", insertTime=at * 1000,
                address="forbidden", txId="forbidden")
-    handlers["GET", "/sapi/v1/capital/deposit/hisrec"] = [row, row | {"walletType": 1}, row | {"status": 0}]
+    handlers["GET", "/sapi/v1/capital/deposit/hisrec"] = [row, row | {"id": "89", "walletType": 1}, row | {"id": "90", "status": 0}]
     handlers["GET", "/sapi/v1/capital/withdraw/history"] = [row | dict(
         status=6, completeTime=datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%d %H:%M:%S"), transactionFee="0.5")]
     handlers["GET", "/sapi/v1/asset/transfer"] = lambda r: dict(total=1, rows=[dict(
@@ -254,3 +254,23 @@ async def test_partial_execution_invalidates_previous_cash_until_missing_order_i
     assert (await desk(v))["writable"]
     item = (await report(v))["statement"]
     assert not item["blocked"] and item["count"] == 1 and item["entries"][0]["order_id"] == "41"
+
+
+async def test_offsetting_unexplained_transfers_do_not_hide_intraday_discrepancy(armed):
+    v = armed
+    data = v.client_stub.read.return_value
+    at = access.now()
+    data.update(balances=[balance("USDT", "1070", "1")])
+    await post(v, "sync")
+    data.update(balances=[balance("USDT", "1000", "1")])
+    await post(v, "sync")
+    await post(v, "sync")
+    day = (await report(v))["statement"]
+    assert by_asset(day)["USDT"]["difference"] == "0"
+    assert day["issues"] == ["intraday_gap"] and day["blocked"]
+    assert day["gaps"][0]["difference"] == "70"
+    await post(v, "orders", ticket(), 409)
+    data["movements"] = [change("1", "70", at), change("2", "-70", at)]
+    await post(v, "sync")
+    assert (await desk(v))["writable"]
+    assert not (await report(v))["statement"]["gaps"]
