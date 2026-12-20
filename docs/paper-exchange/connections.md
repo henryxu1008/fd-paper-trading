@@ -14,7 +14,15 @@
 
 ## 选择 OKX 模拟盘站点
 
-登录 OKX，在「交易 → 模拟交易」内点击头像，打开「模拟交易 API」，创建专用密钥。详见[欧易 API 常见问题](https://www.okx.com/zh-hans/help/api-faq)。API 口令是创建密钥时设置的密码短语。不要输入交易所登录密码。整个流程无需充值。
+登录 OKX，在「交易 → 模拟交易」内点击头像，打开「模拟交易 API」，创建专用密钥。详见[欧易 API 常见问题](https://www.okx.com/zh-hans/help/api-faq)。操作前核对页面有「模拟交易」或「Demo trading」标识。选择 API trading，只勾选 Read 和 Trade，不勾选 Withdraw 或 Transfer。
+
+| 本机启动提示 | 来源 |
+| --- | --- |
+| `KEY` | 创建成功后由 OKX 显示的 API Key |
+| `SECRET` | 同一结果页的 Secret Key |
+| `PASSPHRASE` | 申请 API 时自己设置的 Passphrase。请与本机登录密码、OKX 登录密码分开 |
+
+若提示「Complete identity verification to access this feature」，请在 OKX 官方页面由本人完成身份验证，或暂停申请。更改本机站点不能更改账户所属地区。模拟单只使用模拟余额，遇到要求充值的提示时请先停止并核实是否处在模拟环境。
 
 按[账户注册站点](https://www.okx.com/docs-v5/en/)选择下表中的值。服务端只使用一个固定目标，不会根据 IP、语言或接口错误自动切换。不要将密钥在不同站点间试用。
 

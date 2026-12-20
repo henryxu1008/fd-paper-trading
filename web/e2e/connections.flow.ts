@@ -23,6 +23,9 @@ test("guard exchange test orders behind configuration and verify the external ve
   await expect(button("核对模拟委托")).toHaveCount(0);
   await panel.getByRole("button", { name: /OKX Demo/ }).click();
   await expect(panel.getByText("FD_SANDBOX_OKX_PASSPHRASE")).toBeVisible();
+  await panel.getByText("三项模拟盘凭据在哪里获取？").click();
+  await expect(panel.getByText(/若提示身份认证/)).toBeVisible();
+  await expect(panel.locator(".venue-setup input")).toHaveCount(0);
   await width();
 
   // Simulate a configured exchange within this browser only. No venue

@@ -67,6 +67,10 @@ it("isolates the test account and resets the ticket when switching to an unconfi
   expect(screen.getByText("FD_SANDBOX_OKX_OWNER=" + wallet.user.id)).toBeVisible();
   expect(screen.getByText("FD_SANDBOX_OKX_PASSPHRASE")).toBeVisible();
   expect(screen.getByText("FD_SANDBOX_OKX_SITE=global")).toBeVisible();
+  fireEvent.click(screen.getByText("三项模拟盘凭据在哪里获取？"));
+  expect(screen.getByText(/自己设置 Passphrase/)).toBeVisible();
+  expect(screen.getByText(/复制 API Key 和 Secret Key/)).toBeVisible();
+  expect(screen.getByText(/若提示身份认证/)).toBeVisible();
   expect(screen.getByRole("link", { name: /打开 OKX 模拟盘 API/ }))
     .toHaveAttribute("href", "https://www.okx.com/account/my-api?go-demo-trading=1");
   expect(screen.queryByRole("textbox")).toBeNull();

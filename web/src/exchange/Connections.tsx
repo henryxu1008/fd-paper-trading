@@ -27,6 +27,14 @@ function Setup({ owner, connection, site = "global" }: { owner: string; connecti
     <p>{w("help")}</p>
     {connection.venue === "okx" && <>
       <p>{w("okxHelp")}</p>
+      <details className="okx-credentials">
+        <summary>{w("okxWhere")}</summary>
+        <ol>
+          <li>{w("okxPhrase")}</li>
+          <li>{w("okxKeys")}</li>
+          <li>{w("okxVerify")}</li>
+        </ol>
+      </details>
       <a className="text-action" href="https://www.okx.com/account/my-api?go-demo-trading=1"
         target="_blank" rel="noreferrer">{w("okxApply")} ↗</a>
     </>}
