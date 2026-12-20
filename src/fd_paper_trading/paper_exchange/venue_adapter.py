@@ -8,15 +8,20 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 DEFAULT_SPOT = ("BTCUSDT", "ETHUSDT")
+MAX_SPOT = 6
 SWAPS = DEFAULT_SPOT
 SYMBOL_PATTERN = r"^[A-Z0-9]{2,8}USDT$"
 Symbol = Annotated[str, Field(pattern=SYMBOL_PATTERN)]
 Venue = Literal["binance", "okx"]
 
 
+def valid_spot_symbol(value: str) -> bool:
+    return isinstance(value, str) and value != "USDTUSDT" and bool(re.fullmatch(SYMBOL_PATTERN, value))
+
+
 def spot_symbols(values: tuple[str, ...]) -> tuple[str, ...]:
-    if (not 1 <= len(values) <= 6 or len(set(values)) != len(values)
-            or any(not re.fullmatch(SYMBOL_PATTERN, s) or s == "USDTUSDT" for s in values)):
+    if (not 1 <= len(values) <= MAX_SPOT or len(set(values)) != len(values)
+            or not all(valid_spot_symbol(s) for s in values)):
         raise ValueError("Invalid spot watchlist")
     return values
 

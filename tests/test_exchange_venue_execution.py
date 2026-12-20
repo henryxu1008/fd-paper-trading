@@ -231,6 +231,25 @@ async def test_old_terminal_order_is_not_an_okx_rehearsal(account):
     v.client_stub.place.assert_not_awaited()
 
 
+async def test_removed_pair_unimported_local_order_still_gets_history_and_original_cancel(armed, configure):
+    v, order = armed, ticket()
+    await post(v, "orders", order)
+    configure(entry(v.uid, id="desk", max_order="100", max_daily="150", write_env="FD_FIXTURE_WRITER",
+                    spot_symbols=["ETHUSDT"]))
+    v.client_stub.read.return_value.update(instruments=[], events=[])
+    await post(v, "sync")
+    assert v.client_stub.read.await_args.kwargs["history_symbols"] == ("BTCUSDT",)
+    assert not (await desk(v))["armed"]
+
+    path = "orders/" + order["request_id"]
+    await post(v, path + "/cancel", PASSWORD)
+    assert v.client_stub.cancel.await_args.args[-2:] == ("BTCUSDT", "42")
+    await post(v, path + "/refresh")
+    await post(v, "sync")
+    assert v.client_stub.read.await_args.kwargs["history_symbols"] == ()
+    assert (await desk(v))["orders"][0]["status"] == "canceled"
+
+
 async def test_unknown_does_not_retry_and_late_fill_wins_over_cancel(armed):
     v = armed
     v.client_stub.place.side_effect = VenueError("unavailable")

@@ -157,6 +157,29 @@ def _validate(raw: dict) -> tuple[dict, list[Event], int | None]:
     return data, result.events, result.history_through
 
 
+def _unresolved():
+    return ((VenueEvent.data["kind"].astext == "order")
+            & VenueEvent.data["status"].astext.in_(("open", "partial", "unknown")))
+
+
+async def _history_symbols(db: AsyncSession, account: Account) -> tuple[str, ...]:
+    # An imported order may never have been submitted by this app. Conversely
+    # a local intent may still be absent from the exchange's history feed.
+    from .execution import TERMINAL
+    from .venue_control import VenueOrder
+
+    imported = select(VenueEvent.data["symbol"].astext).where(
+        VenueEvent.user_id == account.owner, VenueEvent.binding == account.binding,
+        VenueEvent.data["product"].astext == "spot", _unresolved(),
+    )
+    local = select(VenueOrder.fields["symbol"].astext).where(
+        VenueOrder.owner == account.owner, VenueOrder.binding == account.binding,
+        VenueOrder.fields["product"].astext == "spot", VenueOrder.status.not_in(TERMINAL),
+    )
+    symbols = await db.scalars(imported.union(local))
+    return tuple(sorted(set(symbols).difference(account.spot_symbols)))
+
+
 async def _history(db: AsyncSession, account: Account, events: list[Event], *, caught_up=True) -> bool:
     """Overlap may repeat a fill or advance an order. Never rewrite a disputed payment."""
     incoming = [(f"{e.kind}:{e.product}:{e.symbol}:{e.id}", e) for e in events]
@@ -165,10 +188,7 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
     if caught_up:
         # A previously open order may predate every history page, especially
         # after outages. Its absence cannot prove a fill or cancellation.
-        needed = or_(needed, (
-            (VenueEvent.data["kind"].astext == "order")
-            & VenueEvent.data["status"].astext.in_(("open", "partial", "unknown"))
-        ))
+        needed = or_(needed, _unresolved())
     rows = await db.scalars(select(VenueEvent).where(
         VenueEvent.user_id == account.owner, VenueEvent.binding == account.binding,
         needed,
@@ -240,6 +260,7 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
     revision = row.revision
     row.busy_until = started + 120
     since = max((row.cursor or 0) - 60, 0)
+    history_symbols = await _history_symbols(db, account)
     # A newly monitored pair needs its own first-day overlap. Never advance
     # an older cursor or discard a backlog when changing credentials.
     if row.read_key and row.read_key != account.key_id():
@@ -252,7 +273,7 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
             client = account.client()
             if await client.identity(write=False) != account.uid:
                 raise VenueError("conflict")
-            data, events, through = _validate(await client.read(since))
+            data, events, through = _validate(await client.read(since, history_symbols=history_symbols))
             if through is not None and (data["complete"] or not since + 60 < through <= started):
                 raise VenueError("unavailable")
     except VenueError as exc:

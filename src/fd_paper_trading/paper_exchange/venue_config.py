@@ -12,7 +12,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, StrictInt, field_validator
 
-from .venue_adapter import Adapter, DEFAULT_SPOT, Site, Symbol
+from .venue_adapter import Adapter, DEFAULT_SPOT, MAX_SPOT, Site, Symbol
 from .venue_client import VenueClient, VenueError
 
 Prefix = Annotated[str, Field(pattern=r"^FD_[A-Z][A-Z0-9_]{0,59}$")]
@@ -42,7 +42,7 @@ class Account(BaseModel):
     owner: UUID
     venue: Literal["binance", "okx"]
     site: Site = Site.GLOBAL
-    spot_symbols: tuple[Symbol, ...] = Field(default=DEFAULT_SPOT, min_length=1, max_length=6)
+    spot_symbols: tuple[Symbol, ...] = Field(default=DEFAULT_SPOT, min_length=1, max_length=MAX_SPOT)
     private_stream: StrictBool = False
     uid: str = Field(pattern=r"^[1-9][0-9]{0,63}$", repr=False, exclude=True)
     read_env: Prefix = Field(repr=False, exclude=True)

@@ -73,11 +73,11 @@ class VenueClient:
         self._grant(False)
         await listen(self._wire.adapter, self._wire._apis, str(self._account["uid"]), notify)
 
-    async def read(self, since: int) -> dict:
+    async def read(self, since: int, *, history_symbols: tuple[str, ...] = ()) -> dict:
         from .venue_client_read import read_account
 
         self._grant(False)
-        return await read_account(self._wire, self._account, since)
+        return await read_account(self._wire, self._account, since, history_symbols=history_symbols)
 
     async def preflight(self, fields: dict) -> dict | None:
         """Run every remote read before the service rechecks its local kill switch."""

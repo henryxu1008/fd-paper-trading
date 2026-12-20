@@ -2,7 +2,7 @@
 import asyncio
 import json
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -16,8 +16,8 @@ from test_exchange_connections import call, configure as credentials, intent
 from test_exchange_rehearsal import FUNDS, PERM, ROOT, SPEC, START, desk, market, ok as replies
 from test_exchange_sandbox import wire
 from test_exchange_venue_accounts import configure, entry
-from test_exchange_venue_client import OKX, SPOT, ok, okx_read, wire as transport
-from test_paper_exchange import venue
+from test_exchange_venue_client import OKX, SPOT, binance_read, ok, okx_read, wire as transport
+from test_paper_exchange import venue, wallet
 
 
 @pytest.mark.parametrize("values", [
@@ -60,6 +60,69 @@ async def test_live_spot_markets_stay_on_account_site_and_do_not_inherit_demo(tr
     await client.identity()
     with pytest.raises(VenueError):
         await client.read(0)
+
+
+@pytest.mark.parametrize("provider", ["okx", "binance"])
+async def test_removed_market_is_history_only_until_original_order_is_final(venue, transport, configure, provider):
+    uid = UUID((await wallet(venue))["user"]["id"])
+    profile = entry(uid, venue=provider, uid="4242")
+    configure(profile)
+    calls, handlers = transport
+    now = (int(time.time()) - 5) * 1000
+    if provider == "binance":
+        binance_read(handlers)
+        opened, history = "/api/v3/openOrders", "/api/v3/allOrders"
+        handlers["GET", "/api/v3/myTrades"] = []
+        pending = dict(orderId=45, symbol="BTCUSDT", status="PARTIALLY_FILLED", price="20000",
+                       side="SELL", updateTime=now, origQty="1", executedQty="0.3")
+        done = dict(pending, status="CANCELED", updateTime=now + 1000)
+        match = lambda r: r.url.query.get("symbol") == "BTCUSDT"
+        rows = lambda *items: list(items)
+    else:
+        okx_read(handlers)
+        handlers["GET", "/api/v5/account/config"] = ok(dict(OKX, acctLv="1"))
+        opened, history = "/api/v5/trade/orders-pending", "/api/v5/trade/orders-history"
+        handlers["GET", "/api/v5/trade/orders-history-archive"] = ok()
+        handlers["GET", "/api/v5/trade/fills-history"] = ok()
+        pending = dict(instId="BTC-USDT", instType="SPOT", ordId="45", state="partially_filled", uTime=str(now),
+                       cTime=str(now), side="sell", px="20000", sz="1", accFillSz="0.3")
+        done = dict(pending, state="canceled", uTime=str(now + 1000))
+        match = lambda r: r.url.query.get("instId") == "BTC-USDT"
+        rows = ok
+
+    handlers["GET", opened] = lambda r: rows(pending) if match(r) else rows()
+    handlers["GET", history] = rows()
+    async with venue.app.state.db.session_factory() as db:
+        original, = venue_accounts.accounts(uid)
+        await venue_accounts.sync(db, original)
+        assert (await venue_accounts.latest(db, original))["matched"]
+        configure({**profile, "spot_symbols": ["ETHUSDT"]})
+        current, = venue_accounts.accounts(uid)
+        assert not current.adapter.supports("spot", "BTCUSDT")
+        if provider == "binance":
+            handlers["GET", "/api/v3/exchangeInfo"]["symbols"].pop(0)
+            handlers["GET", "/api/v3/ticker/price"].pop(0)
+
+        # A missing page must keep the pair in recovery, never manufacture a cancel.
+        handlers["GET", opened] = rows()
+        calls.clear()
+        await venue_accounts.sync(db, current)
+        assert not (await venue_accounts.latest(db, current))["matched"]
+        assert any(r.url.path == opened and match(r) for r in calls)
+        assert all(r.method == "GET" for r in calls)
+        assert not any("BTC" in str(r.url.query) for r in calls
+                       if r.url.path.endswith(("/exchangeInfo", "/ticker/price", "/instruments", "/ticker")))
+
+        handlers["GET", history] = lambda r: rows(done) if match(r) else rows()
+        await venue_accounts.sync(db, current)
+        page = await venue_accounts.latest(db, current)
+        assert page["matched"] and [i["symbol"] for i in page["instruments"]] == ["ETHUSDT"]
+        row = await db.get(venue_accounts.VenueEvent, (uid, current.binding, "order:spot:BTCUSDT:45"))
+        assert row.data["status"] == "canceled" and row.data["filled"] == "0.3"
+
+        calls.clear()
+        await venue_accounts.sync(db, current)
+        assert not any(match(r) for r in calls)
 
 
 async def test_read_and_execution_transports_cannot_be_repointed_to_demo(transport):

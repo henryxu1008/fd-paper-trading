@@ -6,7 +6,7 @@ import time
 from decimal import Decimal, localcontext
 
 from .order_wire import _BINANCE_STATES, _OKX_STATES
-from .venue_adapter import SWAPS, okx_id
+from .venue_adapter import MAX_SPOT, SWAPS, okx_id, valid_spot_symbol
 from .venue_markets import read_markets, spot_rules, swap_rules
 from .venue_client_transport import VenueError, require
 
@@ -283,9 +283,18 @@ class _Import:
                 ))
         return _rows(balances["details"])
 
-    async def run(self):
+    async def run(self, history_symbols):
+        # Removed markets stay read-only until every outstanding order is
+        # settled. Never add them to quotes, tradable instruments or preflight.
+        require(all(valid_spot_symbol(symbol) for symbol in history_symbols), "configuration")
+        retired = sorted(set(history_symbols).difference(self.wire.adapter.symbols))
         binance = self.wire.binance
         rows = await self.binance() if binance else await self.okx()
+        for start in range(0, len(retired), MAX_SPOT):
+            await read_markets(*(
+                self._binance_events(s) if binance else self._okx_events(s, "spot", okx_id(s))
+                for s in retired[start:start + MAX_SPOT]
+            ))
         balances = []
         for row in rows:
             asset = row["asset" if binance else "ccy"]
@@ -313,11 +322,11 @@ class _Import:
         return snapshot
 
 
-async def read_account(wire, account, since):
+async def read_account(wire, account, since, *, history_symbols=()):
     try:
         with localcontext() as ctx:
             ctx.prec = 72
-            return await _Import(wire, account, since).run()
+            return await _Import(wire, account, since).run(history_symbols)
     except VenueError:
         raise
     except Exception:
