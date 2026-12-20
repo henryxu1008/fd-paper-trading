@@ -374,7 +374,10 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
         if identity_mismatch or error in DENIED:
             await invalidate_access(db, account)
         # Keep the last known observations visible, but revoke trading eligibility.
-        row.data = {**row.data, "matched": False, "complete": False, "changes": ["sync_failed"]}
+        failures = ["sync_failed"]
+        if "restore_required" in row.data.get("changes", ()) or row.data.get("restoring"):
+            failures.append("restore_required")
+        row.data = {**row.data, "matched": False, "complete": False, "changes": failures}
         await db.commit()
         raise VenueError(error)
 

@@ -88,6 +88,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
             "exchange_sandbox_orders", "exchange_demo_rehearsals", "exchange_venue_order_changes",
             "exchange_venue_snapshots", "exchange_venue_events", "exchange_venue_controls", "exchange_venue_orders",
             "exchange_venue_plans", "exchange_venue_audit",
+            "exchange_venue_days", "exchange_venue_postings", "exchange_venue_amendments",
             "exchange_wallets", "exchange_holdings", "exchange_trades", "exchange_entries", "exchange_following",
         }
         assert len(LocalExerciseBase.metadata.tables) == 6
@@ -103,10 +104,13 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 for path in ("/assistant", "/community/portal", "/admin/analytics", "/developer/keys",
                              "/developer/orders", "/developer/webhooks", "/discipline", "/journal/copy-1",
-                             "/connections", "/venues"):
+                             "/connections", "/venues", "/venues/desk/statements"):
                     assert (await client.get(BASE + path)).status_code == 404
                 # The optional built SPA has a catch-all GET route that returns
                 # method-not-allowed for POST. Without that build there is no route.
+                for path in ("/venues/desk/statements/00000000-0000-0000-0000-000000000001/ticket",
+                             "/venues/desk/orders/00000000-0000-0000-0000-000000000002/amend"):
+                    assert (await client.post(BASE + path, json={})).status_code in (404, 405)
                 response = await client.post(BASE + "/assistant", json={"question": "Explain the current market"})
                 assert response.status_code in (404, 405)
     finally:

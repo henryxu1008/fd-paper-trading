@@ -1,4 +1,5 @@
 """Exact, currency-preserving journal entries. Market marks never enter the cash ledger."""
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from decimal import Decimal, localcontext
 
@@ -111,7 +112,7 @@ def checkpoints(prior, previous, lines, postings, at):
         ctx.prec = 120
         by_asset = {r["asset"]: r for r in lines}
         balances = {r["asset"]: Decimal(r["opening"]) for r in lines}
-        reached = defaultdict(set)
+        times, values = defaultdict(list), defaultdict(list)
         for receipt in postings:
             changed = set()
             for leg in receipt["legs"]:
@@ -120,11 +121,22 @@ def checkpoints(prior, previous, lines, postings, at):
                     balances[asset] += Decimal(leg["amount"])
                     changed.add(asset)
             for asset in changed:
-                reached[asset].add(balances[asset])
+                times[asset].append(receipt["at"])
+                values[asset].append(balances[asset])
+
+        def evidenced(asset, observed, when):
+            # An unrelated round trip earlier or later in the day cannot
+            # explain this observation. The imported timestamps resolve to
+            # seconds, so allow an intermediate state in the same second.
+            instants = times[asset]
+            start = bisect_left(instants, when)
+            end = bisect_right(instants, when, lo=start)
+            return observed in values[asset][max(start - 1, 0):end]
+
         outstanding = []
         for gap in prior:
             asset = gap["asset"]
-            if Decimal(gap["observed"]) in reached[asset]:
+            if evidenced(asset, Decimal(gap["observed"]), gap["at"]):
                 continue
             outstanding.append(gap)
         for asset, row in by_asset.items():
@@ -132,7 +144,7 @@ def checkpoints(prior, previous, lines, postings, at):
             delta = observed - Decimal(previous.get(asset, "0"))
             # An event can precede the reported balance. Only retain an
             # unexplained observation when the balance itself moved further.
-            if delta * difference > 0 and observed not in reached[asset]:
+            if delta * difference > 0 and not evidenced(asset, observed, at):
                 outstanding.append(dict(asset=asset, at=at, observed=row["closing"], expected=row["expected"],
                                         difference=row["difference"]))
         return outstanding

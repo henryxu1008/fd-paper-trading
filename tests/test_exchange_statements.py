@@ -179,6 +179,10 @@ async def test_cumulative_order_proof_and_restored_cash_are_independent_of_marke
     async with v.state.db.session_factory.begin() as db:
         row = await db.get(service.VenueSnapshot, (v.uid, a.binding))
         row.data = dict(row.data, complete=False, matched=False, changes=["restore_required"])
+    v.client_stub.read.side_effect = VenueError("unavailable")
+    await post(v, "sync", expected=503)
+    assert "restore_required" in (await desk(v))["changes"]
+    v.client_stub.read.side_effect = None
     at = access.now()
     order = event("order", product="spot", filled="0.1", quantity="0.1", price="10", fee=None, fee_asset=None, at=at)
     data.update(events=[order], balances=[balance("USDT", "999", "1"), balance("BTC", "0.1", "10")])
@@ -274,3 +278,33 @@ async def test_offsetting_unexplained_transfers_do_not_hide_intraday_discrepancy
     await post(v, "sync")
     assert (await desk(v))["writable"]
     assert not (await report(v))["statement"]["gaps"]
+
+
+async def test_only_receipts_covering_the_observed_time_can_resolve_a_gap(account, monkeypatch):
+    v = account
+    a, = service.accounts(v.uid)
+    start = 1_800_000_000 // statements.DAY * statements.DAY + 600
+    now = start
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        for delta, quantity in [(30, "1070"), (40, "1000")]:
+            now = start + delta
+            data.update(balances=[balance("USDT", quantity, "1")])
+            await service.sync(db, a)
+        # Earlier and later pairs replay through 1070 but neither accounts
+        # for the observed increase at second 30.
+        now = start + 90
+        data["movements"] = [change(i, "70" if i % 2 else "-70", start + t)
+                             for i, t in enumerate([10, 12, 60, 70], 1)]
+        await service.sync(db, a)
+        statement = (await statements.report(db, a))["statement"]
+        assert statement["blocked"] and by_asset(statement)["USDT"]["difference"] == "0"
+        assert statement["gaps"][0]["at"] == start + 30
+        assert not (await service.latest(db, a))["matched"]
+        data["movements"].extend([change(5, "70", start + 25), change(6, "-70", start + 35)])
+        await service.sync(db, a)
+        statement = (await statements.report(db, a))["statement"]
+        assert statement["count"] == 6 and not statement["gaps"]
+        assert (await service.latest(db, a))["matched"]
