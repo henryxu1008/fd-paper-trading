@@ -891,3 +891,34 @@ async def test_opening_evidence_is_not_lost_when_receipts_arrive_on_another_day(
                 assert {p["id"] for p in item["entries"]} == ids
                 assert not item["blocked"] and not item["gaps"]
                 assert by_asset(item)["USDT"]["difference"] == "0"
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+async def test_unexplained_intermediate_balance_survives_convergence_to_a_larger_receipt(
+    account, monkeypatch, sign,
+):
+    v = account
+    a, = service.accounts(v.uid)
+    now = start = 1_800_000_000 // statements.DAY * statements.DAY + 3600
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        # A single transfer cannot explain a balance half way to the
+        # resulting total, even if the next reading reaches that total.
+        data["movements"] = [change(1, str(20 * sign), start + 20)]
+        for offset, amount in [(30, 10), (40, 20), (50, 20)]:
+            now = start + offset
+            data["balances"] = [balance("USDT", str(1000 + amount * sign), "1")]
+            await service.sync(db, a)
+        day = (await statements.report(db, a))["statement"]
+        assert by_asset(day)["USDT"]["difference"] == "0"
+        assert day["blocked"] and day["issues"] == ["intraday_gap"]
+        assert [(g["at"], g["observed"]) for g in day["gaps"]] == [(start + 30, str(1000 + sign * 10))]
+        assert not (await service.latest(db, a))["matched"]
+        # Only receipts covering that intermediate reading clear it.
+        data["movements"].extend([change(2, str(-sign * 10), start + 25), change(3, str(sign * 10), start + 35)])
+        now += 20
+        await service.sync(db, a)
+        assert (await service.latest(db, a))["matched"]
+        assert not (await statements.report(db, a))["unresolved"]

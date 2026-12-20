@@ -182,8 +182,9 @@ def checkpoints(prior, previous, lines, postings, at, *, observed_from=None, cas
         for asset, row in by_asset.items():
             observed, difference = Decimal(row["closing"]), Decimal(row["difference"])
             delta = observed - Decimal(previous.get(asset, "0"))
-            # An event can precede the reported balance. Only retain an
-            # unexplained observation when the balance itself moved further.
+            # An unchanged balance can lag a receipt. Once it moves, the
+            # observed amount must be reachable through whole receipts,
+            # including when it moves only partway to the expected close.
             # OKX returns trading balances and swap positions on separate
             # requests. A later positions read cannot explain earlier cash.
             requested, through = observed_from, at
@@ -192,7 +193,7 @@ def checkpoints(prior, previous, lines, postings, at, *, observed_from=None, cas
                     requested = cash_through
                 else:
                     through = cash_through
-            if delta * difference > 0 and not evidenced(asset, observed, through, requested):
+            if delta and difference and not evidenced(asset, observed, through, requested):
                 gap = dict(asset=asset, at=through, observed=row["closing"], expected=row["expected"],
                            difference=row["difference"])
                 if requested is not None and requested < through:
