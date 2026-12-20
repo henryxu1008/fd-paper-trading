@@ -201,24 +201,47 @@ def checkpoints(prior, previous, lines, postings, at, *, observed_from=None, cas
         return outstanding
 
 
-def receipts_after_sample(receipts, lines, cash_through):
+def informational(item):
+    """Retain a reported payment with zero settlement without making it a possible balance change."""
+    return not item.get("incomplete") and not any(Decimal(leg["amount"]) for leg in item["legs"])
+
+
+def _possible_cut(batch, chosen, earliest, latest):
+    # An untimed receipt can occur anywhere within its timestamp second.
+    before = max((earliest[i] for i in batch if i not in chosen), default=(-1, 0))
+    after = min((latest[i] for i in batch if i in chosen), default=(float("inf"), 0))
+    return before <= after
+
+
+def receipts_after_sample(receipts, lines, cash_through, *, following=(), next_cash=None, corroborate=None):
     """Identify the unique chronological suffix missing from the sampled balance.
 
     History can be newer than the balance sampled in the same second. Match
     a whole receipt across all its currencies. A payment already in the
     opening cannot also explain an unrelated later movement.
+
+    A receipt on the second read may itself settle after sampling. The
+    residual is the first read's suffix minus the second read's suffix.
+    Respect each read's order independently and return only the first set.
     """
+    split = len(receipts)
+    affected = {leg["asset"] for p in receipts for leg in p["legs"]}
+    tail = [p for p in following if not informational(p) and any(leg["asset"] in affected for leg in p["legs"])]
+    if tail and split + len(tail) > 12:
+        return None
     with localcontext() as ctx:
         ctx.prec = 120
         changes, earliest, latest = [], [], []
         required, excluded = set(), set()
         assets = set()
-        for index, item in enumerate(receipts):
+        for index, item in enumerate([*receipts, *tail]):
+            original = index < split
+            cash = cash_through if original else next_cash
             if item.get("incomplete"):
                 return None
             legs = defaultdict(Decimal)
             for leg in item["legs"]:
-                legs[leg["asset"]] += Decimal(leg["amount"])
+                legs[leg["asset"]] += Decimal(leg["amount"]) * (1 if original else -1)
             changes.append(legs)
             assets.update(legs)
             at = item["at"]
@@ -229,13 +252,13 @@ def receipts_after_sample(receipts, lines, cash_through):
                 if not value:
                     continue
                 if asset.startswith("SWAP:"):
-                    if at < cash_through:
+                    if at < cash:
                         excluded.add(index)
-                elif at > cash_through:
+                elif at > cash:
                     required.add(index)
 
         missing = {r["asset"]: Decimal(r["difference"]) for r in lines if r["asset"] in assets}
-        if not any(missing.values()) and not required:
+        if not any(missing.values()) and not required and not tail and (not corroborate or corroborate(set())):
             return set()
         if required & excluded:
             return None
@@ -260,33 +283,32 @@ def receipts_after_sample(receipts, lines, cash_through):
                     )):
                         return None
                     cutoff = i
-            return set(range(cutoff, len(changes))) if cutoff is not None else None
+            if cutoff is None:
+                return None
+            chosen = set(range(cutoff, len(changes)))
+            return chosen if not corroborate or corroborate(chosen) else None
 
         match = None
         optional = candidates - required - excluded
         for n in range(len(optional) + 1):
             for part in combinations(optional, n):
                 chosen = required.union(part)
-                if not chosen:
+                if not _possible_cut(range(split), chosen, earliest, latest):
                     continue
-                # Untimed receipts may occur anywhere within their second.
-                before = max((earliest[i] for i in candidates - chosen), default=(-1, 0))
-                if before > min(latest[i] for i in chosen):
+                if tail and not _possible_cut(range(split, len(changes)), chosen, earliest, latest):
                     continue
                 if all(sum(changes[i].get(asset, 0) for i in chosen) == missing.get(asset, 0)
                        for asset in assets):
-                    if match is not None:
+                    booked = {i for i in chosen if i < split}
+                    if corroborate and not corroborate(booked):
+                        continue
+                    if match is not None and match != booked:
                         return None
-                    match = chosen
+                    match = booked
         return match
 
 
-def explains_offset(receipts, entries, gaps, opening, closing, until):
-    """A net-zero batch needs an actual intermediate observation to be booked."""
-    if any(Decimal(r["difference"]) for r in statement({}, {}, receipts)):
-        return False
-    prior = checkpoints(gaps, closing, statement(opening, closing, entries), entries, until)
-    if not prior:
-        return False
-    ordered = sorted(entries + receipts, key=lambda p: (p["at"], p.get("millisecond", 1000)))
-    return not checkpoints(prior, closing, statement(opening, closing, ordered), ordered, until)
+def observes(gaps, opening, entries, until):
+    """Check earlier intraday balances without inventing a new observation."""
+    ordered = sorted(entries, key=lambda p: (p["at"], p.get("millisecond", 1000)))
+    return not checkpoints(gaps, opening, statement(opening, opening, ordered), ordered, until)

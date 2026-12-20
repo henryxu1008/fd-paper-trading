@@ -201,9 +201,13 @@ async def test_cumulative_order_proof_and_restored_cash_are_independent_of_marke
     assert not (await report(v))["unresolved"]
 
 
-async def test_cash_position_and_funding_checks_ignore_unrealized_equity(armed):
+@pytest.mark.parametrize("boundary", [True, False])
+async def test_cash_position_and_funding_checks_ignore_unrealized_equity(armed, monkeypatch, boundary):
     v = armed
-    at = access.now()
+    start = (await report(v))["statement"]["opened_at"]
+    now = access.now() + 5
+    monkeypatch.setattr(access, "now", lambda: now)
+    at = start if boundary else now
     v.client_stub.read.return_value.update(
         balances=[dict(balance("USDT", "1008", "1"), cash="1001.99")],
         positions=[dict(symbol="BTCUSDT", side="SHORT", quantity="1", mark_price="61000", leverage="2",
@@ -270,6 +274,7 @@ async def test_offsetting_unexplained_transfers_do_not_hide_intraday_discrepancy
     await post(v, "sync")
     data.update(balances=[balance("USDT", "1000", "1")])
     await post(v, "sync")
+    reversed_at = (await report(v))["statement"]["through"]
     await post(v, "sync")
     day = (await report(v))["statement"]
     assert by_asset(day)["USDT"]["difference"] == "0"
@@ -278,7 +283,7 @@ async def test_offsetting_unexplained_transfers_do_not_hide_intraday_discrepancy
     await post(v, "orders", ticket(), 409)
     # Use the observation timestamps, independent of time spent in HTTP
     # and database calls across second boundaries.
-    data["movements"] = [change("1", "70", day["gaps"][0]["at"]), change("2", "-70", day["through"])]
+    data["movements"] = [change("1", "70", day["gaps"][0]["at"]), change("2", "-70", reversed_at)]
     await post(v, "sync")
     assert (await desk(v))["writable"]
     assert not (await report(v))["statement"]["gaps"]
@@ -737,19 +742,23 @@ async def test_delayed_opening_payment_must_not_explain_a_later_unrelated_increa
         assert [r["id"] for r in (await statements.report(db, a))["statement"]["entries"]] == ["8"]
 
 
-async def test_late_offset_in_the_opening_second_is_preserved_when_a_change_was_observed(account, monkeypatch):
+@pytest.mark.parametrize("delay", [0, 1])
+async def test_late_offset_in_the_opening_second_is_preserved_when_a_change_was_observed(account, monkeypatch, delay):
     v = account
     a, = service.accounts(v.uid)
     start = now = 1_800_000_000
     monkeypatch.setattr(access, "now", lambda: now)
     data = v.client_stub.read.return_value
     async with v.state.db.session_factory() as db:
-        for value in ("1000", "1070", "1000"):
+        for value in ("1000", "1070"):
             data["balances"] = [balance("USDT", value, "1")]
             await service.sync(db, a)
+        now += delay
+        data["balances"] = [balance("USDT", "1000", "1")]
+        await service.sync(db, a)
         now += 20
         assert not (await service.latest(db, a))["matched"]
-        data["movements"] = [change(1, "70", start, millisecond=50), change(2, "-70", start, millisecond=850)]
+        data["movements"] = [change(1, "70", start, millisecond=50), change(2, "-70", start + delay, millisecond=850)]
         await service.sync(db, a)
         item = (await statements.report(db, a))["statement"]
         assert not item["blocked"] and not item["gaps"] and item["count"] == 2
@@ -773,3 +782,73 @@ async def test_late_receipt_at_yesterdays_close_cannot_cover_an_unrelated_change
         await service.sync(db, a)
         assert not (await service.latest(db, a))["matched"]
         assert (await statements.report(db, a))["statement"]["blocked"]
+
+
+@pytest.mark.parametrize(("lag", "side"), [(0, "incoming"), (2, "incoming"), (2, "outgoing")])
+async def test_late_evidence_retries_both_sides_of_a_retained_utc_cut(account, monkeypatch, lag, side):
+    v = account
+    a, = service.accounts(v.uid)
+    midnight = 1_800_000_000 // statements.DAY * statements.DAY
+    now = midnight - 30
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    earlier_total = "1030" if side == "outgoing" else "1000"
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        now = midnight - 1
+        data.update(movements=[change(7, "70", now)], balances=[balance("USDT", earlier_total, "1")])
+        await service.sync(db, a)
+        now = midnight + 10
+        data.update(movements=[], balances=[balance("USDT", "1100", "1")])
+        await service.sync(db, a)
+        assert not (await service.latest(db, a))["matched"]
+        now += 10
+        data.update(movements=[change(9, "-10", now - 2)], balances=[balance("USDT", "1090", "1")])
+        await service.sync(db, a)
+        assert not (await service.latest(db, a))["matched"]
+    async with v.state.db.session_factory() as db:
+        now += lag * statements.DAY
+        when = midnight + 5 if side == "incoming" else midnight - 10
+        data["movements"] = [change(8, "30", when)]
+        for _ in range(2):
+            await service.sync(db, a)
+            assert (await service.latest(db, a))["matched"]
+            before = await statements.report(db, a, midnight // statements.DAY - 1)
+            after = await statements.report(db, a, midnight // statements.DAY)
+            assert before["unresolved"] is None
+            assert [r["id"] for r in before["statement"]["entries"]] == (["8"] if side == "outgoing" else [])
+            assert {r["id"] for r in after["statement"]["entries"]} == (
+                {"7", "8", "9"} if side == "incoming" else {"7", "9"}
+            )
+            for item in (before, after):
+                assert not item["statement"]["gaps"]
+                assert by_asset(item["statement"])["USDT"]["difference"] == "0"
+
+
+@pytest.mark.parametrize(("at_opening", "second"), [(True, "30"), (False, "30"), (False, "70")])
+async def test_two_sequential_samples_with_payments_after_both_reads(account, monkeypatch, at_opening, second):
+    v = account
+    a, = service.accounts(v.uid)
+    midnight = 1_800_000_000 // statements.DAY * statements.DAY
+    now = midnight - 30
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    async with v.state.db.session_factory() as db:
+        if not at_opening:
+            await service.sync(db, a)
+        now = midnight - 1
+        data["movements"] = [change(7, "70", now)]
+        await service.sync(db, a)
+        now = midnight + 20
+        data.update(balances=[balance("USDT", "1070", "1")], movements=[change(3, second, now)])
+        await service.sync(db, a)
+        assert not (await service.latest(db, a))["matched"]
+        now += statements.DAY
+        data.update(balances=[balance("USDT", str(1070 + int(second)), "1")], movements=[])
+        for _ in range(2):
+            await service.sync(db, a)
+            assert (await service.latest(db, a))["matched"]
+            for day, ids in [(-1, []), (0, ["7"]), (1, ["3"])]:
+                item = (await statements.report(db, a, midnight // statements.DAY + day))["statement"]
+                assert [r["id"] for r in item["entries"]] == ids
+                assert not item["blocked"] and not item["gaps"]
