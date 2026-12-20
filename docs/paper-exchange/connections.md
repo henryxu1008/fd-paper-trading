@@ -94,7 +94,7 @@ Binance 改用 `-BinanceTestnetOwner $ownerId`。也可同时指定两个账户�
 
 [订单记录](../../src/fd_paper_trading/paper_exchange/connections.py)在出站前提交，释放账户锁，按用户与请求编号去重。相同请求返回已保存的记录，更换交易所或参数返回冲突。网络调用不持有钱包锁。迟到响应必须匹配操作版本、原委托号和累计成交量。
 
-[适配器](../../src/fd_paper_trading/paper_exchange/sandbox.py)复用 [pybotters](https://github.com/pybotters/pybotters) 的签名和 aiohttp 的客户端中间件。仅在第三方请求时加载。Binance 固定为 `testnet.binance.vision`，OKX 使用[固定站点列表](../../src/fd_paper_trading/paper_exchange/demo_site.py)，每个请求都校验 `x-simulated-trading: 1`。签名后检查目标，禁止重定向。通用服务的实盘发单仍关闭，停止路由不会把远端订单直接标记为已撤。
+[适配器](../../src/fd_paper_trading/paper_exchange/sandbox.py)复用 [pybotters](https://github.com/pybotters/pybotters) 的签名和 aiohttp 的客户端中间件。仅在第三方请求时加载。Binance 固定为 `testnet.binance.vision`，OKX 使用[固定站点列表](../../src/fd_paper_trading/paper_exchange/venue_adapter.py)，每个请求都校验 `x-simulated-trading: 1`。签名后检查目标，禁止重定向。通用服务的实盘发单仍关闭，停止路由不会把远端订单直接标记为已撤。
 
 | 验收层次 | 覆盖范围 |
 | --- | --- |
