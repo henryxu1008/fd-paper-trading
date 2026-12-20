@@ -6,8 +6,7 @@ from uuid import uuid5
 from sqlalchemy import select
 from sqlalchemy.orm import lazyload
 
-from . import access, strategies, venue_accounts
-from .execution import TERMINAL
+from . import access, strategies, venue_accounts, venue_linked
 from .models import CopyPlan, Entry, Wallet
 from .venue_adapter import DEFAULT_SPOT
 from .venue_client import VenueError
@@ -162,9 +161,9 @@ async def _cycle(db, state, a):
         return 0
     plans = (await db.execute(scoped(Plan, a).with_only_columns(Plan.id, Plan.status, Plan.epoch))).all()
     cancelled = {p.id for p in plans if p.status == "exited"}
-    work = (await db.execute(scoped(VenueOrder, a).where(
-        VenueOrder.status.not_in(TERMINAL), VenueOrder.busy_until <= access.now(),
-    ).with_only_columns(VenueOrder.request_id, VenueOrder.plan_id, VenueOrder.status))).all()
+    work = await venue_linked.outstanding(db, scoped(VenueOrder, a).where(
+        VenueOrder.busy_until <= access.now(),
+    ))
     failures = 0
     for rid, pid, status in work:
         try:

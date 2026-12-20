@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid5
 
 from .execution import TERMINAL, merge_receipt
+from .venue_amend import Amendment
 from .venue_client_transport import require
 from .venue_control import VenueOrder
 from .venue_native import stop_cid
@@ -15,7 +16,8 @@ async def attach(db, account, order):
     if account.venue != "binance" or fields.get("native", {}).get("kind") != "oco":
         return None
     other = uuid5(order.request_id, "oco-stop")
-    require(not await db.get(VenueOrder, (account.owner, other)), "conflict")
+    require(not await db.get(VenueOrder, (account.owner, other))
+            and not await db.get(Amendment, (account.owner, other)), "conflict")
     # Both rows share a single budget reservation. The maximum of the
     # mutually exclusive limits is carried by the primary row.
     order.routing = dict(peer=str(other), member="take_profit")
@@ -27,6 +29,22 @@ async def attach(db, account, order):
     )
     db.add(peer)
     return peer
+
+
+async def outstanding(db, query):
+    """Plan one lookup or cancel per OCO, even when only the stop leg is still active."""
+    rows = await db.execute(query.where(VenueOrder.status.not_in(TERMINAL)).with_only_columns(
+        VenueOrder.request_id, VenueOrder.plan_id, VenueOrder.status, VenueOrder.routing["peer"].astext,
+    ))
+    seen, work = set(), []
+    for rid, pid, status, peer in rows:
+        if peer:
+            pair = frozenset((str(rid), peer))
+            if pair in seen:
+                continue
+            seen.add(pair)
+        work.append((rid, pid, status))
+    return work
 
 
 async def group(db, order):

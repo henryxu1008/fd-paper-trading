@@ -29,14 +29,14 @@ export interface Page {
 type Receipt = {
   at: number; event_id?: string; status?: Status; filled?: string | null; kind?: EventKind;
   operation: "ledger" | "fill" | "sync" | "gap" | "place_intent" | "cancel_intent" | "fetch" | "place" | "cancel" |
-    "amend" | "amend_intent" | "unverified";
+    "amend" | "amend_intent" | "not_sent" | "unverified";
   quantity?: string | null; price?: string | null; fee?: string | null; fee_asset?: string | null;
   levels?: { price: string; quantity: string }[];
 };
 type Terms = { price: string; quantity: string };
 export interface Detail {
   amendments?: { request_id: string; at: number; previous: Terms; proposed: Terms;
-    status: "confirmed" | "superseded" | "pending"; resolved_at: number | null }[];
+    status: "confirmed" | "superseded" | "not_sent" | "pending"; resolved_at: number | null }[];
   owner_id: string; order: CenterOrder; events: Receipt[]; attributed: string | null;
   fees: { asset: string; amount: string }[];
 }

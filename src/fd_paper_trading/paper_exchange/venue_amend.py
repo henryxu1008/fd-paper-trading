@@ -44,7 +44,7 @@ def candidate(order, params):
 def _check(order, account, revision, params, snapshot):
     from .venue_orders import amount, instrument, valuation
 
-    require(order.revision == revision and not pending(order), "conflict")
+    require(order.terms_version == revision and not pending(order), "conflict")
     require(order.busy_until <= access.now(), "busy")
     require(order.status in ("open", "partial") and order.venue_order_id, "unconfirmed")
     require(not order.plan_id and order.fields["product"] == "spot" and not order.fields.get("native"), "unsupported")
@@ -79,6 +79,7 @@ async def submit(db, state, account, target, request_id, revision, params, sessi
         attempt = await db.get(Amendment, (account.owner, request_id), populate_existing=True)
         if attempt:
             require(attempt.target == target and attempt.revision == revision and attempt.proposed == params, "conflict")
+            require(attempt.status != "not_sent", "conflict")
             require(attempt.status == "confirmed", "unconfirmed")
             return
         require(not await db.get(VenueOrder, (account.owner, request_id)), "conflict")
@@ -102,7 +103,7 @@ async def submit(db, state, account, target, request_id, revision, params, sessi
     db.add(Amendment(owner=account.owner, request_id=request_id, target=target, revision=revision,
                      previous=previous, proposed=params, at=access.now(), status="pending"))
     order.routing = {**(order.routing or {}), "pending": dict(params, request_id=str(request_id))}
-    await transmit(db, state, account, order, client, "amend")
+    await transmit(db, state, account, order, client, "amend", epoch=epoch, session_id=session_id)
 
 
 async def send(client, order):
@@ -111,12 +112,25 @@ async def send(client, order):
                               candidate(order, update), order.fields)
 
 
+async def _attempt(db, order):
+    update = pending(order)
+    require(update, "conflict")
+    attempt = await db.get(Amendment, (order.owner, UUID(update["request_id"])), with_for_update=True)
+    require(attempt and attempt.status == "pending" and attempt.target == order.request_id, "conflict")
+    return attempt
+
+
+async def not_sent(db, order):
+    """Resolve only a local refusal. A failed read after a write must remain pending."""
+    attempt = await _attempt(db, order)
+    attempt.status, attempt.resolved_at = "not_sent", access.now()
+    order.routing = {key: value for key, value in order.routing.items() if key != "pending"} or None
+
+
 async def settle(db, order, reply: LimitReport):
     """Only an observed effective size or a terminal original can resolve an ambiguous amendment."""
     route = dict(order.routing)
-    update = route["pending"]
-    attempt = await db.get(Amendment, (order.owner, UUID(update["request_id"])), with_for_update=True)
-    require(attempt and attempt.status == "pending" and attempt.target == order.request_id, "conflict")
+    attempt = await _attempt(db, order)
     require(isinstance(reply, LimitReport), "unconfirmed")
 
     def matches(terms):

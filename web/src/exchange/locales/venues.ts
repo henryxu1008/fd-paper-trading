@@ -1,6 +1,7 @@
 import type { Translate } from "../language";
 
 const messages = {
+  reserved: ["原预留金额", "Original reservation", "当初の確保額"],
   intraday_gap: ["日内余额变动缺少对应流水。", "An intraday balance change lacks matching receipts.", "日中の残高変動に対応する明細がありません。"],
   instruction: ["委托类型", "Order type", "注文タイプ"],
   regular: ["普通限价", "Limit", "通常指値"],

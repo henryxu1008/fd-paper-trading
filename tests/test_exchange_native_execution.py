@@ -353,6 +353,12 @@ async def test_amend_replay_is_idempotent_and_stale_revision_cannot_change_user_
     await post(v, "orders", original)
     first, = (await desk(v))["orders"]
     update = change_order(first, price="50100", quantity="0.001")
+    # Background polls need fresh worker leases, but they must not
+    # invalidate unchanged terms as the user reviews this amendment.
+    v.client_stub.fetch.return_value = Snapshot("open", "42", "0")
+    for _ in range(2):
+        await post(v, path + "/refresh")
+        assert (await desk(v))["orders"][0]["revision"] == first["revision"]
     for body, code in [(dict(update, confirmation="LIVE other"), 403), (dict(update, revision=9), 409),
                        (dict(update, quantity="0.003"), 409), (dict(update, quantity="0.002"), 409),
                        (dict(update, price="50100.011"), 422), (dict(update, quantity="0.0015"), 422),
@@ -369,6 +375,7 @@ async def test_amend_replay_is_idempotent_and_stale_revision_cannot_change_user_
     v.client_stub.amend.assert_awaited_once()
     current, = (await desk(v))["orders"]
     assert current["price"] == "50100" and current["quantity"] == "0.001" and current["amended"]
+    assert current["reserved_notional"] == first["reserved_notional"] == "100.00000000"
     assert current["client_id"] == first["client_id"] and current["venue_order_id"] == first["venue_order_id"]
     assert "pending" not in current
     detail = await read(v, "/live/" + original["request_id"])
@@ -508,3 +515,80 @@ async def test_binance_native_pair_across_full_signed_api_and_replay(account, co
     assert {r["reference"] for r in rows} == {r["peer"] for r in rows}
     assert {r["venue_order_id"] for r in rows} == {"18", "19"}
     assert len([r for r in calls if r.method != "GET"]) == 1
+
+
+@pytest.mark.parametrize("reason", ["kill", "disarm", "expired", "read_denied"])
+async def test_revocation_between_intent_and_write_does_not_leave_an_unsent_amendment_pending(
+    account, configure, monkeypatch, reason,
+):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from fd_paper_trading.paper_exchange import venue_control
+    from fd_paper_trading.paper_exchange.venue_amend import Amendment
+    from fd_paper_trading.paper_exchange.venue_client_transport import GrantExpired
+
+    v = account
+    await enable_native(v, configure, "okx")
+    body = ticket(quantity="0.002")
+    await post(v, "orders", body)
+    original, = (await desk(v))["orders"]
+    path = "orders/" + original["request_id"] + "/amend"
+    intent = change_order(original, quantity="0.001")
+    commit = AsyncSession.commit
+
+    async def after_intent(db):
+        releasing = any(isinstance(item, Amendment) for item in db.new)
+        await commit(db)
+        if releasing and reason == "disarm":
+            async with v.state.db.session_factory() as other:
+                await venue_control.disarm(other, venue_control.target(v.uid, "desk"))
+        if releasing and reason == "kill":
+            monkeypatch.setattr(v.state.settings, "live_kill_switch", True)
+
+    monkeypatch.setattr(AsyncSession, "commit", after_intent)
+    if reason == "expired":
+        v.client_stub.amend.side_effect = GrantExpired("permissions")
+    elif reason == "read_denied":
+        # Permission failure can also occur on the readback after a write.
+        v.client_stub.amend.side_effect = VenueError("auth")
+    await post(v, path, intent, 409 if reason == "read_denied" else 403)
+    detail = await read(v, "/live/" + original["request_id"])
+    current, attempt = detail["order"], detail["amendments"][0]
+    assert current["quantity"] == "0.002"
+    if reason == "read_denied":
+        assert current["status"] == "unknown" and current["pending"]["quantity"] == "0.001"
+        assert attempt["status"] == "pending" and attempt["resolved_at"] is None
+    else:
+        assert current["status"] == "open" and "pending" not in current
+        assert attempt["status"] == "not_sent" and attempt["resolved_at"] is not None
+    assert v.client_stub.amend.await_count == int(reason in ("expired", "read_denied"))
+    v.client_stub.cancel.assert_not_called()
+
+
+async def test_sweeper_checks_once_per_group_and_keeps_tracking_a_surviving_stop(account, configure):
+    from fd_paper_trading.paper_exchange import venue_plans
+
+    v = account
+    await enable_native(v, configure, "binance")
+    order = ticket(side="SELL", price="50950", native=PAIR)
+    first, second = Snapshot("open", "81", "0"), Snapshot("open", "82", "0")
+    v.client_stub.place.return_value = NativeReport((first, second), "100")
+    await post(v, "orders", order)
+    api = v.client_stub.manage_native
+    api.return_value = NativeReport((first, second), "100")
+    initial = {o["request_id"]: o["revision"] for o in (await desk(v))["orders"]}
+    assert await venue_plans.sweep(v.state) == (1, 0)
+    api.assert_awaited_once()
+    assert {o["request_id"]: o["revision"] for o in (await desk(v))["orders"]} == initial
+    canceled = Snapshot("canceled", "81", "0")
+    api.return_value = NativeReport((canceled, Snapshot("partial", "82", "0.0005")), "100")
+    assert await venue_plans.sweep(v.state) == (1, 0)
+    partial = {o["member"]: o for o in (await desk(v))["orders"]}
+    assert partial["stop_loss"]["revision"] > initial[partial["stop_loss"]["request_id"]]
+    assert partial["take_profit"]["status"] == "canceled"
+    assert partial["stop_loss"]["filled"] == "0.0005"
+    api.return_value = NativeReport((canceled, Snapshot("filled", "82", "0.001")), "100")
+    assert await venue_plans.sweep(v.state) == (1, 0)
+    assert await venue_plans.sweep(v.state) == (1, 0)
+    assert api.await_count == 3
+    assert {o["status"] for o in (await desk(v))["orders"]} == {"filled", "canceled"}

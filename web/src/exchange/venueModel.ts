@@ -24,7 +24,7 @@ export type Instrument = Terms & {
 };
 export type Request = Terms & Omit<Ticket, "venue"> & { reduce_only: boolean; native?: Instruction };
 export type LiveOrder = Request & Pick<Order, "client_id" | "venue_order_id" | "filled" | "status" | "created_at">
-  & NativeLinks & { plan_id: string | null; revision?: number };
+  & NativeLinks & { plan_id: string | null; revision?: number; reserved_notional?: string };
 export type Source = { id: string; kind: "copy" | "strategy" | "bot"; symbol: string; name: string };
 export type Plan = Omit<Source, "name"> & {
   source_id: string; budget: string; used: string; status: "active" | "paused" | "exited";

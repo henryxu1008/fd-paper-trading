@@ -117,12 +117,13 @@ export function AmendForm({ account, order, disabled, close, confirm }: {
     account.orders.some(o => o.request_id === order.request_id && o.revision === order.revision && resting(o));
   const size = i?.native?.includes("amend_quantity"), reprice = i?.native?.includes("amend_price");
   const value = orderValue(price, quantity);
+  const reserved = order.reserved_notional ?? orderValue(order.price, order.quantity);
   const changed = price !== order.price || quantity !== order.quantity;
   const valid = value && i && validSpot(i, price, quantity) && new Decimal(quantity).gt(order.filled ?? "0") &&
     new Decimal(quantity).lte(order.quantity) && new Decimal(value).lte(account.max_order) &&
     (size || new Decimal(quantity).eq(order.quantity)) && (reprice || new Decimal(price).eq(order.price)) &&
     (!new Decimal(quantity).eq(order.quantity) || !new Decimal(price).eq(order.price)) &&
-    new Decimal(value).lte(orderValue(order.price, order.quantity)!);
+    !!reserved && new Decimal(value).lte(reserved);
   return <form className="live-ticket amend-ticket" ref={form} autoComplete="off" onSubmit={e => {
     e.preventDefault();
     if (!enabled || !valid || !order.revision) return;
@@ -133,6 +134,7 @@ export function AmendForm({ account, order, disabled, close, confirm }: {
       <button className="outline" type="button" onClick={close}>{w("closeEdit")}</button>
     </div>
     <p>{w("amendHelp")} {size && !reprice && w("reduceQty")}</p>
+    {reserved && <span>{w("reserved")} · <b>{new Decimal(reserved).toFixed()} USDT</b></span>}
     <fieldset disabled={!enabled}>
       <label>{w("newTotal")}<input inputMode="decimal" value={quantity} disabled={!size} onChange={e => setQuantity(e.target.value)} /></label>
       <label>{w("newPrice")}<input inputMode="decimal" value={price} disabled={!reprice} onChange={e => setPrice(e.target.value)} /></label>

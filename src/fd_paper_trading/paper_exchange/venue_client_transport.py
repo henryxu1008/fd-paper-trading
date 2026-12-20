@@ -12,6 +12,10 @@ class VenueError(Exception):
         super().__init__(code)
 
 
+class GrantExpired(VenueError):
+    """The one-use grant was refused locally, before signing or sending a request."""
+
+
 def require(condition, code="unavailable") -> None:
     if not condition:
         raise VenueError(code)

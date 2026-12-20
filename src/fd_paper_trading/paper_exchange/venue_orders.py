@@ -6,11 +6,11 @@ from sqlalchemy import func, or_, select
 
 from . import access, order_history, venue_accounts, venue_amend, venue_linked, venue_native
 from .execution import TERMINAL, merge_receipt
-from .venue_client import VenueError
+from .venue_client_transport import GrantExpired, VenueError
 from .venue_inventory import inventory
 from .venue_control import (
     DENIED, Control, Plan, VenueOrder, armed, audit, execution_enabled, guard_identity, invalidate_access,
-    permit, ready, require_fresh_stream, scoped, target, verify,
+    fresh, operator, permit, ready, require_fresh_stream, scoped, target, verify,
 )
 
 
@@ -172,7 +172,7 @@ async def submit(db, state, a, rid, fields, *, session_id=None, plan_id=None, se
                        client_id=uuid5(rid, a.binding).hex, created_at=now, notional=value, status="submitting")
     peer = await venue_linked.attach(db, a, order)
     db.add(order)
-    await transmit(db, state, a, order, client, "place", peer=peer)
+    await transmit(db, state, a, order, client, "place", peer=peer, epoch=epoch, session_id=session_id)
 
 
 async def manage(db, state, a, rid: UUID, *, cancel=False, session_id=None):
@@ -207,12 +207,31 @@ async def manage(db, state, a, rid: UUID, *, cancel=False, session_id=None):
     await transmit(db, state, a, order, client, "cancel" if cancel else "fetch", peer=peer)
 
 
-async def transmit(db, state, a, order, client, operation, *, peer=None):
+async def _dispatch_check(db, state, a, order, epoch, session_id):
+    """Revocation can commit while the intent becomes durable. Never lock across network I/O."""
+    await relock(db, state, a, session_id)
+    ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
+    require(armed(state, a, ctl) and ctl.epoch == epoch, "disabled")
+    if order.plan_id:
+        plan = await db.get(Plan, order.plan_id, populate_existing=True)
+        require(plan and plan.status == "active" and plan.epoch == epoch, "disabled")
+    if not order.fields["reduce_only"]:
+        require(fresh(await venue_accounts.latest(db, a)), "stale")
+    await db.commit()
+    require(operator(state) and order.busy_until > access.now(), "disabled")
+    if not order.fields["reduce_only"]:
+        require_fresh_stream(state, a)
+
+
+async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=None, session_id=None):
     rows = (order, peer) if peer else (order,)
+    initial = {row.request_id: row.status for row in rows}
     revisions, before = {}, {}
     for row in rows:
         row.busy_until = access.now() + 45
+        reviewed = row.terms_version
         row.revision = (row.revision or 0) + 1
+        row.review_revision = reviewed if operation == "fetch" and reviewed else row.revision
         revisions[row.request_id] = row.revision
         audit(db, a, operation, row.request_id)
         if operation != "fetch" and row.status not in TERMINAL:
@@ -229,6 +248,10 @@ async def transmit(db, state, a, order, client, operation, *, peer=None):
     try:
         # Rotation or expiry during the durable intent commit invalidates the
         # reviewed credential set. A local refusal is not an ambiguous send.
+        if operation in ("place", "amend"):
+            await _dispatch_check(db, state, a, order, epoch, session_id)
+        if operation == "cancel":
+            require(execution_enabled(state), "disabled")
         require(permit(state, target(a.owner, a.id)) == permit(state, a), "conflict")
         sent = True
         if operation == "place":
@@ -243,6 +266,8 @@ async def transmit(db, state, a, order, client, operation, *, peer=None):
             args = (order.client_id, order.fields["product"], order.fields["symbol"], order.venue_order_id)
             reply = (await client.cancel(*args) if operation == "cancel"
                      else await client.fetch(*args, expected={**order.fields, "created_at": order.created_at}))
+    except GrantExpired as exc:
+        error, sent = exc, False
     except VenueError as exc:
         error = exc
     await access.locked_user(db, a.owner)
@@ -252,6 +277,11 @@ async def transmit(db, state, a, order, client, operation, *, peer=None):
         await db.refresh(row, with_for_update=True)
         require(row.revision == revisions[row.request_id], "conflict")
         row.busy_until = 0
+    if error and not sent and operation in ("amend", "cancel"):
+        if operation == "amend":
+            await venue_amend.not_sent(db, order)
+        for row in rows:
+            row.status = initial[row.request_id]
     if reply:
         try:
             if venue_amend.pending(order):
@@ -282,9 +312,12 @@ async def transmit(db, state, a, order, client, operation, *, peer=None):
         error = VenueError("unconfirmed")
     for row in rows:
         previous = before[row.request_id]
+        if previous != order_history.state_of(row):
+            row.review_revision = row.revision
+        refused = error and not sent and operation != "fetch"
         await order_history.reconcile(
-            db, row, a.adapter, operation, previous, account=a.id,
-            failed=bool(error and row.status not in TERMINAL),
+            db, row, a.adapter, "not_sent" if refused else operation, previous, account=a.id,
+            failed=bool(error and not refused and row.status not in TERMINAL),
         )
         if Decimal(row.filled or "0") > (previous[1] or 0):
             await venue_accounts.invalidate_fill(db, a)
@@ -299,12 +332,9 @@ async def drain(db, state, a, session_id=None, plan_id=None):
     query = scoped(VenueOrder, a).where(VenueOrder.status.not_in(TERMINAL))
     if plan_id:
         query = query.where(VenueOrder.plan_id == plan_id)
-    work = (await db.execute(query.with_only_columns(
-        VenueOrder.request_id, VenueOrder.status,
-    ).order_by(VenueOrder.created_at))).all()
+    work = await venue_linked.outstanding(db, query.order_by(VenueOrder.created_at))
     await db.commit()
-    remaining = 0
-    for rid, status in work:
+    for rid, _, status in work:
         try:
             order = await db.get(VenueOrder, (a.owner, rid), populate_existing=True)
             if status not in ("open", "partial") and not (status == "unknown" and venue_amend.pending(order)):
@@ -312,8 +342,7 @@ async def drain(db, state, a, session_id=None, plan_id=None):
                 await db.refresh(order)
             if order.status in ("open", "partial") or order.status == "unknown" and venue_amend.pending(order):
                 await manage(db, state, a, rid, cancel=True, session_id=session_id)
-            remaining += order.status not in TERMINAL
         except VenueError:
-            remaining += 1
             await db.rollback()
-    return remaining
+    # The selected leg can be terminal while its sibling is still pending.
+    return await db.scalar(query.with_only_columns(func.count(VenueOrder.request_id)))

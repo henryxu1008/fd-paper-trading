@@ -383,3 +383,22 @@ it("reviews a partial order as total quantity and pins the amendment to the orde
   }, expect.anything());
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+
+it("uses the original reservation after an earlier size reduction without allowing a size increase", async () => {
+  account.instruments[0].native = ["amend_quantity", "amend_price"];
+  account.orders = [{ request_id: "order-2", client_id: "client", product: "spot", symbol: "BTCUSDT",
+    side: "BUY", status: "open", venue_order_id: "75", revision: 4, price: "50000", quantity: "0.001",
+    filled: "0", created_at: 1800000000, leverage: "1", margin_mode: "cash", position_mode: "net",
+    amended: true, reserved_notional: "51.00000000", reduce_only: false, plan_id: null }];
+  await show("/venues?account=primary&tab=orders");
+  click("改单");
+  expect(screen.getByText(/原预留金额/)).toHaveTextContent("51 USDT");
+  type("新限价 (USDT)", "51000.1");
+  expect(button("修改实盘委托")).toBeDisabled();
+  type("新限价 (USDT)", "51000");
+  expect(button("修改实盘委托")).toBeEnabled();
+  type("新委托总量", "0.002");
+  expect(button("修改实盘委托")).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});

@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from .order_wire import ProtocolError, Snapshot, _AMOUNT, _instrument, send_order
 from .venue_adapter import Adapter, okx_id
-from .venue_client_transport import Transport, VenueError, require
+from .venue_client_transport import GrantExpired, Transport, VenueError, require
 from .venue_markets import accepts, current_rules
 from . import venue_native
 from .venue_native_wire import amend_limit, native_order, read_limit, LimitReport, NativeReport
@@ -67,8 +67,8 @@ class VenueClient:
     def _grant(self, write: bool | None) -> None:
         scope = self._write
         self._write = None
-        require(scope is not None and (write is None or write is scope) and time.monotonic() < self._expires,
-                "permissions")
+        if scope is None or (write is not None and write is not scope) or time.monotonic() >= self._expires:
+            raise GrantExpired("permissions")
 
     async def listen(self, notify) -> None:
         from .venue_socket import listen

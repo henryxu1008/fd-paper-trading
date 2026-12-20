@@ -6,6 +6,7 @@ const labels = {
   pending: ["待核验", "Awaiting verification", "確認待ち"],
   confirmed: ["已生效", "Applied", "反映済み"],
   superseded: ["原单已终结", "Original order settled", "元の注文が終了"],
+  not_sent: ["本地已拦截，未发送", "Blocked locally before sending", "送信前にローカルで停止"],
   amendments: ["改单记录", "Amendments", "変更履歴"],
   filters: ["筛选条件", "Filters", "絞り込み条件"],
   venue: ["交易所", "Exchange", "取引所"],

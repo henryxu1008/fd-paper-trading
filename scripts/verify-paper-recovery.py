@@ -286,7 +286,7 @@ def drill(directory):
         # V4.8 archives have orders but no transition log. Startup adds the
         # empty journal without synthesizing past confirmations or grants.
         sandbox.sql("UPDATE exchange_venue_snapshots SET data = data - 'ledger'")
-        sandbox.sql("ALTER TABLE exchange_venue_orders DROP COLUMN routing")
+        sandbox.sql("ALTER TABLE exchange_venue_orders DROP COLUMN routing, DROP COLUMN review_revision")
         previous = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
                            "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_order_changes*",
                            "--exclude-table=exchange_venue_days*", "--exclude-table=exchange_venue_postings*",
