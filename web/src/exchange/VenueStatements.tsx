@@ -18,6 +18,7 @@ const columns = ["opening", "trade", "pnl", "funding", "external", "fee", "expec
 type Amounts = Record<"asset" | typeof columns[number], string>;
 type Receipt = {
   id: string; kind: "fill" | "liquidation" | "funding" | "transfer" | "deposit" | "withdrawal"; at: number;
+  millisecond?: number;
   symbol?: string; product?: "spot" | "swap"; side?: "BUY" | "SELL"; order_id?: string; quantity?: string;
   price?: string; payment?: string; currency?: string; incomplete?: boolean;
   legs: { asset: string; amount: string; role: "trade" | "pnl" | "funding" | "external" | "fee" }[];
@@ -96,7 +97,8 @@ function Receipts({ account, item, page }: { account: string; item: Statement; p
     <Table columns={[t("时间 (UTC)", "Time (UTC)"), w("reference"), w("instrument"), w("order"), w("posting")]}
       rows={item.entries.map(e => ({
         key: [e.kind, e.product, e.symbol, e.id].join("/"),
-        cells: [time(e.at), <div>{w(e.kind === "liquidation" ? "liquidationEvent" : e.kind)}<br /><code>{e.id}</code></div>,
+        cells: [time(e.at) + (e.millisecond == null ? "" : "." + String(e.millisecond).padStart(3, "0")),
+          <div>{w(e.kind === "liquidation" ? "liquidationEvent" : e.kind)}<br /><code>{e.id}</code></div>,
           e.symbol && e.product ? <div>{e.symbol} · {w(e.product)}
             {e.side && <div>{t(...sideLabel[e.side])} {e.quantity} × {e.price}</div>}</div> : "—",
           e.order_id && e.symbol ? <Link className="gold" to={"/order-center?" + new URLSearchParams({

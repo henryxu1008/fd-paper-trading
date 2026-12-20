@@ -37,21 +37,23 @@ async def test_cash_reader_spot_wallet_only_and_no_raw_fields_or_mutating_calls(
     calls, handlers = wire
     binance_read(handlers)
     at = int(time.time()) - 10
-    row = dict(id="88", coin="USDT", walletType=0, status=1, amount="10", insertTime=at * 1000,
+    row = dict(id="88", coin="USDT", walletType=0, status=1, amount="10", insertTime=at * 1000 + 401,
                address="forbidden", txId="forbidden")
     handlers["GET", "/sapi/v1/capital/deposit/hisrec"] = [row, row | {"id": "89", "walletType": 1}, row | {"id": "90", "status": 0}]
     handlers["GET", "/sapi/v1/capital/withdraw/history"] = [row | dict(
         status=6, completeTime=datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%d %H:%M:%S"), transactionFee="0.5")]
     handlers["GET", "/sapi/v1/asset/transfer"] = lambda r: dict(total=1, rows=[dict(
-        type=r.url.query["type"], status="CONFIRMED", amount="5", asset="BTC", timestamp=at * 1000,
+        type=r.url.query["type"], status="CONFIRMED", amount="5", asset="BTC", timestamp=at * 1000 + 305,
         tranId=44 if r.url.query["type"] == "MAIN_FUNDING" else 45,
     )])
     api = client()
     await api.identity()
     raw = await api.read(at - 1)
     assert raw["movements"] == [
-        change(88, "10", at, kind="deposit", fee="0"), change(88, "-10", at, kind="withdrawal", fee="-0.5"),
-        change(44, "-5", at, "BTC", fee="0"), change(45, "5", at, "BTC", fee="0"),
+        change(88, "10", at, kind="deposit", fee="0", millisecond=401),
+        change(88, "-10", at, kind="withdrawal", fee="-0.5"),
+        change(44, "-5", at, "BTC", fee="0", millisecond=305),
+        change(45, "5", at, "BTC", fee="0", millisecond=305),
     ]
     assert raw["complete"] and all(c.method == "GET" for c in calls)
     assert "forbidden" not in str(raw)
@@ -67,12 +69,13 @@ async def test_okx_distinguishes_funding_pnl_from_cash_and_trading_account_trans
     at = int(time.time()) - 4
     path = "GET", "/api/v5/account/bills-archive"
     original = handlers[path]
-    bill = dict(type="1", subType="11", billId="123", ts=str(at * 1000), ccy="BTC", balChg="0.7")
+    bill = dict(type="1", subType="11", billId="123", ts=str(at * 1000 + 11), ccy="BTC", balChg="0.7")
     handlers[path] = lambda r: ok(bill) if r.url.query.get("type") == "1" else original(r)
     api = client("okx")
     await api.identity()
     raw = await api.read(0)
-    assert raw["movements"] == [change(123, "0.7", at, "BTC", fee="0")]
+    assert raw["movements"] == [change(123, "0.7", at, "BTC", fee="0", millisecond=11)]
+    assert all(0 <= e["millisecond"] < 1000 for e in raw["events"] if e["kind"] != "order")
     assert all(e["cash_change"] == "0" and e["fee"] == "-0.018" for e in raw["events"] if e["kind"] == "funding")
     assert all(c.method == "GET" for c in calls)
     bill["subType"] = "12"
@@ -309,3 +312,53 @@ async def test_only_receipts_covering_the_observed_time_can_resolve_a_gap(accoun
         statement = (await statements.report(db, a))["statement"]
         assert statement["count"] == 6 and not statement["gaps"]
         assert (await service.latest(db, a))["matched"]
+
+
+@pytest.mark.parametrize(("credit_ms", "debit_ms", "blocked"), [
+    (None, None, False), (0, 999, False), (300, 300, False), (500, None, False), (802, 7, True),
+])
+async def test_same_second_receipts_respect_settlement_time_instead_of_lexical_id_order(
+    account, monkeypatch, credit_ms, debit_ms, blocked,
+):
+    v = account
+    a, = service.accounts(v.uid)
+    now = 1_800_000_000
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        now += 10
+        observed = now
+        data["balances"] = [balance("USDT", "1070", "1")]
+        await service.sync(db, a)
+        assert not (await service.latest(db, a))["matched"]
+        now += 10
+        data["balances"] = [balance("USDT", "1000", "1")]
+        await service.sync(db, a)
+        data["movements"] = [change(10, "-70", observed, millisecond=debit_ms),
+                             change(9, "70", observed, millisecond=credit_ms)]
+        await service.sync(db, a)
+        item = (await statements.report(db, a))["statement"]
+        assert by_asset(item)["USDT"]["difference"] == "0"
+        assert item["blocked"] == bool(item["gaps"]) == blocked
+        assert (await service.latest(db, a))["matched"] != blocked
+        if credit_ms is not None and debit_ms is not None:
+            assert [e["millisecond"] for e in item["entries"]] == sorted([credit_ms, debit_ms], reverse=True)
+
+
+def test_same_instant_replay_keeps_fee_and_principal_atomic():
+    from fd_paper_trading.paper_exchange import venue_book as book
+
+    at = 1800000000
+    events = [
+        book.posting(change(10, "20", at, fee="0")),
+        book.posting(change(11, "-10", at, kind="withdrawal", fee="-1")),
+        book.posting(change(12, "9", at, fee="0")),
+        book.posting(change(9, "3", at, fee="0")),
+    ]
+    opening = {"USDT": "1000"}
+    lines = book.statement(opening, {"USDT": "1021"}, events)
+    # +9 and +3 may have arrived before the others. A -10 alone cannot
+    # have been observed because the withdrawal also charged a fee of 1.
+    gaps = [dict(asset="USDT", at=at, observed=value) for value in ("1012", "990")]
+    assert book.checkpoints(gaps, opening, lines, events, at) == gaps[1:]

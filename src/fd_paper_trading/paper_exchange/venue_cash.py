@@ -14,6 +14,7 @@ class Movement(BaseModel):
     id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     kind: Literal["transfer", "deposit", "withdrawal"]
     at: int = Field(ge=0, le=9999999999)
+    millisecond: int | None = Field(default=None, ge=0, lt=1000, exclude_if=lambda v: v is None)
     asset: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")
     amount: str = Field(pattern=r"^-?[0-9]{1,24}(?:\.[0-9]{1,24})?$")
     fee: str = Field(default="0", pattern=r"^-?[0-9]{1,24}(?:\.[0-9]{1,24})?$")
@@ -38,6 +39,7 @@ def _settled(row, action):
             return None
         require(isinstance(row["amount"], str) and not row["amount"].startswith("-"))
         return Movement(id=str(row["tranId"]), kind="transfer", asset=row["asset"], at=row["timestamp"] // 1000,
+                        millisecond=row["timestamp"] % 1000,
                         amount=_negative(row["amount"]) if row["type"] == "MAIN_FUNDING" else row["amount"])
     withdrawal = action == "withdrawals"
     # Funding-wallet receipts are outside the spot account balance.
@@ -47,8 +49,9 @@ def _settled(row, action):
         when = datetime.strptime(row["completeTime"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
         return Movement(id=row["id"], kind="withdrawal", asset=row["coin"], at=int(when.timestamp()),
                         amount=_negative(row["amount"]), fee=_negative(row["transactionFee"]))
+    when = row.get("completeTime") or row["insertTime"]
     return Movement(id=str(row["id"]), kind="deposit", asset=row["coin"],
-                    at=(row.get("completeTime") or row["insertTime"]) // 1000, amount=row["amount"])
+                    at=when // 1000, millisecond=when % 1000, amount=row["amount"])
 
 
 async def read_movements(wire, start: int, end: int):
@@ -103,7 +106,8 @@ async def read_movements(wire, start: int, end: int):
             seen.update(current)
             for row in rows:
                 require(row["type"] == "1" and row["subType"] in ("11", "12"))
-                item = Movement(id=row["billId"], kind="transfer", at=int(row["ts"]) // 1000,
+                when = int(row["ts"])
+                item = Movement(id=row["billId"], kind="transfer", at=when // 1000, millisecond=when % 1000,
                                 asset=row["ccy"], amount=row["balChg"])
                 require((Decimal(item.amount) > 0) == (row["subType"] == "11"))
                 add(item)

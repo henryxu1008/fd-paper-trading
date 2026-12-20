@@ -86,6 +86,8 @@ def _event(row, symbol, product, kind, binance):
     event = dict(id=str(uid), kind=kind, symbol=symbol, product=product, side=side, quantity=_optional(quantity),
                  price=_optional(price), fee=fee, fee_asset=asset, status="unknown" if status == "cancel_pending" else status,
                  at=int(at) // 1000)
+    if kind != "order":
+        event["millisecond"] = int(at) % 1000
     if kind == "order":
         if binance and row.get("type") in ("TAKE_PROFIT_LIMIT", "STOP_LOSS_LIMIT"):
             event["native_type"] = row["type"]

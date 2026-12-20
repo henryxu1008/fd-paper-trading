@@ -118,6 +118,7 @@ class Event(Record):
     fee_asset: Asset | None
     status: Literal["open", "partial", "filled", "canceled", "rejected", "unknown", "settled"]
     at: int = Field(ge=0, le=9999999999)
+    millisecond: int | None = Field(default=None, ge=0, lt=1000, exclude_if=lambda v: v is None)
 
 
 class Snapshot(Record):
@@ -272,7 +273,7 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
             if accepted is not None:
                 accepted.append((key, data))
         elif (event.kind != "order" and data != row.data
-              and data.keys() - row.data.keys() <= {"order_id", "quote", "pnl", "cash_change"}
+              and data.keys() - row.data.keys() <= {"order_id", "quote", "pnl", "cash_change", "millisecond"}
               and all(data.get(k) == v for k, v in row.data.items())):
             # Enrich only fields absent from legacy receipts.
             row.data = data

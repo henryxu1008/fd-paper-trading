@@ -2,6 +2,7 @@
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from decimal import Decimal, localcontext
+from itertools import combinations
 
 
 def money(value):
@@ -48,8 +49,8 @@ def posting(row):
         legs.append(dict(asset=asset, amount=money(Decimal(amount)), role=role))
 
     kind = row["kind"]
-    item = {key: row[key] for key in ("kind", "id", "at", "symbol", "product", "side", "quantity", "price", "order_id")
-            if row.get(key) is not None}
+    fields = ("kind", "id", "at", "millisecond", "symbol", "product", "side", "quantity", "price", "order_id")
+    item = {key: row[key] for key in fields if row.get(key) is not None}
     with localcontext() as ctx:
         ctx.prec = 110
         if kind in ("transfer", "deposit", "withdrawal"):
@@ -102,6 +103,35 @@ def statement(opening, closing, postings):
     return result
 
 
+def _within_second(millis, levels, opening, observed):
+    """Can an unresolved observation fall inside one tied settlement batch?
+
+    An exact timestamp puts all earlier batches before this one. A receipt
+    without subsecond precision can fall anywhere in its own second. Treat
+    all legs of each receipt as one change, including base-asset fees.
+    """
+    batches, untimed = defaultdict(list), []
+    balance = opening
+    for stamp, value in zip(millis, levels, strict=True):
+        (untimed if stamp is None else batches[stamp]).append(value - balance)
+        balance = value
+    balance = opening
+    for batch in (batches.values() if batches else [[]]):
+        tied = batch + untimed
+        delta = observed - balance
+        # Bound work even on a large import. For a crowded tie, retain
+        # uncertainty beyond the recorded sequence and first/last changes.
+        if len(tied) > 1:
+            total = sum(tied)
+            if delta == total or delta in tied or total - delta in tied:
+                return True
+            if len(tied) <= 12 and any(sum(parts) == delta for n in range(2, len(tied) - 1)
+                                       for parts in combinations(tied, n)):
+                return True
+        balance += sum(batch)
+    return False
+
+
 def checkpoints(prior, previous, lines, postings, at):
     """Preserve unexplained cash observations even if today's net change later becomes zero.
 
@@ -112,7 +142,7 @@ def checkpoints(prior, previous, lines, postings, at):
         ctx.prec = 120
         by_asset = {r["asset"]: r for r in lines}
         balances = {r["asset"]: Decimal(r["opening"]) for r in lines}
-        times, values = defaultdict(list), defaultdict(list)
+        times, millis, values = defaultdict(list), defaultdict(list), defaultdict(list)
         for receipt in postings:
             changed = set()
             for leg in receipt["legs"]:
@@ -122,16 +152,23 @@ def checkpoints(prior, previous, lines, postings, at):
                     changed.add(asset)
             for asset in changed:
                 times[asset].append(receipt["at"])
+                millis[asset].append(receipt.get("millisecond"))
                 values[asset].append(balances[asset])
 
         def evidenced(asset, observed, when):
             # An unrelated round trip earlier or later in the day cannot
-            # explain this observation. The imported timestamps resolve to
-            # seconds, so allow an intermediate state in the same second.
+            # explain this observation. Balance snapshots resolve to seconds.
+            # Receipts may also carry finer-grained settlement timestamps.
             instants = times[asset]
             start = bisect_left(instants, when)
             end = bisect_right(instants, when, lo=start)
-            return observed in values[asset][max(start - 1, 0):end]
+            levels = values[asset]
+            if observed in levels[max(start - 1, 0):end]:
+                return True
+            if end - start < 2:
+                return False
+            initial = levels[start - 1] if start else Decimal(by_asset[asset]["opening"])
+            return _within_second(millis[asset][start:end], levels[start:end], initial, observed)
 
         outstanding = []
         for gap in prior:

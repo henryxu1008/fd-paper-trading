@@ -38,7 +38,7 @@ test("trace an unexplained close to the scoped order and a single support case",
         points: current ? [point(-3000, "325"), point(-2000, "314"), point(-900, "318"), today.closing] : [prior.closing],
         lines: [{ asset: "USDT", opening: "325", trade: "-20", pnl: "0", funding: "0", external: "0", fee: "-0.01",
           expected: "304.99", closing: current ? "300" : "304.99", difference: current ? "-4.99" : "0" }],
-        entries: [{ id: "129087652112922116", at: through - 900, kind: "fill", side: "BUY", price: "2000",
+        entries: [{ id: "129087652112922116", at: through - 900, millisecond: 7, kind: "fill", side: "BUY", price: "2000",
           quantity: "0.01", product: "spot", symbol: "ETHUSDT", order_id: "73", legs: [
             { asset: "ETH", role: "trade", amount: "0.01" }, { asset: "USDT", role: "trade", amount: "-20" },
             { asset: "USDT", role: "fee", amount: "-0.01" }] }],
@@ -48,6 +48,7 @@ test("trace an unexplained close to the scoped order and a single support case",
   const panel = page.locator(".live-page");
   const button = (name: string) => panel.getByRole("button", { name, exact: true });
   await expect(panel.locator(".statement-panel")).toContainText("-4.99");
+  await expect(panel).toContainText("11:45:00.007");
   await expect(panel.getByRole("img", { name: /已估值资产曲线/ })).toBeVisible();
   await expect(panel.getByRole("link", { name: "#73" })).toHaveAttribute("href",
     "/order-center?environment=live&account=qa-only&symbol=ETHUSDT&q=73");

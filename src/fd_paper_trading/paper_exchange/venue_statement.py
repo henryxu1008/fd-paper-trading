@@ -88,7 +88,9 @@ async def _ingest(db, account, accepted, movements, opening):
                 if existing.data != item:
                     # The history importer has already verified every existing
                     # event field. An order ID or realized P&L can arrive late.
-                    if key in enrichable and existing.at == data["at"]:
+                    more_precise = ("millisecond" not in existing.data and "millisecond" in item
+                                    and item == {**existing.data, "millisecond": item["millisecond"]})
+                    if (key in enrichable or more_precise) and existing.at == data["at"]:
                         existing.data = item
                         if existing.day is not None:
                             existing.day = PENDING
@@ -128,7 +130,8 @@ async def _assign(db, account, current):
 async def _sum(db, account, day, previous):
     rows = await db.scalars(select(VenuePosting.data).where(
         VenuePosting.owner == account.owner, VenuePosting.binding == account.binding, VenuePosting.day == day.day,
-    ).order_by(VenuePosting.at, VenuePosting.event_key))
+    ).order_by(VenuePosting.at, VenuePosting.data["millisecond"].as_integer().nulls_last(),
+               VenuePosting.event_key))
     items = list(rows)
     day.lines = book.statement(day.opening, day.closing, items)
     day.count = len(items)
@@ -232,7 +235,8 @@ async def report(db, account, day=None, offset=0, before=None):
     if chosen is None:
         raise VenueError("not_found")
     query = _query(VenuePosting, account).where(VenuePosting.day == chosen.day).order_by(
-        VenuePosting.at.desc(), VenuePosting.event_key.desc(),
+        VenuePosting.at.desc(), VenuePosting.data["millisecond"].as_integer().desc().nulls_last(),
+        VenuePosting.event_key.desc(),
     )
     items = await db.scalars(query.limit(50).offset(offset))
     result.update(statement=dict(**_brief(chosen), reference=chosen.reference, opened_at=chosen.opened_at,
