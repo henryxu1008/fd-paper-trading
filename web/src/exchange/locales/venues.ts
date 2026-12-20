@@ -1,6 +1,7 @@
 import type { Translate } from "../language";
 
 const messages = {
+  unavailableAccount: ["原账户不可用，请重新选择账户。", "The original account is unavailable. Select an account to continue.", "元の口座は利用できません。口座を選び直してください。"],
   disarm: ["撤回执行授权", "Revoke trading access", "取引許可を取り消す"],
   disarmHint: ["停用本机下单并暂停自动计划。未结订单仍在交易所，持仓不变。需要撤单时请另外操作。", "Disable new orders here and pause automation. Open orders stay at the exchange. Positions are unchanged. Cancel orders separately if needed.", "新規注文と自動プランを停止します。取引所の未完了注文と建玉は残ります。必要な場合は別途注文を取り消してください。"],
   revoke: ["已撤销授权", "Authorization revoked", "許可を取り消しました"],

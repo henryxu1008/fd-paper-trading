@@ -52,8 +52,9 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-async function show() {
-  render(<QueryClientProvider client={cache}><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+async function show(route = "/venues") {
+  render(<QueryClientProvider client={cache}><MemoryRouter initialEntries={[route]}
+    future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <Venues />
   </MemoryRouter></QueryClientProvider>);
   await screen.findByText("真实资金");
@@ -151,6 +152,27 @@ it("separates permission checks from live authorization and exports only the ser
   click("导出脱敏验收记录");
   await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(data, "release-4.7.json"));
   expect(api.get).toHaveBeenLastCalledWith(endpoint + "/release-report", expect.objectContaining({ responseType: "blob" }));
+});
+
+it("does not silently open a different account from a stale order-center link", async () => {
+  await show("/venues?tab=orders&account=retired");
+  expect(screen.getByRole("alert")).toHaveTextContent("原账户不可用");
+  expect(screen.queryByRole("button", { name: "同步账户" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "紧急停单" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "核对实盘委托" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /OKX · primary/ }));
+  expect(await screen.findByRole("button", { name: "同步账户" })).toBeEnabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("keeps the chosen account pinned when the directory changes in the background", async () => {
+  await show();
+  expect(button("紧急停单")).toBeEnabled();
+  state.accounts = [{ ...account, id: "new-desk" }];
+  click("刷新");
+  expect(await screen.findByRole("alert")).toHaveTextContent("原账户不可用");
+  expect(screen.queryByRole("button", { name: "紧急停单" })).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 it("separates accounts, incomplete valuations and margin alerts without granting execution rights", async () => {

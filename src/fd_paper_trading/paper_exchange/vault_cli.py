@@ -38,14 +38,20 @@ def option(prompt, choices, default):
     return answer
 
 
+def registered_site(default="global"):
+    return option("本人账户注册站点 global / us / eea", ("global", "us", "eea"), default)
+
+
 def setup(mode, owner, prior):
     if prior:
         fields = prior.model_dump(mode="json", exclude={"version", "changes", "expires_at"})
         live, venue, site = not prior.demo, prior.venue, prior.site
+        if prior.revoked and prior.demo and venue == "okx":
+            fields["site"] = site = registered_site(site)
     else:
         live = mode == "public" and option("账户类型 demo 模拟盘 / live 外部账户", ("demo", "live"), "demo") == "live"
         venue = option("交易所 okx / binance", ("okx", "binance"), "okx")
-        site = option("注册站点 global / us / eea", ("global", "us", "eea"), "global") if venue == "okx" else "global"
+        site = registered_site() if venue == "okx" else "global"
         fields = dict(venue=venue, site=site, owner=owner, id=venue)
         if live:
             fields.update(id=input("账户别名（小写英文开头） ").strip(), uid=hidden("交易所 UID"))
@@ -62,8 +68,12 @@ def setup(mode, owner, prior):
             fields["spot_symbols"] = [s.strip().upper() for s in symbols.split(",")]
         fields["private_stream"] = yes("允许服务启动后建立私有订阅并自动核对？")
     default = "保留原期限" if prior and prior.expires_at else "0"
+    if prior and prior.expired():
+        default = "已过期，需重新填写"
     answer = input(f"本机有效天数，0 表示不设本机期限 [{default}] ").strip()
     if not answer and prior and prior.expires_at:
+        if prior.expired():
+            raise VaultError("expired")
         return Profile(**fields, expires_at=prior.expires_at)
     days = int(answer or "0")
     if not 0 <= days <= 36500:

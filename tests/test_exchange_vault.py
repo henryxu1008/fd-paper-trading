@@ -194,6 +194,32 @@ def test_wizard_cli_no_redirect_or_argument_echo(memory, monkeypatch, capsys):
     assert "dummy" not in capsys.readouterr().out + store.location("practice").read_text()
 
 
+def test_wizard_requires_new_expiry_before_secret_entry_and_locks_active_site(memory, monkeypatch):
+    uid = uuid4()
+    p, = publish("practice", Profile(id="okx", venue="okx", site="us", owner=uid,
+                                      expires_at=int(time.time()) + 600), inputs=pair()[:1]).profiles
+    with monkeypatch.context() as m:
+        m.setattr(store.time, "time", lambda: p.expires_at)
+        answers = iter(["2", "1", "", ""])
+        m.setattr("builtins.input", lambda _: next(answers))
+        m.setattr(vault_cli, "hidden", lambda _: pytest.fail("unexpected secret prompt"))
+        with pytest.raises(VaultError, match="expired"):
+            vault_cli.wizard("practice", uid)
+    assert store.load("practice").profiles == (p,)
+    with pytest.raises(VaultError, match="conflict"):
+        publish("practice", Profile(id="okx", venue="okx", owner=uid), previous=p, inputs=pair("other")[:1])
+    publish("practice", p, previous=p)
+    answers = iter(["2", "1", "eea", "", "7", "SAVE"])
+    secrets = iter(pair("other")[0])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr(vault_cli, "hidden", lambda _: next(secrets))
+    vault_cli.wizard("practice", uid)
+    replacement, = store.load("practice").profiles
+    assert replacement.demo and replacement.site == "eea" and replacement.owner == uid
+    assert replacement.version != p.version and len(memory.data) == 1
+    assert [c.action for c in replacement.changes] == ["created", "revoked", "rotated"]
+
+
 async def test_vault_permissions_disarm_rotation_and_redaction(account, monkeypatch):
     v = account
     monkeypatch.setenv("FD_EXCHANGE_VAULT", "public")
