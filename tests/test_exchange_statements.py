@@ -852,3 +852,42 @@ async def test_two_sequential_samples_with_payments_after_both_reads(account, mo
                 item = (await statements.report(db, a, midnight // statements.DAY + day))["statement"]
                 assert [r["id"] for r in item["entries"]] == ids
                 assert not item["blocked"] and not item["gaps"]
+
+
+@pytest.mark.parametrize(("observed", "later", "cash", "old_ids", "new_ids"), [
+    (["1070", "1000"], "1000", ["70", "-70"], {"1", "2"}, set()),
+    (["1070"], "1070", ["70"], {"1"}, set()),
+    (["1070"], "1000", ["70", "-70"], {"1"}, {"2"}),
+    (["1070", "1000"], "1020", ["70", "-70", "20"], {"1", "2"}, {"3"}),
+])
+async def test_opening_evidence_is_not_lost_when_receipts_arrive_on_another_day(
+    account, monkeypatch, observed, later, cash, old_ids, new_ids,
+):
+    v = account
+    a, = service.accounts(v.uid)
+    midnight = 1_800_000_000 // statements.DAY * statements.DAY
+    start = now = midnight - 1
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        for amount in observed:
+            data.update(balances=[balance("USDT", amount, "1")])
+            await service.sync(db, a)
+        day = (await statements.report(db, a))["statement"]
+        assert day["blocked"] and day["gaps"][0]["observed"] == "1070"
+        now = midnight + 10
+        data.update(balances=[balance("USDT", later, "1")])
+        await service.sync(db, a)
+        assert not (await service.latest(db, a))["matched"]
+    async with v.state.db.session_factory() as db:
+        now += 60
+        data["movements"] = [change(i, value, start) for i, value in enumerate(cash, 1)]
+        for _ in range(2):
+            await service.sync(db, a)
+            assert (await service.latest(db, a))["matched"]
+            for index, ids in [(-1, old_ids), (0, new_ids)]:
+                item = (await statements.report(db, a, midnight // statements.DAY + index))["statement"]
+                assert {p["id"] for p in item["entries"]} == ids
+                assert not item["blocked"] and not item["gaps"]
+                assert by_asset(item)["USDT"]["difference"] == "0"

@@ -125,10 +125,11 @@ async def _ingest(db, account, accepted, movements, first, requested):
     return conflicts
 
 
-async def _items(db, account, day, *limits):
+async def _items(db, account, day, *limits, first=None):
+    periods = VenuePosting.day.between(first.day, day.day) if first else VenuePosting.day == day.day
     return list(await db.scalars(select(VenuePosting.data).where(
         VenuePosting.owner == account.owner, VenuePosting.binding == account.binding,
-        VenuePosting.day == day.day, *limits,
+        periods, *limits,
     ).order_by(*_order())))
 
 
@@ -169,9 +170,14 @@ async def _rollover(db, account, earlier, later, changed):
     before = await _items(db, account, earlier, ~window)
     prior = {r["asset"]: r["expected"] for r in book.statement(earlier.opening, earlier.closing, before)}
 
+    affected = {leg["asset"] for p in rows for leg in p.data["legs"]}
+    gaps = [g for g in earlier.gaps if g["asset"] in affected and g["at"] >= _read_start(earlier)]
+
     def balanced_after_move(selected):
         retained = [p.data for i, p in enumerate(rows) if i not in selected]
-        return not any(Decimal(r["difference"]) for r in book.statement(prior, earlier.closing, retained))
+        if any(Decimal(r["difference"]) for r in book.statement(prior, earlier.closing, retained)):
+            return False
+        return not gaps or book.observes(gaps, earlier.opening, before + retained, earlier.through)
 
     chosen = _cut([p.data for p in rows], later.opening, entries, check, cash, balanced_after_move)
     if not chosen:
@@ -265,7 +271,9 @@ async def _opening(db, account, first, current, initial, requested, cash_through
     if target is None or len(rows) != check["count"]:
         return  # A partial restore cannot certify the opening.
     until = check.get("until", current.through)
-    entries = await _items(db, account, target, VenuePosting.at <= until)
+    # A comparison in a later period still starts at the original
+    # opening. The intervening close can contain same-second movements.
+    entries = await _items(db, account, target, VenuePosting.at <= until, first=first)
     closing = check.get("closing", current.closing)
     receipts = [p.data for p in rows]
     first.boundary = check = dict(check, incomplete=any(p.get("incomplete") for p in receipts))
@@ -273,21 +281,23 @@ async def _opening(db, account, first, current, initial, requested, cash_through
     # An observed intermediate balance can distinguish equal or
     # offsetting receipts on the two reads, even if the close is flat.
     affected = {leg["asset"] for p in receipts for leg in p["legs"]}
-    gaps = [g for g in target.gaps if g["at"] <= check["through"] and g["asset"] in affected]
+    gaps = [g for g in first.gaps if g["at"] <= check["through"] and g["asset"] in affected]
     prior = [p for p in entries if p["at"] <= check["through"]] if gaps else []
 
     def observed(selected):
-        return book.observes(gaps, target.opening, prior + [receipts[i] for i in selected], check["through"])
+        return book.observes(gaps, first.opening, prior + [receipts[i] for i in selected], check["through"])
 
-    chosen = _cut(receipts, target.opening, entries, comparison, check["cash"], observed if gaps else None)
+    chosen = _cut(receipts, first.opening, entries, comparison, check["cash"], observed if gaps else None)
     if not chosen and requested <= check["through"]:
         # A repeated unchanged sample within the same second cannot
         # establish on which side of the opening a receipt settled.
         return
     if chosen is None:
         return
+    # The comparison date is evidence, not the booking date. Let the
+    # normal adjacent-period check move only the proven post-close suffix.
     for i, p in enumerate(rows):
-        p.day = target.day if i in chosen else None
+        p.day = first.day if i in chosen else None
     first.boundary = dict(check, count=0, incomplete=False)
     changed[target.day] = target
     await db.flush()
