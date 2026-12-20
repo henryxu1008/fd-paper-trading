@@ -14,7 +14,26 @@ from fd_paper_trading.paper_exchange.runtime import Runtime
 from fd_paper_trading.paper_exchange.venue_control import permit
 from fd_paper_trading.persistence.base import init_db
 from test_exchange_runtime import settled
-from test_paper_exchange import BASE, NOW, command, order, submit, venue, wallet
+from test_paper_exchange import BASE, NOW, command, order, submit, user, venue, wallet
+
+
+async def recover_backlog(state):
+    # The PostgreSQL test venue is shared. In particular a private stream test
+    # terminates its scheduler with a batch already committed. Recover those
+    # jobs through the real consumer, without deleting or rescheduling them.
+    async with asyncio.timeout(75):
+        while True:
+            async with state.db.session_factory() as db:
+                if not await db.scalar(text("SELECT EXISTS (SELECT FROM exchange_work.fd_pgqueuer)")):
+                    return
+            count, _ = await work_queue.drain(state)
+            if not count:
+                await asyncio.sleep(.25)
+
+
+@pytest.fixture(autouse=True)
+async def quiescent_queue(venue):
+    await recover_backlog(venue.app.state)
 
 
 async def enqueue(state, uid, headers=None):
@@ -22,6 +41,27 @@ async def enqueue(state, uid, headers=None):
         q = await work_queue._store(db)
         rid, = await q.enqueue(work_store.AUDIT, uid.bytes, headers=headers, dedupe_key=str(uid), on_conflict="skip")
         return rid
+
+
+async def test_published_batch_survives_producer_shutdown_and_drains_before_migration(venue):
+    state = venue.app.state
+    await wallet(venue)
+    await wallet(venue, await user(venue.client))
+    state.accounting_worker = True
+    submitted = await state.exchange_accounting.sweep()
+    assert 2 <= submitted <= work_queue.BATCH
+    async with state.db.session_factory() as db:
+        jobs = (await db.execute(text("SELECT payload FROM exchange_work.fd_pgqueuer"))).scalars().all()
+        assert len(jobs) == len(set(jobs)) == submitted
+    with pytest.raises(RuntimeError, match="Drain"):
+        async with state.db.engine.begin() as conn:
+            await migrate.rehearse(conn, state.db.exchange_source)
+    await recover_backlog(state)
+    async with state.db.session_factory() as db:
+        for payload in jobs:
+            assert await db.get(Reconciliation, UUID(bytes=payload))
+    async with state.db.engine.begin() as conn:
+        assert await migrate.rehearse(conn, state.db.exchange_source) == migrate.HEAD
 
 
 async def test_concurrent_boot_venue_revisions_rollback_and_guards(venue):

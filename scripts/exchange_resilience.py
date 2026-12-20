@@ -25,22 +25,28 @@ def elapsed(start):
 
 
 @asynccontextmanager
-async def application(url):
+async def application(url, *, lifespan=False, factor=None):
     from fd_paper_trading.api.app import create_app
     from fd_paper_trading.persistence.base import init_db
 
     app = create_app(database_url=url, paper_only=True, paper_exchange=True)
     state = app.state
     state.exchange_clock = lambda: TICK
+    state.exchange_factor_key = factor
     try:
         await init_db(state.db)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            yield state, client
+            if lifespan:
+                async with app.router.lifespan_context(app):
+                    yield state, client
+            else:
+                yield state, client
     finally:
-        await state.exchange_runtime.stop()
-        await state.exchange_lab.close()
+        if not lifespan:
+            await state.exchange_runtime.stop()
+            await state.exchange_lab.close()
+            state.telemetry.provider.shutdown()
         await state.db.engine.dispose()
-        state.telemetry.provider.shutdown()
 
 
 async def login(client, user):
@@ -123,6 +129,15 @@ async def burst_and_failover(url):
         }
 
 
+def drill_env():
+    env = {k: v for k, v in os.environ.items() if k.upper() in {
+        "SYSTEMROOT", "PATH", "TEMP", "TMP", "WINDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "VIRTUAL_ENV",
+    }}
+    env.update(FD_VENUE_EXECUTION="0", LIVE_PRODUCTION_ENABLED="0", LIVE_KILL_SWITCH="1",
+               FD_EXCHANGE_VAULT="", FD_VENUE_ACCOUNTS_FILE="")
+    return env
+
+
 async def process_failover(directory, url, factor):
     """Require a real second launcher to take over the same loopback endpoint."""
     async with application(url):
@@ -133,12 +148,9 @@ async def process_failover(directory, url, factor):
     dist = directory / "assets"
     dist.mkdir()
     (dist / "index.html").write_text("<title>Offline</title>", encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if k.upper() in {
-        "SYSTEMROOT", "PATH", "TEMP", "TMP", "WINDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "VIRTUAL_ENV",
-    }}
+    env = drill_env()
     env.update(PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"), PAPER_DATABASE_URL=url,
-               PAPER_TOTP_KEY=factor.decode(), FD_VENUE_EXECUTION="0", LIVE_PRODUCTION_ENABLED="0",
-               LIVE_KILL_SWITCH="1", FD_EXCHANGE_VAULT="", FD_VENUE_ACCOUNTS_FILE="")
+               PAPER_TOTP_KEY=factor.decode())
     children = []
 
     async def start():
@@ -222,7 +234,7 @@ def rollback(directory, url, factor, previous):
         # ephemeral URL and random test key over stdin, never via argv or logs.
         payload = json.dumps([url, factor.decode(), expected]).encode()
         result = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve())],
-                                input=payload, timeout=90, capture_output=True, cwd=directory)
+                                input=payload, timeout=90, capture_output=True, cwd=directory, env=drill_env())
         if result.returncode:
             raise RuntimeError("Pinned V5.1 release startup or ledger check failed")
     duration = elapsed(start)
@@ -239,8 +251,16 @@ async def _previous():
 
     assert Path(database_backup.__file__).resolve().is_relative_to(root.resolve())
     url, key, expected = json.load(sys.stdin)
-    async with application(url) as (_, client):
+    async with application(url, lifespan=True, factor=key.encode()) as (state, client):
+        runtime = state.exchange_runtime
+        assert runtime.leader and runtime.scheduler.running
+        async with asyncio.timeout(30):
+            while not all(job.runs for job in runtime.cycles.values()):
+                await asyncio.sleep(.05)
+        assert all(job.last_ok is not None for job in runtime.cycles.values())
+        assert (await client.get("/health")).json()["quotes"] == VENUE
         (await client.get("/api/v1/exchange/markets")).raise_for_status()
+    assert not runtime.leader
     assert await database_backup.audit_restored(url, VENUE, key.encode()) == expected
 
 
