@@ -41,6 +41,18 @@ async def client(app):
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _isolate_exchange_accounts():
+    """A developer's optional subscriptions and credentials must not reach the test scheduler."""
+    import os
+
+    with pytest.MonkeyPatch.context() as env:
+        for key in list(os.environ):
+            if key.startswith(("FD_SANDBOX_", "FD_VENUE_")):
+                env.delenv(key)
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _no_legacy_market_data_env():
     """全程清掉已删除的旧变量（change1 6.4）。
 

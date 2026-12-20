@@ -1,7 +1,7 @@
 import { isAxiosError } from "axios";
 import { localError, type Translate } from "./language";
 import { liveText, isVenueError } from "./locales/venues";
-import type { Order, Ticket, Venue } from "./connectionOrders";
+import type { Adapter, Order, StreamStatus, Ticket, Venue } from "./connectionOrders";
 
 export const endpoint = "/exchange/venues";
 export const labels = { binance: "Binance", okx: "OKX" };
@@ -26,6 +26,7 @@ type Entry = {
   fee_asset: string | null; status: string | null; at: number;
 };
 export interface Account {
+  adapter?: Adapter; stream?: StreamStatus | null;
   review_id: string;
   checks?: Overview["checks"];
   keys_checked_at?: number | null;
@@ -53,7 +54,8 @@ export type Action = { kind: "arm" | "halt" | "check_keys" }
   | { kind: "authorize"; request_id: string; source: Source; budget: string }
   | { kind: "pause" | "resume" | "exit"; plan: Plan };
 export type Confirm = (action: Action) => void;
-export const accountName = (a: Account) => labels[a.venue] + " · " + a.id;
+export const accountName = (a: Account) =>
+  [labels[a.venue], a.adapter?.rest_host, a.id].filter(Boolean).join(" · ");
 export const active = (a: Account) => a.writable && a.armed && !a.halted;
 export const challenge = (action: Action) => ["arm", "submit", "authorize", "resume"].includes(action.kind);
 export function command(action: Action) {

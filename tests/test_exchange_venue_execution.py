@@ -76,6 +76,7 @@ async def account(venue, configure, monkeypatch):
     client.identity.return_value = "123456789"
     client.read.return_value = snapshot(balances=[balance("USDT", "1000", "1")],
                                         positions=[], instruments=[SPOT, SWAP], events=[])
+    client.preflight.side_effect = lambda fields: SPOT if fields["product"] == "spot" else SWAP
     client.place.return_value = Snapshot("open", "42", "0")
     client.cancel.return_value = Snapshot("cancel_pending", "42")
     client.fetch.return_value = Snapshot("canceled", "42", "0")
@@ -228,6 +229,25 @@ async def test_old_terminal_order_is_not_an_okx_rehearsal(account):
     assert not (await desk(v))["rehearsed"]
     await post(v, "arm", YES, 409)
     v.client_stub.place.assert_not_awaited()
+
+
+async def test_removed_pair_unimported_local_order_still_gets_history_and_original_cancel(armed, configure):
+    v, order = armed, ticket()
+    await post(v, "orders", order)
+    configure(entry(v.uid, id="desk", max_order="100", max_daily="150", write_env="FD_FIXTURE_WRITER",
+                    spot_symbols=["ETHUSDT"]))
+    v.client_stub.read.return_value.update(instruments=[], events=[])
+    await post(v, "sync")
+    assert v.client_stub.read.await_args.kwargs["history_symbols"] == ("BTCUSDT",)
+    assert not (await desk(v))["armed"]
+
+    path = "orders/" + order["request_id"]
+    await post(v, path + "/cancel", PASSWORD)
+    assert v.client_stub.cancel.await_args.args[-2:] == ("BTCUSDT", "42")
+    await post(v, path + "/refresh")
+    await post(v, "sync")
+    assert v.client_stub.read.await_args.kwargs["history_symbols"] == ()
+    assert (await desk(v))["orders"][0]["status"] == "canceled"
 
 
 async def test_unknown_does_not_retry_and_late_fill_wins_over_cancel(armed):
@@ -430,6 +450,16 @@ async def test_operator_stop_can_finish_for_a_frozen_login_without_rearming(arme
     assert await venue_plans.sweep(v.state) == (1, 0)
     v.client_stub.cancel.assert_awaited_once()
     v.client_stub.place.assert_awaited_once()
+
+
+@pytest.mark.parametrize("change", [{"tick": "0.1"}, {"step": "0.002"}, {"minimum": "0.01"},
+                                    {"symbol": "ETHUSDT"}, {"min_notional": "10"}])
+async def test_market_terms_changed_since_review_block_reservation(armed, change):
+    armed.client_stub.preflight.side_effect = None
+    armed.client_stub.preflight.return_value = SPOT | change
+    await post(armed, "orders", ticket(), 409)
+    armed.client_stub.place.assert_not_awaited()
+    assert not (await desk(armed))["orders"]
 
 
 async def test_halt_during_preflight_invalidates_pending_submission(armed):

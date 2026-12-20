@@ -9,7 +9,7 @@ from .execution import TERMINAL, merge_receipt
 from .venue_client import VenueError
 from .venue_inventory import inventory
 from .venue_control import (
-    Control, Plan, VenueOrder, armed, audit, execution_enabled, permit, ready, scoped, target, verify,
+    Control, Plan, VenueOrder, armed, audit, execution_enabled, permit, ready, require_fresh_stream, scoped, target, verify,
 )
 
 
@@ -37,6 +37,7 @@ def instrument(snapshot, fields):
 
 def valuation(a, fields, snapshot):
     """Size contracts in native units. Never switch account margin or position mode."""
+    require(a.adapter.supports(fields["product"], fields["symbol"]), "unsupported")
     spec = instrument(snapshot, fields)
     qty, price = amount(fields["quantity"]), amount(fields["price"])
     require(fields["position_mode"] == "net", "unsupported")
@@ -121,13 +122,19 @@ async def submit(db, state, a, rid, fields, *, session_id=None, plan_id=None, se
     epoch = ctl.epoch
     await db.commit()
     client = await verify(a, True)
-    await client.preflight(fields)
+    rules = await client.preflight(fields)
     await relock(db, state, a, session_id)
     if await duplicate(db, a, rid, fields, plan_id):
         return
     ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
     require(armed(state, a, ctl) and ctl.epoch == epoch, "disabled")
     snapshot = await ready(db, state, a, reduce=fields["reduce_only"])
+    if not fields["reduce_only"]:
+        current = instrument(snapshot, fields)
+        require(rules and rules["symbol"] == fields["symbol"], "conflict")
+        for field in ("tick", "step", "minimum", "min_notional", "contract_size"):
+            default = "1" if field == "contract_size" else "0"
+            require(Decimal(current.get(field) or default) == Decimal(rules.get(field, default)), "conflict")
     plan = None
     if plan_id:
         from .venue_plans import active_signal
@@ -135,6 +142,10 @@ async def submit(db, state, a, rid, fields, *, session_id=None, plan_id=None, se
     else:
         require(session_id is not None, "permissions")
     value = await reserve(db, a, fields, snapshot, plan)
+    # A stream can invalidate this view while budget and inventory queries
+    # yield. Make the final admission check before committing the intent.
+    if not fields["reduce_only"]:
+        require_fresh_stream(state, a)
     now = access.now()
     order = VenueOrder(owner=a.owner, binding=a.binding, request_id=rid, fields=fields, plan_id=plan_id,
                        client_id=uuid5(rid, a.binding).hex, created_at=now, notional=value, status="submitting")

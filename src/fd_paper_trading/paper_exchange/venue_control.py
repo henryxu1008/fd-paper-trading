@@ -14,7 +14,6 @@ from ..persistence.models import JSONB, User
 from . import access, venue_accounts
 from .connections import SandboxOrder
 from .demo_records import latest as demo_result
-from .demo_site import DemoSite
 from .execution import TERMINAL
 from .venue_client import VenueError
 
@@ -123,7 +122,7 @@ def permit(state, a):
     # A new server process, credentials, alias, limits or permissions require a new arm.
     return hashlib.sha256(json.dumps([
         str(state.exchange_instance), str(a.owner), a.binding, a.id, a.key_id(), a.key_id(write=True),
-        str(a.max_order), str(a.max_daily), a.max_leverage, a.allow_auto, a.allow_swap,
+        str(a.max_order), str(a.max_daily), a.max_leverage, a.allow_auto, a.allow_swap, a.private_stream,
     ]).encode()).hexdigest()
 
 
@@ -146,8 +145,7 @@ def fresh(snapshot):
 async def rehearsed(db, a):
     if a.venue == "okx":
         proof = await demo_result(db, a.owner)
-        # The separate production adapter supports OKX Global only.
-        return bool(proof and proof["site"] == DemoSite.GLOBAL and proof["result"] == "passed")
+        return bool(proof and proof["site"] == a.site and proof["result"] == "passed")
     return bool(await db.scalar(select(SandboxOrder.client_id).where(
         SandboxOrder.user_id == a.owner, SandboxOrder.venue == a.venue,
         SandboxOrder.status.in_(("filled", "canceled")), SandboxOrder.venue_order_id.is_not(None),
@@ -203,6 +201,14 @@ async def check_keys(db, state, a, session_id):
         raise failure
 
 
+def require_fresh_stream(state, a):
+    if a.private_stream:
+        from .venue_streams import live_status
+
+        if live_status(state, a)["phase"] != "live":
+            raise VenueError("stale")
+
+
 async def ready(db, state, a, *, reduce=False):
     if not a.can_write or not operator(state) or not state.public_quotes:
         raise VenueError("disabled")
@@ -215,6 +221,7 @@ async def ready(db, state, a, *, reduce=False):
         uncertain = scoped(VenueOrder, a).where(VenueOrder.status.in_(UNCERTAIN)).limit(1)
         if await db.scalar(uncertain):
             raise VenueError("unconfirmed")
+        require_fresh_stream(state, a)
     if not snapshot:
         raise VenueError("stale")
     return snapshot

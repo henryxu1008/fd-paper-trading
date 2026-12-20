@@ -8,6 +8,7 @@ from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import httpx
@@ -30,13 +31,22 @@ VENUE = "local_synthetic"
 
 def seed_external(session, uid, instance, now):
     """Offline records only. No operator configuration, network client or actual grants."""
-    account = SimpleNamespace(
-        owner=uid, id="drill", binding=uuid4().hex, key_id=lambda write=False: "fixture-write" if write else "fixture-read",
-        max_order=Decimal(100), max_daily=Decimal(300), max_leverage=1, allow_swap=False, allow_auto=True,
-    )
+    # Use the validated account schema so the drill follows changes to the
+    # execution policy. No daemon or connection is created from this fixture.
+    with patch.dict("os.environ", {
+        "FD_DRILL_READ_KEY": "fixture-read", "FD_DRILL_READ_SECRET": "fixture-read-only",
+        "FD_DRILL_WRITE_KEY": "fixture-write", "FD_DRILL_WRITE_SECRET": "fixture-write-only",
+    }):
+        account = venue_accounts.Account(
+            owner=uid, id="drill", venue="binance", uid="4242", read_env="FD_DRILL_READ",
+            write_env="FD_DRILL_WRITE", max_order="100", max_daily="300", allow_auto=True, private_stream=True,
+        )
+    assert account.can_write
     scope = dict(owner=uid, binding=account.binding)
     state = SimpleNamespace(exchange_instance=instance)
     control = venue_control.Control(**scope, permit=venue_control.permit(state, account), epoch=uuid4(), halted=False)
+    without_stream = account.model_copy(update={"private_stream": False})
+    assert control.permit != venue_control.permit(state, without_stream)
     control.keys_version, control.keys_checked_at = control.permit, now
     for started in (None, now):
         session.add(DemoRun(user_id=uid, session_id=uuid4(), binding="drill", started_at=started,
@@ -63,7 +73,7 @@ def seed_external(session, uid, instance, now):
     )
     event = venue_accounts.VenueEvent(
         user_id=uid, binding=account.binding, at=now, event_key="fill:spot:BTCUSDT:42",
-        data=dict(kind="fill", id="42", product="spot", symbol="BTCUSDT", side="BUY", fee="-0.01",
+        data=dict(kind="fill", id="42", order_id="123", product="spot", symbol="BTCUSDT", side="BUY", fee="-0.01",
                   fee_asset="USDT", at=now, quantity="0.0004", price="20000", status="filled"),
     )
     session.add_all([control, plan, snapshot, event, *orders])

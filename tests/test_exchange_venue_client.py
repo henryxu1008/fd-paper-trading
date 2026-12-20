@@ -68,6 +68,14 @@ def wire(monkeypatch):
     handlers["GET", "/sapi/v1/account/apiRestrictions"] = PERMS
     handlers["GET", "/api/v3/account"] = ACCOUNT
     handlers["GET", "/api/v5/account/config"] = ok(OKX)
+    handlers["GET", "/api/v5/public/instruments"] = lambda req: ok(dict(
+        instId=req.url.query["instId"], instType=req.url.query["instType"], state="live",
+        baseCcy=req.url.query["instId"].split("-")[0], quoteCcy="USDT", tickSz="0.01", minSz="0.001",
+        lotSz="0.001", ctType="linear", settleCcy="USDT", ctValCcy="BTC", ctVal="0.001"))
+    handlers["GET", "/api/v3/exchangeInfo"] = {"symbols": [dict(
+        symbol="BTCUSDT", baseAsset="BTC", quoteAsset="USDT", status="TRADING", orderTypes=["LIMIT"],
+        isSpotTradingAllowed=True, filters=[dict(filterType="PRICE_FILTER", tickSize="0.01"),
+        dict(filterType="LOT_SIZE", stepSize="0.001", minQty="0.001"), dict(filterType="NOTIONAL", minNotional="5")])]}
     return calls, handlers
 
 
@@ -136,7 +144,10 @@ async def test_binance_signed_spot_and_recovery_after_cancel_was_not_acknowledge
     assert [c.method for c in calls if c.method != "GET"] == ["POST", "DELETE"]
     for call in calls:
         assert call.url.host == "api.binance.com" and call.url.scheme == "https"
-        assert call.headers["X-MBX-APIKEY"] == "test-key" and call.url.query["signature"]
+        if call.url.path == "/api/v3/exchangeInfo":
+            assert "X-MBX-APIKEY" not in call.headers and "signature" not in call.url.query
+        else:
+            assert call.headers["X-MBX-APIKEY"] == "test-key" and call.url.query["signature"]
 
 
 @pytest.mark.parametrize("reply,reason", [
@@ -188,8 +199,11 @@ async def test_okx_signed_cash_and_swap_never_adjust_account_configuration(wire,
     assert await api.fetch(CID, order["product"], "BTCUSDT", "18") == Snapshot("canceled", "18", "0")
     assert dict(calls[-1].url.query) == {"instId": inst, "ordId": "18"}
     for call in calls:
-        assert call.url.host == "www.okx.com" and call.url.scheme == "https"
+        assert call.url.host == "openapi.okx.com" and call.url.scheme == "https"
         assert "x-simulated-trading" not in call.headers
+        if call.url.path == "/api/v5/public/instruments":
+            assert not any(k.startswith("OK-ACCESS-") for k in call.headers)
+            continue
         assert call.headers["OK-ACCESS-KEY"] == "test-key"
         assert call.headers["OK-ACCESS-PASSPHRASE"] == "test-passphrase"
         assert call.headers["OK-ACCESS-SIGN"]

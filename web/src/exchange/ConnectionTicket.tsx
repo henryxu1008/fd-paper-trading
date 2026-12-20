@@ -6,29 +6,34 @@ import { Dialog } from "./Dialog";
 import { CurrentPassword } from "./PasswordForm";
 import { sideLabel, useT } from "./language";
 import { connectionText } from "./locales/connections";
-import { connectionError, endpoint, orderValue, pairs, venues, type Order, type Ticket, type Venue } from "./connectionOrders";
+import { connectionError, endpoint, orderValue, asset, conforms, type Rules, venues, type Order, type Ticket, type Venue } from "./connectionOrders";
 
-export type Intent = { kind: "place"; order: Ticket } | { kind: "cancel"; order: Order };
+export type Intent = ({ kind: "place"; order: Ticket } | { kind: "cancel"; order: Order }) & {
+  adapterKey?: string; reviewId?: string | null; host?: string;
+};
 
-export function ConnectionTicket({ venue, disabled, preview }: {
+export function ConnectionTicket({ venue, symbols, rules, disabled, preview }: {
+  symbols: string[]; rules?: Rules[];
   venue: Venue; disabled: boolean; preview: (intent: Intent) => void;
 }) {
   const t = useT(), w = connectionText(t);
-  const [symbol, setSymbol] = useState<Ticket["symbol"]>("BTCUSDT");
+  const [symbol, setSymbol] = useState(symbols[0] ?? "");
   const [side, setSide] = useState<Ticket["side"]>("BUY");
   const [price, setPrice] = useState("");
   const [quantity, setQuantity] = useState("");
+  const spec = rules?.find(r => r.symbol === symbol);
   const total = orderValue(price, quantity);
+  const allowed = !!symbol && !!total && (!rules || (!!spec && conforms(price, quantity, spec)));
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!disabled && total) preview({ kind: "place", order: { venue, request_id: crypto.randomUUID(), symbol, side, price, quantity } });
+    if (!disabled && allowed) preview({ kind: "place", order: { venue, request_id: crypto.randomUUID(), symbol, side, price, quantity } });
   }
   return <form className="panel venue-ticket" onSubmit={submit} autoComplete="off">
     <h2>{w("ticket")} · GTC</h2>
     <fieldset disabled={disabled}>
       <label>{t("交易对", "Pair")}
         <select value={symbol} onChange={e => { setSymbol(e.target.value as Ticket["symbol"]); setPrice(""); setQuantity(""); }}>
-          {Object.entries(pairs).map(([id, base]) => <option key={id} value={id}>{base}/USDT</option>)}
+          {symbols.map(id => <option key={id} value={id}>{asset(id)}/USDT</option>)}
         </select>
       </label>
       <label>{t("方向", "Side")}
@@ -40,13 +45,16 @@ export function ConnectionTicket({ venue, disabled, preview }: {
       <label>{t("委托价格", "Limit price")} (USDT)
         <input required inputMode="decimal" placeholder="0.00" value={price} onChange={e => setPrice(e.target.value)} />
       </label>
-      <label>{t("数量", "Size")} ({pairs[symbol]})
+      <label>{t("数量", "Size")} ({asset(symbol)})
         <input required inputMode="decimal" placeholder="0.00" value={quantity} onChange={e => setQuantity(e.target.value)} />
       </label>
     </fieldset>
+    {spec && <p>{w("tick")} {spec.tick} · {w("step")} {spec.step} · {w("minimum")} {spec.minimum} {asset(symbol)}
+      {Number(spec.min_notional) > 0 && <> · ≥ {spec.min_notional} USDT</>}</p>}
     <div className="venue-value"><span>{w("amount")}</span><b>{total ?? "—"} USDT</b></div>
     {price && quantity && !total && <p role="alert" className="down">{w("invalid")}</p>}
-    <button className="primary" disabled={disabled || !total}>{w("preview")}</button>
+    {total && !allowed && <p role="alert" className="down">{w("rules")}</p>}
+    <button className="primary" disabled={disabled || !allowed}>{w("preview")}</button>
     <p>{w("policy")}</p>
   </form>;
 }
@@ -73,7 +81,7 @@ export function ConfirmOrder({ email, intent, close, done, disabled, reload }: {
     try {
       const url = endpoint + "/" + venue + "/orders";
       const result = await api.post<Order>(place ? url : url + "/" + request_id + "/cancel",
-        place ? { request_id, symbol, side, price, quantity, current_password } : { current_password },
+        place ? { request_id, symbol, side, price, quantity, current_password, review_id: intent.reviewId } : { current_password },
         { timeout: 20000 });
       if (token === useAuth.getState().token) done(result.data);
     } catch (err) {
@@ -95,9 +103,10 @@ export function ConfirmOrder({ email, intent, close, done, disabled, reload }: {
   return <Dialog title={w(place ? "preview" : "cancel")} busy={busy} close={close}>
     <form className="money-form credential-form venue-review" onSubmit={confirm}>
       <strong className="gold">{venues[venue]} · {w("ticket")}</strong>
-      <div className="form-row"><span>{pairs[symbol]}/USDT</span><b>{t(...sideLabel[side])}</b></div>
+      {intent.host && <p>{intent.host}</p>}
+      <div className="form-row"><span>{asset(symbol)}/USDT</span><b>{t(...sideLabel[side])}</b></div>
       <div className="form-row"><span>{t("委托价格", "Limit price")}</span><b>{price} USDT</b></div>
-      <div className="form-row"><span>{t("数量", "Size")}</span><b>{quantity} {pairs[symbol]}</b></div>
+      <div className="form-row"><span>{t("数量", "Size")}</span><b>{quantity} {asset(symbol)}</b></div>
       <div className="form-row"><span>{w("amount")}</span><b>{orderValue(price, quantity)} USDT</b></div>
       {!place && <><p>{w("client")} · {intent.order.client_id}</p><p>{w("cancelHint")}</p></>}
       <CurrentPassword email={email} />

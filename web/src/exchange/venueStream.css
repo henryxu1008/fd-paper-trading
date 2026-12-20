@@ -1,0 +1,21 @@
+.venue-stream {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  padding-block: 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.venue-stream > span { opacity: .82; }
+.venue-stream strong > span {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-inline-end: 7px;
+  background: currentColor;
+}
+.demo-heading label { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+.demo-heading label select { max-width: 100%; min-height: 44px; }

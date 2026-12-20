@@ -41,7 +41,7 @@ async def desk(venue, monkeypatch, wire):
         monkeypatch.delenv("FD_SANDBOX_OKX_" + key, raising=False)
     v.calls, v.replies = wire
     v.uid = UUID((await call(v))["owner_id"])
-    v.account = SimpleNamespace(owner=v.uid, venue="okx")
+    v.account = SimpleNamespace(owner=v.uid, venue="okx", site="global")
     v.initial = await wallet(v)
     v.state = v.app.state
     v.cid = uuid4()
@@ -120,7 +120,7 @@ async def test_slow_success_cannot_replace_a_newer_failed_preflight(desk, monkey
     started, release = asyncio.Event(), asyncio.Event()
     proposal = demo_probe._proposal(*market(), int(time.time() * 1000), int(time.time() * 1000))
 
-    async def delayed(site):
+    async def delayed(adapter, symbol):
         if started.is_set():
             raise SandboxError("stale")
         started.set()

@@ -1,14 +1,14 @@
-"""Credential-free OKX Demo reachability and a bounded BTC-USDT post-only preview."""
+"""Credential-free OKX Demo reachability and a bounded spot post-only preview."""
 import asyncio
 import re
 import time
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
 
-from .demo_site import DemoSite
+from .venue_adapter import Adapter, DEFAULT_SPOT, okx_id
 from .order_wire import _AMOUNT, require
-from .sandbox import SandboxError, demo_public
+from .venue_markets import spot_rules
+from .sandbox import SandboxError, demo_public, sandbox_adapter
 
-INSTRUMENT = "BTC-USDT"
 MAX_USDT = Decimal("10")
 PREVIEW_SECONDS = 60
 MAX_SKEW_MS = 20_000
@@ -32,16 +32,16 @@ def _format(number):
     return value
 
 
-def _proposal(clock, instrument, ticker, before, after):
+def _proposal(clock, instrument, ticker, before, after, symbol=DEFAULT_SPOT[0]):
     server, sample = _timestamp(clock), _timestamp(ticker)
     skew = server - (before + after) // 2
     require(0 <= after - before < 10_000 and abs(skew) <= MAX_SKEW_MS, "clock")
     require(-5_000 <= server - sample <= MAX_QUOTE_AGE_MS, "stale")
-    require(all(row.get("instType") == "SPOT" and row.get("instId") == INSTRUMENT
+    require(all(row.get("instType") == "SPOT" and row.get("instId") == okx_id(symbol)
                 for row in (instrument, ticker)), "spec")
-    require(instrument.get("baseCcy") == "BTC" and instrument.get("quoteCcy") == "USDT"
-            and instrument.get("state") == "live", "spec")
-    tick, step, minimum = (_decimal(instrument.get(k)) for k in ("tickSz", "lotSz", "minSz"))
+    rules = spot_rules(instrument, symbol, False)
+    require(rules, "spec")
+    tick, step, minimum = (_decimal(rules[k]) for k in ("tick", "step", "minimum"))
     bid, ask = (_decimal(ticker.get(k)) for k in ("bidPx", "askPx"))
     require(ask > bid and bid % tick == 0 and ask % tick == 0, "spec")
     # Never cross the observed book. OKX must also enforce post-only at arrival.
@@ -49,21 +49,24 @@ def _proposal(clock, instrument, ticker, before, after):
     require(0 < price < bid, "spec")
     quantity = (max(minimum, Decimal("2") / price) / step).to_integral_value(rounding=ROUND_CEILING) * step
     require(price * quantity <= MAX_USDT, "limit")
-    return dict(symbol="BTCUSDT", side="BUY", price=_format(price), quantity=_format(quantity),
+    return dict(symbol=symbol, side="BUY", price=_format(price), quantity=_format(quantity),
                 value=format((price * quantity).normalize(), "f"), tick=_format(tick), step=_format(step),
                 minimum=_format(minimum), bid=_format(bid), ask=_format(ask), skew_ms=skew,
                 sampled_at=sample // 1000, checked_at=after // 1000, expires_at=after // 1000 + PREVIEW_SECONDS)
 
 
-async def probe(site: DemoSite | None = None):
+async def probe(adapter: Adapter | None = None, symbol: str | None = None):
     """No keys are accepted, even if the operator has configured a live account."""
-    if site is None:
-        site = DemoSite.configured()
+    adapter = adapter or sandbox_adapter("okx")
+    site = adapter.site
+    symbol = adapter.symbols[0] if symbol is None else symbol
+    require(adapter.venue == "okx" and adapter.demo and adapter.supports("spot", symbol), "spec")
+    inst = okx_id(symbol)
     before = time.time_ns() // 1_000_000
     results = await asyncio.gather(
         demo_public(site, "clock", {}),
-        demo_public(site, "instrument", {"instType": "SPOT", "instId": INSTRUMENT}),
-        demo_public(site, "ticker", {"instId": INSTRUMENT}),
+        demo_public(site, "instrument", {"instType": "SPOT", "instId": inst}),
+        demo_public(site, "ticker", {"instId": inst}),
         return_exceptions=True,
     )
     for result in results:
@@ -72,4 +75,4 @@ async def probe(site: DemoSite | None = None):
         require(isinstance(result, dict))
     with localcontext() as ctx:
         ctx.prec = 96
-        return dict(_proposal(*results, before, time.time_ns() // 1_000_000), site=site.value)
+        return dict(_proposal(*results, before, time.time_ns() // 1_000_000, symbol), site=site.value)

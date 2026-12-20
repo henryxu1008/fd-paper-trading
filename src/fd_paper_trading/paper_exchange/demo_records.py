@@ -8,7 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
 from . import access
-from .demo_site import DemoSite
+from .venue_adapter import DEFAULT_SPOT, Site
 from .execution import TERMINAL
 
 PROOF_LIFETIME = 30 * 86400
@@ -51,7 +51,7 @@ class DemoRun(ExchangeBase):
         if (not self.observed_at or not self.cancel_at or order is None
                 or order.binding != self.binding or order.venue != "okx" or not order.venue_order_id
                 or order.status != "canceled" or order.filled is None or Decimal(order.filled) != 0
-                or order.symbol != "BTCUSDT" or order.side != "BUY"
+                or order.symbol != self.proposal.get("symbol", DEFAULT_SPOT[0]) or order.side != "BUY"
                 or self.proposal.get("quantity") != order.quantity or self.proposal.get("price") != order.price
                 or not self.started_at <= self.observed_at <= self.cancel_at <= self.finished_at):
             return "failed"
@@ -59,7 +59,8 @@ class DemoRun(ExchangeBase):
         return "passed" if valid else "expired"
 
     def public(self, order):
-        return dict(request_id=self.request_id, site=self.proposal.get("site", DemoSite.GLOBAL.value),
+        return dict(request_id=self.request_id, site=self.proposal.get("site", Site.GLOBAL.value),
+                    symbol=self.proposal.get("symbol", DEFAULT_SPOT[0]),
                     started_at=self.started_at, observed_at=self.observed_at,
                     cancel_at=self.cancel_at, finished_at=self.finished_at, result=self.result(order),
                     expires_at=self.finished_at + PROOF_LIFETIME if self.finished_at else None,

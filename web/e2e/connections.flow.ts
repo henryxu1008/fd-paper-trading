@@ -33,14 +33,17 @@ test("guard exchange test orders behind configuration and verify the external ve
   const fixture: Snapshot = await responses.get(base)!.json();
   const okx = fixture.connections.find(c => c.venue === "okx")!;
   okx.configured = okx.enabled = true;
+  okx.review_id = "a".repeat(64);
   await page.context().route(url => url.pathname.startsWith(base), route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.slice(base.length);
     if (request.method() === "GET" && !path) return route.fulfill({ json: fixture });
     calls.push(path);
-    if (path === "/okx/check") return route.fulfill({ json: { ok: true } });
+    if (path === "/okx/check") return route.fulfill({ json: { ok: true, adapter: okx.adapter, instruments: [
+      { symbol: "ETHUSDT", tick: "0.01", step: "0.001", minimum: "0.001", min_notional: "0" },
+    ] } });
     const fields = request.postDataJSON();
-    if (path === "/okx/orders" && fields.current_password === password) {
+    if (path === "/okx/orders" && fields.current_password === password && fields.review_id === okx.review_id) {
       const { request_id, quantity, price, side, symbol } = fields;
       fixture.orders = [{ request_id, quantity, price, side, symbol, venue: "okx", status: "open",
         filled: "0", venue_order_id: "98765", client_id: "FDfixture", created_at: 1800000000, updated_at: 1800000000 }];
@@ -52,7 +55,10 @@ test("guard exchange test orders behind configuration and verify the external ve
   await button("重新加载记录").click();
   await button("测试连接").click();
   await expect(panel.getByText(/模拟账户验证通过/)).toBeVisible();
-  await panel.getByLabel("交易对").selectOption("ETHUSDT");
+  const pair = panel.locator(".venue-ticket").getByLabel("交易对");
+  await expect(pair).toHaveValue("ETHUSDT");
+  await expect(pair.locator("option")).toHaveCount(1);
+  await expect(panel.locator(".venue-ticket")).toContainText("数量步长 0.001");
   await panel.getByLabel("方向").selectOption("SELL");
   await panel.getByLabel("委托价格 (USDT)").fill("3100.01");
   await panel.getByLabel("数量 (ETH)").fill("0.01");

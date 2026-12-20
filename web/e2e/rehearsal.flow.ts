@@ -23,15 +23,16 @@ test("separates public OKX preview, demo confirmation, recovery and release evid
     calls.push(suffix);
     const fields = request.postDataJSON();
     const now = Math.floor(Date.now() / 1000);
-    if (suffix === path + "preview" && Object.keys(fields).length === 0) return route.fulfill({ json: {
+    if (suffix === path + "preview" && fields.symbol === (okx.enabled ? "SOLUSDT" : "BTCUSDT")
+      && Object.keys(fields).length === 1) return route.fulfill({ json: {
       stage: okx.enabled ? "ready" : "missing", review_id: okx.enabled ? id : null,
-      market: { site: fixture.okx_site, symbol: "BTCUSDT", side: "BUY", bid: "50000", ask: "50000.1", tick: "0.1", step: "0.00000001",
+      market: { site: fixture.okx_site, symbol: fields.symbol, side: "BUY", bid: "50000", ask: "50000.1", tick: "0.1", step: "0.00000001",
         skew_ms: -12, minimum: "0.00002", price: "49000", quantity: "0.00005", value: "2.45", expires_at: now + 60 },
     } });
     if (fields.current_password !== password) return route.abort();
     if (suffix === path + id + "/run" && fields.confirmation === "OKX DEMO" && Object.keys(fields).length === 2) {
       fixture.okx_rehearsal = {
-        site: fixture.okx_site ?? "global",
+        site: fixture.okx_site ?? "global", symbol: "SOLUSDT",
         request_id: id, started_at: now, observed_at: now, cancel_at: null, finished_at: null, expires_at: null,
         price: "49000", quantity: "0.00005", filled: "0", result: "pending", status: "open",
       };
@@ -52,16 +53,21 @@ test("separates public OKX preview, demo confirmation, recovery and release evid
   await width();
 
   fixture.okx_site = "us";
+  okx.adapter = { environment: "demo", site: "us", rest_host: "us.okx.com",
+    spot_symbols: ["ETHUSDT", "SOLUSDT"], products: ["spot"] };
+  okx.stream = { phase: "live", updates: 4, reconnects: 0, synced_at: Math.floor(Date.now() / 1000) };
   okx.configured = okx.enabled = true;
   await page.getByRole("button", { name: "重新加载记录" }).click();
   await expect(page.getByRole("button", { name: "测试连接" })).toBeVisible();
+  await expect(page.getByText("私有推送 · 已连接并核对")).toBeVisible();
+  await panel.getByLabel("演练交易对").selectOption("SOLUSDT");
   await click("运行预检");
   await expect(panel).toContainText("2.45 USDT");
   await width();
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("preview.png"), fullPage: true });
   await click("核对演练委托");
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("Post Only");
+  await expect(dialog).toContainText("SOL/USDT · Post Only");
   await expect(dialog).toContainText("US / AU · us.okx.com");
   const submit = dialog.getByRole("button", { name: "确认模拟演练" });
   await dialog.getByLabel("当前密码").fill(password);
@@ -80,6 +86,7 @@ test("separates public OKX preview, demo confirmation, recovery and release evid
   await expect(panel).toContainText("演练通过");
   await expect(panel.locator(".demo-receipt")).toContainText("US / AU · us.okx.com");
   await expect(panel).toContainText("验收有效至");
+  await expect(panel.locator(".demo-receipt")).toContainText("0.00005 SOL");
   expect(calls.slice(2)).toEqual([path + id + "/run", path + id + "/resume"]);
   await width();
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("rehearsal.png"), fullPage: true });

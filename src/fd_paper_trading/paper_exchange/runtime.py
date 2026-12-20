@@ -58,6 +58,12 @@ class Runtime:
             self.cycles.update(publish=Cycle(1), comparisons=Cycle(10), references=Cycle(60), retention=Cycle(60))
             if os.getenv("FD_VENUE_ACCOUNTS_FILE"):
                 self.cycles["venue"] = Cycle(10)
+        self.streams = None
+        if "venue" in self.cycles or any(os.getenv(f"FD_SANDBOX_{v}_STREAM") == "1" for v in ("OKX", "BINANCE")):
+            from .venue_streams import Streams
+
+            self.streams = Streams(self)
+            self.cycles["private_streams"] = Cycle(5)
         self.scheduler = None
         self.started = None
         self._active = set()
@@ -123,6 +129,8 @@ class Runtime:
 
     async def stop(self):
         scheduler, self.scheduler = self.scheduler, None
+        if self.streams:
+            await self.streams.stop()
         if scheduler and scheduler.running:
             scheduler.pause()
             # Finish the current transaction before releasing leadership. A
@@ -152,6 +160,8 @@ class Runtime:
             from .demo_rehearsal import recover
 
             return await recover(state)
+        if name == "private_streams":
+            return await self.streams.reconcile()
         if name == "venue":
             from .venue_plans import sweep
 

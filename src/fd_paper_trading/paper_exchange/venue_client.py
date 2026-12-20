@@ -4,8 +4,10 @@ import re
 import time
 from decimal import Decimal
 
-from .order_wire import ProtocolError, Snapshot, _AMOUNT, _SYMBOLS, _instrument, send_order
+from .order_wire import ProtocolError, Snapshot, _AMOUNT, _instrument, send_order
+from .venue_adapter import Adapter, okx_id
 from .venue_client_transport import Transport, VenueError, require
+from .venue_markets import accepts, current_rules
 
 
 def _permissions(row: dict, write: bool) -> None:
@@ -23,11 +25,11 @@ def _permissions(row: dict, write: bool) -> None:
 
 
 class VenueClient:
-    def __init__(self, venue: str, key: str, secret: str, passphrase: str = ""):
+    def __init__(self, venue: str, key: str, secret: str, passphrase: str = "", *, adapter: Adapter | None = None):
         require(venue in ("okx", "binance"), "unsupported")
         credentials = [key, secret] if venue == "binance" else [key, secret, passphrase]
         require(all(isinstance(s, str) and re.fullmatch(r"[!-~]{1,512}", s) for s in credentials), "auth")
-        self._wire = Transport(venue, credentials)
+        self._wire = Transport(venue, credentials, adapter)
         self._write: bool | None = None
         self._expires = 0
         self._account = {}
@@ -65,18 +67,25 @@ class VenueClient:
         require(scope is not None and (write is None or write is scope) and time.monotonic() < self._expires,
                 "permissions")
 
-    async def read(self, since: int) -> dict:
+    async def listen(self, notify) -> None:
+        from .venue_socket import listen
+
+        self._grant(False)
+        await listen(self._wire.adapter, self._wire._apis, str(self._account["uid"]), notify)
+
+    async def read(self, since: int, *, history_symbols: tuple[str, ...] = ()) -> dict:
         from .venue_client_read import read_account
 
         self._grant(False)
-        return await read_account(self._wire, self._account, since)
+        return await read_account(self._wire, self._account, since, history_symbols=history_symbols)
 
-    async def preflight(self, fields: dict) -> None:
+    async def preflight(self, fields: dict) -> dict | None:
         """Run every remote read before the service rechecks its local kill switch."""
         self._prepared = None
         require(self._write is True and time.monotonic() < self._expires, "permissions")
         fields = dict(fields)
         product, symbol = fields.get("product"), fields.get("symbol")
+        require(self._wire.adapter.supports(product, symbol), "unsupported")
         try:
             _instrument(product, symbol, self._wire.binance)
         except ProtocolError as exc:
@@ -99,9 +108,18 @@ class VenueClient:
             require(self._account.get("acctLv") == "2" and self._account.get("posMode") == "net_mode"
                     and mode in ("cross", "isolated"), "unsupported")
             if not fields["reduce_only"]:
-                current = await leverage(self._wire, _SYMBOLS[symbol] + "-SWAP", mode)
+                current = await leverage(self._wire, okx_id(symbol) + "-SWAP", mode)
                 require(current and Decimal(current) == Decimal(fields["leverage"]), "conflict")
+        # A stale public market must not prevent an emergency reduction.
+        rules = None
+        if not fields["reduce_only"]:
+            try:
+                rules = await current_rules(self._wire.adapter, symbol, product)
+                require(rules and accepts(rules, fields["quantity"], fields["price"]), "conflict")
+            except ProtocolError as exc:
+                raise VenueError("unsupported" if exc.code == "spec" else exc.code) from None
         self._prepared = fields
+        return rules
 
     async def place(self, client_id: str, fields: dict) -> Snapshot:
         self._grant(True)

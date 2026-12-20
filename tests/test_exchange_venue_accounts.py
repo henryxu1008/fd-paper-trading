@@ -162,7 +162,7 @@ async def test_uid_errors_partial_results_and_outages_preserve_cursor_and_block_
         identity.return_value = "1234"
         with pytest.raises(VenueError, match="conflict"):
             await service.sync(db, account)
-        read.assert_awaited_once_with(0)
+        read.assert_awaited_once_with(0, history_symbols=())
         assert not (await service.latest(db, account))["matched"]
         identity.return_value = account.uid
         monkeypatch.setattr(access, "now", lambda: previous["synced_at"] + 600)
@@ -237,8 +237,8 @@ async def test_sync_commits_lease_before_io_and_rejects_key_rotation_in_flight(v
     _, read = remote
     sessions = venue.app.state.db.session_factory
 
-    async def observe(since):
-        assert since == 0
+    async def observe(since, *, history_symbols):
+        assert since == 0 and not history_symbols
         async with sessions() as other:
             current = await service.latest(other, account)
             assert current["changes"] == ["syncing"] and not current["matched"]

@@ -9,6 +9,7 @@ from sqlalchemy.orm import lazyload
 from . import access, strategies, venue_accounts
 from .execution import TERMINAL
 from .models import CopyPlan, Entry, Wallet
+from .venue_adapter import DEFAULT_SPOT
 from .venue_client import VenueError
 from .venue_config import configured_accounts
 from .venue_inventory import inventory
@@ -22,7 +23,7 @@ def kind(source):
 
 async def sources(db, owner):
     rows = await db.scalars(select(CopyPlan).where(
-        CopyPlan.user_id == owner, CopyPlan.status == "RUNNING", CopyPlan.symbol.in_(("BTCUSDT", "ETHUSDT")),
+        CopyPlan.user_id == owner, CopyPlan.status == "RUNNING", CopyPlan.symbol.in_(DEFAULT_SPOT),
     ))
     return [{"id": row.id, "kind": kind(row), "name": row.leader, "symbol": row.symbol} for row in rows]
 
@@ -31,7 +32,7 @@ async def _source(db, owner, sid):
     row = await db.scalar(select(CopyPlan).options(lazyload("*")).where(
         CopyPlan.user_id == owner, CopyPlan.id == sid,
     ).execution_options(populate_existing=True))
-    require(row and row.status == "RUNNING" and row.symbol in ("BTCUSDT", "ETHUSDT"), "disabled")
+    require(row and row.status == "RUNNING" and row.symbol in DEFAULT_SPOT, "disabled")
     return row
 
 
@@ -175,7 +176,12 @@ async def _cycle(db, state, a):
     if not armed(state, a, ctl) or not a.allow_auto:
         return failures
     active = [p.id for p in plans if p.status == "active" and p.epoch == ctl.epoch]
-    if active:
+    if active and a.private_stream:
+        from .venue_streams import live_status
+
+        if live_status(state, a)["phase"] != "live":
+            return failures
+    elif active:
         snapshot = await venue_accounts.latest(db, a)
         if not snapshot or access.now() - (snapshot.get("synced_at") or 0) >= 60:
             await venue_accounts.sync(db, a)

@@ -12,8 +12,9 @@ import { sideLabel, useT } from "./language";
 import { connectionText } from "./locales/connections";
 import { ConfirmOrder, ConnectionTicket, type Intent } from "./ConnectionTicket";
 import { DemoRehearsal } from "./DemoRehearsal";
+import { VenueStream } from "./VenueStream";
 import {
-  awaiting, connectionError, endpoint, pairs, registrationHosts, resting, venues, type Connection, type DemoSite,
+  awaiting, connectionError, endpoint, defaultPairs, asset, type Rules, type Adapter, registrationHosts, resting, venues, type Connection, type DemoSite,
   type Order, type Snapshot, type Ticket,
 } from "./connectionOrders";
 import type { Portfolio } from "./types";
@@ -65,7 +66,7 @@ function History({ orders, unknown, configured, disabled, refresh, preview }: {
     ]} rows={orders.map(order => ({
       key: order.request_id,
       cells: [
-        <details><summary>{pairs[order.symbol]}/USDT</summary><dl>
+        <details><summary>{asset(order.symbol)}/USDT</summary><dl>
           <dt>{w("request")}</dt><dd>{order.request_id}</dd>
           <dt>{w("client")}</dt><dd>{order.client_id}</dd>
           <dt>{w("remote")}</dt><dd>{order.venue_order_id ?? "—"}</dd>
@@ -93,7 +94,8 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
   const queryKey = ["exchange", "portfolio", "connections", user.id];
   const query = useQuery<Snapshot>({
     queryKey, gcTime: 0, retry: false,
-    refetchInterval: result => result.state.data?.okx_rehearsal?.result === "pending" ? 15000 : false,
+    refetchInterval: result => result.state.data?.connections.some(c => c.stream) ? 3000
+      : result.state.data?.okx_rehearsal?.result === "pending" ? 15000 : false,
     queryFn: async ({ signal }) => (await api.get<Snapshot>(endpoint, { signal, timeout: 10000 })).data,
   });
   const [params] = useSearchParams();
@@ -102,6 +104,7 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [markets, setMarkets] = useState<{ key: string; rules: Rules[] }>();
   const [unknown, setUnknown] = useState<Ticket[]>([]);
   const [revision, setRevision] = useState(0);
   const state = query.data;
@@ -114,7 +117,14 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
   if (!state || state.owner_id !== user.id || !current) return <Loading retry={stale || state ? reload : undefined} />;
   const { configured, enabled, venue } = current;
   const orders = state.orders.filter(o => o.venue === venue);
-  const preview = (next: Intent) => { clear(); setIntent(next); };
+  const adapterKey = JSON.stringify([venue, current.adapter]);
+  const rules = markets?.key === adapterKey ? markets.rules : undefined;
+  const candidates = current.adapter?.spot_symbols ?? defaultPairs;
+  const symbols = rules ? candidates.filter(s => rules.some(r => r.symbol === s)) : candidates;
+  const preview = (next: Intent) => {
+    clear();
+    setIntent({ ...next, adapterKey, reviewId: current.review_id, host: current.adapter?.rest_host });
+  };
 
   async function record(order: Order) {
     const token = useAuth.getState().token;
@@ -125,7 +135,7 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
       return { ...old, orders: [order, ...old.orders.filter(o => o.request_id !== order.request_id || o.venue !== order.venue)] };
     });
     setUnknown(prev => prev.filter(p => p.request_id !== order.request_id));
-    setNotice(venues[order.venue] + " · " + pairs[order.symbol] + "/USDT · " + w(order.status));
+    setNotice(venues[order.venue] + " · " + asset(order.symbol) + "/USDT · " + w(order.status));
     void query.refetch();
   }
   async function check(order?: Ticket) {
@@ -137,8 +147,12 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
         const response = await api.post<Order>(endpoint + "/" + order.venue + "/orders/" + order.request_id + "/refresh", {}, { timeout: 20000 });
         if (token === useAuth.getState().token) await record(response.data);
       } else {
-        const response = await api.post<{ ok: true }>(endpoint + "/" + venue + "/check", {}, { timeout: 20000 });
-        if (token === useAuth.getState().token && response.data.ok) setNotice(venues[venue] + " · " + w("passed"));
+        const { data } = await api.post<{ ok: true; adapter?: Adapter; instruments?: Rules[] }>(
+          endpoint + "/" + venue + "/check", {}, { timeout: 20000 });
+        if (token === useAuth.getState().token && data.ok) {
+          if (data.instruments) setMarkets({ key: JSON.stringify([venue, data.adapter]), rules: data.instruments });
+          setNotice(venues[venue] + " · " + w("passed"));
+        }
       }
     } catch (err) { setError(connectionError(err, t)); }
     finally { setChecking(false); }
@@ -163,7 +177,8 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
       </div>
     </div>
     <p>{w("mode")}</p>
-    {venue === "okx" && <DemoRehearsal key={user.id + "/" + state.okx_site} site={state.okx_site}
+    <VenueStream stream={current.stream} />
+    {venue === "okx" && <DemoRehearsal key={user.id + "/" + adapterKey} site={state.okx_site} symbols={candidates}
       email={user.email} enabled={enabled} configured={configured}
       disabled={locked} receipt={state.okx_rehearsal} reload={() => query.refetch()} />}
     <div className="venue-layout">
@@ -178,8 +193,10 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
         </button>)}
         {configured && <button className="outline" onClick={() => void check()} disabled={locked}>{w("check")}</button>}
       </div>
-      {configured && enabled ?
-        <ConnectionTicket key={venue + revision} venue={venue} disabled={locked} preview={preview} /> :
+      {configured && enabled ? (symbols.length ?
+        <ConnectionTicket key={adapterKey + revision + JSON.stringify(symbols)} venue={venue} disabled={locked}
+          symbols={symbols} rules={rules} preview={preview} /> :
+        <div className="panel"><p role="status" className="gold">{w("noMarkets")}</p></div>) :
         <Setup connection={current} owner={state.owner_id} site={state.okx_site} />}
     </div>
     {stale && <p className="down" role="alert">{w("stale")}</p>}
@@ -192,8 +209,9 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
     </div>)}
     <History orders={orders} unknown={unknown} configured={configured} disabled={locked} refresh={check} preview={preview} />
     {intent && <ConfirmOrder email={user.email} intent={intent} close={() => setIntent(undefined)} done={done}
-      reload={reload} disabled={locked || !configured || venue !== intent.order.venue || (intent.kind === "place"
-        ? !enabled : !orders.some(o => o.request_id === intent.order.request_id && resting(o)))} />}
+      reload={reload} disabled={locked || intent.adapterKey !== adapterKey || intent.reviewId !== current.review_id
+        || !configured || venue !== intent.order.venue || (intent.kind === "place"
+        ? !enabled || !symbols.includes(intent.order.symbol) : !orders.some(o => o.request_id === intent.order.request_id && resting(o)))} />}
   </section>;
 }
 

@@ -1,11 +1,13 @@
 """Bounded, overlapping imports in UTC. New instruments require unambiguous venue terms."""
 
-import asyncio
+import json
 import re
 import time
 from decimal import Decimal, localcontext
 
-from .order_wire import _BINANCE_STATES, _OKX_STATES, _SYMBOLS
+from .order_wire import _BINANCE_STATES, _OKX_STATES
+from .venue_adapter import MAX_SPOT, SWAPS, okx_id, valid_spot_symbol
+from .venue_markets import read_markets, spot_rules, swap_rules
 from .venue_client_transport import VenueError, require
 
 _ASSET = re.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
@@ -83,6 +85,10 @@ def _event(row, symbol, product, kind, binance):
     event = dict(id=str(uid), kind=kind, symbol=symbol, product=product, side=side, quantity=_optional(quantity),
                  price=_optional(price), fee=fee, fee_asset=asset, status="unknown" if status == "cancel_pending" else status,
                  at=int(at) // 1000)
+    if kind == "order":
+        cumulative = row.get("executedQty" if binance else "accFillSz")
+        if cumulative is not None:
+            event["filled"] = _num(cumulative)
     if product == "spot" and kind == "fill":
         # Trade IDs, bill IDs and client IDs are not venue order IDs. Never
         # infer a link when the venue omits its assigned order identifier.
@@ -128,6 +134,9 @@ class _Import:
                     rank = {"unknown": 0, "open": 1, "partial": 2}
                     if rank.get(event["status"], 3) < rank.get(old["status"], 3):
                         return
+                    if (old["status"] == event["status"] and old.get("filled") and event.get("filled")
+                            and Decimal(old["filled"]) > Decimal(event["filled"])):
+                        return
                     if old["status"] not in rank and old["status"] != event["status"]:
                         raise VenueError("conflict")
             self.order_updates[key] = updated
@@ -161,26 +170,26 @@ class _Import:
                 self._add(row, symbol, "spot", "fill")
 
     async def binance(self):
-        symbols = {"symbols": '["BTCUSDT","ETHUSDT"]'}
+        watch = self.wire.adapter.symbols
+        symbols = {"symbols": json.dumps(watch, separators=(",", ":"))}
         info = await self.wire.request("instruments", symbols)
         for item in _rows(await self.wire.request("quotes", symbols)):
-            require(item["symbol"] in _SYMBOLS)
-            self.prices[item["symbol"][:-4]] = _num(item["price"], positive=True)
+            base = item["symbol"][:-4]
+            require(item["symbol"] in watch and base not in self.prices)
+            self.prices[base] = _num(item["price"], positive=True)
+        seen = set()
         for item in _rows(info["symbols"]):
             symbol = item["symbol"]
-            require(symbol in _SYMBOLS and item["quoteAsset"] == "USDT" and item["baseAsset"] == symbol[:-4])
-            if item["status"] != "TRADING" or "LIMIT" not in item["orderTypes"] or item["isSpotTradingAllowed"] is not True:
-                continue
-            filters = {f["filterType"]: f for f in _rows(item["filters"])}
-            lot = filters["LOT_SIZE"]
-            minimum = filters.get("NOTIONAL") or filters["MIN_NOTIONAL"]
-            self.instruments.append(dict(
-                symbol=symbol, product="spot", tick=_num(filters["PRICE_FILTER"]["tickSize"], positive=True),
-                step=_num(lot["stepSize"], positive=True), minimum=_num(lot["minQty"], positive=True),
-                min_notional=_num(minimum["minNotional"], positive=True), contract_size="1",
-                mark_price=self.prices[symbol[:-4]], leverage="1", margin_mode="cash", position_mode="net",
-            ))
-        await asyncio.gather(*(self._binance_events(s) for s in _SYMBOLS))
+            require(symbol in watch and symbol not in seen)
+            seen.add(symbol)
+            rules = spot_rules(item, symbol, True)
+            if rules:
+                self.instruments.append(dict(
+                    **rules, product="spot", contract_size="1", mark_price=self.prices[symbol[:-4]],
+                    leverage="1", margin_mode="cash", position_mode="net",
+                ))
+        require(seen == set(watch))
+        await read_markets(*(self._binance_events(s) for s in watch))
         return _rows(self.account["balances"])
 
     async def _okx_events(self, symbol, product, inst):
@@ -218,23 +227,18 @@ class _Import:
 
     async def _okx_market(self, symbol, product):
         swap = product == "swap"
-        inst = _SYMBOLS[symbol] + ("-SWAP" if swap else "")
+        inst = okx_id(symbol) + ("-SWAP" if swap else "")
         params = {"instType": product.upper(), "instId": inst}
         spec = _one(await self.wire.request("instruments", params))
-        require(spec["instId"] == inst and spec["instType"] == product.upper())
-        if swap:
-            require(spec["ctType"] == "linear" and spec["settleCcy"] == "USDT" and spec["ctValCcy"] == symbol[:-4])
-            size = _num(spec["ctVal"], positive=True)
-            require(Decimal(_num(spec.get("ctMult") or "1")) == 1)
-            quote = _one(await self.wire.request("marks", params))
-            mark = _num(quote["markPx"], positive=True)
-        else:
-            require(spec["baseCcy"] == symbol[:-4] and spec["quoteCcy"] == "USDT")
-            size = "1"
-            quote = _one(await self.wire.request("quotes", {"instId": inst}))
-            mark = self.prices[symbol[:-4]] = _num(quote["last"], positive=True)
-        require(quote["instId"] == inst)
-        if spec["state"] == "live":
+        size, rules = swap_rules(spec, symbol) if swap else ("1", spot_rules(spec, symbol, False))
+        if rules:
+            if swap:
+                quote = _one(await self.wire.request("marks", params))
+                mark = _num(quote["markPx"], positive=True)
+            else:
+                quote = _one(await self.wire.request("quotes", {"instId": inst}))
+                mark = self.prices[symbol[:-4]] = _num(quote["last"], positive=True)
+            require(quote["instId"] == inst)
             for mode in (("isolated", "cross") if swap else ("cash",)):
                 if swap and (self.account.get("posMode") != "net_mode" or self.account.get("acctLv") != "2"):
                     continue
@@ -244,10 +248,8 @@ class _Import:
                 lever = await leverage(self.wire, inst, mode) if swap else "1"
                 if lever:
                     self.instruments.append(dict(
-                        symbol=symbol, product=product, tick=_num(spec["tickSz"], positive=True),
-                        step=_num(spec["lotSz"], positive=True), minimum=_num(spec["minSz"], positive=True),
-                        min_notional="0", contract_size=size, mark_price=mark, leverage=lever, margin_mode=mode,
-                        position_mode="net",
+                        rules, contract_size=size, product=product, mark_price=mark,
+                        leverage=lever, margin_mode=mode, position_mode="net",
                     ))
         await self._okx_events(symbol, product, inst)
         return size
@@ -256,10 +258,12 @@ class _Import:
         balances = _one(await self.wire.request("account", {}))
         swaps = self.account.get("acctLv") in ("2", "3", "4")
         require(swaps or self.account.get("acctLv") == "1", "unsupported")
-        await asyncio.gather(*(self._okx_market(s, "spot") for s in _SYMBOLS))
+        await read_markets(*(self._okx_market(s, "spot") for s in self.wire.adapter.symbols))
         if swaps:
-            sizes = await asyncio.gather(*(self._okx_market(s, "swap") for s in _SYMBOLS))
-            contracts = {f"{inst}-SWAP": (s, size) for (s, inst), size in zip(_SYMBOLS.items(), sizes)}
+            contracts = {}
+            if self.wire.adapter.swaps:
+                sizes = await read_markets(*(self._okx_market(s, "swap") for s in SWAPS))
+                contracts = {f"{okx_id(s)}-SWAP": (s, size) for s, size in zip(SWAPS, sizes, strict=True)}
             for row in _rows(await self.wire.request("positions", {"instType": "SWAP"})):
                 qty = Decimal(_num(row["pos"], signed=True))
                 if not qty:
@@ -279,9 +283,18 @@ class _Import:
                 ))
         return _rows(balances["details"])
 
-    async def run(self):
+    async def run(self, history_symbols):
+        # Removed markets stay read-only until every outstanding order is
+        # settled. Never add them to quotes, tradable instruments or preflight.
+        require(all(valid_spot_symbol(symbol) for symbol in history_symbols), "configuration")
+        retired = sorted(set(history_symbols).difference(self.wire.adapter.symbols))
         binance = self.wire.binance
         rows = await self.binance() if binance else await self.okx()
+        for start in range(0, len(retired), MAX_SPOT):
+            await read_markets(*(
+                self._binance_events(s) if binance else self._okx_events(s, "spot", okx_id(s))
+                for s in retired[start:start + MAX_SPOT]
+            ))
         balances = []
         for row in rows:
             asset = row["asset" if binance else "ccy"]
@@ -309,11 +322,11 @@ class _Import:
         return snapshot
 
 
-async def read_account(wire, account, since):
+async def read_account(wire, account, since, *, history_symbols=()):
     try:
         with localcontext() as ctx:
             ctx.prec = 72
-            return await _Import(wire, account, since).run()
+            return await _Import(wire, account, since).run(history_symbols)
     except VenueError:
         raise
     except Exception:

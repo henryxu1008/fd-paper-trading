@@ -7,10 +7,14 @@
 | 入口 | 成交与资金来源 | 操作范围 |
 | --- | --- | --- |
 | 原有交易终端、跟单、机器人、策略和开发者 SDK | 本机钱包和模拟撮合 | 保留原有风控、交易纪律和订单中心 |
-| 交易所模拟盘 → Binance Spot Testnet | Binance 现货测试账户 | BTC/USDT 和 ETH/USDT 限价买卖、查单与撤单 |
+| 交易所模拟盘 → Binance Spot Testnet | Binance 现货测试账户 | 候选 USDT 现货交易对的限价买卖、查单与撤单 |
 | 交易所模拟盘 → OKX Demo | OKX Global、US / AU 或 EEA 模拟账户 | 同上，仅现货现金模式，须有对应交易对 |
 
 **本机限额、冷静期和练习金重置仅影响本机订单。** 关闭网页、重启应用或禁止新增委托均不会自动撤销普通模拟挂单。[OKX Demo 联调验收](./readiness.md)有独立确认步骤，授权后会尝试撤销该笔演练单。需要紧急处置时，也可直接在交易所模拟环境核对和处理。
+
+## V4.6 与 V4.7
+
+查看[站点、交易对与私有回报配置](./adapters.md)。默认候选交易对为 BTC/USDT 和 ETH/USDT。在模拟盘点击「测试连接」读取实际可用规格。仅更改候选列表不会修改已提交的委托。
 
 ## 选择 OKX 模拟盘站点
 
@@ -79,18 +83,18 @@ Binance 改用 `-BinanceTestnetOwner $ownerId`。也可同时指定两个账户�
 
 | 请求 | 行为 |
 | --- | --- |
-| `GET /`（前缀本身，无尾斜杠） | 查看本人绑定状态和委托记录 |
-| `POST /{venue}/check` | 发送空 JSON 对象，检查专用模拟密钥 |
-| `POST /{venue}/orders` | 提交 `request_id`、`symbol`、`side`、`price`、`quantity` 和 `current_password`。价格和数量必须是字符串 |
+| `GET /`（前缀本身，无尾斜杠） | 查看本人绑定状态、适配器能力、配置确认编号、推送状态和委托记录 |
+| `POST /{venue}/check` | 发送空 JSON 对象，检查专用模拟密钥并读取可用现货规格 |
+| `POST /{venue}/orders` | 提交上次查看的对应连接 `review_id`、`request_id`、`symbol`、`side`、`price`、`quantity` 和 `current_password`。价格和数量必须是字符串 |
 | `POST /{venue}/orders/{request_id}/refresh` | 发送空 JSON 对象，使用交易所订单号核对。缺少订单号时用原客户委托编号查询并核对原始委托参数 |
 | `POST /{venue}/orders/{request_id}/cancel` | 提交 `current_password` 申请撤单，仅按已确认的交易所订单号执行 |
-| `POST /okx/rehearsals/preview` | 发送空 JSON 对象，获取[联调预检](./readiness.md)的分阶段结果，满足条件时返回短期编号 |
+| `POST /okx/rehearsals/preview` | 可选传入候选 `symbol`，缺省使用候选列表第一项，获取[联调预检](./readiness.md)的分阶段结果，满足条件时返回短期编号 |
 | `POST /okx/rehearsals/{request_id}/run` | 仅提交本机 `current_password` 与 `confirmation`，服务端按原预览发起一次演练 |
 | `POST /okx/rehearsals/{request_id}/resume` | 提交 `current_password`，继续查询原单并尝试撤单，不会补发买单 |
 
 [订单记录](../../src/fd_paper_trading/paper_exchange/connections.py)在出站前提交，释放账户锁，按用户与请求编号去重。相同请求返回已保存的记录，更换交易所或参数返回冲突。网络调用不持有钱包锁。迟到响应必须匹配操作版本、原委托号和累计成交量。
 
-[适配器](../../src/fd_paper_trading/paper_exchange/sandbox.py)复用 [pybotters](https://github.com/pybotters/pybotters) 的签名和 aiohttp 的客户端中间件。仅在第三方请求时加载。Binance 固定为 `testnet.binance.vision`，OKX 使用[固定站点列表](../../src/fd_paper_trading/paper_exchange/demo_site.py)，每个请求都校验 `x-simulated-trading: 1`。签名后检查目标，禁止重定向。通用服务的实盘发单仍关闭，停止路由不会把远端订单直接标记为已撤。
+[适配器](../../src/fd_paper_trading/paper_exchange/sandbox.py)复用 [pybotters](https://github.com/pybotters/pybotters) 的签名和 aiohttp 的客户端中间件。仅在第三方请求时加载。Binance 固定为 `testnet.binance.vision`，OKX 使用[固定站点列表](../../src/fd_paper_trading/paper_exchange/venue_adapter.py)，每个请求都校验 `x-simulated-trading: 1`。签名后检查目标，禁止重定向。通用服务的实盘发单仍关闭，停止路由不会把远端订单直接标记为已撤。
 
 | 验收层次 | 覆盖范围 |
 | --- | --- |

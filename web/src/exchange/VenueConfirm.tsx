@@ -5,7 +5,7 @@ import { sideLabel, useT } from "./language";
 import { liveText } from "./locales/venues";
 import { connectionText } from "./locales/connections";
 import { accountName, challenge, type Account, type Action } from "./venueModel";
-import { pairs } from "./connectionOrders";
+import { asset } from "./connectionOrders";
 
 function Terms({ action }: { action: Action }) {
   const t = useT(), w = liveText(t);
@@ -21,9 +21,9 @@ function Terms({ action }: { action: Action }) {
         <strong>{order.symbol} · {w(order.product)} · GTC · {t(...sideLabel[order.side])}</strong>
         {swap && <p>{w(order.margin_mode)} {order.leverage}× · {w("net")} {order.reduce_only && " · " + w("reduce")}</p>}
         <div className="form-row"><span>{w("price")}</span><b>{order.price}</b></div>
-        <div className="form-row"><span>{w("quantity")}</span><b>{order.quantity} {swap ? w("contracts") : pairs[order.symbol]}</b></div>
+        <div className="form-row"><span>{w("quantity")}</span><b>{order.quantity} {swap ? w("contracts") : asset(order.symbol)}</b></div>
         {action.kind === "submit" ? <>
-          {swap && <p>{w("unit")} · {action.contractSize} {pairs[order.symbol]}</p>}
+          {swap && <p>{w("unit")} · {action.contractSize} {asset(order.symbol)}</p>}
           <div className="form-row"><span>{w("amount")}</span><b>{action.value} USDT</b></div>
         </> : <><code>{action.order.client_id}</code><p>{connectionText(t)("cancelHint")}</p></>}
       </>;

@@ -12,6 +12,7 @@ import { useT } from "./language";
 import { liveText } from "./locales/venues";
 import { accountName, active, command, endpoint, venueError, type Account, type Action, type Overview } from "./venueModel";
 import { VenueConfirm } from "./VenueConfirm";
+import { VenueStream } from "./VenueStream";
 import { VenueChecks, VenueOverview, time } from "./VenueOverview";
 import { LivePlans, VenueOrders } from "./VenueOrders";
 import type { Portfolio } from "./types";
@@ -28,8 +29,8 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
   const query = useQuery({
     queryKey: ["exchange", "portfolio", "venues", user.id], retry: false, gcTime: 0,
     queryFn: async ({ signal }) => (await api.get<Overview>(endpoint, { signal, timeout: 15000 })).data,
-    refetchInterval: result => result.state.data?.accounts.some(a => a.armed || a.writable || a.keys_checked_at)
-      ? 15000 : false,
+    refetchInterval: result => result.state.data?.accounts.some(a => a.stream) ? 3000
+      : result.state.data?.accounts.some(a => a.armed || a.writable || a.keys_checked_at) ? 15000 : false,
   });
   const [selected, setSelected] = useState<string>();
   const [params] = useSearchParams();
@@ -136,6 +137,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
               onClick={() => confirm({ kind: "halt" })}><IconPlayerStop size={16} />{w("halt")}</button>}
           </div>
         </div>
+        <VenueStream stream={current.stream} />
         <p>{w("rehearsal")} · {w(current.rehearsed ? "passed" : "unchecked")}</p>
         {current.can_write && <p>{w("limit")} {current.max_order} USDT · {w("daily")} {current.max_daily} USDT · {w("maxLeverage")} {current.max_leverage}×</p>}
         {!current.writable && <p>{w("readyHint")}</p>}

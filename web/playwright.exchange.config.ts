@@ -21,7 +21,12 @@ export default defineConfig({
     env: {
       PAPER_DATABASE_URL: database, PAPER_TOTP_KEY: randomBytes(32).toString("base64").replaceAll("+", "-").replaceAll("/", "_"),
       FD_VENUE_ACCOUNTS_FILE: "", FD_VENUE_EXECUTION: "0", FD_VENUE_EVIDENCE_FILE: "",
-      FD_SANDBOX_BINANCE_ENABLED: "0", FD_SANDBOX_OKX_ENABLED: "0",
+      ...Object.fromEntries(["BINANCE", "OKX"].flatMap((market) =>
+        Object.entries({
+          OWNER: "", KEY: "", SECRET: "", PASSPHRASE: "", ENABLED: "0", STREAM: "0",
+          SYMBOLS: "BTCUSDT,ETHUSDT", SITE: "global",
+        }).map(([field, value]) => [`FD_SANDBOX_${market}_${field}`, value]),
+      )),
     },
     url: baseURL + "/health",
     reuseExistingServer: false,

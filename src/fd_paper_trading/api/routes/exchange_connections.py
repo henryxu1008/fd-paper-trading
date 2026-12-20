@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from ...paper_exchange import access, connections, demo_rehearsal
 from ...paper_exchange.execution import Venue, orders_for
 from ...paper_exchange.service import Exchange
+from ...paper_exchange.venue_adapter import Symbol
 from .exchange_security import DB, Owner, Verify, private
 from .paper_exchange import _exchange, _limit_orders
 
@@ -25,13 +26,18 @@ class Confirm(Verify):
     current_password: str = Field(min_length=1, max_length=128, repr=False)
 
 
+class Preview(Empty):
+    symbol: Symbol | None = None
+
+
 class Rehearsal(Confirm):
     confirmation: Literal["OKX DEMO"]
 
 
 class LimitOrder(Confirm):
+    review_id: str = Field(pattern=r"^[a-f0-9]{64}$")
     request_id: UUID
-    symbol: Literal["BTCUSDT", "ETHUSDT"]
+    symbol: Symbol
     side: Literal["BUY", "SELL"]
     quantity: Amount
     price: Amount
@@ -45,13 +51,13 @@ class LimitOrder(Confirm):
 
 
 @router.get("")
-async def overview(db: DB, owner: Owner) -> dict:
-    return await connections.overview(db, owner.id)
+async def overview(request: Request, db: DB, owner: Owner) -> dict:
+    return await connections.overview(db, owner.id, request.app.state)
 
 
 @router.post("/okx/rehearsals/preview", dependencies=[Depends(_limit_orders)])
-async def preview(payload: Empty, request: Request, db: DB, owner: Owner) -> dict:
-    return await demo_rehearsal.preview(db, request.app.state, owner.id, request.state.exchange_session_id)
+async def preview(payload: Preview, request: Request, db: DB, owner: Owner) -> dict:
+    return await demo_rehearsal.preview(db, request.app.state, owner.id, request.state.exchange_session_id, payload.symbol)
 
 
 @router.post("/okx/rehearsals/{request_id}/run", dependencies=[Depends(_limit_orders)])
@@ -74,6 +80,7 @@ async def check(venue: Venue, payload: Empty, db: DB, owner: Owner) -> dict:
 @router.post("/{venue}/orders", dependencies=[Depends(_limit_orders)])
 async def submit(venue: Venue, payload: LimitOrder, request: Request, owner: Owner, exchange: Account) -> dict:
     await access.confirm(request, owner, payload.current_password)
+    connections.check_review(request.app.state, owner.id, venue, payload.review_id)
     fields = payload.model_dump(include={"symbol", "side", "price", "quantity"})
     return await orders_for(exchange, venue).place(payload.request_id, fields)
 
