@@ -1,6 +1,14 @@
 import type { Translate } from "../language";
 
 const messages = {
+  venue_risk: ["组合风控未通过，请检查共享预算、未结订单和同步状态。", "Portfolio limits blocked this action. Review budgets, orders and sync status.", "ポートフォリオ制限中です。共有枠、未決済注文、同期状況を確認してください。"],
+  risk_configure: ["修改组合风控", "Portfolio limits changed", "ポートフォリオ上限変更"],
+  risk_reset: ["解除组合熔断", "Portfolio breaker reset", "停止解除"],
+  risk_drawdown: ["回撤触发熔断", "Drawdown stop triggered", "ドローダウンで停止"],
+  risk_sync_faults: ["同步失败触发熔断", "Sync failure stop triggered", "同期失敗で停止"],
+  risk_uncertain: ["未核验订单触发熔断", "Unknown order stop triggered", "未確認注文で停止"],
+  strategy_promote: ["升级后暂停授权", "Grant paused after upgrade", "更新後承認を一時停止"],
+  strategy_rollback: ["回退后暂停授权", "Grant paused after rollback", "復元後承認を一時停止"],
   absentOrders: ["原库有记录、备份中缺失的订单", "Orders found only in the previous database", "元のデータベースのみの注文"],
   checkPrevious: ["请对照保留的原库和交易所原始记录逐笔处理缺口，切勿补发委托。", "Compare the retained database with original venue records. Resolve each gap without resubmitting orders.", "保管した元のデータベースと取引所の記録を照合してください。注文を再送しないでください。"],
   recovery: ["确认恢复核验", "Confirm recovery review", "復旧確認を完了"],

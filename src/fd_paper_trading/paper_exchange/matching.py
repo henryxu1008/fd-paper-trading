@@ -62,6 +62,19 @@ def fill_facts(result: FillResult) -> dict:
             "quantity": number(result.filled_quantity), "price": number(result.avg_fill_price)}
 
 
+def template_buy(wallet: Wallet, frame: Frame, target: Decimal, budget: Decimal):
+    """Both real practice fills and isolated shadows require an affordable complete lot."""
+    if budget < 1 or target * frame.quote.ask < 1:
+        return None, "TOO_SMALL"
+    result, depth = quote_depth(wallet, frame, True, target)
+    if result.filled_quantity != target:
+        return None, "NO_DEPTH"
+    if spot_amount(sum(px * qty for px, qty in result.fills), True)[0] > budget:
+        return None, "TOO_SMALL"
+    wallet.liquidity = depth
+    return result, None
+
+
 def buy_size(wallet: Wallet, frame: Frame, budget: Decimal) -> Decimal:
     """Largest affordable USDT spot lot including fees, using a non-consuming depth probe."""
     if budget <= 0:

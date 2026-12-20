@@ -433,6 +433,8 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
         if "restore_required" in row.data.get("changes", ()) or row.data.get("restoring"):
             failures.append("restore_required")
         row.data = {**row.data, "matched": False, "complete": False, "changes": failures}
+        from .venue_risk import observe
+        await observe(db, account, failed=True)
         await db.commit()
         raise VenueError(error)
 
@@ -462,6 +464,8 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
     row.data = {**data, "matched": not changes, "changes": changes}
     row.synced_at = started
     row.read_key = account.key_id()
+    from .venue_risk import observe
+    await observe(db, account, failed=bool(changes))
     await db.commit()
 
 
@@ -474,6 +478,10 @@ async def invalidate_fill(db, account):
 
 async def latest(db: AsyncSession, account: Account) -> dict | None:
     row = await db.get(VenueSnapshot, (account.owner, account.binding), populate_existing=True)
+    return snapshot_view(account, row)
+
+
+def snapshot_view(account, row) -> dict | None:
     if row is None:
         return None
     snapshot = dict(synced_at=row.synced_at, **row.data)

@@ -59,6 +59,12 @@ def validate(intent: dict) -> TemplateSpec:
     return spec
 
 
+def check_size(spec: TemplateSpec, close: Decimal, budget: Decimal):
+    size = Decimal(str(spec.params["quantity"])) * close
+    if size < 1 or size * (1 + SPOT_FEE) > budget:
+        raise APIError("invalid_strategy", "Choose a size worth at least 1 USDT within the budget including fees")
+
+
 async def backtests(tape: Tape, specs: list[TemplateSpec], budget: Decimal, end: int) -> dict:
     """Same symbol and closed window for all rows, including ordinary one-off tests."""
     longest = max(specs, key=lambda spec: required_bars(spec, end))
@@ -66,9 +72,7 @@ async def backtests(tape: Tape, specs: list[TemplateSpec], budget: Decimal, end:
     if not bars:
         raise APIError("feed_stale", "Waiting for completed candles", 409)
     for spec in specs:
-        size = Decimal(str(spec.params["quantity"])) * bars[-1].close
-        if size < 1 or size * (1 + SPOT_FEE) > budget:
-            raise APIError("invalid_strategy", "Choose a size worth at least 1 USDT within the budget including fees")
+        check_size(spec, bars[-1].close, budget)
 
     async def run():
         # Extra DCA warm-up bars can generate purchases. Trim each slice to
@@ -86,23 +90,14 @@ async def backtest(tape: Tape, intent: dict, end: int) -> dict:
     return {**results, **row}
 
 
-async def signal(tape: Tape, plan: CopyPlan, end: int) -> Decimal | None:
-    """Return a signed order size, zero for no action, None for an incomplete series.
-
-    Use actual wallet inventory, never the ending balance of a rolling replay.
-    Earlier bars warm up the evaluator only. No catch-up orders after a restart.
-    """
-    spec = TemplateSpec(kind="template", symbol=plan.symbol,
-                        template=plan.spec["template"], params=plan.spec["params"])
-    bars = await completed_bars(tape, spec, end)
-    if not bars:
-        return None
+def signal(spec: TemplateSpec, bars, quantity: Decimal, cash: Decimal) -> Decimal:
+    """Evaluate one signed decision against actual inventory and a closed, replayable sample."""
     # SMA and MACD need only the prior indicator pair. DCA needs a UTC bar
     # counter, so let the template consume its aligned warmup and full window.
     evaluator = make_evaluator(spec.template, spec.params)
     start = 1 if spec.template == "dca" else len(bars) - 1
     for index in range(start, len(bars) + 1):
-        ctx = StrategyContext(list(bars[:index]), plan.quantity, plan.cash)
+        ctx = StrategyContext(list(bars[:index]), quantity, cash)
         evaluator.on_bar(ctx)
     if not ctx.signals:
         return ZERO

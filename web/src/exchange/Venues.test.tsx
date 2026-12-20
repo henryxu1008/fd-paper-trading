@@ -18,7 +18,8 @@ let cache: QueryClient;
 const showModal = HTMLDialogElement.prototype.showModal;
 const code = "test-only-credential";
 const request = { current_password: code, confirmation: "LIVE primary", review_id: "a".repeat(64) };
-const source = { id: "source-1", kind: "strategy", symbol: "BTCUSDT", name: "Fixture" } as const;
+const source = { id: "source-1", kind: "strategy", symbol: "BTCUSDT", name: "Fixture",
+  source_release: "b5b5b9f6-faf3-40bd-ab0f-4193f5c39a97", version: 2 } as const;
 const plan: Plan = { id: "plan-1", source_id: source.id, symbol: source.symbol, kind: source.kind,
   status: "active", used: "10", budget: "50" };
 const path = endpoint + "/primary/";
@@ -70,6 +71,52 @@ const confirm = async (phrase?: string) => {
   fireEvent.click(dialog.getByRole("button", { name: /核对后确认/ }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 };
+function tripped(): NonNullable<Overview["risk"]> {
+  return { limits: { max_gross: "1000", max_pending: "400", max_orders: 4, max_daily: "400",
+    max_auto: "250", max_drawdown_pct: "10" }, circuit: "drawdown", reasons: ["circuit", "drawdown"],
+    review_id: "b".repeat(64), accounts: 1, since: 1799000000, failures: 0, capacity: "400", peak: "300",
+    equity: "255", drawdown_pct: "15", spot: "0", swaps: "100", pending: "0", orders: 0, daily: "50",
+    auto: "20", allocated: "30", manual_room: "0", gross: "100", symbols: { BTC: "100" } };
+}
+
+it("pins a portfolio reset to the reviewed set of synchronized accounts", async () => {
+  state.risk = tripped();
+  await show("/venues?tab=risk");
+  expect(screen.getByText("组合已熔断")).toBeVisible();
+  click("复核并解除熔断");
+  expect(screen.getByRole("dialog")).toHaveTextContent("255 USDT");
+  await confirm();
+  expect(api.post).toHaveBeenCalledWith(endpoint + "/risk", { action: "reset",
+    current_password: code, review_id: state.risk.review_id }, expect.anything());
+});
+
+it("withdraws consent when synchronized funds change during circuit review", async () => {
+  state.risk = tripped();
+  await show("/venues?tab=risk");
+  click("复核并解除熔断");
+  type("当前密码", code);
+  cache.setQueryData(["exchange", "portfolio", "venues", wallet.user.id],
+    { ...state, risk: { ...state.risk, equity: "250", review_id: "c".repeat(64) } });
+  await waitFor(() => expect(button("核对后确认")).toBeDisabled());
+  fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("requires a fresh review if a strategy switches while the owner is reauthorizing it", async () => {
+  account.plans = [{ ...plan, status: "paused", source_release: "legacy" }];
+  await show("/venues?tab=plans");
+  expect(screen.getByText(/策略版本已变更/)).toBeVisible();
+  click("恢复授权");
+  expect(screen.getByRole("dialog")).toHaveTextContent("待授权的策略版本 · v2");
+  type("当前密码", code);
+  type(/手动输入/, request.confirmation);
+  expect(button("核对后确认 · 恢复授权")).toBeEnabled();
+  cache.setQueryData(["exchange", "portfolio", "venues", wallet.user.id],
+    { ...state, sources: [{ ...source, version: 1, source_release: "new-generation" }] });
+  await waitFor(() => expect(button("核对后确认 · 恢复授权")).toBeDisabled());
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 const ticket = () => {
   click("实盘委托");
   type("限价 (USDT)", "50000");
@@ -348,10 +395,11 @@ it("authorizes an independent budget and lets a paused source exit without submi
   type("信号来源", source.id);
   type("独立预算 (USDT)", plan.budget);
   click("授权实盘计划");
+  expect(screen.getByRole("dialog")).toHaveTextContent("待授权的策略版本 · v2");
   account.plans = [{ ...plan, status: "paused" }];
   await confirm(request.confirmation);
   expect(api.post).toHaveBeenCalledWith(path + "plans", {
-    ...request, source_id: source.id, budget: plan.budget, request_id: expect.any(String),
+    ...request, source_id: source.id, source_release: source.source_release, budget: plan.budget, request_id: expect.any(String),
   }, expect.anything());
   fireEvent.click(await screen.findByRole("button", { name: "退出计划" }));
   await confirm();

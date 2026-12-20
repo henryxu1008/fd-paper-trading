@@ -1,0 +1,39 @@
+.strategy-center > .category-tabs { flex-wrap: wrap; }
+.strategy-picker {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--sub); font-size: 14px;
+  margin: 0 0 16px;
+}
+.strategy-picker select { color: var(--text); min-height: 44px; max-width: 100%; min-width: 0; padding-inline: 10px; }
+.strategy-versions, .strategy-versions > .panel {
+  display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr);
+  min-width: 0; overflow-wrap: anywhere; font-size: 14px; font-variant-numeric: tabular-nums;
+}
+.strategy-versions > .panel { padding: 22px; gap: 14px; }
+.strategy-versions header, .strategy-versions header > div, .strategy-release, .strategy-release > div:last-child {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px;
+}
+.strategy-versions header { justify-content: space-between; }
+.strategy-versions header > span, .strategy-versions small, .strategy-release > span,
+.release-summary span, .signal-observation dt { font-size: 13px; color: var(--sub); }
+.strategy-versions > .panel button { gap: 5px; min-height: 40px; white-space: normal; }
+.strategy-release, .signal-observation { border-top: 1px solid var(--line); padding-top: 14px; }
+.strategy-release > span { flex: 0 1 130px; }
+.release-summary { display: grid; gap: 4px; flex: 1 1 230px; min-width: 0; }
+.strategy-release > div.release-summary:last-child { display: grid; }
+.strategy-release > span.up { color: var(--green); }
+.strategy-release > span.gold { color: var(--gold); }
+.signal-observation dl {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+  margin: 10px 0; padding: 14px; border-radius: 8px; background: var(--bg);
+}
+.signal-observation dd { margin: 4px 0 0; font-weight: 600; }
+.signal-observation code { display: block; user-select: all; font-size: 12px; }
+.strategy-versions summary { color: var(--gold); cursor: pointer; padding-block: 8px; }
+@media (max-width: 680px) {
+  .strategy-versions > .panel { padding: 14px; }
+  .signal-observation dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .strategy-release > span, .strategy-release > div:last-child { flex-basis: 100%; }
+  .strategy-versions > .panel button { min-height: 44px; }
+  .strategy-release > div button { flex: 1 1 115px; }
+  .strategy-picker select { width: 100%; font-size: 16px; }
+}

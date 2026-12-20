@@ -3,10 +3,10 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from ...paper_exchange import strategies
+from ...paper_exchange import access, strategies, strategy_versions as versions
 from ...paper_exchange.leaders import STEP
 from ...paper_exchange.service import Exchange
 from ...paper_exchange.workshop import Workshop
@@ -102,6 +102,60 @@ async def unpublish(plan_id: UUID, payload: Command, owner: Owner, exchange: Ven
     return await exchange.execute(payload.request_id, {
         "action": "copy_control", "operation": "unpublish", "id": str(plan_id),
     })
+
+
+class Reviewed(Command):
+    review_id: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+class Candidate(Reviewed):
+    template: str = Field(min_length=1, max_length=32)
+    params: dict[str, StrictInt | _Finite] = Field(min_length=1, max_length=5)
+
+
+class Shadow(Reviewed):
+    version: StrictInt = Field(ge=1, le=versions.MAX_VERSIONS)
+    operation: Literal["shadow", "stop"]
+
+
+class Switch(Reviewed):
+    version: StrictInt = Field(ge=1, le=versions.MAX_VERSIONS)
+    operation: Literal["promote", "rollback"]
+    current_password: str = Field(min_length=1, max_length=128, repr=False)
+
+
+class Sample(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    release: UUID
+    bar_end: StrictInt = Field(ge=0, le=9999999999)
+
+
+@router.get("/strategies/{plan_id}/versions")
+async def version_history(plan_id: UUID, owner: Owner, exchange: Venue,
+                          before: int | None = Query(None, ge=1, le=9999999999)) -> dict:
+    return await versions.history(exchange, plan_id, before)
+
+
+@router.post("/strategies/{plan_id}/versions", dependencies=_Writes)
+async def save_version(plan_id: UUID, payload: Candidate, owner: Owner, exchange: Venue) -> dict:
+    return await versions.change(exchange, plan_id, "save", payload)
+
+
+@router.post("/strategies/{plan_id}/shadow", dependencies=_Writes)
+async def shadow(plan_id: UUID, payload: Shadow, owner: Owner, exchange: Venue) -> dict:
+    return await versions.change(exchange, plan_id, payload.operation, payload)
+
+
+@router.post("/strategies/{plan_id}/release", dependencies=_Writes)
+async def switch(plan_id: UUID, payload: Switch, request: Request, owner: Owner, exchange: Venue) -> dict:
+    await access.confirm(request, owner, payload.current_password)
+    return await versions.change(exchange, plan_id, payload.operation, payload)
+
+
+@router.post("/strategies/{plan_id}/replay")
+async def replay(plan_id: UUID, payload: Sample, request: Request, owner: Owner, exchange: Venue) -> dict:
+    return await versions.replay(exchange, plan_id, payload.release, payload.bar_end,
+                                 request.app.state.exchange_workshop)
 
 
 @router.get("/traders")

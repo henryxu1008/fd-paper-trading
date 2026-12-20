@@ -87,7 +87,8 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
             "exchange_developer_keys", "exchange_webhooks", "exchange_journal", "exchange_discipline",
             "exchange_sandbox_orders", "exchange_demo_rehearsals", "exchange_venue_order_changes",
             "exchange_venue_snapshots", "exchange_venue_events", "exchange_venue_controls", "exchange_venue_orders",
-            "exchange_venue_plans", "exchange_venue_audit",
+            "exchange_venue_plans", "exchange_venue_audit", "exchange_portfolio_policies",
+            "exchange_strategy_versions", "exchange_strategy_decisions", "exchange_strategy_actions",
             "exchange_venue_days", "exchange_venue_postings", "exchange_venue_amendments",
             "exchange_wallets", "exchange_holdings", "exchange_trades", "exchange_entries", "exchange_following",
         }

@@ -8,7 +8,8 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import Field, StrictBool
 
 from ...paper_exchange import access, vault_runtime, venue_accounts, venue_control as control, venue_orders, venue_plans
-from ...paper_exchange import acceptance, recovery_gate, venue_amend, venue_statement
+from ...paper_exchange import acceptance, recovery_gate, venue_amend, venue_risk, venue_statement
+from ...paper_exchange.portfolio_risk import Limits
 from ...paper_exchange.execution import TERMINAL
 from ...paper_exchange.venue_adapter import Symbol
 from ...paper_exchange.venue_client import VenueError
@@ -25,6 +26,11 @@ Name = Annotated[str, Path(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
 
 class AccountReview(Confirm):
     review_id: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+class SetRisk(AccountReview):
+    action: Literal["configure", "reset"]
+    limits: Limits | None = None
 
 
 class RecoveryReview(AccountReview):
@@ -76,7 +82,11 @@ class Amend(Consent):
     price: Amount
 
 
-class Grant(Consent):
+class PlanConsent(Consent):
+    source_release: UUID | None = None
+
+
+class Grant(PlanConsent):
     request_id: UUID
     source_id: UUID
     budget: Amount
@@ -90,7 +100,7 @@ def boundary():
         codes = {"auth": 403, "permissions": 403, "restricted": 403, "configuration": 403,
                  "unavailable": 503, "disabled": 403, "not_found": 404, "invalid": 422,
                  "unconfirmed": 409, "conflict": 409, "rejected": 409, "stale": 409,
-                 "busy": 409, "unsupported": 422, "limit": 409, "confirmation": 403}
+                 "busy": 409, "unsupported": 422, "limit": 409, "confirmation": 403, "risk": 409}
         code = exc.code if exc.code in codes else "unavailable"
         raise APIError("venue_" + code, "Check the external account and order status", codes[code]) from None
 
@@ -134,7 +144,7 @@ async def account_status(db, state, a, row, shared, rehearsed):
     plans = []
     for p in await db.scalars(scoped(Plan, a)):
         paused = p.status == "active" and (not armed or p.epoch != ctl.epoch)
-        plans.append(dict(id=p.id, source_id=p.source_id, symbol=p.symbol, kind=p.kind,
+        plans.append(dict(id=p.id, source_id=p.source_id, symbol=p.symbol, kind=p.kind, source_release=p.source_release,
                           budget=format(p.budget, "f"), used=format(p.used, "f"),
                           status="paused" if paused else p.status))
     logs = await db.scalars(scoped(VenueAudit, a).order_by(VenueAudit.id.desc()).limit(30))
@@ -162,12 +172,24 @@ async def overview(request: Request, db: DB, owner: Owner) -> dict:
             if key not in proofs:
                 proofs[key] = await control.rehearsed(db, a)
             await account_status(db, state, a, row, shared, proofs[key])
+        risk = await venue_risk.overview(db, state, owner.id, configured)
+        for row in rows:
+            if risk["reasons"]:
+                row["writable"] = False
         checks = dict(shared)
         for key in ("credentials", "limits", "verified_keys", "rehearsal", "reconciliation", "orders_checked"):
             checks[key] = bool(rows) and all(any(c["id"] == key and c["passed"] for c in r["checks"]) for r in rows)
         return dict(**page, owner_id=owner.id, public_quotes=state.public_quotes, managed=vault_runtime.enabled(),
                     sources=await venue_plans.sources(db, owner.id) if state.public_quotes else [],
-                    checks=checklist(checks), checked_at=now, acceptance=matrix)
+                    checks=checklist(checks), checked_at=now, acceptance=matrix, risk=risk)
+
+
+@router.post("/risk", dependencies=[Depends(_limit_orders)])
+async def update_risk(payload: SetRisk, request: Request, db: DB, owner: Owner) -> dict:
+    await access.confirm(request, owner, payload.current_password)
+    with boundary():
+        await venue_risk.configure(db, request.app.state, owner.id, payload)
+    return {"ok": True}
 
 
 @router.get("/release-report")
@@ -301,15 +323,17 @@ async def cancel(name: Name, rid: UUID, payload: Confirm, request: Request, db: 
 async def authorize(name: Name, payload: Grant, request: Request, db: DB, owner: Owner) -> dict:
     with boundary():
         a = await consent(request, db, owner, name, payload)
-        await venue_plans.authorize(db, request.app.state, a, payload.request_id, payload.source_id, Decimal(payload.budget))
+        await venue_plans.authorize(db, request.app.state, a, payload.request_id, payload.source_id,
+                                    Decimal(payload.budget), source_release=payload.source_release)
     return {"ok": True}
 
 
 @router.post("/{name}/plans/{pid}/resume")
-async def resume(name: Name, pid: UUID, payload: Consent, request: Request, db: DB, owner: Owner) -> dict:
+async def resume(name: Name, pid: UUID, payload: PlanConsent, request: Request, db: DB, owner: Owner) -> dict:
     with boundary():
         a = await consent(request, db, owner, name, payload)
-        await venue_plans.change(db, request.app.state, a, pid, "resume", request.state.exchange_session_id)
+        await venue_plans.change(db, request.app.state, a, pid, "resume", request.state.exchange_session_id,
+                                 source_release=payload.source_release)
     return {"ok": True}
 
 

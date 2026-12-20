@@ -1,13 +1,14 @@
 """Explicit signal grants for public-quote sources. Grants are scoped to the current activation."""
 import asyncio
 from decimal import ROUND_DOWN
-from uuid import uuid5
+from uuid import uuid4, uuid5
 
 from sqlalchemy import select
 from sqlalchemy.orm import lazyload
 
-from . import access, recovery_gate, strategies, venue_accounts, venue_linked
+from . import access, recovery_gate, strategies, venue_accounts, venue_linked, venue_risk
 from .models import CopyPlan, Entry, Wallet
+from .strategy_decisions import approved_definition, release
 from .venue_adapter import DEFAULT_SPOT
 from .venue_client import VenueError
 from .venue_config import configured_accounts
@@ -24,7 +25,9 @@ async def sources(db, owner):
     rows = await db.scalars(select(CopyPlan).where(
         CopyPlan.user_id == owner, CopyPlan.status == "RUNNING", CopyPlan.symbol.in_(DEFAULT_SPOT),
     ))
-    return [{"id": row.id, "kind": kind(row), "name": row.leader, "symbol": row.symbol} for row in rows]
+    return [{"id": row.id, "kind": kind(row), "name": row.leader, "symbol": row.symbol,
+             "source_release": release(row), "version": row.spec.get("version", 1) if release(row) else None}
+            for row in rows]
 
 
 async def _source(db, owner, sid):
@@ -35,7 +38,7 @@ async def _source(db, owner, sid):
     return row
 
 
-async def authorize(db, state, a, request_id, source_id, budget, *, resume=False):
+async def authorize(db, state, a, request_id, source_id, budget, *, resume=False, source_release=None):
     ctl = await db.get(Control, (a.owner, a.binding))
     require(armed(state, a, ctl) and a.allow_auto, "disabled")
     snapshot = await ready(db, state, a)
@@ -45,6 +48,7 @@ async def authorize(db, state, a, request_id, source_id, budget, *, resume=False
         require(plan.owner == a.owner and plan.binding == a.binding and plan.source_id == source_id
                 and plan.budget == budget, "conflict")
         if not resume:
+            require(plan.source_release == source_release, "conflict")
             return
         require(plan.status != "exited" and (plan.status == "paused" or plan.epoch != ctl.epoch), "conflict")
     else:
@@ -54,22 +58,28 @@ async def authorize(db, state, a, request_id, source_id, budget, *, resume=False
     # Lock the local writer only for the watermark, never during a network call.
     sequence = await db.scalar(select(Wallet.sequence).where(Wallet.user_id == a.owner).with_for_update())
     source = await _source(db, a.owner, source_id)
+    require(source_release == release(source) and await approved_definition(db, source, initialize=True), "conflict")
     if not plan:
         baseline = await inventory(db, a, snapshot, source.symbol)
         plan = Plan(id=request_id, owner=a.owner, binding=a.binding, source_id=source.id,
                     kind=kind(source), symbol=source.symbol, budget=budget, inventory_floor=baseline)
-        db.add(plan)
     require(plan.symbol == source.symbol and plan.kind == kind(source), "conflict")
+    remaining = budget - (plan.used or 0)
+    require(remaining > 0, "limit")
+    await venue_risk.admit(db, state, a, allocation=remaining, ignore_plan=plan.id)
+    plan.source_release, plan.grant_id = source_release, uuid4()
     plan.status, plan.cursor, plan.epoch = "active", sequence, ctl.epoch
+    db.add(plan)
     audit(db, a, "plan_resume" if resume else "plan_authorize", request_id)
     await db.commit()
 
 
-async def change(db, state, a, plan_id, action, session_id):
+async def change(db, state, a, plan_id, action, session_id, *, source_release=None):
     plan = await db.scalar(scoped(Plan, a).where(Plan.id == plan_id))
     require(plan, "not_found")
     if action == "resume":
-        return await authorize(db, state, a, plan_id, plan.source_id, plan.budget, resume=True)
+        return await authorize(db, state, a, plan_id, plan.source_id, plan.budget,
+                               resume=True, source_release=source_release)
     require(plan.status != "exited" or action == "exit", "conflict")
     plan.status = "exited" if action == "exit" else "paused"
     audit(db, a, "plan_" + action, plan_id)
@@ -113,6 +123,9 @@ async def active_signal(db, a, ctl, pid, sequence, fields):
     require(plan.symbol == source.symbol and plan.kind == kind(source), "conflict")
     entry = await _next(db, plan)
     require(entry and entry.sequence == sequence, "conflict")
+    require(release(source) == plan.source_release and await approved_definition(db, source), "conflict")
+    if plan.source_release:
+        require(entry.detail.get("strategy_release") == str(plan.source_release), "conflict")
     snapshot = await venue_accounts.latest(db, a)
     spec = _spot(snapshot, plan.symbol)
     require(_fields(entry, plan, spec) == fields, "conflict")
@@ -128,17 +141,22 @@ def _spot(snapshot, symbol):
     raise VenueError("unsupported")
 
 
-async def _process(db, state, a, pid):
+async def _process(db, state, a, pid, grant_id):
     user = await access.locked_user(db, a.owner)
     ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
     plan = await db.get(Plan, pid, populate_existing=True)
-    if not plan or plan.status != "active" or not armed(state, a, ctl) or plan.epoch != ctl.epoch:
+    if (not plan or plan.grant_id != grant_id or plan.status != "active"
+            or not armed(state, a, ctl) or plan.epoch != ctl.epoch):
         return
     require(user and user.is_active and a.allow_auto and state.exchange_runtime.leader, "disabled")
-    await _source(db, a.owner, plan.source_id)
+    source = await _source(db, a.owner, plan.source_id)
+    require(release(source) == plan.source_release, "conflict")
     entry = await _next(db, plan)
     if not entry:
         return
+    if plan.source_release:
+        require(entry.detail.get("strategy_release") == str(plan.source_release)
+                and await approved_definition(db, source), "conflict")
     if entry.kind == "COPY_SELL":
         # Fetch actual fills and available funds before admitting an automated sale.
         await venue_accounts.sync(db, a)
@@ -160,7 +178,9 @@ async def _cycle(db, state, a):
         return await drain(db, state, a)
     if not user.is_active:
         return 0
-    plans = (await db.execute(scoped(Plan, a).with_only_columns(Plan.id, Plan.status, Plan.epoch))).all()
+    plans = (await db.execute(scoped(Plan, a).with_only_columns(
+        Plan.id, Plan.status, Plan.epoch, Plan.grant_id,
+    ))).all()
     cancelled = {p.id for p in plans if p.status == "exited"}
     work = await venue_linked.outstanding(db, scoped(VenueOrder, a).where(
         VenueOrder.busy_until <= access.now(),
@@ -175,7 +195,7 @@ async def _cycle(db, state, a):
     ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
     if not armed(state, a, ctl) or not a.allow_auto:
         return failures
-    active = [p.id for p in plans if p.status == "active" and p.epoch == ctl.epoch]
+    active = [p for p in plans if p.status == "active" and p.epoch == ctl.epoch]
     if active and a.private_stream:
         from .venue_streams import live_status
 
@@ -185,17 +205,19 @@ async def _cycle(db, state, a):
         snapshot = await venue_accounts.latest(db, a)
         if not snapshot or access.now() - (snapshot.get("synced_at") or 0) >= 60:
             await venue_accounts.sync(db, a)
-    for pid in active:
+    for selected in active:
         try:
-            await _process(db, state, a, pid)
+            await _process(db, state, a, selected.id, selected.grant_id)
             await db.commit()
         except VenueError:
             await db.rollback()
             await access.locked_user(db, a.owner)
-            plan = await db.get(Plan, pid)
-            if plan and plan.status == "active":
+            # A failed preflight from the previous grant must never pause a
+            # subsequent approval, even when reusing the same plan and version.
+            plan = await db.get(Plan, selected.id, populate_existing=True)
+            if plan and plan.status == "active" and plan.grant_id == selected.grant_id:
                 plan.status = "paused"
-                audit(db, a, "plan_blocked", pid)
+                audit(db, a, "plan_blocked", selected.id)
             await db.commit()
             failures += 1
     return failures

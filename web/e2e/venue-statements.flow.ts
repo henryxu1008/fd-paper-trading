@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { registerForExchange } from "./exchangeRegistration";
-import { liveFixture } from "./venueFixture";
+import { liveFixture, portfolioFixture } from "./venueFixture";
 import type { Overview } from "../src/exchange/venueModel";
 
 test.use({ serviceWorkers: "block" });
@@ -28,7 +28,7 @@ test("trace an unexplained close to the scoped order and a single support case",
         return route.fulfill({ json: { ticket_id: 52 } });
       return route.abort();
     }
-    if (!path) return route.fulfill({ json: { ...snapshot, accounts: [account], total_usdt: "300" } });
+    if (!path) return route.fulfill({ json: { ...snapshot, accounts: [account], total_usdt: "300", risk: portfolioFixture(account) } });
     if (path !== "/qa-only/statements") return route.abort();
     const current = Number(url.searchParams.get("day")) !== day - 1;
     return route.fulfill({ json: { owner_id: snapshot.owner_id, account: account.id, days: [today, prior],

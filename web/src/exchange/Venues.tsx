@@ -12,6 +12,8 @@ import { useT } from "./language";
 import { liveText } from "./locales/venues";
 import { accountName, active, command, endpoint, venueError, type Account, type Action, type Overview } from "./venueModel";
 import { VenueConfirm } from "./VenueConfirm";
+import { VenueRisk, RiskNotice } from "./VenueRisk";
+import { automationText } from "./locales/automation";
 import { VenueStream } from "./VenueStream";
 import { VenueStatements } from "./VenueStatements";
 import { CredentialPanel } from "./CredentialPanel";
@@ -20,7 +22,7 @@ import { LivePlans, VenueOrders } from "./VenueOrders";
 import type { Portfolio } from "./types";
 import "./venues.css";
 
-const tabs = ["overview", "statements", "orders", "plans", "checks"] as const;
+const tabs = ["overview", "statements", "risk", "orders", "plans", "checks"] as const;
 type Modal = { action: Action; version: string; account: string };
 const version = (a: Account) => JSON.stringify([a.id, a.review_id, a.venue, a.armed, a.halted, a.writable, a.synced_at,
   a.recovery, a.allow_auto, a.allow_swap, a.max_order, a.max_daily, a.max_leverage, a.plans, a.orders, a.instruments]);
@@ -65,7 +67,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
   const confirm = (action: Action) => {
     if (!current) return;
     clear();
-    setModal({ action, version: version(current), account: accountName(current) });
+    setModal({ action, version: modalVersion(action, current), account: accountName(current) });
   };
 
   // Never queue a mutation for reconnection or store a password in the
@@ -73,6 +75,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
   async function send(path: string, data: object, requestId?: string) {
     const stop = path === "halt";
     if (!current || (stop ? inflight.current.has(path) : inflight.current.size > 0)) return;
+    const scope = path === "risk" ? automationText(t)("portfolio") : accountName(current);
     inflight.current.add(path);
     setModal(undefined);
     if (stop) setHalting(true);
@@ -80,13 +83,14 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     clear();
     const token = useAuth.getState().token;
     try {
-      const result = await api.post<{ ok: boolean }>(endpoint + "/" + encodeURIComponent(current.id) + "/" + path, data,
+      const route = path === "risk" ? "/risk" : "/" + encodeURIComponent(current.id) + "/" + path;
+      const result = await api.post<{ ok: boolean }>(endpoint + route, data,
         { timeout: path === "sync" ? 110000 : 60000 });
       if (token !== useAuth.getState().token) return;
       if (!result.data.ok) throw new Error("unconfirmed");
-      setNotice(accountName(current) + " · " + w("submitDone"));
+      setNotice(scope + " · " + w("submitDone"));
     } catch (err) {
-      if (token === useAuth.getState().token) setError(accountName(current) + " · " + venueError(err, t)
+      if (token === useAuth.getState().token) setError(scope + " · " + venueError(err, t)
         + (requestId ? " · " + requestId : ""));
     } finally {
       if (token === useAuth.getState().token) {
@@ -99,6 +103,8 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     }
   }
 
+  const modalVersion = (action: Action, a: Account) =>
+    version(a) + (action.kind === "authorize" || action.kind === "resume" ? JSON.stringify(state.sources) : "");
   const locked = busy || stale;
   const shared = { disabled: locked, confirm };
   return <section className="wallet live-page">
@@ -178,16 +184,21 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
           </button>
         </div> : !current.writable && <p>{w("readyHint")}</p>}
       </section>
+      {state.risk && tab !== "risk" && state.risk.accounts > 0 && !!state.risk.reasons.length &&
+        <RiskNotice risk={state.risk} view={() => setParams({ account: current.id, tab: "risk" })} />}
       {error && <p role="alert" className="down">{error}</p>}
       {busy && <p role="status">{t("处理中…", "Working…")}</p>}
       {!busy && notice && <p role="status">{notice}</p>}
       <div className="live-tabs">{tabs.map(key =>
         <button key={key} aria-pressed={tab === key} disabled={busy}
-          onClick={() => setParams({ account: current.id, tab: key }, { replace: true })}>{w(key)}</button>)}</div>
+          onClick={() => setParams({ account: current.id, tab: key }, { replace: true })}>
+          {key === "risk" ? automationText(t)("portfolio") : w(key)}</button>)}</div>
+      {tab === "risk" && (state.risk ? <VenueRisk risk={state.risk} email={user.email} disabled={locked}
+        send={data => void send("risk", data)} /> : <p>{w("venue_stale")}</p>)}
       {tab === "overview" && <VenueOverview account={current} />}
       {tab === "statements" && <VenueStatements key={current.id + current.review_id}
         account={current} owner={user.id} disabled={locked} updated={query.dataUpdatedAt} />}
-      {tab === "orders" && <VenueOrders key={current.id + revision} account={current} {...shared}
+      {tab === "orders" && <VenueOrders key={current.id + revision} account={current} {...shared} room={state.risk?.manual_room}
         refresh={id => void send("orders/" + encodeURIComponent(id) + "/refresh", {}, id)} />}
       {tab === "plans" && <LivePlans key={current.id + revision} account={current} {...shared} sources={state.sources} />}
       {tab === "checks" && <VenueChecks acceptance={state.acceptance} checks={current.checks ?? state.checks} account={current}
@@ -197,10 +208,10 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
       {modal && <VenueConfirm action={modal.action} email={user.email} account={current}
         busy={modal.action.kind === "halt" ? halting : busy}
         close={() => setModal(undefined)} disabled={modal.account !== accountName(current) ||
-          (modal.action.kind !== "halt" && (stale || modal.version !== version(current)))}
+          (modal.action.kind !== "halt" && (stale || modal.version !== modalVersion(modal.action, current)))}
         submit={credentials => {
           const op = command(modal.action);
-          void send(op.path, { ...op.data, ...credentials }, op.data?.request_id);
+          void send(op.path, { ...op.data, ...credentials }, op.data && "request_id" in op.data ? op.data.request_id : undefined);
         }} />}
     </>}
   </section>;

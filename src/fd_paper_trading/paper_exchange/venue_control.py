@@ -97,6 +97,8 @@ class Plan(ExchangeBase):
     status: Mapped[str] = mapped_column(String(12))
     budget: Mapped[Decimal] = mapped_column(Numeric(18, 8))
     inventory_floor: Mapped[Decimal | None] = mapped_column(Numeric(52, 24))
+    source_release: Mapped[UUID | None]
+    grant_id: Mapped[UUID] = mapped_column(server_default=text("gen_random_uuid()"))
     used: Mapped[Decimal] = mapped_column(Numeric(18, 8), default=0)
     cursor: Mapped[int] = mapped_column(BigInteger)
 

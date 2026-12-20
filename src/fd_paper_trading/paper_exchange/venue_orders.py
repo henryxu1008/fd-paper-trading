@@ -2,9 +2,9 @@
 from decimal import Decimal, InvalidOperation, ROUND_UP, localcontext
 from uuid import UUID, uuid5
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func
 
-from . import access, order_history, recovery_gate, venue_accounts, venue_amend, venue_linked, venue_native
+from . import access, order_history, recovery_gate, venue_accounts, venue_amend, venue_linked, venue_native, venue_risk
 from .execution import TERMINAL, merge_receipt
 from .venue_client_transport import GrantExpired, VenueError
 from .venue_inventory import inventory
@@ -79,19 +79,12 @@ def valuation(a, fields, snapshot):
     return value
 
 
-async def reserve(db, a, fields, snapshot, plan):
+async def reserve(db, state, a, fields, snapshot, plan):
     with localcontext() as ctx:
         ctx.prec = 76
         value = valuation(a, fields, snapshot)
     if not fields["reduce_only"]:
-        now = access.now()
-        used = await db.scalar(select(func.sum(VenueOrder.notional)).where(
-            VenueOrder.owner == a.owner, VenueOrder.binding == a.binding,
-            VenueOrder.created_at >= now - now % 86400,
-            or_(VenueOrder.status != "rejected", VenueOrder.routing["group_id"].astext.is_not(None)),
-            VenueOrder.fields["reduce_only"].as_boolean().is_(False),
-        ))
-        require(value + (used or 0) <= a.max_daily, "limit")
+        await venue_risk.admit(db, state, a, new=value, automatic=plan is not None)
     if plan:
         require(plan.used + value <= plan.budget, "limit")
         if fields["side"] == "SELL":
@@ -162,7 +155,7 @@ async def submit(db, state, a, rid, fields, *, session_id=None, plan_id=None, se
         plan = await active_signal(db, a, ctl, plan_id, sequence, fields)
     else:
         require(session_id is not None, "permissions")
-    value = await reserve(db, a, fields, snapshot, plan)
+    value = await reserve(db, state, a, fields, snapshot, plan)
     # A stream can invalidate this view while budget and inventory queries
     # yield. Make the final admission check before committing the intent.
     if not fields["reduce_only"]:
@@ -170,6 +163,9 @@ async def submit(db, state, a, rid, fields, *, session_id=None, plan_id=None, se
     now = access.now()
     order = VenueOrder(owner=a.owner, binding=a.binding, request_id=rid, fields=fields, plan_id=plan_id,
                        client_id=uuid5(rid, a.binding).hex, created_at=now, notional=value, status="submitting")
+    if plan:
+        order.routing = {"signal_sequence": sequence, "grant_id": str(plan.grant_id),
+                         "source_release": str(plan.source_release) if plan.source_release else None}
     peer = await venue_linked.attach(db, a, order)
     db.add(order)
     await transmit(db, state, a, order, client, "place", peer=peer, epoch=epoch, session_id=session_id)
@@ -214,13 +210,26 @@ async def _dispatch_check(db, state, a, order, epoch, session_id):
     require(armed(state, a, ctl) and ctl.epoch == epoch, "disabled")
     if order.plan_id:
         plan = await db.get(Plan, order.plan_id, populate_existing=True)
-        require(plan and plan.status == "active" and plan.epoch == epoch, "disabled")
+        require(plan and plan.status == "active" and plan.epoch == epoch
+                and str(plan.grant_id) == (order.routing or {}).get("grant_id"), "disabled")
+        if plan.kind == "strategy":
+            from .strategy_decisions import approved_definition, release
+            from .venue_plans import _source
+
+            source = await _source(db, a.owner, plan.source_id)
+            require(plan.source_release and release(source) == plan.source_release and await approved_definition(db, source)
+                    and str(plan.source_release) == (order.routing or {}).get("source_release"), "disabled")
     if not order.fields["reduce_only"]:
         require(fresh(await venue_accounts.latest(db, a)), "stale")
+        own = {order.request_id}
+        if (order.routing or {}).get("peer"):
+            own.add(UUID(order.routing["peer"]))
+        admission = await venue_risk.admit(db, state, a, dispatch=own)
     await db.commit()
     require(operator(state) and order.busy_until > access.now(), "disabled")
     if not order.fields["reduce_only"]:
-        require_fresh_stream(state, a)
+        # An amendment retains the original order's daily charge.
+        admission.verify(state, created_at=None if venue_amend.pending(order) else order.created_at)
 
 
 async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=None, session_id=None):
@@ -330,6 +339,8 @@ async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=N
                          and (row.status in TERMINAL or operation == "fetch" and row.status in ("open", "partial")))
             await recovery_gate.receipt(db, a, row, confirmed=confirmed,
                                         changed=previous != order_history.state_of(row))
+    if any(row.status == "unknown" for row in rows):
+        await venue_risk.unresolved(db, a)
     await db.commit()
     if error:
         raise error

@@ -6,6 +6,7 @@ async function register(page: Page) {
   await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
   await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
   await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await expect(page.locator("#order")).toBeVisible();
 }
 
 async function checkWidth(page: Page, info: TestInfo, name: string) {

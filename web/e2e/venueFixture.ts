@@ -1,4 +1,14 @@
-import type { Account } from "../src/exchange/venueModel";
+import type { Account, PortfolioRisk } from "../src/exchange/venueModel";
+
+export function portfolioFixture(account: Account, overrides: Partial<PortfolioRisk> = {}): PortfolioRisk {
+  const stale = !account.matched || !account.complete;
+  return {
+    limits: null, reasons: stale ? ["stale"] : [], circuit: null, review_id: "d".repeat(64), since: null, failures: 0,
+    accounts: 1, equity: account.total_usdt, peak: "0", drawdown_pct: "0", capacity: account.max_daily,
+    daily: "0", spot: "0", swaps: "0", pending: "0", orders: account.orders.length, gross: "0", auto: "0",
+    allocated: "0", manual_room: stale ? "0" : account.max_daily, symbols: {}, ...overrides,
+  };
+}
 
 export function liveFixture(): Account {
   return {

@@ -7,12 +7,12 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from ..api.errors import APIError
-from . import bots, strategies
+from . import bots, strategies, strategy_decisions as decisions
 from .catalogue import GRANT, PAIRS, QUANTITY_STEP
 from .leaders import EXAMPLES, STEP, example
-from .matching import buy_size, fill_facts, settle_spot, walk
+from .matching import buy_size, fill_facts, settle_spot, template_buy, walk
 from .models import CopyPlan, Wallet
-from .rules import ZERO, cash, number, spot_amount
+from .rules import ZERO, cash, number
 from .tape import Frame
 
 if TYPE_CHECKING:
@@ -68,6 +68,8 @@ class Copier:
         self.end = now - now % STEP
 
     def record(self, p: CopyPlan, kind: str, change=ZERO, **facts):
+        if strategies.origin(p) == "strategy":
+            facts.update(strategy_version=p.spec.get("version", 1), strategy_release=str(decisions.release(p)))
         return self.exchange._book(
             self.wallet, None, kind, change, self.now, leader=p.leader, copy_id=str(p.id),
             symbol=p.symbol, product="spot", source=self.exchange.tape.name,
@@ -81,7 +83,12 @@ class Copier:
         return self.record(p, "COPY_STOP", proceeds, plan_pnl=number(proceeds - p.budget))
 
     def fill(self, p: CopyPlan, frame: Frame, buy: bool, target=ZERO, *, limit=None):
-        if buy:
+        if buy and strategies.origin(p) == "strategy" and p.reason == "SIGNAL":
+            result, reason = template_buy(self.wallet, frame, target, p.cash)
+            if not result:
+                p.reason = reason
+                return self.record(p, "COPY_SKIP")
+        elif buy:
             # The minimum applies to the requested budget, before subtracting
             # fees or rounding lots. A 1 USDT cap must still be executable.
             cap = min(p.cash, p.fixed or p.cash)
@@ -91,26 +98,18 @@ class Copier:
                 if limit is not None:
                     return None
                 return self.record(p, "COPY_SKIP")
-            if strategies.origin(p) == "strategy" and p.reason == "SIGNAL":
-                # A fixed-size template skips a lot it cannot afford, just
-                # like replay. Don't consume depth or publish a smaller buy.
-                probe = walk(Wallet(liquidity=self.wallet.liquidity), frame, True, target)
-                size = target if probe.filled_quantity == target else ZERO
-                if size and spot_amount(sum(px * qty for px, qty in probe.fills), True)[0] > cap:
-                    p.reason = "TOO_SMALL"
-                    return self.record(p, "COPY_SKIP")
-            else:
-                size = buy_size(self.wallet, frame, cap)
-                if not p.fixed:
-                    size = min(size, scaled)
+            size = buy_size(self.wallet, frame, cap)
+            if not p.fixed:
+                size = min(size, scaled)
             if not size:
                 p.reason = "NO_DEPTH"
                 if limit is not None:
                     return None
                 return self.record(p, "COPY_SKIP")
+            result = walk(self.wallet, frame, True, size, limit)
         else:
             size = target if limit is not None else p.quantity
-        result = walk(self.wallet, frame, buy, size, limit)
+            result = walk(self.wallet, frame, False, size, limit)
         if not result.filled_quantity:
             if limit is not None:
                 p.reason = "NO_DEPTH"
@@ -174,10 +173,13 @@ class Copier:
             raise APIError("already_copying", "An active plan already exists", 409)
         frame = self.exchange.frame(symbol, self.now).require()
         p = CopyPlan(id=uuid4(), user_id=self.wallet.user_id, symbol=symbol, leader=leader, spec=spec,
-                     status="RUNNING", budget=budget, cash=budget, fixed=fixed, stop_pct=stop,
+                     status="RUNNING", publication=None, budget=budget, cash=budget, fixed=fixed, stop_pct=stop,
                      take_pct=take, quantity=ZERO, avg_price=ZERO, cost_basis=ZERO,
                      realized_pnl=ZERO, fees=ZERO, fills=0, started_at=self.now, last_bar=self.end)
         self.exchange.session.add(p)
+        if strategies.origin(p) == "strategy":
+            await self.exchange.session.flush()
+            self.exchange.session.add(decisions.version(p, self.now))
         metadata = {}
         if spec and spec.get("bot") == "grid":
             p.last_bar = self.now
@@ -214,6 +216,9 @@ class Copier:
             if strategies.origin(plan) == "trader" and not await strategies.source(self.exchange.session, plan.leader):
                 raise APIError("trader_unavailable", "This trader withdrew their listing", 409)
             plan.status, plan.last_bar, plan.reason = "RUNNING", self.end, None
+            shadow = plan.spec and plan.spec.get("shadow")
+            if shadow and not shadow.get("selling"):
+                plan.spec = dict(plan.spec, shadow=dict(shadow, next_at=self.end + STEP))
             if plan.spec and plan.spec.get("bot") == "grid":
                 bots.resume(plan, self.exchange.frame(plan.symbol, self.now), self.now)
             return self.record(plan, "COPY_RESUME")
@@ -246,7 +251,9 @@ class Copier:
         if p.status == "PAUSED" and not (p.stop_pct or p.take_pct):
             return
         grid = p.spec and p.spec.get("bot") == "grid"
-        if p.status == "RUNNING" and not grid and p.last_bar >= self.end and not (p.stop_pct or p.take_pct):
+        shadow = p.spec and p.spec.get("shadow")
+        if (p.status == "RUNNING" and not grid and p.last_bar >= self.end and not (p.stop_pct or p.take_pct)
+                and not (shadow and shadow.get("next_at", 0) <= self.now)):
             return
         frame = self.exchange.frame(p.symbol, self.now)
         if not frame.tradable:
@@ -261,9 +268,14 @@ class Copier:
                 if p.publication:
                     await self._withdraw(p)
                 self.record(p, "COPY_EXIT")
+        if shadow and p.status in ("RUNNING", "SELLING"):
+            await decisions.advance_shadow(self.exchange, self.wallet, p, self.end, frame)
         if p.status in ("EXITING", "SELLING"):
             if p.quantity:
-                self.fill(p, frame, False)
+                signal_exit = p.status == "SELLING" and strategies.origin(p) == "strategy"
+                entry = self.fill(p, frame, False)
+                if signal_exit and entry:
+                    await decisions.continue_exit(self.exchange.session, p, frame, entry)
             else:
                 self.finish(p)
             return
@@ -272,6 +284,7 @@ class Copier:
             return
         if p.status != "RUNNING" or p.last_bar >= self.end:
             return
+        observation = None
         if source:
             if source.last_bar != self.end:
                 return
@@ -279,9 +292,10 @@ class Copier:
             delta = Decimal(source.spec.get("last_buy") == self.end and not sell)
             dca = source.spec["template"] == "dca"
         elif p.spec:
-            delta = await strategies.signal(self.exchange.tape, p, self.end)
-            if delta is None:
+            observation = await decisions.decide(self.exchange.tape, p, self.end)
+            if not observation:
                 return
+            delta = Decimal(observation.result["signal"])
             sell = delta < 0
             dca = p.spec["template"] == "dca"
         else:
@@ -292,9 +306,17 @@ class Copier:
             sell = Decimal(signal["position"]) == 0
             dca = signal["template"] == "dca"
         p.last_bar = self.end
+        entry = None
         if p.quantity and sell:
             p.status, p.reason = "SELLING", "SIGNAL"
-            self.fill(p, frame, False)
+            entry = self.fill(p, frame, False)
         elif delta > 0 and (not p.quantity or dca):
             p.reason = "SIGNAL"
-            self.fill(p, frame, True, delta)
+            entry = self.fill(p, frame, True, delta)
+        if observation:
+            filled = entry and entry.kind in ("COPY_BUY", "COPY_SELL")
+            observation.sequence = entry.sequence if filled else None
+            decisions.finish(observation, frame, facts=entry.detail if filled else None,
+                             fee=entry.fee if filled else None, pending=p.status == "SELLING",
+                             reason=p.reason if entry else "NO_DEPTH" if sell else None)
+            self.exchange.session.add(observation)

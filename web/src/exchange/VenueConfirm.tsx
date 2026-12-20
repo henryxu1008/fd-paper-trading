@@ -3,6 +3,7 @@ import { Dialog } from "./Dialog";
 import { CurrentPassword } from "./PasswordForm";
 import { sideLabel, useT } from "./language";
 import { liveText } from "./locales/venues";
+import { automationText } from "./locales/automation";
 import { connectionText } from "./locales/connections";
 import { accountName, challenge, type Account, type Action } from "./venueModel";
 import { asset } from "./connectionOrders";
@@ -48,10 +49,12 @@ function Terms({ action }: { action: Action }) {
     }
     case "authorize": return <>
       <strong>{w(action.source.kind)} · {action.source.name} · {action.source.symbol}</strong>
+      {action.source.version && <p>{automationText(t)("currentRelease")} · v{action.source.version}</p>}
       <code>{action.source.id}</code><b>{w("budget")} · {action.budget}</b><p>{w("planHelp")}</p>
     </>;
     case "pause": case "resume": case "exit": return <>
       <strong>{w(action.plan.kind)} · {action.plan.symbol}</strong><code>{action.plan.id}</code>
+      {action.kind === "resume" && action.plan.version && <p>{automationText(t)("currentRelease")} · v{action.plan.version}</p>}
       <p>{w("spent")} · {action.plan.used} / {action.plan.budget} USDT</p>
       <p>{w(action.kind === "exit" ? "exitHelp" : action.kind === "pause" ? "pauseHelp" : "planHelp")}</p>
     </>;
