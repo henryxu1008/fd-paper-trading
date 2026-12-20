@@ -195,7 +195,7 @@ async def test_repeated_balance_needs_receipt_and_conflicting_fills_are_not_over
         assert "BTC +0.1" in changed["changes"] and not changed["matched"]
         await service.sync(db, account)
         assert "ledger_difference" in (await service.latest(db, account))["changes"]
-        update["movements"] = [dict(id="1", kind="transfer", at=access.now(), asset="BTC", amount="0.1")]
+        update["movements"] = [dict(id="1", kind="transfer", at=changed["synced_at"], asset="BTC", amount="0.1")]
         await service.sync(db, account)
         assert (await service.latest(db, account))["matched"]
         read.return_value = update | {"events": [event("fill", fee="-9000")]}
@@ -302,3 +302,31 @@ async def test_catch_up_advances_only_confirmed_history_and_uses_cash_for_positi
         assert read.await_args.args == (through - 60,)
         [summary] = (await service.overview(db, uid))["accounts"]
         assert summary["matched"] and summary["total_usdt"] == "14"
+
+
+@pytest.mark.parametrize("status", ["open", "canceled"])
+async def test_legacy_import_can_gain_native_terms_once_but_never_change_oco_group(venue, configure, remote, status):
+    uid = UUID((await wallet(venue))["user"]["id"])
+    configure(entry(uid, venue="binance"))
+    [account] = service.accounts(uid)
+    _, read = remote
+    legacy = event("order", product="spot", status=status, filled="0", fee=None, fee_asset=None, at=access.now())
+    read.return_value = snapshot(events=[legacy], positions=[], instruments=[])
+    async with venue.app.state.db.session_factory() as db:
+        await service.sync(db, account)
+        native = legacy | dict(native_type="STOP_LOSS_LIMIT", trigger="61000.0", list_id="72")
+        read.return_value["events"] = [native]
+        await service.sync(db, account)
+        assert (await service.latest(db, account))["matched"]
+        key = uid, account.binding, "order:spot:BTCUSDT:473"
+        stored = await db.get(service.VenueEvent, key)
+        assert stored.data["list_id"] == "72"
+        read.return_value["events"] = [native | dict(trigger="61000.00")]
+        await service.sync(db, account)
+        assert (await service.latest(db, account))["matched"]
+        for bad in (legacy, native | dict(list_id="73"), native | dict(trigger="62000")):
+            read.return_value["events"] = [bad]
+            await service.sync(db, account)
+            assert "event_conflict" in (await service.latest(db, account))["changes"]
+            await db.refresh(stored)
+            assert (stored.data["list_id"], stored.data["trigger"]) == ("72", "61000.0")

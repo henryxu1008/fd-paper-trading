@@ -263,7 +263,6 @@ async def test_partial_execution_invalidates_previous_cash_until_missing_order_i
 async def test_offsetting_unexplained_transfers_do_not_hide_intraday_discrepancy(armed):
     v = armed
     data = v.client_stub.read.return_value
-    at = access.now()
     data.update(balances=[balance("USDT", "1070", "1")])
     await post(v, "sync")
     data.update(balances=[balance("USDT", "1000", "1")])
@@ -274,7 +273,9 @@ async def test_offsetting_unexplained_transfers_do_not_hide_intraday_discrepancy
     assert day["issues"] == ["intraday_gap"] and day["blocked"]
     assert day["gaps"][0]["difference"] == "70"
     await post(v, "orders", ticket(), 409)
-    data["movements"] = [change("1", "70", at), change("2", "-70", at)]
+    # Use the observation timestamps, independent of time spent in HTTP
+    # and database calls across second boundaries.
+    data["movements"] = [change("1", "70", day["gaps"][0]["at"]), change("2", "-70", day["through"])]
     await post(v, "sync")
     assert (await desk(v))["writable"]
     assert not (await report(v))["statement"]["gaps"]

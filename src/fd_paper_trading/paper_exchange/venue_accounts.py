@@ -146,6 +146,11 @@ def _validate(raw: dict) -> tuple[dict, list[Event], int | None]:
             raise VenueError("unavailable")
     if any((e.fee is None) != (e.fee_asset is None) for e in result.events):
         raise VenueError("unavailable")
+    for event in result.events:
+        if event.native_type or event.trigger or event.list_id:
+            if (event.kind != "order" or event.product != "spot" or not event.native_type
+                    or not event.trigger or Decimal(event.trigger) <= 0):
+                raise VenueError("unavailable")
     transfers = {}
     for movement in result.movements:
         if transfers.setdefault((movement.kind, movement.id), movement) != movement:
@@ -244,6 +249,15 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
         row = saved.get(key)
         before = order_history.imported_state(row.data) if row else None
         if event.kind == "order":
+            # Older imports did not store native activation terms. Once
+            # supplied, these terms must remain bound to the same order even
+            # if a cancellation changes the exchange's client identifier.
+            if row and row.data.get("native_type"):
+                if (event.native_type != row.data["native_type"] or event.list_id != row.data.get("list_id")
+                        or not event.trigger or Decimal(event.trigger) != Decimal(row.data["trigger"])):
+                    matched = False
+                    continue
+                data["trigger"] = row.data["trigger"]
             if row and row.data.get("request_id"):
                 data["request_id"] = row.data["request_id"]
             if original := originals.get(event.client_id):
@@ -280,9 +294,11 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
                     row.data, row.at = data, event.at
                 elif (all(data.get(k) == v for k, v in row.data.items() if k not in ("filled", "at"))
                       and (previous_filled is None or previous_filled == filled)
-                      and data.keys() - row.data.keys() <= {"filled", "request_id"}):
-                    # Keep terminal evidence stable. Only enrich a missing
-                    # cumulative amount or a newly verified client link.
+                      and data.keys() - row.data.keys() <= {
+                          "filled", "request_id", "native_type", "trigger", "list_id",
+                      }):
+                    # Keep terminal evidence stable. Enrich only absent
+                    # fields, including native terms omitted before V5.1.
                     row.data = {**data, **row.data}
                 else:
                     matched = False
