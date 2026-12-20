@@ -44,6 +44,11 @@
 .live-page .live-reduce { display: flex; align-items: center; color: var(--text); }
 .live-reduce input { width: 18px; accent-color: var(--gold); }
 .live-ticket b { color: var(--text); }
+.live-ticket fieldset { border: 0; padding: 0; min-width: 0; }
+.live-page .amend-ticket { border-top: 1px solid var(--line); padding-top: 16px; scroll-margin-top: 78px; }
+.live-ticket option:disabled { color: var(--sub); }
+.live-page .records td .native-summary { white-space: normal; max-width: 250px; }
+.live-page .records td div > span.gold { display: block; white-space: normal; max-width: 235px; }
 .live-page .records details { white-space: normal; }
 .live-page .records summary { color: var(--gold); }
 .live-page .records details[open] { max-width: 260px; }

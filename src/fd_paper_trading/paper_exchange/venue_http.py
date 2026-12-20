@@ -19,6 +19,10 @@ _BINANCE = {
     "fetch": "/api/v3/order",
     "place": "/api/v3/order",
     "cancel": "/api/v3/order",
+    "place_list": "/api/v3/orderList/oco",
+    "fetch_list": "/api/v3/orderList",
+    "cancel_list": "/api/v3/orderList",
+    "amend": "/api/v3/order/amend/keepPriority",
 }
 _OKX = {
     "clock": "/api/v5/public/time",
@@ -37,6 +41,10 @@ _OKX = {
     "fetch": "/api/v5/trade/order",
     "place": "/api/v5/trade/order",
     "cancel": "/api/v5/trade/cancel-order",
+    "place_algo": "/api/v5/trade/order-algo",
+    "fetch_algo": "/api/v5/trade/order-algo",
+    "cancel_algo": "/api/v5/trade/cancel-algos",
+    "amend": "/api/v5/trade/amend-order",
 }
 
 
@@ -58,7 +66,7 @@ def _sign_okx(client, method, url, headers, fields):
     return dict(headers=options["headers"], auth=None, data=options["data"], params=fields if method == "GET" else None)
 
 
-async def request_json(adapter: Adapter, apis: dict, action: str, fields: dict):
+async def request_json(adapter: Adapter, apis: dict, action: str, fields: dict | list[dict]):
     binance = adapter.venue == "binance"
     routes = _BINANCE if binance else _OKX
     require(action in routes, "unsupported")
@@ -67,7 +75,10 @@ async def request_json(adapter: Adapter, apis: dict, action: str, fields: dict):
     url = adapter.rest + routes[action]
     public = action in _PUBLIC
     require(not apis if public else set(apis) == {adapter.slot}, "auth")
-    method = {"place": "POST", "cancel": "DELETE" if binance else "POST"}.get(action, "GET")
+    method = {"place": "POST", "cancel": "DELETE" if binance else "POST",
+              "place_list": "POST", "cancel_list": "DELETE", "place_algo": "POST", "cancel_algo": "POST",
+              "amend": "PUT" if binance else "POST"}.get(action, "GET")
+    require(isinstance(fields, list) == (action == "cancel_algo"), "unsupported")
     simulated = adapter.demo and not binance
     headers = {"x-simulated-trading": "1"} if simulated else {}
     sent = False

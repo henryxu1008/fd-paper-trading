@@ -1,6 +1,12 @@
 import type { Translate } from "../language";
 
 const labels = {
+  amend_intent: ["已登记改单请求", "Amendment recorded", "変更依頼を記録"],
+  amend: ["改单回执", "Amendment receipt", "変更応答"],
+  pending: ["待核验", "Awaiting verification", "確認待ち"],
+  confirmed: ["已生效", "Applied", "反映済み"],
+  superseded: ["原单已终结", "Original order settled", "元の注文が終了"],
+  amendments: ["改单记录", "Amendments", "変更履歴"],
   filters: ["筛选条件", "Filters", "絞り込み条件"],
   venue: ["交易所", "Exchange", "取引所"],
   account: ["外部账户", "Live account", "実取引口座"],

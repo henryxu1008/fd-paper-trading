@@ -90,7 +90,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
         + (requestId ? " · " + requestId : ""));
     } finally {
       if (token === useAuth.getState().token) {
-        if (path === "orders" || path === "plans") setRevision(prev => prev + 1);
+        if (path === "orders" || path === "plans" || path.endsWith("/amend")) setRevision(prev => prev + 1);
         await query.refetch();
       }
       inflight.current.delete(path);

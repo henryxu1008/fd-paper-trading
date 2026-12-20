@@ -20,6 +20,7 @@ from fd_paper_trading.paper_exchange import order_history, venue_accounts, venue
 from fd_paper_trading.paper_exchange.access import Recovery
 from fd_paper_trading.paper_exchange.authenticator import Authenticator
 from fd_paper_trading.paper_exchange.demo_records import DemoRun
+from fd_paper_trading.paper_exchange.venue_amend import Amendment
 from fd_paper_trading.paper_exchange.database_backup import (
     DATABASE, BackupError, _docker, audit_restored, isolated, pin_local_docker, read, save, verify,
 )
@@ -66,6 +67,15 @@ def seed_external(session, uid, instance, now):
             ("unknown", None, None), ("partial", "123", "0.0004"), ("cancel_pending", "124", "0"),
         )
     ]
+    # The cutover must preserve an ambiguous in-flight amendment. Recovery
+    # may verify the original order, but must never replay the write.
+    orders[0].venue_order_id = "122"
+    orders[0].plan_id = None
+    attempt = Amendment(owner=uid, request_id=uuid4(), target=orders[0].request_id, revision=1,
+                        previous={"price": "20000", "quantity": "0.001"},
+                        proposed={"price": "20000", "quantity": "0.0008"}, at=now, status="pending")
+    orders[0].routing = {"pending": dict(attempt.proposed, request_id=str(attempt.request_id))}
+    session.add(attempt)
     balance = dict(asset="USDT", total="100", free="80", locked="20", price="1")
     snapshot = venue_accounts.VenueSnapshot(
         user_id=uid, binding=account.binding, read_key=account.key_id(), synced_at=now, revision=5, cursor=now,
@@ -119,7 +129,13 @@ async def check_external(url, seeded, *, legacy=False):
             assert history.data == event.data
             for order in orders:
                 record = await session.get(venue_control.VenueOrder, (account.owner, order.request_id))
-                assert record.public() == order.public()
+                expected_order = order.public()
+                if legacy:
+                    expected_order.pop("pending", None)
+                assert record.public() == expected_order
+                if not legacy and record.routing:
+                    action = await session.get(Amendment, (account.owner, UUID(record.routing["pending"]["request_id"])))
+                    assert action.status == "pending" and action.target == order.request_id
                 change = await session.scalar(select(order_history.OrderChange).where(
                     order_history.OrderChange.owner == account.owner,
                     order_history.OrderChange.origin == "live",
@@ -129,7 +145,7 @@ async def check_external(url, seeded, *, legacy=False):
                     assert change is None
                 else:
                     assert (change.status, change.filled, change.account) == (order.status, order.filled, account.id)
-                assert await venue_orders.duplicate(session, account, order.request_id, order.fields, plan.id)
+                assert await venue_orders.duplicate(session, account, order.request_id, order.fields, order.plan_id)
             original = (await venue_statement.report(session, account))["statement"]
             if legacy:
                 assert not original
@@ -270,9 +286,11 @@ def drill(directory):
         # V4.8 archives have orders but no transition log. Startup adds the
         # empty journal without synthesizing past confirmations or grants.
         sandbox.sql("UPDATE exchange_venue_snapshots SET data = data - 'ledger'")
+        sandbox.sql("ALTER TABLE exchange_venue_orders DROP COLUMN routing")
         previous = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
                            "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_order_changes*",
-                           "--exclude-table=exchange_venue_days*", "--exclude-table=exchange_venue_postings*", DATABASE)
+                           "--exclude-table=exchange_venue_days*", "--exclude-table=exchange_venue_postings*",
+                           "--exclude-table=exchange_venue_amendments*", DATABASE)
         sandbox.activate(previous)
         assert sandbox.sql("SELECT to_regclass('exchange_venue_order_changes') IS NULL") == "t"
         asyncio.run(upgrade_legacy(url))

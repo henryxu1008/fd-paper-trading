@@ -1,13 +1,16 @@
 """Read-only order lifecycles. Recovery belongs to the original execution routes."""
 from decimal import Decimal, localcontext
+from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import String, and_, cast, func, or_, select, tuple_
 
 from ..api.errors import APIError
 from . import access, connections, order_index, review
 from .matching import FILLS
 from .order_history import OrderChange
 from .venue_accounts import VenueEvent
+from .venue_amend import Amendment
+from .venue_control import VenueOrder
 from .venue_client import VenueError
 from .venue_config import accounts
 
@@ -40,6 +43,16 @@ def _summary(row, local):
     return result
 
 
+async def _live_links(exchange, rows):
+    ids = [UUID(r.reference) for r in rows if r.origin == "live"]
+    if not ids:
+        return {}
+    orders = await exchange.session.scalars(select(VenueOrder).where(
+        VenueOrder.owner == exchange.user_id, VenueOrder.request_id.in_(ids),
+    ))
+    return {str(o.request_id): dict(o.links(), native=o.fields.get("native")) for o in orders}
+
+
 async def page(exchange, filters):
     owner = exchange.user_id
     directory = _directory(owner)
@@ -51,7 +64,11 @@ async def page(exchange, filters):
     if filters.account:
         query = query.where(func.coalesce(r.current_account, r.account) == filters.account)
     if filters.q:
-        query = query.where(or_(r.reference == filters.q, r.client_id == filters.q, r.venue_order_id == filters.q))
+        groups = select(cast(VenueOrder.request_id, String)).where(
+            VenueOrder.owner == owner, VenueOrder.routing["group_id"].astext == filters.q,
+        )
+        query = query.where(or_(r.reference == filters.q, r.client_id == filters.q, r.venue_order_id == filters.q,
+                                and_(r.origin == "live", r.reference.in_(groups))))
     if filters.view == "attention":
         query = query.where(r.attention.is_not(None))
     elif filters.view != "all":
@@ -67,9 +84,16 @@ async def page(exchange, filters):
         last = rows[-1]
         before = f"{last.updated_at}.{last.origin}.{last.reference}"
     local = await review.selected_orders(exchange, [r.reference for r in rows if r.origin == "paper"])
+    links = await _live_links(exchange, rows)
+    items = []
+    for row in rows:
+        item = _summary(row, local.get(row.reference) if row.origin == "paper" else None)
+        if row.origin == "live":
+            item.update(links.get(row.reference, {}))
+        items.append(item)
     return dict(
         owner_id=owner, before=before, accounts=sorted(name for demo, _, _, _, name, _ in directory if not demo),
-        items=[_summary(r, local.get(r.reference) if r.origin == "paper" else None) for r in rows],
+        items=items,
     )
 
 
@@ -139,8 +163,15 @@ async def detail(exchange, origin, reference):
             if e.get("fee") is not None and e.get("fee_asset"):
                 asset = e["fee_asset"]
                 fees[asset] = fees.get(asset, Decimal(0)) + Decimal(e["fee"])
+    order, amendments = _summary(row, local), []
+    if origin == "live":
+        order.update((await _live_links(exchange, [row])).get(reference, {}))
+        attempts = await exchange.session.scalars(select(Amendment).where(
+            Amendment.owner == owner, Amendment.target == UUID(reference),
+        ).order_by(Amendment.revision))
+        amendments = [attempt.public() for attempt in attempts]
     return dict(
-        owner_id=owner, order=_summary(row, local), events=events,
+        owner_id=owner, order=order, events=events, amendments=amendments,
         attributed=local["filled"] if local else format(attributed, "f") if row.environment == "live" else None,
         fees=[dict(asset=k, amount=format(v, "f")) for k, v in sorted(fees.items())],
     )

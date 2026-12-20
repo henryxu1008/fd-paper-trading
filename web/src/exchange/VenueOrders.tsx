@@ -5,7 +5,8 @@ import { sideLabel, useT } from "./language";
 import { liveText } from "./locales/venues";
 import { connectionText } from "./locales/connections";
 import { awaiting, orderValue, asset, resting } from "./connectionOrders";
-import { active, type Account, type Instrument, type Confirm, type Source } from "./venueModel";
+import { active, type Account, type Instrument, type Confirm, type LiveOrder, type Source } from "./venueModel";
+import { AmendForm, canAmend, initialDraft, instruction, NativeFields, NativeSummary, reservation } from "./VenueNative";
 import { time } from "./VenueOverview";
 
 type Props = { account: Account; disabled: boolean; confirm: Confirm };
@@ -21,10 +22,13 @@ function Ticket({ account: a, instrument: i, disabled, confirm }: Props & { inst
   const reduce_only = swap && (reduce || !active(a));
   const unit = swap ? w("contracts") : asset(symbol);
   const restricted = swap && a.positions.some(p => !p.margin_ratio || new Decimal(p.margin_ratio).lte("1.2"));
-  const value = orderValue(price, quantity, contract_size);
+  const [draft, setDraft] = useState(initialDraft);
+  const native = instruction(draft);
+  const value = reservation(i, side, price, quantity, native);
+  const plainValue = orderValue(price, quantity, contract_size);
   const valid = value !== null && new Decimal(price).mod(i.tick).isZero() &&
     new Decimal(quantity).mod(i.step).isZero() && new Decimal(quantity).gte(i.minimum) &&
-    (!i.min_notional || new Decimal(value).gte(i.min_notional)) && new Decimal(value).lte(a.max_order) &&
+    (!i.min_notional || new Decimal(plainValue!).gte(i.min_notional)) && new Decimal(value).lte(a.max_order) &&
     (reduce_only ? a.positions.some(p => p.symbol === symbol && p.margin_mode === margin_mode &&
       p.side === (side === "BUY" ? "SHORT" : "LONG") && new Decimal(p.quantity).gte(quantity)) :
       active(a) && !restricted && !!i.mark_price && new Decimal(price).minus(i.mark_price).abs().lte(new Decimal(i.mark_price).times("0.05"))
@@ -34,6 +38,7 @@ function Ticket({ account: a, instrument: i, disabled, confirm }: Props & { inst
     event.preventDefault();
     if (allowed && valid) confirm({ kind: "submit", value, contractSize: contract_size, order: {
       request_id: crypto.randomUUID(), symbol, side, product, price, quantity, leverage, margin_mode, position_mode, reduce_only,
+      ...(native ? { native } : {}),
     } });
   }}>
     <p>{w("mark")} {i.mark_price ?? "—"} USDT · {w("tick")} {i.tick} · {w("step")} {i.step} · {w("min")} {i.minimum}
@@ -46,14 +51,17 @@ function Ticket({ account: a, instrument: i, disabled, confirm }: Props & { inst
       <label>{w("side")}<select value={side} onChange={e => setSide(e.target.value as typeof side)}>
         <option value="BUY">{t(...sideLabel.BUY)}</option><option value="SELL">{t(...sideLabel.SELL)}</option>
       </select></label>
-      <label>{w("price")}<input inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} /></label>
+      <label>{w(native?.kind === "oco" ? "tpLimit" : "price")}<input inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} /></label>
       <label>{w("quantity")} ({unit})<input inputMode="decimal" value={quantity} onChange={e => setQuantity(e.target.value)} /></label>
+      <NativeFields instrument={i} draft={draft} change={setDraft} />
     </fieldset>
+    {(!i.native?.length || native && !i.native.includes(native.kind)) && <p>{w("nativeOff")}</p>}
+    {native && <p className="gold">{w("nativeHelp")} {native.kind === "oco" && w("ocoNote")}</p>}
     {swap && <label className="live-reduce"><input type="checkbox" checked={reduce_only} disabled={!allowed || !active(a)}
       onChange={e => setReduce(e.target.checked)} />{w("reduce")}</label>}
     {reduce_only && <p className="gold">{w("reduceOnly")}</p>}
     {allowed && price && quantity && !valid && <p role="alert" className="down">{w("invalid")}</p>}
-    <div className="live-line"><span>{w("amount")} · <b>{value ?? "—"} USDT</b></span>
+    <div className="live-line"><span>{w(native?.kind === "oco" ? "maxExposure" : "amount")} · <b>{value ?? "—"} USDT</b></span>
       <button className="live-danger" disabled={!allowed || !valid}>{w("preview")}</button></div>
   </form>;
 }
@@ -62,6 +70,7 @@ export function VenueOrders({ refresh, ...props }: Props & { refresh: (id: strin
   const { account: a, disabled, confirm } = props;
   const t = useT(), w = liveText(t), c = connectionText(t);
   const [market, setMarket] = useState("");
+  const [editing, setEditing] = useState<LiveOrder>();
   const choices = a.instruments.filter(i => i.position_mode === "net" && (i.product === "spot" || (a.venue === "okx" && a.allow_swap)));
   const selected = choices.find(i => instrumentId(i) === market) ?? choices[0];
   return <>
@@ -84,17 +93,24 @@ export function VenueOrders({ refresh, ...props }: Props & { refresh: (id: strin
           <details><summary>{time(order.created_at)}</summary>
             <p>{c("request")} · {order.request_id}</p><p>{c("client")} · {order.client_id}</p>
             <p>{c("remote")} · {order.venue_order_id ?? "—"}</p>{order.plan_id && <code>{order.plan_id}</code>}
+            <NativeSummary order={order} />
           </details>,
-          order.symbol + " · " + w(order.product), t(...sideLabel[order.side]) + (order.reduce_only ? " · " + w("reduce") : ""),
+          <div>{order.symbol} · {w(order.product)}<NativeSummary order={order} compact /></div>,
+          t(...sideLabel[order.side]) + (order.reduce_only ? " · " + w("reduce") : ""),
           order.price, (order.filled ?? "—") + " / " + order.quantity,
           <strong className={awaiting(order) ? "gold" : ""}>{c(order.status)}</strong>,
           <div className="live-buttons">
             {(resting(order) || awaiting(order)) && <button className="outline" disabled={disabled}
               onClick={() => refresh(order.request_id)}>{w("checkOrder")}</button>}
-            {resting(order) && <button className="outline" disabled={disabled}
+            {resting(order) && !order.native && !order.plan_id && order.product === "spot" &&
+              <button className="outline" disabled={disabled || !canAmend(a, order)} title={canAmend(a, order) ? undefined : w("nativeOff")}
+                onClick={() => setEditing(order)}>{w("editOrder")}</button>}
+            {(resting(order) || order.pending && order.status === "unknown") && <button className="outline" disabled={disabled}
               onClick={() => confirm({ kind: "cancel", order })}>{w("cancel")}</button>}
           </div>,
         ] }))} />
+      {editing && <AmendForm key={editing.request_id} account={a} order={editing} disabled={disabled} confirm={confirm}
+        close={() => setEditing(undefined)} />}
     </section>
   </>;
 }

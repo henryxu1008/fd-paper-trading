@@ -18,10 +18,11 @@ def require(condition, code="unavailable") -> None:
 
 
 def _result(action: str, status: int, data, binance: bool):
-    if action in ("place", "fetch", "cancel") or (binance and isinstance(data, dict) and "code" in data):
+    operation = action.partition("_")[0]
+    if operation in ("place", "fetch", "cancel", "amend") or (binance and isinstance(data, dict) and "code" in data):
         # Same wire envelopes as the test venues. Keep only typed error categories.
         try:
-            return _decode(data, status, action, binance)
+            return _decode(data, status, operation, binance)
         except ProtocolError as exc:
             raise VenueError(exc.code) from None
     if binance:
@@ -43,7 +44,7 @@ class Transport:
         self.binance = venue == "binance"
         self._apis = {self.adapter.slot: credentials}
 
-    async def request(self, action: str, fields: dict):
+    async def request(self, action: str, fields: dict | list[dict]):
         public = action in ("instruments", "marks", "quotes")
         try:
             status, data = await request_json(self.adapter, {} if public else self._apis, action, fields)

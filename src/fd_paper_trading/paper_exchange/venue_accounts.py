@@ -16,6 +16,7 @@ from . import access, order_history, venue_book, venue_statement
 from .venue_adapter import Symbol
 from .venue_client import VenueError
 from .venue_cash import Movement
+from .venue_native import Feature
 from .venue_config import Account, accounts
 
 __all__ = ["Account", "accounts", "latest", "overview", "sync"]
@@ -83,6 +84,7 @@ class Instrument(Record):
     step: Amount
     minimum: Amount
     min_notional: Amount = "0"
+    native: list[Feature] = Field(default_factory=list, exclude_if=lambda v: not v)
     contract_size: Amount
     mark_price: Amount | None
     leverage: Amount
@@ -100,6 +102,9 @@ class Event(Record):
     id: str = Field(pattern=r"^[A-Za-z0-9.:_-]{1,64}$")
     order_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,31}$", exclude_if=lambda value: value is None)
     filled: Amount | None = Field(default=None, exclude_if=lambda value: value is None)
+    native_type: Literal["TAKE_PROFIT_LIMIT", "STOP_LOSS_LIMIT"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    trigger: Amount | None = Field(default=None, exclude_if=lambda v: v is None)
+    list_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,31}$", exclude_if=lambda v: v is None)
     kind: Literal["order", "fill", "funding", "liquidation"]
     symbol: Symbol
     product: Product
@@ -186,7 +191,25 @@ async def _originals(db, account, incoming):
 
 
 def _same_order(order, event):
-    fields = order.fields
+    from .venue_native import trigger_type
+
+    fields, route = order.fields, order.routing or {}
+    if event.native_type:
+        if "native" not in fields:
+            return False
+        stop = route.get("member") == "stop_loss"
+        kind = "STOP_LOSS_LIMIT" if stop else trigger_type(fields)
+        trigger = fields["native"]["stop_trigger" if stop else "trigger"]
+        if event.native_type != kind or not event.trigger or Decimal(event.trigger) != Decimal(trigger):
+            return False
+        if bool(route.get("peer")) != bool(event.list_id) or route.get("group_id", event.list_id) != event.list_id:
+            return False
+    elif "native" in fields and (route.get("peer") or not order.venue_order_id):
+        # In particular, an OKX algo client ID is not a spawned order ID.
+        return False
+    if pending := route.get("pending"):
+        if event.quantity and event.price and all(Decimal(getattr(event, k)) == Decimal(pending[k]) for k in ("quantity", "price")):
+            fields = pending | {k: fields[k] for k in ("symbol", "side", "product")}
     return ((not order.venue_order_id or order.venue_order_id == event.id)
             and (fields["product"], fields["symbol"], fields["side"]) == (event.product, event.symbol, event.side)
             and event.quantity and Decimal(event.quantity) == Decimal(fields["quantity"])

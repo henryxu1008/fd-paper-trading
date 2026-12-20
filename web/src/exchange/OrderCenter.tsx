@@ -171,5 +171,6 @@ function Center({ owner }: { owner: string }) {
 }
 
 export default function OrderCenter() {
-  return <Protected>{wallet => <Center key={wallet.user.id} owner={wallet.user.id} />}</Protected>;
+  const [params] = useSearchParams();
+  return <Protected>{wallet => <Center key={wallet.user.id + params.toString()} owner={wallet.user.id} />}</Protected>;
 }

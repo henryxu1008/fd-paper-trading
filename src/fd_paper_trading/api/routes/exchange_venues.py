@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import Field, StrictBool
 
 from ...paper_exchange import access, vault_runtime, venue_accounts, venue_control as control, venue_orders, venue_plans
-from ...paper_exchange import venue_statement
+from ...paper_exchange import venue_amend, venue_statement
 from ...paper_exchange.execution import TERMINAL
 from ...paper_exchange.venue_adapter import Symbol
 from ...paper_exchange.venue_client import VenueError
@@ -31,6 +31,24 @@ class Consent(AccountReview):
     confirmation: str = Field(min_length=1, max_length=40, repr=False)
 
 
+class Protection(Empty):
+    kind: Literal["take_profit", "stop_loss"]
+    trigger: Amount
+
+
+class Condition(Empty):
+    kind: Literal["trigger"]
+    trigger: Amount
+    direction: Literal["above", "below"]
+
+
+class OCO(Empty):
+    kind: Literal["oco"]
+    trigger: Amount
+    stop_trigger: Amount
+    stop_price: Amount
+
+
 class Ticket(Consent):
     request_id: UUID
     symbol: Symbol
@@ -42,6 +60,14 @@ class Ticket(Consent):
     margin_mode: Literal["cash", "cross", "isolated"]
     leverage: Amount
     reduce_only: StrictBool
+    native: Annotated[Protection | Condition | OCO, Field(discriminator="kind")] | None = None
+
+
+class Amend(Consent):
+    request_id: UUID
+    revision: int = Field(strict=True, ge=1, le=2**63 - 1)
+    quantity: Amount
+    price: Amount
 
 
 class Grant(Consent):
@@ -222,9 +248,19 @@ async def halt(name: Name, payload: Confirm, request: Request, db: DB, owner: Ow
 async def place(name: Name, payload: Ticket, request: Request, db: DB, owner: Owner) -> dict:
     with boundary():
         a = await consent(request, db, owner, name, payload)
-        fields = payload.model_dump(exclude={"confirmation", "review_id", "request_id", "current_password"})
+        fields = payload.model_dump(exclude={"confirmation", "review_id", "request_id", "current_password"},
+                                    exclude_none=True)
         await venue_orders.submit(db, request.app.state, a, payload.request_id, fields,
                                   session_id=request.state.exchange_session_id)
+    return {"ok": True}
+
+
+@router.post("/{name}/orders/{rid}/amend", dependencies=[Depends(_limit_orders)])
+async def amend(name: Name, rid: UUID, payload: Amend, request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        a = await consent(request, db, owner, name, payload)
+        await venue_amend.submit(db, request.app.state, a, rid, payload.request_id, payload.revision,
+                                 dict(quantity=payload.quantity, price=payload.price), request.state.exchange_session_id)
     return {"ok": True}
 
 

@@ -2,12 +2,15 @@
 
 import re
 import time
+from copy import deepcopy
 from decimal import Decimal
 
 from .order_wire import ProtocolError, Snapshot, _AMOUNT, _instrument, send_order
 from .venue_adapter import Adapter, okx_id
 from .venue_client_transport import Transport, VenueError, require
 from .venue_markets import accepts, current_rules
+from . import venue_native
+from .venue_native_wire import amend_limit, native_order, read_limit, LimitReport, NativeReport
 
 
 def _permissions(row: dict, write: bool) -> None:
@@ -83,7 +86,7 @@ class VenueClient:
         """Run every remote read before the service rechecks its local kill switch."""
         self._prepared = None
         require(self._write is True and time.monotonic() < self._expires, "permissions")
-        fields = dict(fields)
+        fields = deepcopy(fields)
         product, symbol = fields.get("product"), fields.get("symbol")
         require(self._wire.adapter.supports(product, symbol), "unsupported")
         try:
@@ -95,6 +98,7 @@ class VenueClient:
             value = fields.get(key)
             require(isinstance(value, str) and _AMOUNT.fullmatch(value) and Decimal(value) > 0, "unsupported")
         require(fields.get("position_mode") == "net", "unsupported")
+        require("native" not in fields or product == "spot", "unsupported")
         if product == "spot":
             require(fields.get("margin_mode") == "cash" and Decimal(fields["leverage"]) == 1
                     and not fields["reduce_only"], "unsupported")
@@ -116,17 +120,75 @@ class VenueClient:
             try:
                 rules = await current_rules(self._wire.adapter, symbol, product)
                 require(rules and accepts(rules, fields["quantity"], fields["price"]), "conflict")
+                if "native" in fields:
+                    venue_native.feature(rules, fields["native"]["kind"])
+                    if self._wire.binance:
+                        quote = await self._wire.request("quotes", {"symbol": symbol})
+                        require(isinstance(quote, dict) and quote.get("symbol") == symbol)
+                        price = quote.get("price")
+                    else:
+                        inst = okx_id(symbol)
+                        rows = await self._wire.request("quotes", {"instId": inst})
+                        require(len(rows) == 1 and isinstance(rows[0], dict) and rows[0].get("instId") == inst)
+                        price = rows[0].get("last")
+                    require(isinstance(price, str) and _AMOUNT.fullmatch(price))
+                    venue_native.validate(fields, dict(rules, mark_price=price))
             except ProtocolError as exc:
                 raise VenueError("unsupported" if exc.code == "spec" else exc.code) from None
         self._prepared = fields
+        self._features = frozenset((rules or {}).get("native", ()))
         return rules
 
-    async def place(self, client_id: str, fields: dict) -> Snapshot:
+    async def place(self, client_id: str, fields: dict) -> Snapshot | NativeReport:
         self._grant(True)
         prepared = self._prepared
         self._prepared = None
         require(prepared is not None and prepared == fields, "permissions")
+        if "native" in prepared:
+            return await self._native("place", client_id, prepared)
         return await self._order("place", client_id, prepared["product"], prepared["symbol"], prepared)
+
+    async def manage_native(self, action: str, client_id: str, fields: dict, **links) -> NativeReport:
+        require(action in ("fetch", "cancel"), "unsupported")
+        self._grant(action == "cancel")
+        return await self._native(action, client_id, fields, **links)
+
+    async def _native(self, action, client_id, fields, **links):
+        try:
+            return await native_order(self._wire, action, client_id, fields, **links)
+        except ProtocolError as exc:
+            raise VenueError(exc.code) from None
+        except VenueError:
+            raise
+        except Exception:
+            pass
+        raise VenueError("unconfirmed")
+
+    async def amend(self, client_id, oid, request_id, fields, previous) -> LimitReport:
+        self._grant(True)
+        prepared = self._prepared
+        self._prepared = None
+        require(prepared is not None and prepared == fields, "permissions")
+        if Decimal(fields["price"]) != Decimal(previous["price"]):
+            require("amend_price" in self._features, "unsupported")
+        if Decimal(fields["quantity"]) != Decimal(previous["quantity"]):
+            require("amend_quantity" in self._features, "unsupported")
+        try:
+            return await amend_limit(self._wire, client_id, oid, request_id, fields, previous)
+        except ProtocolError as exc:
+            raise VenueError(exc.code) from None
+        except VenueError:
+            raise
+        except Exception:
+            pass
+        raise VenueError("unconfirmed")
+
+    async def amendment_status(self, fields, oid) -> LimitReport:
+        self._grant(False)
+        try:
+            return await read_limit(self._wire, fields, oid)
+        except ProtocolError as exc:
+            raise VenueError(exc.code) from None
 
     async def fetch(self, client_id: str, product: str, symbol: str, venue_order_id: str | None = None,
                     *, expected: dict | None = None) -> Snapshot:

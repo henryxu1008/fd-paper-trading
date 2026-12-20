@@ -87,6 +87,11 @@ def _event(row, symbol, product, kind, binance):
                  price=_optional(price), fee=fee, fee_asset=asset, status="unknown" if status == "cancel_pending" else status,
                  at=int(at) // 1000)
     if kind == "order":
+        if binance and row.get("type") in ("TAKE_PROFIT_LIMIT", "STOP_LOSS_LIMIT"):
+            event["native_type"] = row["type"]
+            event["trigger"] = _num(row["stopPrice"], positive=True)
+            if row.get("orderListId") not in (None, -1):
+                event["list_id"] = str(row["orderListId"])
         cumulative = row.get("executedQty" if binance else "accFillSz")
         if cumulative is not None:
             event["filled"] = _num(cumulative)
@@ -165,7 +170,7 @@ class _Import:
         # Binance windows are limited to one day. Include recent orders
         # across the cursor for updates on previously resting orders.
         for start in range(self.start, self.end + 1, _DAY):
-            end = min((start + _DAY) * 1000 - 1, self.end * 1000)
+            end = min((start + _DAY) * 1000 - 1, self.end * 1000 + 999)
             fields = dict(symbol=symbol, limit="1000", endTime=str(end))
             orders = _rows(await self.wire.request("history", fields))
             if len(orders) >= 1000 and int(orders[0]["time"]) >= start * 1000:
@@ -193,7 +198,7 @@ class _Import:
             symbol = item["symbol"]
             require(symbol in watch and symbol not in seen)
             seen.add(symbol)
-            rules = spot_rules(item, symbol, True)
+            rules = spot_rules(item, symbol, True, adapter=self.wire.adapter)
             if rules:
                 self.instruments.append(dict(
                     **rules, product="spot", contract_size="1", mark_price=self.prices[symbol[:-4]],
@@ -212,9 +217,9 @@ class _Import:
         for action in endpoints:
             fields = dict(instType=product.upper(), instId=inst, limit="100")
             if action in ("fills", "bills"):
-                fields.update(begin=str(self.start * 1000), end=str(self.end * 1000))
+                fields.update(begin=str(self.start * 1000), end=str(self.end * 1000 + 999))
             elif action == "history":
-                fields.update(end=str(self.end * 1000))
+                fields.update(end=str(self.end * 1000 + 999))
             cursor = "billId" if action in ("fills", "bills") else "ordId"
             for _ in range(5):
                 rows = _rows(await self.wire.request(action, fields))
@@ -241,7 +246,9 @@ class _Import:
         inst = okx_id(symbol) + ("-SWAP" if swap else "")
         params = {"instType": product.upper(), "instId": inst}
         spec = _one(await self.wire.request("instruments", params))
-        size, rules = swap_rules(spec, symbol) if swap else ("1", spot_rules(spec, symbol, False))
+        size, rules = swap_rules(spec, symbol) if swap else (
+            "1", spot_rules(spec, symbol, False, adapter=self.wire.adapter),
+        )
         if rules:
             if swap:
                 quote = _one(await self.wire.request("marks", params))

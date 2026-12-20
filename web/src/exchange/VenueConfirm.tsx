@@ -6,6 +6,7 @@ import { liveText } from "./locales/venues";
 import { connectionText } from "./locales/connections";
 import { accountName, challenge, type Account, type Action } from "./venueModel";
 import { asset } from "./connectionOrders";
+import { NativeSummary } from "./VenueNative";
 
 function Terms({ action }: { action: Action }) {
   const t = useT(), w = liveText(t);
@@ -14,6 +15,13 @@ function Terms({ action }: { action: Action }) {
     case "disarm": return <p>{w("disarmHint")}</p>;
     case "arm": return <><p>{w("armHint")}</p><p>{w("restarts")}</p></>;
     case "halt": return <p>{w("haltHint")}</p>;
+    case "amend": return <>
+      <strong>{action.order.symbol} · {t(...sideLabel[action.order.side])} #{action.order.venue_order_id}</strong>
+      <div className="form-row"><span>{w("newTotal")}</span><b>{action.order.quantity} → {action.quantity}</b></div>
+      <div className="form-row"><span>{w("newPrice")}</span><b>{action.order.price} → {action.price}</b></div>
+      <div className="form-row"><span>{w("filledQty")}</span><b>{action.order.filled ?? "—"}</b></div>
+      <p>{w("amendHelp")}</p>
+    </>;
     case "submit":
     case "cancel": {
       const order = action.order;
@@ -21,12 +29,17 @@ function Terms({ action }: { action: Action }) {
       return <>
         <strong>{order.symbol} · {w(order.product)} · GTC · {t(...sideLabel[order.side])}</strong>
         {swap && <p>{w(order.margin_mode)} {order.leverage}× · {w("net")} {order.reduce_only && " · " + w("reduce")}</p>}
-        <div className="form-row"><span>{w("price")}</span><b>{order.price}</b></div>
+        <NativeSummary order={order} />
+        {order.native && <p>{w("nativeHelp")}</p>}
+        <div className="form-row"><span>{w(action.kind === "submit" && order.native?.kind === "oco" ? "tpLimit" : "price")}</span>
+          <b>{order.price}</b></div>
         <div className="form-row"><span>{w("quantity")}</span><b>{order.quantity} {swap ? w("contracts") : asset(order.symbol)}</b></div>
         {action.kind === "submit" ? <>
           {swap && <p>{w("unit")} · {action.contractSize} {asset(order.symbol)}</p>}
-          <div className="form-row"><span>{w("amount")}</span><b>{action.value} USDT</b></div>
-        </> : <><code>{action.order.client_id}</code><p>{connectionText(t)("cancelHint")}</p></>}
+          <div className="form-row"><span>{w(order.native?.kind === "oco" ? "maxExposure" : "amount")}</span><b>{action.value} USDT</b></div>
+        </> : <><code>{action.order.client_id}</code>
+          {action.order.peer && <p className="gold">{w("cancelGroup")}</p>}
+          <p>{connectionText(t)("cancelHint")}</p></>}
       </>;
     }
     case "authorize": return <>
