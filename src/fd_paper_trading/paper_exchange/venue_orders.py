@@ -9,7 +9,7 @@ from .execution import TERMINAL, merge_receipt
 from .venue_client import VenueError
 from .venue_inventory import inventory
 from .venue_control import (
-    Control, Plan, VenueOrder, armed, audit, execution_enabled, permit, ready, scoped, target, verify,
+    Control, Plan, VenueOrder, armed, audit, execution_enabled, permit, ready, require_fresh_stream, scoped, target, verify,
 )
 
 
@@ -142,6 +142,10 @@ async def submit(db, state, a, rid, fields, *, session_id=None, plan_id=None, se
     else:
         require(session_id is not None, "permissions")
     value = await reserve(db, a, fields, snapshot, plan)
+    # A stream can invalidate this view while budget and inventory queries
+    # yield. Make the final admission check before committing the intent.
+    if not fields["reduce_only"]:
+        require_fresh_stream(state, a)
     now = access.now()
     order = VenueOrder(owner=a.owner, binding=a.binding, request_id=rid, fields=fields, plan_id=plan_id,
                        client_id=uuid5(rid, a.binding).hex, created_at=now, notional=value, status="submitting")

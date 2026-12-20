@@ -35,9 +35,10 @@ class Stream:
                     reconnects=self.reconnects, updates=self.updates)
 
     def notify(self, kind, observations=()):
-        if kind == "connected":
-            self.phase = "recovering"
-        else:
+        # Invalidate synchronously, even for a balance-only update or a new
+        # open order with no fill evidence. The REST worker may be coalescing.
+        self.phase = "recovering"
+        if kind != "connected":
             self.last_event = access.now()
             self.updates += 1
         for receipt in observations:
@@ -52,7 +53,6 @@ class Stream:
                 continue
             require(old or len(self.pending) < 512, "limit")
             self.pending[receipt.key] = receipt
-            self.phase = "recovering"
         self.orders |= kind != "account"
         self.changed.set()
 
@@ -75,9 +75,9 @@ class Stream:
                 for receipt in pending:
                     if self.pending.get(receipt.key) == receipt:
                         self.pending.pop(receipt.key)
-                self.synced_at, self.last_ok = access.now(), checked
                 # A second event during a catch-up must be read before opening the gate.
                 if not self.changed.is_set():
+                    self.synced_at, self.last_ok = access.now(), checked
                     self.phase = "live"
             else:
                 self.phase = "recovering"

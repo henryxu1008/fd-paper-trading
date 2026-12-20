@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select, update
 
-from fd_paper_trading.paper_exchange import venue_streams as streams
+from fd_paper_trading.paper_exchange import venue_orders, venue_streams as streams
 from fd_paper_trading.paper_exchange.runtime import Runtime
 from fd_paper_trading.paper_exchange.sandbox import Sandbox, Snapshot
 from fd_paper_trading.paper_exchange.venue_accounts import VenueEvent, VenueSnapshot, accounts
@@ -87,6 +87,39 @@ async def test_stream_opt_in_catches_up_before_writes_and_coalesces_repeated_fil
         assert not manager.workers and worker.task.done()
     finally:
         await manager.stop()
+
+
+@pytest.mark.parametrize("notice", ["account", "orders", "during_reservation"])
+async def test_any_notification_blocks_new_risk_before_rest_starts(account, configure, monkeypatch, notice):
+    v = account
+    configure(entry(v.uid, id="desk", max_order="100", max_daily="150", write_env="FD_FIXTURE_WRITER",
+                    private_stream=True))
+    worker = streams.Stream(v.state, None, None)
+    worker.phase, worker.last_ok = "live", streams.monotonic()
+    manager = SimpleNamespace(status=lambda key: worker.status(), stop=AsyncMock())
+    monkeypatch.setattr(v.state.exchange_runtime, "streams", manager)
+    await rehearse(v)
+    await post(v, "sync")
+    await post(v, "arm", YES)
+    assert (await desk(v))["writable"]
+
+    if notice == "during_reservation":
+        reserve = venue_orders.reserve
+
+        async def invalidate(*args):
+            result = await reserve(*args)
+            worker.notify("account")
+            return result
+
+        monkeypatch.setattr(venue_orders, "reserve", invalidate)
+    else:
+        worker.notify(notice)
+    await post(v, "orders", ticket(), 409)
+    assert worker.changed.is_set() and not worker.pending
+    current = await desk(v)
+    assert current["stream"]["phase"] == "recovering" and not current["writable"]
+    assert not current["orders"]
+    v.client_stub.place.assert_not_awaited()
 
 
 async def test_late_rest_history_holds_cursor_until_pushed_fill_is_verified(account, configure):

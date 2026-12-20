@@ -201,16 +201,19 @@ async def check_keys(db, state, a, session_id):
         raise failure
 
 
+def require_fresh_stream(state, a):
+    if a.private_stream:
+        from .venue_streams import live_status
+
+        if live_status(state, a)["phase"] != "live":
+            raise VenueError("stale")
+
+
 async def ready(db, state, a, *, reduce=False):
     if not a.can_write or not operator(state) or not state.public_quotes:
         raise VenueError("disabled")
     snapshot = await venue_accounts.latest(db, a)
     if not reduce:
-        if a.private_stream:
-            from .venue_streams import live_status
-
-            if live_status(state, a)["phase"] != "live":
-                raise VenueError("stale")
         if not await rehearsed(db, a):
             raise VenueError("unconfirmed")
         if not fresh(snapshot):
@@ -218,6 +221,7 @@ async def ready(db, state, a, *, reduce=False):
         uncertain = scoped(VenueOrder, a).where(VenueOrder.status.in_(UNCERTAIN)).limit(1)
         if await db.scalar(uncertain):
             raise VenueError("unconfirmed")
+        require_fresh_stream(state, a)
     if not snapshot:
         raise VenueError("stale")
     return snapshot
