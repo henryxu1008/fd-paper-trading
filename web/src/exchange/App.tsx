@@ -31,6 +31,7 @@ const screens = [
   [pages.activities, Activities],
   [pages.messages, lazy(() => import("./Messages"))],
   [pages.orders, lazy(() => import("./Orders"))],
+  [pages.orderCenter, lazy(() => import("./OrderCenter"))],
   [pages.review, lazy(() => import("./Review"))],
   [pages.security, lazy(() => import("./Security"))],
   [pages.admin, lazy(() => import("./Admin"))],

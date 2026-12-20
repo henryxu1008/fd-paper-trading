@@ -2,10 +2,13 @@ param(
   [switch]$Foreground, [switch]$Exchange, [switch]$PublicQuotes,
   [guid]$BinanceTestnetOwner = [guid]::Empty, [guid]$OkxDemoOwner = [guid]::Empty,
   [ValidateSet('global','us','eea')][string]$OkxDemoSite = $(if ($null -eq $env:FD_SANDBOX_OKX_SITE) { 'global' } else { $env:FD_SANDBOX_OKX_SITE }),
-  [switch]$EnableSandboxOrders
+  [switch]$EnableSandboxOrders, [switch]$UseExchangeVault
 )
 if ($PublicQuotes -and !$Exchange) { throw 'Public quotes require the dedicated paper exchange.' }
-if ($EnableSandboxOrders -and $BinanceTestnetOwner -eq [guid]::Empty -and $OkxDemoOwner -eq [guid]::Empty) {
+if ($UseExchangeVault -and (!$Exchange -or $BinanceTestnetOwner -ne [guid]::Empty -or $OkxDemoOwner -ne [guid]::Empty)) {
+  throw 'The vault is only for the dedicated exchange. Choose the owner and registered site in the local wizard.'
+}
+if (!$UseExchangeVault -and $EnableSandboxOrders -and $BinanceTestnetOwner -eq [guid]::Empty -and $OkxDemoOwner -eq [guid]::Empty) {
   throw 'Choose a testnet or demo account owner before enabling simulated orders.'
 }
 if (!$Exchange -and ($BinanceTestnetOwner -ne [guid]::Empty -or $OkxDemoOwner -ne [guid]::Empty)) {
@@ -97,6 +100,17 @@ $password = [System.Net.NetworkCredential]::new('', (Import-Clixml -LiteralPath 
 $env:PAPER_DATABASE_URL = "postgresql+asyncpg://postgres:$password@127.0.0.1:$DbPort/paper_trading_local"
 try {
   if ($Exchange) {
+    $sandboxPrevious['FD_EXCHANGE_VAULT'] = $env:FD_EXCHANGE_VAULT
+    if ($UseExchangeVault) {
+      $env:FD_EXCHANGE_VAULT = if ($PublicQuotes) { 'public' } else { 'practice' }
+      foreach ($venue in 'BINANCE','OKX') {
+        $name = "FD_SANDBOX_${venue}_ENABLED"
+        $sandboxPrevious[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, [string][int]$EnableSandboxOrders.IsPresent)
+      }
+    } elseif ($env:FD_EXCHANGE_VAULT) {
+      throw 'Use -UseExchangeVault to select the system vault for this instance.'
+    }
     $sandboxPrevious['FD_SANDBOX_OKX_SITE'] = $env:FD_SANDBOX_OKX_SITE
     $env:FD_SANDBOX_OKX_SITE = $OkxDemoSite.ToLowerInvariant()
     $env:PAPER_TOTP_KEY = $null

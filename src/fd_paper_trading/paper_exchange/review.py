@@ -43,7 +43,7 @@ def ledger_events(exchange: Exchange, *columns, symbol, product, source):
     return query
 
 
-def order_links(exchange, *columns, order_id=None, **filters):
+def order_links(exchange, *columns, order_id=None, order_ids=None, **filters):
     # A partial GTC fill creates a child trade. The parent owns the residual and
     # the cancel endpoint. Group BEFORE paging so even late closes stay together.
     parent = Trade.plan["parent_id"].astext
@@ -55,6 +55,8 @@ def order_links(exchange, *columns, order_id=None, **filters):
         case((parent.is_(None), func.coalesce(Trade.created_at, Entry.occurred_at))).label("created_at"),
         case((parent.is_(None), Trade.status)).label("root"), *columns, **filters,
     )
+    if order_ids is not None:
+        links = links.where(key.in_(order_ids))
     if order_id is not None:
         # A position or earlier receipt may identify a child fill. Resolve it
         # within the same owner and snapshot before selecting the full timeline.
@@ -159,6 +161,14 @@ async def _orders(exchange, filters, limit=None):
         entries.append(entry_record(entry, trade))
     if entries:
         yield {**_order(current, state, entries), "plan": plan}
+
+
+async def selected_orders(exchange, ids):
+    """Hydrate only the current cross-account page, using the same paper lifecycle as /orders."""
+    if not ids:
+        return {}
+    filters = dict(order_ids=ids, symbol=None, product=None, source=None, status=None, start=None, end=None, before=None)
+    return {order["id"]: order async for order in _orders(exchange, filters)}
 
 
 async def orders(exchange: Exchange, filters: dict) -> dict:

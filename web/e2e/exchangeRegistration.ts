@@ -1,8 +1,8 @@
 import { expect, type Page, type Response } from "@playwright/test";
 
-export async function registerForExchange(page: Page, path: "/venues" | "/connections", password: string) {
+export async function registerForExchange(page: Page, path: "/venues" | "/connections" | "/register", password: string) {
   await page.goto(path);
-  await page.getByRole("link", { name: "去注册" }).click();
+  if (path !== "/register") await page.getByRole("link", { name: "去注册" }).click();
   await expect(page).toHaveURL(/\/register$/);
   // BrowserRouter updates the URL before the transition has replaced the
   // login form. Both forms have email and password fields.
@@ -17,8 +17,12 @@ export async function registerForExchange(page: Page, path: "/venues" | "/connec
   const responses = new Map<string, Response>();
   page.on("response", response => responses.set(new URL(response.url()).pathname, response));
   await form.getByRole("button", { name: "注册", exact: true }).click();
-  await expect.poll(() => responses.get("/api/v1/auth/register")?.status()).toBe(201);
-  await expect.poll(() => responses.get("/api/v1/auth/login")?.status()).toBe(200);
-  await expect(page).toHaveURL(url => url.pathname === path);
+  // Observe each request within Auth's own timeout. A cold start can spend
+  // most of a navigation assertion's timeout before login even begins.
+  for (const [route, status] of [["/api/v1/auth/register", 201], ["/api/v1/auth/login", 200]] as const) {
+    await expect.poll(() => responses.has(route), { timeout: 12_000, message: route }).toBe(true);
+    expect(responses.get(route)?.status(), route).toBe(status);
+  }
+  await expect(page).toHaveURL(url => url.pathname === (path === "/register" ? "/trade/BTCUSDT" : path));
   return responses;
 }

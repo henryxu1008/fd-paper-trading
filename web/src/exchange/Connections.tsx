@@ -13,6 +13,7 @@ import { connectionText } from "./locales/connections";
 import { ConfirmOrder, ConnectionTicket, type Intent } from "./ConnectionTicket";
 import { DemoRehearsal } from "./DemoRehearsal";
 import { VenueStream } from "./VenueStream";
+import { CredentialPanel } from "./CredentialPanel";
 import {
   awaiting, connectionError, endpoint, defaultPairs, asset, type Rules, type Adapter, registrationHosts, resting, venues, type Connection, type DemoSite,
   type Order, type Snapshot, type Ticket,
@@ -25,7 +26,7 @@ function Setup({ owner, connection, site = "global" }: { owner: string; connecti
   const prefix = "FD_SANDBOX_" + connection.venue.toUpperCase() + "_";
   return <div className="panel venue-setup">
     <h2>{w("setup")}</h2>
-    <p>{w("help")}</p>
+    {connection.credential?.source !== "system" && <p>{w("help")}</p>}
     {connection.venue === "okx" && <>
       <p>{w("okxHelp")}</p>
       <details className="okx-credentials">
@@ -39,7 +40,7 @@ function Setup({ owner, connection, site = "global" }: { owner: string; connecti
       <a className="text-action" href="https://www.okx.com/account/my-api?go-demo-trading=1"
         target="_blank" rel="noreferrer">{w("okxApply")} ↗</a>
     </>}
-    <dl>
+    {connection.credential?.source !== "system" && <dl>
       {connection.venue === "okx" && <><dt>{w("okxSite")}</dt>
         <dd>{site && registrationHosts[site]}<code>{prefix}SITE={site ?? "?"}</code></dd></>}
       <dt>{w("owner")}</dt><dd><code>{prefix}OWNER={owner}</code></dd>
@@ -47,7 +48,7 @@ function Setup({ owner, connection, site = "global" }: { owner: string; connecti
       <dd><code>{prefix}KEY</code><code>{prefix}SECRET</code>
         {connection.venue === "okx" && <code>{prefix}PASSPHRASE</code>}</dd>
       <dt>{w("enable")}</dt><dd><code>{prefix}ENABLED=1</code></dd>
-    </dl>
+    </dl>}
   </div>;
 }
 
@@ -95,11 +96,13 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
   const query = useQuery<Snapshot>({
     queryKey, gcTime: 0, retry: false,
     refetchInterval: result => result.state.data?.connections.some(c => c.stream) ? 3000
+      : result.state.data?.connections.some(c => c.credential?.source === "system") ? 5000
       : result.state.data?.okx_rehearsal?.result === "pending" ? 15000 : false,
     queryFn: async ({ signal }) => (await api.get<Snapshot>(endpoint, { signal, timeout: 10000 })).data,
   });
   const [params] = useSearchParams();
-  const [selected, setSelected] = useState<Connection["venue"] | undefined>(params.get("venue") === "okx" ? "okx" : undefined);
+  const [selected, setSelected] = useState<Connection["venue"] | undefined>(
+    (["okx", "binance"] as const).find(venue => venue === params.get("venue")));
   const [intent, setIntent] = useState<Intent>();
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState("");
@@ -117,7 +120,7 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
   if (!state || state.owner_id !== user.id || !current) return <Loading retry={stale || state ? reload : undefined} />;
   const { configured, enabled, venue } = current;
   const orders = state.orders.filter(o => o.venue === venue);
-  const adapterKey = JSON.stringify([venue, current.adapter]);
+  const adapterKey = JSON.stringify([venue, current.adapter, current.review_id]);
   const rules = markets?.key === adapterKey ? markets.rules : undefined;
   const candidates = current.adapter?.spot_symbols ?? defaultPairs;
   const symbols = rules ? candidates.filter(s => rules.some(r => r.symbol === s)) : candidates;
@@ -150,7 +153,7 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
         const { data } = await api.post<{ ok: true; adapter?: Adapter; instruments?: Rules[] }>(
           endpoint + "/" + venue + "/check", {}, { timeout: 20000 });
         if (token === useAuth.getState().token && data.ok) {
-          if (data.instruments) setMarkets({ key: JSON.stringify([venue, data.adapter]), rules: data.instruments });
+          if (data.instruments) setMarkets({ key: JSON.stringify([venue, data.adapter, current.review_id]), rules: data.instruments });
           setNotice(venues[venue] + " · " + w("passed"));
         }
       }
@@ -172,11 +175,13 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
     <div className="page-top">
       <h1>{w("title")}</h1>
       <div className="wallet-links">
+        <Link className="outline" to="/order-center?environment=demo">{t("统一订单", "Unified orders")}</Link>
         <Link className="outline" to="/orders">{w("local")}<IconArrowRight size={15} /></Link>
         <button className="outline" disabled={query.isFetching || checking} onClick={reload}><IconRefresh size={16} />{w("reload")}</button>
       </div>
     </div>
     <p>{w("mode")}</p>
+    <CredentialPanel key={venue} owner={user.id} publicQuotes={state.public_quotes} credential={current.credential} demo />
     <VenueStream stream={current.stream} />
     {venue === "okx" && <DemoRehearsal key={user.id + "/" + adapterKey} site={state.okx_site} symbols={candidates}
       email={user.email} enabled={enabled} configured={configured}

@@ -83,6 +83,7 @@ function Profile() {
       <Link className="down" to={pages.venues}>{t("交易所实盘", "Live accounts")}</Link>
       {(portfolio?.user.is_admin || portal.permissions.length > 0) && <Link to="/admin">{t("管理后台", "Administration")}</Link>}
       <Link to="/assistant">{t("AI 交易助手", "AI assistant")}</Link>
+      <Link to={pages.orderCenter}>{t("统一订单", "Unified orders")}</Link>
       <Link to="/orders">{t("订单中心", "Order center")}</Link>
       <Link to="/review">{t("交易复盘", "Trade review")}</Link>
       <Link to="/journal">{t("交易日志", "Trading journal")}</Link>
@@ -260,14 +261,16 @@ export default function Shell() {
   const { marketFailed, walletFailed, refresh, snapshot, streaming } = useExchange();
   const connections = useMatch(pages.connections);
   const live = !!useMatch(pages.venues);
+  const center = !!useMatch(pages.orderCenter);
   const { pathname, hash } = useLocation();
   const help = useRef<HTMLDialogElement>(null);
   const showHelp = () => help.current?.showModal();
   useEffect(() => {
     document.documentElement.lang = htmlLang(lang);
-    document.title = live ? t("交易所实盘", "Live accounts") + " · FD Paper"
+    document.title = center ? t("统一订单", "Unified orders") + " · FD Paper"
+      : live ? t("交易所实盘", "Live accounts") + " · FD Paper"
       : t("FD Paper · 多市场模拟交易", "FD Paper · Multi-market simulator");
-  }, [lang, t, live]);
+  }, [lang, t, live, center]);
   useEffect(() => {
     if (hash) {
       requestAnimationFrame(() => document.getElementById(hash.slice(1))?.scrollIntoView());
@@ -278,17 +281,17 @@ export default function Shell() {
   }, [pathname, hash]);
   return <>
     <Header onHelp={showHelp} />
-    {snapshot && !live && !connections && <div className="source-banner">
+    {snapshot && !live && !connections && !center && <div className="source-banner">
       <span className={streaming ? "stream-on" : "stream-off"}>{streaming ? t("推送中", "Streaming") : t("轮询中", "Polling")}</span>
       <span>{snapshot.source === "public" ? t("外部行情 · 加密货币为 Binance 现货，其余为延迟参考或无报价", "Public data · Binance spot for crypto, delayed or unavailable elsewhere") :
         t("离线行情 · 可回放", "Offline · Replayable prices")}</span>
       <b>{t("仅模拟成交", "Simulated fills only")}</b>
     </div>}
-    {((!connections && !live && marketFailed) || walletFailed) &&
+    {((!connections && !live && !center && marketFailed) || walletFailed) &&
       <div className="offline" role="status">{t("同步中，暂时无法下单", "Syncing. Trading temporarily unavailable.")}
         <button onClick={refresh}>{t("刷新", "Refresh")}</button></div>}
     <main><Outlet /></main>
-    {!live && <Footer onHelp={showHelp} />}
+    {!live && !center && <Footer onHelp={showHelp} />}
     <MobileDock />
     <NewMessage />
     {["/", "/login", "/register"].includes(pathname) && <FloatingHelp key={pathname} open={showHelp} />}

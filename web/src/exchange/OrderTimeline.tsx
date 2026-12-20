@@ -1,0 +1,119 @@
+import { useRef, useState } from "react";
+import { IconArrowLeft, IconArrowUpRight, IconRefresh } from "@tabler/icons-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { api } from "../api/client";
+import { useAuth } from "../store/auth";
+import { connectionError } from "./connectionOrders";
+import { venueError } from "./venueModel";
+import { utc } from "./format";
+import { eventLabel, productLabel, sideLabel, useT } from "./language";
+import { connectionText } from "./locales/connections";
+import { orderText } from "./locales/orderCenter";
+import { Loading } from "./ui";
+import { accountName, explanation, lookup, originalPage, path, rowKey, status, type CenterOrder, type Detail } from "./orderCenterModel";
+
+function Timeline({ info }: { info: Detail }) {
+  const t = useT(), w = orderText(t);
+  return <>
+    <h3>{w("detail")} <span>{info.events.length} · UTC</span></h3>
+    {!info.events.length && <p>{w("noEvents")}</p>}
+    <ol className="oc-events">{info.events.map((e, i) => <li key={i} data-operation={e.operation}>
+      <div><b>{e.operation === "ledger" ? (e.kind && t(...eventLabel[e.kind])) : w(e.operation)}</b>
+        <time>{utc(e.at, true)}</time></div>
+      {e.status && <span>{status(e.status, t)}{e.filled != null && " · " + w("cumulative") + " " + e.filled}</span>}
+      {e.quantity != null && <span>{e.quantity}{e.price != null && " × " + e.price + " USDT"}</span>}
+      {e.fee != null && <span> · {w("fees")} {e.fee} {e.fee_asset}</span>}
+      {e.event_id && <small>#{e.event_id}</small>}
+      {!!e.levels?.length && e.levels.length > 1 && <details>
+        <summary>{w("fill")} · {e.levels.length}</summary>
+        {e.levels.map((l, index) => <p key={index}>{l.quantity} × {l.price} USDT</p>)}
+      </details>}
+    </li>)}</ol>
+  </>;
+}
+
+export function OrderTimeline({ owner, item, stale, back, pin }: {
+  owner: string; item: CenterOrder; stale: boolean; back: () => void; pin: (row: CenterOrder) => void;
+}) {
+  const t = useT(), w = orderText(t), label = connectionText(t);
+  const key = rowKey(item);
+  const cache = useQueryClient();
+  const detailKey = ["exchange", "portfolio", "order-detail", owner, key];
+  const query = useQuery({
+    queryKey: detailKey, retry: false, gcTime: 0,
+    queryFn: async ({ signal }) => (await api.get<Detail>(path + "/" + key, { signal })).data,
+    refetchInterval: result => result.state.data?.order.busy ? 5000 : false,
+  });
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string }>();
+  const sending = useRef(false);
+  const info = query.data;
+  const valid = info?.owner_id === owner && rowKey(info.order) === key && info.order.environment === item.environment;
+  const disabled = stale || query.isError || query.isPaused;
+  const row = valid ? info.order : item;
+  const original = originalPage(row), target = lookup(row);
+  async function recover() {
+    if (sending.current || !valid || !target || disabled || row.busy) return;
+    sending.current = true;
+    // Pin while the user is viewing this order. A late response may update
+    // the active list, never the selection or the new environment.
+    pin(row);
+    setPending(true);
+    setResult(undefined);
+    const token = useAuth.getState().token;
+    try {
+      await api.post(target, {}, { timeout: 60000 });
+      if (token === useAuth.getState().token) setResult({ ok: true, message: w("verified") });
+    } catch (e) {
+      if (token === useAuth.getState().token)
+        setResult({ ok: false, message: row.origin === "live" ? venueError(e, t) : connectionError(e, t) });
+    } finally {
+      if (token === useAuth.getState().token) await Promise.all([
+        cache.invalidateQueries({ queryKey: detailKey, exact: true }),
+        cache.invalidateQueries({ queryKey: ["exchange", "portfolio", "order-center", owner] }),
+      ]);
+      setPending(false);
+      sending.current = false;
+    }
+  }
+  return <aside className="panel oc-detail" aria-label={w("detail")}>
+    <button className="text-action oc-back" onClick={back}><IconArrowLeft size={16} />{w("list")}</button>
+    {!valid ? query.error || info ? <p role="alert" className="down">{w("stale")}</p>
+      : <Loading retry={query.isPaused ? () => void query.refetch() : undefined} /> : <>
+      <div className="oc-header">
+        <h2>{row.symbol} <span>{t(...productLabel[row.product === "swap" ? "futures" : row.product])}</span></h2>
+        <strong className={row.attention ? "gold" : row.active ? "" : "neutral"}>{status(row.status, t)}</strong>
+      </div>
+      <div className="oc-sub">
+        <span className={"oc-env " + row.environment}>{w(row.environment)}</span>
+        {row.side && <b>{t(...sideLabel[row.side])}</b>} · {w(row.source)}
+      </div>
+      {disabled && <p role="alert" className="down">{w("stale")}</p>}
+      {row.attention && <p className="oc-warning">{explanation(row.attention, t)}</p>}
+      <dl>
+        {row.environment !== "paper" && <><dt>{w("identity")}</dt><dd>{accountName(row, t)}</dd></>}
+        {row.current_account && row.current_account !== row.account &&
+          <><dt>{w("renamed")}</dt><dd>{row.current_account}</dd></>}
+        <dt>{t("成交 / 委托量", "Filled / Ordered")}</dt>
+        <dd>{row.filled ?? "—"} / {row.quantity ?? "—"} {row.product === "swap" ? w("contracts") : ""}</dd>
+        {row.price != null && <><dt>{t("价格", "Price")}</dt><dd>{row.price} USDT</dd></>}
+        {info.attributed != null && <><dt>{w("linked")}</dt><dd>{info.attributed}</dd></>}
+        {!!info.fees.length && <><dt>{w("fees")}</dt>
+          <dd>{info.fees.map(f => <div key={f.asset}>{f.amount} {f.asset}</div>)}</dd></>}
+        {row.origin !== "imported" && <><dt>{w("full")}</dt><dd><code>{row.reference}</code></dd></>}
+        {row.client_id && <><dt>{label("client")}</dt><dd><code>{row.client_id}</code></dd></>}
+        {row.venue_order_id && <><dt>{label("remote")}</dt><dd><code>{row.venue_order_id}</code></dd></>}
+      </dl>
+      {row.origin === "imported" ? <p>{w("originalOnly")}</p> : target ? <p>{w("readOnly")}</p>
+        : row.active && row.origin !== "paper" && row.attention !== "unbound" && <p className="gold">{w("unbound")}</p>}
+      <div className="wallet-links">
+        {target && <button className="primary" disabled={pending || row.busy || disabled || query.isFetching} onClick={() => void recover()}>
+          <IconRefresh size={16} />{w(row.busy || pending ? "busy" : "refresh")}</button>}
+        {original && <Link className="outline" to={original}>{w("link")}<IconArrowUpRight size={16} /></Link>}
+      </div>
+      {result && <p className={result.ok ? "up" : "down"} role={result.ok ? "status" : "alert"}>{result.message}</p>}
+      <Timeline info={info} />
+    </>}
+  </aside>;
+}

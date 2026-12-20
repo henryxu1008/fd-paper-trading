@@ -1,6 +1,9 @@
 import type { Translate } from "../language";
 
 const messages = {
+  unavailableAccount: ["原账户不可用，请重新选择账户。", "The original account is unavailable. Select an account to continue.", "元の口座は利用できません。口座を選び直してください。"],
+  disarm: ["撤回执行授权", "Revoke trading access", "取引許可を取り消す"],
+  disarmHint: ["停用本机下单并暂停自动计划。未结订单仍在交易所，持仓不变。需要撤单时请另外操作。", "Disable new orders here and pause automation. Open orders stay at the exchange. Positions are unchanged. Cancel orders separately if needed.", "新規注文と自動プランを停止します。取引所の未完了注文と建玉は残ります。必要な場合は別途注文を取り消してください。"],
   revoke: ["已撤销授权", "Authorization revoked", "許可を取り消しました"],
   settled: ["已结算", "Settled", "決済済み"],
   restore_required: ["已恢复备份，请重新同步并核对账户。", "Backup restored. Sync and reconcile the account again.", "バックアップを復元しました。再同期して口座を照合してください。"],
@@ -87,7 +90,7 @@ const messages = {
   check_keys: ["核验密钥权限", "Check key permissions", "キー権限を確認"],
   keys_verified: ["密钥核验成功", "Keys verified", "キー確認済み"],
   keys_failed: ["密钥核验失败", "Key check failed", "キー確認失敗"],
-  keysHint: ["将使用两组密钥向交易所只读查询账户编号和权限。不会启用交易、下单或撤单。结果有效期为 120 秒。", "Read both keys’ account IDs and permissions from the exchange. This does not enable trading, submit or cancel orders. Results last 120 seconds.", "取引所で両キーの口座番号と権限を照会します。取引開始や注文・取消は行いません。結果は120秒間有効です。"],
+  keysHint: ["将使用已配置的密钥向交易所只读查询账户编号和权限。不会启用交易、下单或撤单。结果有效期为 120 秒。", "Read account IDs and permissions for the configured keys from the exchange. This does not enable trading, submit or cancel orders. Results last 120 seconds.", "取引所で設定済みキーの口座番号と権限を照会します。取引開始や注文・取消は行いません。結果は120秒間有効です。"],
   orders_checked: ["无待核对委托", "No unresolved orders", "未確認注文なし"],
   openDemo: ["前往模拟盘验收", "Open test trading", "デモ取引を確認"],
   report: ["导出脱敏验收记录", "Export redacted report", "匿名の検証記録を出力"],

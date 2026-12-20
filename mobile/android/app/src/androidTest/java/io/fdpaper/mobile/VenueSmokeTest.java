@@ -63,16 +63,24 @@ public class VenueSmokeTest {
         fail("Timed out waiting for a native venue state");
     }
 
+    private static void assertLockedWindow(ActivityScenario<VenueActivity> scenario) {
+        // RESUMED can precede the first focused frame. Before AndroidX opens
+        // its covering activity, verify the cold-start window is in front.
+        await(scenario, VenueActivity::hasWindowFocus);
+        scenario.onActivity(activity -> {
+            assertTrue((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
+            assertTrue(activity.findViewById(R.id.unlock).isShown());
+            assertFalse(activity.findViewById(R.id.content).isShown());
+            assertEquals(0, ((ViewGroup) activity.findViewById(R.id.web_host)).getChildCount());
+        });
+    }
+
     @Test public void protectedColdStartNeverCreatesAnAuthenticatedTab() {
         settings.edit().putBoolean("locked", true).commit();
         try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(VenueActivity.class)) {
+            assertLockedWindow(scenario);
             scenario.moveToState(Lifecycle.State.CREATED).moveToState(Lifecycle.State.RESUMED);
-            scenario.onActivity(activity -> {
-                assertTrue((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
-                assertTrue(activity.findViewById(R.id.unlock).isShown());
-                assertFalse(activity.findViewById(R.id.content).isShown());
-                assertEquals(0, ((ViewGroup) activity.findViewById(R.id.web_host)).getChildCount());
-            });
+            assertLockedWindow(scenario);
         }
     }
 

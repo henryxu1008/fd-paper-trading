@@ -3,20 +3,20 @@
 import hashlib
 import json
 import os
-import re
 import stat
-from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, StrictInt, field_validator
+from pydantic import Field, PrivateAttr
 
-from .venue_adapter import Adapter, DEFAULT_SPOT, MAX_SPOT, Site, Symbol
+from . import vault_runtime as vault
+from .venue_adapter import DEFAULT_SPOT, Site
+from .venue_profile import Credentials, Terms, Uid, credentials, unique_fields
+from .vault_store import VaultError
 from .venue_client import VenueClient, VenueError
 
 Prefix = Annotated[str, Field(pattern=r"^FD_[A-Z][A-Z0-9_]{0,59}$")]
-Credentials = tuple[str, str, str]
 
 
 def _credentials(prefix: str | None, venue: str) -> Credentials | None:
@@ -26,58 +26,60 @@ def _credentials(prefix: str | None, venue: str) -> Credentials | None:
     if venue == "okx":
         fields.append("PASSPHRASE")
     values = [os.getenv(f"{prefix}_{name}", "") for name in fields]
-    if not all(re.fullmatch(r"[!-~]{1,512}", s) for s in values):
-        return None
-    return values[0], values[1], values[2] if venue == "okx" else ""
+    return credentials(venue, values)
 
 
 def _fingerprint(*parts: str) -> str:
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
-class Account(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-    id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")
-    owner: UUID
-    venue: Literal["binance", "okx"]
-    site: Site = Site.GLOBAL
-    spot_symbols: tuple[Symbol, ...] = Field(default=DEFAULT_SPOT, min_length=1, max_length=MAX_SPOT)
-    private_stream: StrictBool = False
-    uid: str = Field(pattern=r"^[1-9][0-9]{0,63}$", repr=False, exclude=True)
-    read_env: Prefix = Field(repr=False, exclude=True)
+class Account(Terms):
+    uid: Uid = Field(repr=False, exclude=True)
+    read_env: Prefix | None = Field(default=None, repr=False, exclude=True)
     write_env: Prefix | None = Field(default=None, repr=False, exclude=True)
-    max_order: Decimal = Decimal(0)
-    max_daily: Decimal = Decimal(0)
-    max_leverage: StrictInt = Field(default=1, ge=1, le=125)
-    allow_swap: StrictBool = False
-    allow_auto: StrictBool = False
 
-    # Freeze credentials for this operation so UID checks, request signing
-    # and key fingerprints always refer to the same material during rotation.
+    # Freeze one complete credential generation for validation and signing.
     _read: Credentials | None = PrivateAttr(default=None)
     _write: Credentials | None = PrivateAttr(default=None)
-
-    @field_validator("max_order", "max_daily", mode="before")
-    @classmethod
-    def _limit(cls, value):
-        if not isinstance(value, str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,8})?", value):
-            raise ValueError("Invalid limit")
-        return Decimal(value)
-
-    @property
-    def adapter(self) -> Adapter:
-        return Adapter(self.venue, self.site, False, self.spot_symbols)
+    _managed: vault.Session | None = PrivateAttr(default=None)
 
     def model_post_init(self, context):
-        if not self.adapter.swaps and self.allow_swap:
-            raise ValueError("Swaps unavailable for this account")
-        if self.max_order > self.max_daily:
-            raise ValueError("Order limit exceeds daily limit")
-        if any(p and p.startswith("FD_SANDBOX_") for p in (self.read_env, self.write_env)):
-            raise ValueError("Sandbox credentials cannot be reused")
+        if isinstance(context, vault.Session):
+            if self.read_env or self.write_env or context.profile.demo:
+                raise ValueError("Conflicting credential source")
+            self._managed = context
+            if context.values:
+                self._read = context.values[0]
+                self._write = context.values[1] if context.profile.trade else None
+            return
+        if not self.read_env or any(p and p.startswith("FD_SANDBOX_") for p in (self.read_env, self.write_env)):
+            raise ValueError("Expected dedicated production credentials")
         self._read = _credentials(self.read_env, self.venue)
         self._write = _credentials(self.write_env, self.venue)
+
+    @classmethod
+    def from_vault(cls, session):
+        fields = session.profile.model_dump(mode="json", include=set(Terms.model_fields) | {"uid"})
+        return cls.model_validate(fields, context=session)
+
+    @property
+    def managed(self):
+        return self._managed is not None
+
+    @property
+    def has_reader(self):
+        return self._read is not None
+
+    @property
+    def trade_requested(self):
+        return self._managed.profile.trade if self._managed else self.write_env is not None
+
+    def key_status(self):
+        if self._managed:
+            return self._managed.public()
+        ready = self.has_reader and (not self.trade_requested or self.has_key_pair)
+        return dict(source="environment", status="ready" if ready else "missing", expires_at=None,
+                    trading_key=self.trade_requested, events=[])
 
     @property
     def has_key_pair(self) -> bool:
@@ -103,6 +105,8 @@ class Account(BaseModel):
         credentials = self._write if write else self._read
         if not credentials:
             return ""
+        if self._managed:
+            return _fingerprint(*credentials, self._managed.generation, *self.spot_symbols)
         if self.spot_symbols != DEFAULT_SPOT:
             return _fingerprint(*credentials, "spot", *self.spot_symbols)
         return _fingerprint(*credentials)
@@ -112,13 +116,6 @@ class Account(BaseModel):
         if not credentials:
             raise VenueError("configuration")
         return VenueClient(self.venue, *credentials, adapter=self.adapter)
-
-
-def _unique_fields(pairs):
-    row = dict(pairs)
-    if len(row) != len(pairs):
-        raise ValueError("Duplicate configuration field")
-    return row
 
 
 def _load(path: Path) -> list[Account]:
@@ -131,7 +128,7 @@ def _load(path: Path) -> list[Account]:
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ValueError("Configuration too large")
-    entries = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_fields)
+    entries = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_fields)
     if not isinstance(entries, list) or len(entries) > 100:
         raise ValueError("Invalid account list")
     rows = [Account.model_validate(item) for item in entries]
@@ -147,6 +144,12 @@ def _load(path: Path) -> list[Account]:
 
 
 def configured_accounts() -> list[Account]:
+    if vault.enabled():
+        try:
+            return [Account.from_vault(s) for s in vault.sessions() if not s.profile.demo]
+        except (VaultError, ValueError):
+            pass
+        raise VenueError("configuration")
     path = os.getenv("FD_VENUE_ACCOUNTS_FILE")
     if not path:
         return []

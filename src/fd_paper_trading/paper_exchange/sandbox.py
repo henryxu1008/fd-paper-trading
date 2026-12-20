@@ -29,15 +29,18 @@ async def demo_public(site: Site, action: str, fields: dict) -> dict:
 
 
 class Sandbox:
-    def __init__(self, venue: str, key: str, secret: str, passphrase: str = ""):
+    def __init__(self, venue: str, key: str, secret: str, passphrase: str = "", *,
+                 adapter: Adapter | None = None, generation=""):
         require(venue in ("binance", "okx"))
         self._binance = venue == "binance"
-        self.adapter = sandbox_adapter(venue)
+        self.adapter = adapter or sandbox_adapter(venue)
+        require(self.adapter.demo and self.adapter.venue == venue, "site")
         self.site = None if self._binance else self.adapter.site
         credentials = [key, secret] if self._binance else [key, secret, passphrase]
         if not all(isinstance(s, str) and re.fullmatch(r"[!-~]{1,512}", s) for s in credentials):
             raise SandboxError("auth")
         self._apis = {self.adapter.slot: credentials}
+        self._generation = generation
 
     async def _request(self, action: str, fields: dict) -> dict:
         route = "account" if action == "check" else action
@@ -45,7 +48,8 @@ class Sandbox:
         return _decode(body, status, action, self._binance)
 
     def stream_key(self) -> str:
-        return hashlib.sha256("\0".join(self._apis[self.adapter.slot]).encode()).hexdigest()
+        fields = [self._generation, *self._apis[self.adapter.slot]]
+        return hashlib.sha256("\0".join(fields).encode()).hexdigest()
 
     async def listen(self, notify) -> None:
         from .venue_socket import listen

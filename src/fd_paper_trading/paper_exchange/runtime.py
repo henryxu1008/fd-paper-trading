@@ -15,6 +15,8 @@ import asyncpg
 from apscheduler.events import EVENT_JOB_MAX_INSTANCES, EVENT_JOB_MISSED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from . import vault_runtime as vault
+
 log = logging.getLogger(__name__)
 # Database-scoped, session-level lock. Never return this connection to a pool.
 _LEADER = 0x46445041504552
@@ -52,14 +54,21 @@ class Runtime:
         self.metrics = app.state.telemetry
         self.cycles = {"settlement": Cycle(self.state.exchange_tape.tick), "accounting": Cycle(10),
                        "webhooks": Cycle(2)}
-        if os.getenv("FD_SANDBOX_OKX_OWNER"):
+        if vault.enabled():
+            expected = "public" if self.state.public_quotes else "practice"
+            if os.getenv("FD_EXCHANGE_VAULT") != expected:
+                raise ValueError("Vault scope does not match this local instance")
+            self.cycles["credentials"] = Cycle(vault.REFRESH)
+        if vault.enabled() or os.getenv("FD_SANDBOX_OKX_OWNER"):
             self.cycles["demo_cleanup"] = Cycle(15)
         if self.state.public_quotes:
             self.cycles.update(publish=Cycle(1), comparisons=Cycle(10), references=Cycle(60), retention=Cycle(60))
-            if os.getenv("FD_VENUE_ACCOUNTS_FILE"):
+            if vault.enabled() or os.getenv("FD_VENUE_ACCOUNTS_FILE"):
                 self.cycles["venue"] = Cycle(10)
         self.streams = None
-        if "venue" in self.cycles or any(os.getenv(f"FD_SANDBOX_{v}_STREAM") == "1" for v in ("OKX", "BINANCE")):
+        if vault.enabled() or "venue" in self.cycles or any(
+            os.getenv(f"FD_SANDBOX_{v}_STREAM") == "1" for v in ("OKX", "BINANCE")
+        ):
             from .venue_streams import Streams
 
             self.streams = Streams(self)
@@ -80,6 +89,8 @@ class Runtime:
         if self._connection is not connection or self.scheduler is None:
             return
         self._connection = None
+        if "credentials" in self.cycles:
+            vault.clear()
         log.error("Scheduler lost its database lock. Stopping work until reconnected.")
         for task in self._leased:
             task.cancel()
@@ -146,6 +157,8 @@ class Runtime:
             if self.state.public_quotes and (scheduler or self._connection):
                 await self.state.exchange_tape.stop()
         finally:
+            if "credentials" in self.cycles:
+                vault.clear()
             if self._connection:
                 await self._connection.close(timeout=3)
                 self._connection = None
@@ -156,6 +169,8 @@ class Runtime:
 
     async def _invoke(self, name, now):
         state, tape = self.state, self.state.exchange_tape
+        if name == "credentials":
+            return await vault.refresh(state.public_quotes)
         if name == "demo_cleanup":
             from .demo_rehearsal import recover
 

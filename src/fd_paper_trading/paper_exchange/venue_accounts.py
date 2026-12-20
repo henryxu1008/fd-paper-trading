@@ -6,13 +6,13 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import BigInteger, ForeignKey, Index, String, or_, select
+from sqlalchemy import BigInteger, ForeignKey, Index, String, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
-from . import access
+from . import access, order_history
 from .venue_adapter import Symbol
 from .venue_client import VenueError
 from .venue_config import Account, accounts
@@ -90,6 +90,9 @@ class Instrument(Record):
 
 
 class Event(Record):
+    # A remote client ID is a hint for matching an outstanding intent. Never
+    # store an arbitrary client-supplied string in the event feed.
+    client_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$", exclude=True)
     id: str = Field(pattern=r"^[A-Za-z0-9.:_-]{1,64}$")
     order_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,31}$", exclude_if=lambda value: value is None)
     filled: Amount | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -180,6 +183,27 @@ async def _history_symbols(db: AsyncSession, account: Account) -> tuple[str, ...
     return tuple(sorted(set(symbols).difference(account.spot_symbols)))
 
 
+async def _originals(db, account, incoming):
+    """Associate a lost acknowledgement with its intent without changing execution state."""
+    from .venue_control import VenueOrder
+
+    keys = {e.client_id for _, e in incoming if e.kind == "order" and e.client_id}
+    if not keys:
+        return {}
+    orders = await db.scalars(select(VenueOrder).where(
+        VenueOrder.owner == account.owner, VenueOrder.binding == account.binding, VenueOrder.client_id.in_(keys),
+    ))
+    return {order.client_id: order for order in orders}
+
+
+def _same_order(order, event):
+    fields = order.fields
+    return ((not order.venue_order_id or order.venue_order_id == event.id)
+            and (fields["product"], fields["symbol"], fields["side"]) == (event.product, event.symbol, event.side)
+            and event.quantity and Decimal(event.quantity) == Decimal(fields["quantity"])
+            and event.price and Decimal(event.price) == Decimal(fields["price"]))
+
+
 async def _history(db: AsyncSession, account: Account, events: list[Event], *, caught_up=True) -> bool:
     """Overlap may repeat a fill or advance an order. Never rewrite a disputed payment."""
     incoming = [(f"{e.kind}:{e.product}:{e.symbol}:{e.id}", e) for e in events]
@@ -194,18 +218,32 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
         needed,
     ))
     saved = {row.event_key: row for row in rows}
+    existing = len(saved)
     matched = True
     for key in saved.keys() - keys:
-        saved[key].data = {**saved[key].data, "status": "unknown"}
+        row = saved[key]
+        before = order_history.imported_state(row.data)
+        row.data = {**row.data, "status": "unknown"}
+        order_history.imported_change(db, account, row, before, missing=True)
         matched = False
+    originals = await _originals(db, account, incoming)
     for key, event in incoming:
         data = event.model_dump()
         row = saved.get(key)
+        before = order_history.imported_state(row.data) if row else None
+        if event.kind == "order":
+            if row and row.data.get("request_id"):
+                data["request_id"] = row.data["request_id"]
+            if original := originals.get(event.client_id):
+                if not _same_order(original, event) or data.get("request_id", str(original.request_id)) != str(original.request_id):
+                    matched = False
+                    continue
+                data["request_id"] = str(original.request_id)
         if row is None:
             row = VenueEvent(user_id=account.owner, binding=account.binding, event_key=key, at=event.at, data=data)
             db.add(row)
             saved[key] = row
-        elif (event.kind == "fill" and event.product == "spot" and event.order_id
+        elif (event.kind == "fill" and event.order_id
               and "order_id" not in row.data and data == {**row.data, "order_id": event.order_id}):
             # Older snapshots predate order linkage. Only enrich an exact
             # match, never replace an existing order ID or a disputed fill.
@@ -214,20 +252,35 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
             if event.kind != "order":
                 matched = False
             elif event.at >= row.at:
-                before = row.data["status"]
+                previous_status, previous_filled = before
+                _, filled = order_history.imported_state(data)
                 # Stored timestamps are in seconds. A late open may have the
                 # same timestamp as a partial or terminal fill. Never regress it.
-                if (row.data.get("filled") and event.filled is not None
-                        and Decimal(event.filled) < Decimal(row.data["filled"])):
+                if previous_filled is not None and (filled is None or filled < previous_filled):
                     matched = False
-                elif before == "partial" and event.status == "open":
+                elif previous_status == "partial" and event.status == "open":
                     matched = False
-                elif before in ("open", "partial", "unknown"):
+                elif previous_status in ("open", "partial", "unknown"):
                     row.data, row.at = data, event.at
-                elif "filled" not in row.data and data == {**row.data, "filled": event.filled}:
-                    row.data = data
+                elif (all(data.get(k) == v for k, v in row.data.items() if k not in ("filled", "at"))
+                      and (previous_filled is None or previous_filled == filled)
+                      and data.keys() - row.data.keys() <= {"filled", "request_id"}):
+                    # Keep terminal evidence stable. Only enrich a missing
+                    # cumulative amount or a newly verified client link.
+                    row.data = {**data, **row.data}
                 else:
                     matched = False
+        order_history.imported_change(db, account, row, before)
+    if len(saved) - existing >= 1000:
+        # On a first bulk import, autoanalyze may be a minute away. Keep
+        # owner selectivity current before the first order-center read.
+        # Skip contended tables and avoid sampling raw event JSON.
+        await db.flush()
+        await db.execute(text("""
+            ANALYZE (SKIP_LOCKED)
+              exchange_venue_events (user_id, binding, event_key, at),
+              exchange_venue_order_changes (owner, origin, reference, id)
+        """))
     return matched
 
 
@@ -268,10 +321,12 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
     await db.commit()
 
     error = None
+    identity_mismatch = False
     try:
         async with asyncio.timeout(100):
             client = account.client()
             if await client.identity(write=False) != account.uid:
+                identity_mismatch = True
                 raise VenueError("conflict")
             data, events, through = _validate(await client.read(since, history_symbols=history_symbols))
             if through is not None and (data["complete"] or not since + 60 < through <= started):
@@ -298,6 +353,10 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
         except VenueError:
             error = "configuration"
     if error:
+        from .venue_control import DENIED, invalidate_access
+
+        if identity_mismatch or error in DENIED:
+            await invalidate_access(db, account)
         # Keep the last known observations visible, but revoke trading eligibility.
         row.data = {**row.data, "matched": False, "complete": False, "changes": ["sync_failed"]}
         await db.commit()
@@ -348,7 +407,7 @@ async def overview(db: AsyncSession, uid: UUID, configured: list[Account] | None
         if account.owner != uid:
             raise VenueError("permissions")
         summary = dict(
-            id=account.id, venue=account.venue, adapter=account.adapter.describe(),
+            id=account.id, venue=account.venue, adapter=account.adapter.describe(), credential=account.key_status(),
             can_write=account.can_write, max_order=format(account.max_order, "f"),
             max_daily=format(account.max_daily, "f"), max_leverage=account.max_leverage, allow_swap=account.allow_swap,
             allow_auto=account.allow_auto, synced_at=None, complete=False, matched=False,

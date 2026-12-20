@@ -60,6 +60,10 @@ paper-exchange = [
     "django>=5.2,<5.3",
     "psycopg[binary]>=3.2,<4",
     "cryptography>=46",
+    # Opt-in operator vault. Use native keychains only, never a file password backend.
+    "keyring>=25.6,<26",
+    "filelock>=3.20,<5",
+    "platformdirs>=4,<5",
     "asgiref>=3.8,<4",
     "async-lru>=2.0.5,<3",
     "apscheduler>=3.11.2,<4",

@@ -11,6 +11,7 @@ function Terms({ action }: { action: Action }) {
   const t = useT(), w = liveText(t);
   switch (action.kind) {
     case "check_keys": return <p>{w("keysHint")}</p>;
+    case "disarm": return <p>{w("disarmHint")}</p>;
     case "arm": return <><p>{w("armHint")}</p><p>{w("restarts")}</p></>;
     case "halt": return <p>{w("haltHint")}</p>;
     case "submit":
@@ -55,7 +56,7 @@ export function VenueConfirm({ account, email, action, disabled, busy, close, su
     const field = event.currentTarget.elements.namedItem("current_password") as HTMLInputElement;
     const current_password = field.value;
     field.value = "";
-    if (action.kind === "check_keys") submit({ current_password, review_id: account.review_id });
+    if (action.kind === "check_keys" || action.kind === "disarm") submit({ current_password, review_id: account.review_id });
     else submit(typed ? { current_password, confirmation: phrase, review_id: account.review_id } : { current_password });
   }
   return <Dialog title={w(action.kind)} close={close} busy={busy}>

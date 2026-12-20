@@ -1,0 +1,375 @@
+"""Real isolated PostgreSQL, in-process HTTP, no exchange network or credential store."""
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+from sqlalchemy import text
+
+from fd_paper_trading.api.routes.exchange_order_center import Filters
+from fd_paper_trading.paper_exchange import order_center
+
+from fd_paper_trading.paper_exchange.sandbox import SandboxError, Snapshot
+from fd_paper_trading.paper_exchange.service import Exchange
+from fd_paper_trading.paper_exchange.venue_client import VenueError
+from test_exchange_connections import BINANCE, VERIFY, call, configure as enable, intent, remote
+from test_exchange_developer import api, auth, payload
+from test_exchange_security import api_token
+from test_exchange_venue_accounts import configure, entry, event
+from test_exchange_venue_execution import account, armed, desk, post, ticket
+from test_paper_exchange import BASE, NOW, command, order, submit, user, venue, wallet
+
+PATH = BASE + "/order-center"
+
+
+async def read(v, path="", expected=200, headers=None, **params):
+    result = await v.client.get(PATH + path, params=params, headers=v.auth if headers is None else headers)
+    assert result.status_code == expected, result.text
+    if expected == 200:
+        assert "no-store" in result.headers["cache-control"]
+    for key in ('"binding":', '"read_key"', 'dummy-', 'fixture-', '123456789', '"credential"'):
+        assert key not in result.text
+    return result.json()
+
+
+async def test_session_owner_and_local_order_lifecycle(venue):
+    v = venue
+    assert not (await read(v))["items"]
+    await submit(v, order())
+    item, = (await read(v))["items"]
+    assert item["origin"] == item["environment"] == "paper"
+    assert not item["recoverable"] and not item["attention"]
+    assert item["status"] == "FILLED" and Decimal(item["filled"]) == Decimal("0.01")
+    path = "/paper/" + item["reference"]
+    detail = await read(v, path)
+    assert detail["order"] == item and detail["events"][0]["kind"] == "BUY"
+    assert Decimal(detail["fees"][0]["amount"]) < 0
+    assert detail["attributed"] == item["filled"]
+    other = await user(v.client)
+    assert not (await read(v, headers=other))["items"]
+    await read(v, path, 404, other)
+    developer = auth(await api(v, v.auth, "/keys", payload("trade")))
+    for headers, status in (({}, 401), (developer, 401), (await api_token(v, v.auth), 403)):
+        await read(v, "", status, headers)
+        await read(v, path, status, headers)
+    await read(v, expected=422, before="malformed")
+    await read(v, expected=422, limit=1000)
+    await read(v, expected=422, binding="other")
+    assert (await v.client.post(PATH + path, headers=v.auth, json={})).status_code == 405
+
+
+async def test_disconnection_partial_cancel_race_single_order_and_no_cross_environment_lookup(venue, remote, monkeypatch):
+    v = venue
+    owner = (await call(v))["owner_id"]
+    enable(monkeypatch, owner)
+    remote.place.side_effect = SandboxError("unavailable")
+    body = intent()
+    rid = body["request_id"]
+    placed = await call(v, BINANCE, body)
+    assert placed["status"] == "unknown"
+    assert (await call(v, BINANCE, body)) == placed
+    path = BINANCE + "/" + rid
+    info, = (await read(v, view="attention"))["items"]
+    assert info["recoverable"] and info["attention"] == "unknown" and info["venue"] == "binance"
+    await read(v, "/live/" + rid, 404)
+    for _ in range(2):
+        await call(v, path + "/refresh", {})
+    await call(v, path + "/cancel", VERIFY)
+    pending, = (await read(v, view="attention"))["items"]
+    assert pending["attention"] == "cancel_pending"
+    remote.fetch.return_value = Snapshot("filled", "1234", "0.002")
+    await call(v, path + "/refresh", {})
+    assert not (await read(v, view="attention"))["items"]
+    page = await read(v, environment="demo", view="closed", venue="binance", symbol="BTCUSDT", q="1234")
+    item, = page["items"]
+    assert item["status"] == "filled" and not item["recoverable"]
+    detail = await read(v, "/demo/" + rid)
+    assert detail["order"] == item and not detail["fees"] and detail["attributed"] is None
+    assert [e["status"] for e in detail["events"]] == ["submitting", "unknown", "partial", "cancel_pending", "filled"]
+    remote.place.assert_awaited_once()
+    remote.cancel.assert_awaited_once()
+    assert (await read(v, q=placed["client_id"]))["items"] == [item]
+    assert (await read(v, q=rid))["items"] == [item]
+
+
+async def test_partial_children_and_copy_events_group_before_pagination(venue):
+    v = venue
+    market = (await v.client.get(BASE + "/markets?symbol=BTCUSDT")).json()
+    ask = market["detail"]["book"]["asks"][0]
+    size = Decimal(str(ask["quantity"])) + Decimal("0.01")
+    child = await submit(v, order(quantity=str(size), limit_price=ask["price"]))
+    parent = child["execution"]["parent_id"]
+    partial, = (await read(v, view="open"))["items"]
+    assert partial["reference"] == parent and partial["status"] == "PARTIAL"
+    assert Decimal(partial["quantity"]) == size
+    await command(v, f"/orders/{parent}/cancel")
+    final = await read(v, "/paper/" + parent)
+    assert [e["kind"] for e in final["events"]] == ["HOLD", "BUY", "CANCEL"]
+    assert final["order"]["status"] == "CANCELLED"
+    assert not (await read(v, view="open"))["items"]
+    await command(v, "/copies", leader="kai", budget="1000", fixed="200", mirror=True, quoted_at=NOW)
+    copied = (await read(v, source="copy"))["items"]
+    assert copied and all(row["reference"].startswith("copy-") for row in copied)
+    seen, params = [], {"limit": 1}
+    while True:
+        result = await read(v, **params)
+        single, = result["items"]
+        assert single not in seen
+        seen.append(single)
+        if not result["before"]:
+            break
+        params["before"] = result["before"]
+    assert len(seen) == len(copied) + 1
+
+
+def remote_order(**changes):
+    return event("order", **(dict(id="42", product="spot", quantity="0.001", filled="0.001", price="50000",
+                                  fee=None, fee_asset=None) | changes))
+
+
+def fill(**changes):
+    return event("fill", **(dict(id="77", order_id="42", product="spot", quantity="0.001", price="50000") | changes))
+
+
+async def test_overlapping_reports_only_append_real_transitions(account):
+    v = account
+
+    async def report(offset, status, amount):
+        v.client_stub.read.return_value.update(events=[
+            remote_order(at=1790000000 + offset, status=status, filled=amount),
+        ])
+        await post(v, "sync")
+
+    await report(0, "partial", "0.0004")
+    row, = (await read(v, environment="live"))["items"]
+    path = "/imported/" + row["reference"]
+    await report(1, "partial", "0.0004")
+    await report(2, "partial", "0.000400")
+    await report(3, "open", "0")
+    await report(4, "partial", None)
+    await report(5, "partial", "0.0003")
+    details = await read(v, path)
+    assert len(details["events"]) == 1
+    assert details["order"]["status"] == "partial" and Decimal(details["order"]["filled"]) == Decimal("0.0004")
+    await report(6, "partial", "0.0007")
+    await report(7, "filled", "0.001")
+    await report(8, "filled", "0.0010")
+    details = await read(v, path)
+    assert [(e["operation"], e["status"], e["filled"]) for e in details["events"]] == [
+        ("sync", "partial", "0.0004"), ("sync", "partial", "0.0007"), ("sync", "filled", "0.001"),
+    ]
+    assert (await desk(v))["matched"]
+
+
+async def test_live_import_exact_ids_fees_and_duplicate_sync_with_same_number_in_two_products(armed):
+    v = armed
+    body = ticket()
+    v.client_stub.place.return_value = Snapshot("filled", "42", "0.001")
+    await post(v, "orders", body)
+    item, = (await read(v, environment="live", view="attention"))["items"]
+    assert item["attention"] == "fill_mismatch"
+    events = [remote_order(), fill(quantity="0.0004"), fill(id="78", quantity="0.0006", fee="0.00001", fee_asset="BTC"),
+              remote_order(product="swap", quantity="1", filled="1"), fill(product="swap", quantity="1", fee="-2"),
+              fill(id="79", order_id=None), fill(id="80", symbol="ETHUSDT"), fill(id="81", order_id="7")]
+    v.client_stub.read.return_value.update(events=events)
+    for _ in range(2):
+        await post(v, "sync")
+    rows = (await read(v, environment="live", q="42"))["items"]
+    assert len(rows) == 2 and all(not r["attention"] for r in rows)
+    by_kind = {item["origin"]: item for item in rows}
+    assert set(by_kind) == {"live", "imported"}
+    assert by_kind["live"]["product"] == "spot"
+    assert by_kind["imported"]["product"] == "swap"
+    info = await read(v, "/live/" + body["request_id"])
+    assert Decimal(info["attributed"]) == Decimal("0.001")
+    assert [e["event_id"] for e in info["events"] if e.get("fill")] == ["77", "78"]
+    assert info["fees"] == [{"asset": "BTC", "amount": "0.00001"}, {"asset": "USDT", "amount": "-0.01"}]
+    imported = await read(v, "/imported/" + by_kind["imported"]["reference"])
+    assert not imported["order"]["recoverable"] and imported["attributed"] == "1"
+    assert imported["fees"] == [{"asset": "USDT", "amount": "-2"}]
+    assert len(imported["events"]) == 2
+    assert await wallet(v) == v.initial
+
+
+async def test_lost_acknowledgement_links_only_verified_original_and_never_resubmits(armed):
+    v = armed
+    body = ticket()
+    v.client_stub.place.side_effect = VenueError("unavailable")
+    await post(v, "orders", body, 409)
+    before = (await desk(v))["orders"][0]
+    v.client_stub.read.return_value.update(events=[
+        remote_order(client_id=before["client_id"]), fill(),
+    ])
+    await post(v, "sync")
+    unified, = (await read(v, environment="live"))["items"]
+    assert unified["origin"] == "live" and unified["status"] == "unknown" and unified["recoverable"]
+    assert unified["venue_order_id"] == "42"
+    v.client_stub.fetch.assert_not_awaited()
+    v.client_stub.fetch.return_value = Snapshot("filled", "42", "0.001")
+    await post(v, "orders/" + body["request_id"] + "/refresh")
+    complete, = (await read(v, environment="live"))["items"]
+    assert complete["reference"] == unified["reference"] and not complete["attention"]
+    assert complete["status"] == "filled" and not complete["recoverable"]
+    v.client_stub.place.assert_awaited_once()
+    v.client_stub.fetch.assert_awaited_once()
+    assert v.client_stub.fetch.await_args.args[0] == before["client_id"]
+    assert await wallet(v) == v.initial
+
+
+async def test_same_number_on_two_accounts_binding_replacement_and_owner_isolation(armed, configure):
+    v = armed
+    body = ticket()
+    await post(v, "orders", body)
+    v.client_stub.read.return_value.update(events=[remote_order(status="open", filled="0")])
+    await post(v, "sync")
+    configure(entry(v.uid, id="desk", uid="222"), entry(v.uid, id="renamed", read_env="FD_FIXTURE_OTHER"))
+    v.client_stub.identity.return_value = "222"
+    v.client_stub.read.return_value.update(events=[remote_order(), fill()])
+    await post(v, "sync")
+    page = await read(v, environment="live", q="42")
+    assert set(page["accounts"]) == {"desk", "renamed"}
+    assert len(page["items"]) == 2
+    assert len((await read(v, account="desk"))["items"]) == 1
+    linked, = (await read(v, account="renamed"))["items"]
+    assert linked["account"] == "desk" and linked["current_account"] == "renamed" and linked["recoverable"]
+    link = "/live/" + body["request_id"]
+    assert not (await read(v, link))["fees"]
+    await read(v, link, 404, await user(v.client))
+    await post(v, "orders/" + body["request_id"] + "/refresh", expected=404)
+    v.client_stub.fetch.assert_not_awaited()
+    configure()
+    old = (await read(v, link))["order"]
+    assert not old["recoverable"] and old["attention"] == "unbound"
+    assert old["account"] == "desk" and old["venue"] == "okx" and old["site"] == "global"
+
+
+async def test_ambiguous_venue_id_never_charges_two_distinct_intents(armed):
+    v = armed
+    v.client_stub.place.return_value = Snapshot("filled", "42", "0.001")
+    for _ in range(2):
+        await post(v, "orders", ticket())
+    v.client_stub.read.return_value.update(events=[fill()])
+    await post(v, "sync")
+    result = await read(v, view="attention", q="42")
+    assert len(result["items"]) == 2
+    for item in result["items"]:
+        assert item["attention"] == "order_mismatch"
+        details = await read(v, "/live/" + item["reference"])
+        assert not details["fees"] and Decimal(details["attributed"]) == 0
+
+
+async def test_same_request_id_separate_environments_stale_binding_and_failed_lookup(armed, remote, monkeypatch):
+    v = armed
+    enable(monkeypatch, str(v.uid))
+    body = intent()
+    rid = body["request_id"]
+    await call(v, BINANCE, body)
+    await post(v, "orders", ticket(request_id=rid))
+    two = (await read(v, q=rid))["items"]
+    assert {item["origin"] for item in two} == {"live", "demo"}
+    assert len(two) == 2
+    remote.fetch.side_effect = SandboxError("unavailable")
+    for _ in range(2):
+        await call(v, BINANCE + "/" + rid + "/refresh", {}, status=503)
+    check = await read(v, "/demo/" + rid)
+    assert check["order"]["attention"] == "unverified"
+    assert sum(e["operation"] == "unverified" for e in check["events"]) == 1
+    remote.fetch.side_effect = None
+    remote.fetch.return_value = Snapshot("open", "1234", "0")
+    await call(v, BINANCE + "/" + rid + "/refresh", {})
+    assert not (await read(v, "/demo/" + rid))["order"]["attention"]
+    monkeypatch.setenv("FD_SANDBOX_BINANCE_KEY", "replacement")
+    item, = (await read(v, q=rid, view="attention"))["items"]
+    assert item["origin"] == "demo" and item["attention"] == "unbound" and not item["recoverable"]
+    await call(v, BINANCE + "/" + rid + "/refresh", {}, status=409)
+    assert remote.fetch.await_count == 3
+    assert (await read(v, "/live/" + rid))["order"]["recoverable"]
+    v.client_stub.fetch.assert_not_called()
+    assert await wallet(v) == v.initial
+
+
+async def test_history_gap_recovery_and_bad_client_link_stay_read_only(account):
+    v = account
+    v.client_stub.read.return_value.update(events=[remote_order(status="open", filled="0")])
+    await post(v, "sync")
+    first, = (await read(v, view="open"))["items"]
+    assert not first["recoverable"] and first["origin"] == "imported"
+    v.client_stub.read.return_value.update(events=[])
+    await post(v, "sync")
+    missing, = (await read(v, view="attention"))["items"]
+    assert missing["attention"] == "unknown"
+    v.client_stub.read.return_value.update(events=[remote_order(), fill()])
+    await post(v, "sync")
+    details = await read(v, "/imported/" + first["reference"])
+    assert details["order"]["status"] == "filled" and not details["order"]["attention"]
+    assert [e["operation"] for e in details["events"] if not e.get("fill")] == ["sync", "gap", "sync"]
+    v.client_stub.place.assert_not_called()
+    v.client_stub.cancel.assert_not_called()
+
+
+async def test_first_bulk_history_sync_populates_statistics_and_keeps_page_links(account):
+    v = account
+    v.client_stub.read.return_value.update(events=[
+        remote_order(id=str(n), at=1790000000 + n) for n in range(1, 1001)
+    ])
+    await post(v, "sync")
+    async with v.state.db.session_factory() as db:
+        stats = await db.scalars(text("""
+            SELECT reltuples FROM pg_class WHERE oid IN
+              ('exchange_venue_events'::regclass, 'exchange_venue_order_changes'::regclass)
+        """))
+        assert all(size >= 1000 for size in stats)
+    first = await read(v, environment="live", limit=1)
+    second = await read(v, environment="live", limit=1, before=first["before"])
+    assert [p["items"][0]["venue_order_id"] for p in (first, second)] == ["1000", "999"]
+
+
+async def test_busy_market_links_each_fill_once_before_keyset_pagination(venue):
+    uid = UUID((await read(venue))["owner_id"])
+    async with venue.app.state.db.session_factory() as db:
+        exchange = Exchange(db, uid, lambda: NOW)
+        # Thousands of observations on the same market used to make even
+        # a single detail lookup compare all pairs of native IDs.
+        await db.execute(text("""
+            INSERT INTO exchange_venue_orders
+                (owner, request_id, binding, client_id, venue_order_id, fields, notional,
+                 status, filled, created_at, busy_until, revision)
+            SELECT :owner, gen_random_uuid(), 'isolated', replace(gen_random_uuid()::text, '-', ''), n::text,
+                jsonb_build_object('product','spot','symbol','BTCUSDT','side','BUY','price','50000','quantity','1'),
+                50000, 'filled', '1', 1780000000 + n, 0, 1
+            FROM generate_series(1, 5000) n
+        """), {"owner": uid})
+        await db.execute(text("""
+            INSERT INTO exchange_venue_events (user_id, binding, event_key, at, data)
+            SELECT owner, binding, kind || ':spot:BTCUSDT:' || venue_order_id, created_at,
+                fields || jsonb_build_object('at', created_at, 'kind', kind, 'status','filled','filled','1',
+                    'order_id', venue_order_id, 'id', venue_order_id, 'fee','-0.5','fee_asset','USDT')
+            FROM exchange_venue_orders CROSS JOIN (VALUES ('order'), ('fill')) AS kinds(kind) WHERE owner = :owner
+        """), {"owner": uid})
+        await db.execute(text("""
+            INSERT INTO exchange_venue_order_changes
+                (owner, origin, reference, venue, site, account, operation, at, status, filled, venue_order_id)
+            SELECT owner, 'live', request_id::text, 'okx', 'global', 'bulk', 'submit', created_at,
+                status, filled, venue_order_id FROM exchange_venue_orders WHERE owner = :owner
+        """), {"owner": uid})
+        # Match the restore path. Before ANALYZE the planner estimates just
+        # one receipt for an account that has been bulk-loaded from scratch.
+        await db.execute(text("ANALYZE exchange_venue_events, exchange_venue_order_changes, exchange_venue_orders"))
+        # Use a generous circuit breaker, not a wall-clock performance assertion.
+        await db.execute(text("SET LOCAL statement_timeout = '10s'"))
+        first = await order_center.page(exchange, Filters())
+        second = await order_center.page(exchange, Filters(before=first["before"]))
+        rows = first["items"] + second["items"]
+        assert [int(r["venue_order_id"]) for r in rows] == list(range(5000, 4940, -1))
+        assert all(r["origin"] == "live" and not r["attention"] and r["account"] == "bulk" for r in rows)
+        detail = await order_center.detail(exchange, "live", rows[0]["reference"])
+        assert detail["order"] == rows[0] and detail["attributed"] == "1"
+        assert detail["fees"] == [{"asset": "USDT", "amount": "-0.5"}]
+        assert len(detail["events"]) == 2
+
+
+def test_swap_order_ids_are_only_taken_from_explicit_native_order_id():
+    from fd_paper_trading.paper_exchange.venue_client_read import _event
+
+    common = dict(side="buy", billId="7", ts="1700000000000", fillSz="1", fillPx="49999", fee="-1", feeCcy="USDT")
+    assert "order_id" not in _event(common, "BTCUSDT", "swap", "fill", False)
+    assert _event(dict(common, ordId="19"), "BTCUSDT", "swap", "fill", False)["order_id"] == "19"
+    assert "order_id" not in _event(dict(common, ordId="0"), "BTCUSDT", "swap", "fill", False)

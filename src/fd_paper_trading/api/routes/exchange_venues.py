@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Path, Request
 from pydantic import Field, StrictBool
 
-from ...paper_exchange import access, venue_accounts, venue_control as control, venue_orders, venue_plans
+from ...paper_exchange import access, vault_runtime, venue_accounts, venue_control as control, venue_orders, venue_plans
 from ...paper_exchange.execution import TERMINAL
 from ...paper_exchange.venue_adapter import Symbol
 from ...paper_exchange.venue_client import VenueError
@@ -89,6 +89,8 @@ async def account_status(db, state, a, row, shared, rehearsed):
     streaming = not stream or stream["phase"] == "live"
     writable = bool(a.can_write and control.operator(state) and rehearsed and control.fresh(row) and settled and streaming)
     verified = control.checked_at(state, a, ctl)
+    if a.managed and not armed and not verified:
+        writable = False
     checks = dict(**shared, credentials=a.has_key_pair, limits=a.has_limits, verified_keys=verified is not None,
                   rehearsal=rehearsed, reconciliation=control.fresh(row) and streaming, orders_checked=settled)
     plans = []
@@ -123,7 +125,7 @@ async def overview(request: Request, db: DB, owner: Owner) -> dict:
         checks = dict(shared)
         for key in ("credentials", "limits", "verified_keys", "rehearsal", "reconciliation", "orders_checked"):
             checks[key] = bool(rows) and all(any(c["id"] == key and c["passed"] for c in r["checks"]) for r in rows)
-        return dict(**page, owner_id=owner.id, public_quotes=state.public_quotes,
+        return dict(**page, owner_id=owner.id, public_quotes=state.public_quotes, managed=vault_runtime.enabled(),
                     sources=await venue_plans.sources(db, owner.id) if state.public_quotes else [],
                     checks=checklist(checks), checked_at=access.now())
 
@@ -172,12 +174,21 @@ async def arm(name: Name, payload: Consent, request: Request, db: DB, owner: Own
         ctl = await db.get(Control, (a.owner, a.binding))
         epoch = ctl.epoch if ctl else None
         await db.commit()
-        await control.verify(a, True)
+        async with control.guard_identity(db, a):
+            await control.verify(a, True)
         await venue_orders.relock(db, state, a, request.state.exchange_session_id)
         ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
         if (ctl.epoch if ctl else None) != epoch:
             raise VenueError("conflict")
         await control.set_control(db, state, a, True)
+    return {"ok": True}
+
+
+@router.post("/{name}/disarm")
+async def disarm(name: Name, payload: AccountReview, request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        a = await consent(request, db, owner, name, payload)
+        await control.disarm(db, a)
     return {"ok": True}
 
 

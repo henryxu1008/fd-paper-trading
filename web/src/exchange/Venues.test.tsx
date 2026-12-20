@@ -52,8 +52,9 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-async function show() {
-  render(<QueryClientProvider client={cache}><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+async function show(route = "/venues") {
+  render(<QueryClientProvider client={cache}><MemoryRouter initialEntries={[route]}
+    future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <Venues />
   </MemoryRouter></QueryClientProvider>);
   await screen.findByText("真实资金");
@@ -74,6 +75,38 @@ const ticket = () => {
   type("限价 (USDT)", "50000");
   type("数量 (BTC)", "0.001");
 };
+
+it("shows the local wizard and rotates away from a reviewed execution grant without canceling", async () => {
+  state.managed = true;
+  account.credential = { source: "system", status: "ready", expires_at: Math.floor(Date.now() / 1000) + 3600,
+    trading_key: true, events: [{ action: "rotated", at: 1800000000 }] };
+  await show();
+  fireEvent.click(screen.getByText("连接向导"));
+  expect(screen.getByText(/已读取 · 七日内到期/)).toBeVisible();
+  expect(screen.getByText(/整组轮换/)).toBeVisible();
+  expect(screen.getByText(/vault_cli/)).toHaveTextContent("--mode public --owner " + wallet.user.id);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  click("撤回执行授权");
+  expect(screen.getByText(/未结订单仍在交易所/)).toBeVisible();
+  expect(api.post).not.toHaveBeenCalled();
+  await confirm();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(path + "disarm", {
+    current_password: code, review_id: account.review_id,
+  }, expect.anything());
+});
+
+it("shows revoked credentials and cannot initiate a sync against an inactive binding", async () => {
+  state.managed = true;
+  account.credential = { source: "system", status: "revoked", expires_at: null, trading_key: false, events: [] };
+  account.can_write = account.writable = account.armed = false;
+  await show();
+  expect(screen.getByText("本机已撤销")).toBeVisible();
+  expect(button("同步账户")).toBeDisabled();
+  click("发布验收");
+  expect(screen.queryByRole("button", { name: "核验密钥权限" })).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
 
 it("identifies regional accounts and exposes the stream recovery state without writing", async () => {
   account.adapter = { site: "us", rest_host: "us.okx.com", environment: "live",
@@ -119,6 +152,27 @@ it("separates permission checks from live authorization and exports only the ser
   click("导出脱敏验收记录");
   await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(data, "release-4.7.json"));
   expect(api.get).toHaveBeenLastCalledWith(endpoint + "/release-report", expect.objectContaining({ responseType: "blob" }));
+});
+
+it("does not silently open a different account from a stale order-center link", async () => {
+  await show("/venues?tab=orders&account=retired");
+  expect(screen.getByRole("alert")).toHaveTextContent("原账户不可用");
+  expect(screen.queryByRole("button", { name: "同步账户" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "紧急停单" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "核对实盘委托" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /OKX · primary/ }));
+  expect(await screen.findByRole("button", { name: "同步账户" })).toBeEnabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("keeps the chosen account pinned when the directory changes in the background", async () => {
+  await show();
+  expect(button("紧急停单")).toBeEnabled();
+  state.accounts = [{ ...account, id: "new-desk" }];
+  click("刷新");
+  expect(await screen.findByRole("alert")).toHaveTextContent("原账户不可用");
+  expect(screen.queryByRole("button", { name: "紧急停单" })).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 it("separates accounts, incomplete valuations and margin alerts without granting execution rights", async () => {

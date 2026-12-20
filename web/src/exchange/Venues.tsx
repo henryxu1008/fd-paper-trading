@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Decimal from "decimal.js";
 import { IconAlertTriangle, IconRefresh, IconPlayerStop } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
@@ -13,6 +13,7 @@ import { liveText } from "./locales/venues";
 import { accountName, active, command, endpoint, venueError, type Account, type Action, type Overview } from "./venueModel";
 import { VenueConfirm } from "./VenueConfirm";
 import { VenueStream } from "./VenueStream";
+import { CredentialPanel } from "./CredentialPanel";
 import { VenueChecks, VenueOverview, time } from "./VenueOverview";
 import { LivePlans, VenueOrders } from "./VenueOrders";
 import type { Portfolio } from "./types";
@@ -30,11 +31,13 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     queryKey: ["exchange", "portfolio", "venues", user.id], retry: false, gcTime: 0,
     queryFn: async ({ signal }) => (await api.get<Overview>(endpoint, { signal, timeout: 15000 })).data,
     refetchInterval: result => result.state.data?.accounts.some(a => a.stream) ? 3000
+      : result.state.data?.managed ? 5000
       : result.state.data?.accounts.some(a => a.armed || a.writable || a.keys_checked_at) ? 15000 : false,
   });
-  const [selected, setSelected] = useState<string>();
-  const [params] = useSearchParams();
-  const [tab, setTab] = useState<typeof tabs[number]>(params.get("tab") === "checks" ? "checks" : "overview");
+  const [params, setParams] = useSearchParams();
+  const [initial, setInitial] = useState<string>();
+  const selected = params.get("account") ?? initial;
+  const tab = tabs.find(key => key === params.get("tab")) ?? "overview";
   const [modal, setModal] = useState<Modal>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -44,14 +47,22 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
   // A slow account sync or placement may never block the emergency control.
   const inflight = useRef(new Set<string>());
   const state = query.data;
+  // Pin the first choice. A stale deep link or a background directory change
+  // must never switch the trade form to another account.
+  const current = selected === undefined ? state?.accounts[0] : state?.accounts.find(a => a.id === selected);
+  useEffect(() => {
+    if (state?.owner_id !== user.id) return;
+    if (selected === undefined && current) setInitial(current.id);
+    if (!current) setModal(undefined);
+  }, [state, user.id, selected, current]);
   if (!state || state.owner_id !== user.id) return <>
     {query.error && <p className="down" role="alert">{venueError(query.error, t)}</p>}
     <Loading retry={query.isError || query.isPaused || state ? () => void query.refetch() : undefined} />
   </>;
-  const current = state.accounts.find(a => a.id === selected) ?? state.accounts[0];
   const stale = walletFailed || query.isError || query.isPaused;
   const clear = () => { setError(""); setNotice(""); };
   const confirm = (action: Action) => {
+    if (!current) return;
     clear();
     setModal({ action, version: version(current), account: accountName(current) });
   };
@@ -88,11 +99,12 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
   }
 
   const locked = busy || stale;
-  const shared = { account: current, disabled: locked, confirm };
+  const shared = { disabled: locked, confirm };
   return <section className="wallet live-page">
     <div className="page-top">
       <h1>{w("title")}</h1>
       <div className="wallet-links">
+        <Link className="outline" to="/order-center?environment=live">{t("统一订单", "Unified orders")}</Link>
         <Link className="outline" to="/connections">{t("交易所模拟盘", "Exchange test trading")}</Link>
         <button className="outline" disabled={busy || query.isFetching} onClick={() => { clear(); void query.refetch(); }}>
           <IconRefresh size={16} />{t("刷新", "Refresh")}
@@ -101,9 +113,11 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     </div>
     <div className="live-banner"><IconAlertTriangle size={19} /><strong>{w("risk")}</strong><span>{w("warning")}</span></div>
     {stale && <p role="alert" className="down">{w("venue_stale")}</p>}
-    {!current ? <>
+    <CredentialPanel key={current?.id} owner={user.id} managed={state.managed} publicQuotes={state.public_quotes}
+      credential={current?.credential} />
+    {state.accounts.length === 0 ? <>
       <section className="panel">
-        <h2>{w("noAccounts")}</h2><p>{w("noKeys")}</p><code>FD_VENUE_ACCOUNTS_FILE</code>
+        <h2>{w("noAccounts")}</h2><p>{w("noKeys")}</p>{!state.managed && <code>FD_VENUE_ACCOUNTS_FILE</code>}
         <p>{t("本机账户编号", "Local account ID")} · <code>{user.id}</code></p>
       </section>
       <VenueChecks checks={state.checks} />
@@ -113,8 +127,8 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
           <h2>{w("aggregate")} · {w("total")}</h2><strong>{state.total_usdt} USDT</strong>
         </div>
         <div className="live-select">{state.accounts.map(a =>
-          <button key={a.id} disabled={busy} aria-pressed={current.id === a.id}
-            onClick={() => { clear(); setSelected(a.id); setTab("overview"); }}>
+          <button key={a.id} disabled={busy} aria-pressed={current?.id === a.id}
+            onClick={() => { clear(); setModal(undefined); setParams({ account: a.id }, { replace: true }); }}>
             <b>{accountName(a)}</b><span>{a.synced_at ? a.total_usdt + " USDT" : "—"}</span>
             {a.synced_at !== null && <small>{time(a.synced_at)} UTC</small>}
             {a.synced_at !== null && new Decimal(state.total_usdt).gt(0) &&
@@ -123,14 +137,20 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
               {w(!a.synced_at ? "absent" : a.unpriced.length ? "missing" : a.matched ? "matched" : "unmatched")}
             </small>
           </button>)}</div>
+        {!current && <p role="alert" className="down">{w("unavailableAccount")}</p>}
       </section>
+    </>}
+    {current && <>
       <section className="panel">
         <div className="live-line">
           <h2>{accountName(current)}<span className={current.armed || current.halted ? "down" : "gold"}>
             {w(current.halted ? "halted" : !current.can_write ? "readonly" : active(current) ? "armed" : current.writable ? "ready" : "locked")}
           </span></h2>
           <div className="live-buttons">
-            <button className="outline" disabled={busy} onClick={() => void send("sync", {})}>{w("sync")}</button>
+            <button className="outline" disabled={busy || !!current.credential && current.credential.status !== "ready"}
+              onClick={() => void send("sync", {})}>{w("sync")}</button>
+            {current.armed && <button className="outline" disabled={locked}
+              onClick={() => confirm({ kind: "disarm" })}>{w("disarm")}</button>}
             {current.can_write && !current.armed &&
               <button className="outline down" disabled={!current.writable || locked} onClick={() => confirm({ kind: "arm" })}>{w("arm")}</button>}
             {(current.can_write || current.armed || current.orders.length > 0) && <button className="live-danger" disabled={halting}
@@ -146,13 +166,14 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
       {busy && <p role="status">{t("处理中…", "Working…")}</p>}
       {!busy && notice && <p role="status">{notice}</p>}
       <div className="live-tabs">{tabs.map(key =>
-        <button key={key} aria-pressed={tab === key} disabled={busy} onClick={() => setTab(key)}>{w(key)}</button>)}</div>
+        <button key={key} aria-pressed={tab === key} disabled={busy}
+          onClick={() => setParams({ account: current.id, tab: key }, { replace: true })}>{w(key)}</button>)}</div>
       {tab === "overview" && <VenueOverview account={current} />}
-      {tab === "orders" && <VenueOrders key={current.id + revision} {...shared}
+      {tab === "orders" && <VenueOrders key={current.id + revision} account={current} {...shared}
         refresh={id => void send("orders/" + encodeURIComponent(id) + "/refresh", {}, id)} />}
-      {tab === "plans" && <LivePlans key={current.id + revision} {...shared} sources={state.sources} />}
+      {tab === "plans" && <LivePlans key={current.id + revision} account={current} {...shared} sources={state.sources} />}
       {tab === "checks" && <VenueChecks checks={current.checks ?? state.checks} account={current}
-        checkKeys={state.public_quotes && current.checks?.some(c => c.id === "credentials" && c.passed)
+        checkKeys={state.public_quotes && (current.credential?.status === "ready" || current.checks?.some(c => c.id === "credentials" && c.passed))
           ? () => confirm({ kind: "check_keys" }) : undefined}
         disabled={locked} />}
       {modal && <VenueConfirm action={modal.action} email={user.email} account={current}

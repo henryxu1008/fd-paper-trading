@@ -1,5 +1,4 @@
 """Credential-free subscription identities and read-only reconciliation of account notifications."""
-import os
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -7,12 +6,12 @@ from sqlalchemy import select
 
 from ..api.errors import APIError
 from ..persistence.models import User
-from . import access, connections, venue_accounts
+from . import access, connections, venue_accounts, vault_runtime as vault
 from .execution import TERMINAL
 from .venue_adapter import Adapter
 from .venue_client_transport import VenueError, require
 from .venue_config import configured_accounts
-from .venue_control import VenueOrder, scoped
+from .venue_control import VenueOrder, guard_identity, scoped
 from .venue_orders import manage
 from .venue_socket import Observation
 
@@ -36,8 +35,7 @@ class Source:
         if self.adapter.demo:
             venue = self.adapter.venue
             conn = connections._connection(self.owner, venue)
-            require(os.getenv(f"FD_SANDBOX_{venue.upper()}_STREAM") == "1"
-                    and conn and Source.sandbox(self.owner, conn) == self, "configuration")
+            require(conn and conn.private_stream and Source.sandbox(self.owner, conn) == self, "configuration")
             return conn.client
         for a in venue_accounts.accounts(self.owner):
             if a.private_stream and Source.live(a) == self:
@@ -54,8 +52,9 @@ class Source:
             client = target
         else:
             require(state.public_quotes, "disabled")
-            client = target.client(write=False)
-            require(await client.identity(write=False) == target.uid, "auth")
+            async with state.db.session_factory() as db, guard_identity(db, target):
+                client = target.client(write=False)
+                require(await client.identity(write=False) == target.uid, "auth")
         self.resolve()
         require(state.exchange_runtime.leader, "disabled")
         return client
@@ -137,24 +136,15 @@ class Source:
         return settled
 
 
-def demo_enabled(venue):
-    return os.getenv(f"FD_SANDBOX_{venue.upper()}_STREAM") == "1"
-
-
 async def sources(state):
     wanted = set()
     if state.public_quotes:
-        wanted.update(Source.live(a) for a in configured_accounts() if a.private_stream)
+        wanted.update(Source.live(a) for a in configured_accounts() if a.private_stream and a.has_reader)
     for venue in ("okx", "binance"):
-        if not demo_enabled(venue):
-            continue
-        try:
-            owner = UUID(os.getenv(f"FD_SANDBOX_{venue.upper()}_OWNER", ""))
-        except ValueError:
-            continue
-        conn = connections._connection(owner, venue)
-        if conn:
-            wanted.add(Source.sandbox(owner, conn))
+        for owner in vault.demo_owners(venue):
+            conn = connections._connection(owner, venue)
+            if conn and conn.private_stream:
+                wanted.add(Source.sandbox(owner, conn))
     if not wanted:
         return set()
     async with state.db.session_factory() as db:

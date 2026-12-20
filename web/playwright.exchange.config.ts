@@ -20,7 +20,7 @@ export default defineConfig({
     cwd: "..",
     env: {
       PAPER_DATABASE_URL: database, PAPER_TOTP_KEY: randomBytes(32).toString("base64").replaceAll("+", "-").replaceAll("/", "_"),
-      FD_VENUE_ACCOUNTS_FILE: "", FD_VENUE_EXECUTION: "0", FD_VENUE_EVIDENCE_FILE: "",
+      FD_EXCHANGE_VAULT: "", FD_VENUE_ACCOUNTS_FILE: "", FD_VENUE_EXECUTION: "0", FD_VENUE_EVIDENCE_FILE: "",
       ...Object.fromEntries(["BINANCE", "OKX"].flatMap((market) =>
         Object.entries({
           OWNER: "", KEY: "", SECRET: "", PASSPHRASE: "", ENABLED: "0", STREAM: "0",

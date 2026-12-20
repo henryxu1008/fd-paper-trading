@@ -89,6 +89,7 @@ export function TradeReport({ report, wallet, children }: {
   return <div className="wallet trade-report">
     <header className="page-top"><h1>{titles[report]}</h1>
       <div className="wallet-links">
+        {orders && <Link className="outline" to="/order-center">{t("统一订单", "Unified orders")}</Link>}
         <Link className="outline" to={{ pathname: "/journal", search: journal.toString() }}>{t("交易日志", "Trading journal")}</Link>
         <Link className="outline" to={{ pathname: "/" + other, search: common.toString() }}>
           {titles[other]}<IconArrowRight size={15} />

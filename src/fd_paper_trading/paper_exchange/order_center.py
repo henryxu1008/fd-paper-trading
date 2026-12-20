@@ -1,0 +1,146 @@
+"""Read-only order lifecycles. Recovery belongs to the original execution routes."""
+from decimal import Decimal, localcontext
+
+from sqlalchemy import and_, func, or_, select, tuple_
+
+from ..api.errors import APIError
+from . import access, connections, order_index, review
+from .matching import FILLS
+from .order_history import OrderChange
+from .venue_accounts import VenueEvent
+from .venue_client import VenueError
+from .venue_config import accounts
+
+PUBLIC = (
+    "origin", "reference", "environment", "venue", "site", "account", "current_account",
+    "symbol", "product", "side", "source", "status", "active", "price", "quantity", "filled",
+    "client_id", "venue_order_id", "updated_at", "attention", "recoverable",
+)
+
+
+def _directory(owner):
+    try:
+        live = accounts(owner)
+    except VenueError:
+        # Broken operator configuration cannot strand the paper ledger or
+        # grant a lookup to a different live account.
+        live = []
+    rows = [(False, a.binding, a.venue, a.site, a.id, a.has_reader) for a in live]
+    for venue in ("okx", "binance"):
+        if conn := connections._connection(owner, venue):
+            rows.append((True, conn.binding, venue, conn.client.adapter.site, None, True))
+    return rows
+
+
+def _summary(row, local):
+    result = {key: row[key] for key in PUBLIC}
+    if local:
+        result.update(price=local["limit_price"] or local["price"], filled=local["filled"], quantity=local["quantity"])
+    result["busy"] = bool(row.busy_until and row.busy_until > access.now())
+    return result
+
+
+async def page(exchange, filters):
+    owner = exchange.user_id
+    directory = _directory(owner)
+    r = order_index.index(exchange, directory).c
+    query = select(*r)
+    for key in ("environment", "venue", "symbol", "source"):
+        if value := getattr(filters, key):
+            query = query.where(r[key] == value)
+    if filters.account:
+        query = query.where(func.coalesce(r.current_account, r.account) == filters.account)
+    if filters.q:
+        query = query.where(or_(r.reference == filters.q, r.client_id == filters.q, r.venue_order_id == filters.q))
+    if filters.view == "attention":
+        query = query.where(r.attention.is_not(None))
+    elif filters.view != "all":
+        query = query.where(r.active == (filters.view == "open"))
+    if filters.before:
+        stamp, origin, reference = filters.before.split(".")
+        query = query.where(tuple_(r.updated_at, r.origin, r.reference) < (int(stamp), origin, reference))
+    query = query.order_by(r.updated_at.desc(), r.origin.desc(), r.reference.desc()).limit(filters.limit + 1)
+    rows = (await exchange.session.execute(query)).mappings().all()
+    before = None
+    if len(rows) > filters.limit:
+        rows = rows[:-1]
+        last = rows[-1]
+        before = f"{last.updated_at}.{last.origin}.{last.reference}"
+    local = await review.selected_orders(exchange, [r.reference for r in rows if r.origin == "paper"])
+    return dict(
+        owner_id=owner, before=before, accounts=sorted(name for demo, _, _, _, name, _ in directory if not demo),
+        items=[_summary(r, local.get(r.reference) if r.origin == "paper" else None) for r in rows],
+    )
+
+
+def _paper_history(order):
+    events = []
+    for e in order["entries"]:
+        fee = Decimal(e["fee"]).copy_negate() if e.get("fee") is not None else None
+        events.append(dict(
+            at=e["time"], operation="ledger", kind=e["kind"], event_id=str(e["sequence"]),
+            quantity=e.get("quantity"), price=e.get("price"), fill=e["kind"] in FILLS,
+            fee=format(fee, "f") if fee is not None else None, fee_asset="USDT" if fee is not None else None,
+            levels=[dict(quantity=l["quantity"], price=l["price"]) for l in e.get("fills") or ()],
+        ))
+    return events
+
+
+async def _remote_history(exchange, row):
+    change = OrderChange
+    keys = [and_(change.origin == row.origin, change.reference == row.reference)]
+    if row.imported:
+        keys.append(and_(change.origin == "imported", change.reference == row.imported))
+    changes = await exchange.session.scalars(select(change).where(
+        change.owner == exchange.user_id, or_(*keys),
+    ).order_by(change.id))
+    events = [c.public() for c in changes]
+    if row.environment != "live" or row.ambiguous or not row.venue_order_id:
+        return events
+    # Exchange fill IDs are scoped by account and market. Never assign an
+    # unlinked trade or count a cumulative order observation as a fill.
+    e = VenueEvent
+    d = e.data
+    fills = await exchange.session.scalars(select(d).where(
+        e.user_id == exchange.user_id, e.binding == row.binding, d["kind"].astext == "fill",
+        d["product"].astext == row.product, d["symbol"].astext == row.symbol,
+        d["order_id"].astext == row.venue_order_id, d["side"].astext == row.side,
+    ).order_by(e.at, e.event_key))
+    for fill in fills:
+        if fill["quantity"] is None or Decimal(fill["quantity"]) <= 0:
+            continue
+        events.append(dict(
+            at=fill["at"], event_id=fill["id"], operation="fill", fill=True, price=fill["price"],
+            quantity=fill["quantity"], fee=fill["fee"], fee_asset=fill["fee_asset"],
+        ))
+    return sorted(events, key=lambda item: item["at"])
+
+
+async def detail(exchange, origin, reference):
+    owner = exchange.user_id
+    r = order_index.index(exchange, _directory(owner)).c
+    query = select(*r).where(r.origin == origin, r.reference == reference)
+    row = (await exchange.session.execute(query)).mappings().one_or_none()
+    if not row:
+        raise APIError("not_found", "Order not found", 404)
+    local = None
+    if origin == "paper":
+        local = (await review.selected_orders(exchange, [reference]))[reference]
+        events = _paper_history(local)
+    else:
+        events = await _remote_history(exchange, row)
+    fees = {}
+    attributed = Decimal(0)
+    with localcontext() as ctx:
+        ctx.prec = 110
+        for e in events:
+            if e.get("fill") and e.get("quantity"):
+                attributed += Decimal(e["quantity"])
+            if e.get("fee") is not None and e.get("fee_asset"):
+                asset = e["fee_asset"]
+                fees[asset] = fees.get(asset, Decimal(0)) + Decimal(e["fee"])
+    return dict(
+        owner_id=owner, order=_summary(row, local), events=events,
+        attributed=local["filled"] if local else format(attributed, "f") if row.environment == "live" else None,
+        fees=[dict(asset=k, amount=format(v, "f")) for k, v in sorted(fees.items())],
+    )

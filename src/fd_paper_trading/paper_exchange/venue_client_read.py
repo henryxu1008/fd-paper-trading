@@ -89,7 +89,10 @@ def _event(row, symbol, product, kind, binance):
         cumulative = row.get("executedQty" if binance else "accFillSz")
         if cumulative is not None:
             event["filled"] = _num(cumulative)
-    if product == "spot" and kind == "fill":
+        client = row.get("clientOrderId" if binance else "clOrdId")
+        if isinstance(client, str) and re.fullmatch(r"[a-f0-9]{32}", client):
+            event["client_id"] = client
+    if kind == "fill":
         # Trade IDs, bill IDs and client IDs are not venue order IDs. Never
         # infer a link when the venue omits its assigned order identifier.
         order_id = row.get("orderId" if binance else "ordId")
