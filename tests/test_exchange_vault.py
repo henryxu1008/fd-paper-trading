@@ -110,10 +110,14 @@ async def test_fail_closed_on_lease_loss_expiry_and_policy_edits(memory, monkeyp
     now = int(time.time())
     p, = publish("public", external(expires_at=now + 3600), inputs=pair()).profiles
     with monkeypatch.context() as m:
-        m.setattr(runtime, "monotonic", lambda: 5)
+        start = 50.0015
+        clock = start
+        m.setattr(runtime, "monotonic", lambda: clock)
         await runtime.refresh(True)
         first, = accounts(p.owner)
-        m.setattr(runtime, "monotonic", lambda: 5 + runtime.MAX_AGE)
+        clock = start + runtime.MAX_AGE - 0.000001
+        assert accounts(p.owner)[0].has_reader
+        clock = start + runtime.MAX_AGE
         assert not accounts(p.owner)[0].has_reader
         await runtime.refresh(True)
         assert first.key_id() != accounts(p.owner)[0].key_id()

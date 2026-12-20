@@ -83,11 +83,11 @@ async def refresh(public_quotes: bool):
         if _mode() != expected or store.load(expected).profiles != profiles:
             raise VaultError("configuration")
         finished = monotonic()
-        if finished - started >= MAX_AGE:
+        if finished >= started + MAX_AGE:
             raise VaultError("configuration")
         # The old lease must still be valid *after* the OS unlock completes.
         # Crossing a gap cannot restore an earlier review or execution grant.
-        if previous and previous[0] == expected and finished - previous[1] < MAX_AGE:
+        if previous and previous[0] == expected and finished < previous[1] + MAX_AGE:
             for p, session in results.items():
                 old = previous[2].get(p)
                 if old and old.status == "ready" and old.values == session.values:
@@ -103,7 +103,7 @@ def sessions() -> list[Session]:
     mode = _mode()
     profiles = store.load(mode).profiles
     current = _snapshot
-    fresh = current and current[0] == mode and monotonic() - current[1] < MAX_AGE
+    fresh = current and current[0] == mode and monotonic() < current[1] + MAX_AGE
     rows = []
     for p in profiles:
         if p.revoked:

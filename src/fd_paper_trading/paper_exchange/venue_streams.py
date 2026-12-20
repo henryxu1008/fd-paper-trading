@@ -29,7 +29,9 @@ class Stream:
     def status(self):
         phase = self.phase
         last_check = self.last_ok if self.last_ok is not None else self.started
-        if phase in ("connecting", "recovering", "live") and monotonic() - last_check >= STALE:
+        # Compare the deadline itself. Subtracting two monotonic readings
+        # can round the elapsed time just below the expiry boundary.
+        if phase in ("connecting", "recovering", "live") and monotonic() >= last_check + STALE:
             phase = "delayed"
         return dict(phase=phase, synced_at=self.synced_at, last_event=self.last_event,
                     reconnects=self.reconnects, updates=self.updates)
