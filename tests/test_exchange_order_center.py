@@ -1,8 +1,14 @@
 """Real isolated PostgreSQL, in-process HTTP, no exchange network or credential store."""
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
+
+from sqlalchemy import text
+
+from fd_paper_trading.api.routes.exchange_order_center import Filters
+from fd_paper_trading.paper_exchange import order_center
 
 from fd_paper_trading.paper_exchange.sandbox import SandboxError, Snapshot
+from fd_paper_trading.paper_exchange.service import Exchange
 from fd_paper_trading.paper_exchange.venue_client import VenueError
 from test_exchange_connections import BINANCE, VERIFY, call, configure as enable, intent, remote
 from test_exchange_developer import api, auth, payload
@@ -121,6 +127,36 @@ def remote_order(**changes):
 
 def fill(**changes):
     return event("fill", **(dict(id="77", order_id="42", product="spot", quantity="0.001", price="50000") | changes))
+
+
+async def test_overlapping_reports_only_append_real_transitions(account):
+    v = account
+
+    async def report(offset, status, amount):
+        v.client_stub.read.return_value.update(events=[
+            remote_order(at=1790000000 + offset, status=status, filled=amount),
+        ])
+        await post(v, "sync")
+
+    await report(0, "partial", "0.0004")
+    row, = (await read(v, environment="live"))["items"]
+    path = "/imported/" + row["reference"]
+    await report(1, "partial", "0.0004")
+    await report(2, "partial", "0.000400")
+    await report(3, "open", "0")
+    await report(4, "partial", None)
+    await report(5, "partial", "0.0003")
+    details = await read(v, path)
+    assert len(details["events"]) == 1
+    assert details["order"]["status"] == "partial" and Decimal(details["order"]["filled"]) == Decimal("0.0004")
+    await report(6, "partial", "0.0007")
+    await report(7, "filled", "0.001")
+    await report(8, "filled", "0.0010")
+    details = await read(v, path)
+    assert [(e["operation"], e["status"], e["filled"]) for e in details["events"]] == [
+        ("sync", "partial", "0.0004"), ("sync", "partial", "0.0007"), ("sync", "filled", "0.001"),
+    ]
+    assert (await desk(v))["matched"]
 
 
 async def test_live_import_exact_ids_fees_and_duplicate_sync_with_same_number_in_two_products(armed):
@@ -267,6 +303,67 @@ async def test_history_gap_recovery_and_bad_client_link_stay_read_only(account):
     assert [e["operation"] for e in details["events"] if not e.get("fill")] == ["sync", "gap", "sync"]
     v.client_stub.place.assert_not_called()
     v.client_stub.cancel.assert_not_called()
+
+
+async def test_first_bulk_history_sync_populates_statistics_and_keeps_page_links(account):
+    v = account
+    v.client_stub.read.return_value.update(events=[
+        remote_order(id=str(n), at=1790000000 + n) for n in range(1, 1001)
+    ])
+    await post(v, "sync")
+    async with v.state.db.session_factory() as db:
+        stats = await db.scalars(text("""
+            SELECT reltuples FROM pg_class WHERE oid IN
+              ('exchange_venue_events'::regclass, 'exchange_venue_order_changes'::regclass)
+        """))
+        assert all(size >= 1000 for size in stats)
+    first = await read(v, environment="live", limit=1)
+    second = await read(v, environment="live", limit=1, before=first["before"])
+    assert [p["items"][0]["venue_order_id"] for p in (first, second)] == ["1000", "999"]
+
+
+async def test_busy_market_links_each_fill_once_before_keyset_pagination(venue):
+    uid = UUID((await read(venue))["owner_id"])
+    async with venue.app.state.db.session_factory() as db:
+        exchange = Exchange(db, uid, lambda: NOW)
+        # Thousands of observations on the same market used to make even
+        # a single detail lookup compare all pairs of native IDs.
+        await db.execute(text("""
+            INSERT INTO exchange_venue_orders
+                (owner, request_id, binding, client_id, venue_order_id, fields, notional,
+                 status, filled, created_at, busy_until, revision)
+            SELECT :owner, gen_random_uuid(), 'isolated', replace(gen_random_uuid()::text, '-', ''), n::text,
+                jsonb_build_object('product','spot','symbol','BTCUSDT','side','BUY','price','50000','quantity','1'),
+                50000, 'filled', '1', 1780000000 + n, 0, 1
+            FROM generate_series(1, 5000) n
+        """), {"owner": uid})
+        await db.execute(text("""
+            INSERT INTO exchange_venue_events (user_id, binding, event_key, at, data)
+            SELECT owner, binding, kind || ':spot:BTCUSDT:' || venue_order_id, created_at,
+                fields || jsonb_build_object('at', created_at, 'kind', kind, 'status','filled','filled','1',
+                    'order_id', venue_order_id, 'id', venue_order_id, 'fee','-0.5','fee_asset','USDT')
+            FROM exchange_venue_orders CROSS JOIN (VALUES ('order'), ('fill')) AS kinds(kind) WHERE owner = :owner
+        """), {"owner": uid})
+        await db.execute(text("""
+            INSERT INTO exchange_venue_order_changes
+                (owner, origin, reference, venue, site, account, operation, at, status, filled, venue_order_id)
+            SELECT owner, 'live', request_id::text, 'okx', 'global', 'bulk', 'submit', created_at,
+                status, filled, venue_order_id FROM exchange_venue_orders WHERE owner = :owner
+        """), {"owner": uid})
+        # Match the restore path. Before ANALYZE the planner estimates just
+        # one receipt for an account that has been bulk-loaded from scratch.
+        await db.execute(text("ANALYZE exchange_venue_events, exchange_venue_order_changes, exchange_venue_orders"))
+        # Use a generous circuit breaker, not a wall-clock performance assertion.
+        await db.execute(text("SET LOCAL statement_timeout = '10s'"))
+        first = await order_center.page(exchange, Filters())
+        second = await order_center.page(exchange, Filters(before=first["before"]))
+        rows = first["items"] + second["items"]
+        assert [int(r["venue_order_id"]) for r in rows] == list(range(5000, 4940, -1))
+        assert all(r["origin"] == "live" and not r["attention"] and r["account"] == "bulk" for r in rows)
+        detail = await order_center.detail(exchange, "live", rows[0]["reference"])
+        assert detail["order"] == rows[0] and detail["attributed"] == "1"
+        assert detail["fees"] == [{"asset": "USDT", "amount": "-0.5"}]
+        assert len(detail["events"]) == 2
 
 
 def test_swap_order_ids_are_only_taken_from_explicit_native_order_id():

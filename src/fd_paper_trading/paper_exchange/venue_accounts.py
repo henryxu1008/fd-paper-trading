@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import BigInteger, ForeignKey, Index, String, or_, select
+from sqlalchemy import BigInteger, ForeignKey, Index, String, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -218,10 +218,11 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
         needed,
     ))
     saved = {row.event_key: row for row in rows}
+    existing = len(saved)
     matched = True
     for key in saved.keys() - keys:
         row = saved[key]
-        before = row.data["status"], row.data.get("filled")
+        before = order_history.imported_state(row.data)
         row.data = {**row.data, "status": "unknown"}
         order_history.imported_change(db, account, row, before, missing=True)
         matched = False
@@ -229,7 +230,7 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
     for key, event in incoming:
         data = event.model_dump()
         row = saved.get(key)
-        before = (row.data["status"], row.data.get("filled")) if row else None
+        before = order_history.imported_state(row.data) if row else None
         if event.kind == "order":
             if row and row.data.get("request_id"):
                 data["request_id"] = row.data["request_id"]
@@ -251,23 +252,35 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
             if event.kind != "order":
                 matched = False
             elif event.at >= row.at:
-                before = row.data["status"]
+                previous_status, previous_filled = before
+                _, filled = order_history.imported_state(data)
                 # Stored timestamps are in seconds. A late open may have the
                 # same timestamp as a partial or terminal fill. Never regress it.
-                if (row.data.get("filled") and event.filled is not None
-                        and Decimal(event.filled) < Decimal(row.data["filled"])):
+                if previous_filled is not None and (filled is None or filled < previous_filled):
                     matched = False
-                elif before == "partial" and event.status == "open":
+                elif previous_status == "partial" and event.status == "open":
                     matched = False
-                elif before in ("open", "partial", "unknown"):
+                elif previous_status in ("open", "partial", "unknown"):
                     row.data, row.at = data, event.at
-                elif all(data.get(k) == v for k, v in row.data.items()) and (
-                    data.keys() - row.data.keys() <= {"filled", "request_id"}
-                ):
-                    row.data = data
+                elif (all(data.get(k) == v for k, v in row.data.items() if k not in ("filled", "at"))
+                      and (previous_filled is None or previous_filled == filled)
+                      and data.keys() - row.data.keys() <= {"filled", "request_id"}):
+                    # Keep terminal evidence stable. Only enrich a missing
+                    # cumulative amount or a newly verified client link.
+                    row.data = {**data, **row.data}
                 else:
                     matched = False
         order_history.imported_change(db, account, row, before)
+    if len(saved) - existing >= 1000:
+        # On a first bulk import, autoanalyze may be a minute away. Keep
+        # owner selectivity current before the first order-center read.
+        # Skip contended tables and avoid sampling raw event JSON.
+        await db.flush()
+        await db.execute(text("""
+            ANALYZE (SKIP_LOCKED)
+              exchange_venue_events (user_id, binding, event_key, at),
+              exchange_venue_order_changes (owner, origin, reference, id)
+        """))
     return matched
 
 

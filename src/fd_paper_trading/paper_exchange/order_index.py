@@ -69,19 +69,26 @@ def _external(owner):
     d = h.data
     # Trust a native order ID within its exact market, or the validated
     # request link stored during import when the acknowledgement was lost.
-    match = and_(
-        h.binding == v.binding, d["product"].astext == f["product"].astext,
-        d["symbol"].astext == f["symbol"].astext,
-        or_(d["id"].astext == v.venue_order_id, and_(
-            v.venue_order_id.is_(None), d["request_id"].astext == cast(v.request_id, String),
-        )),
-    )
+    def match(key):
+        return select(v.request_id, h.ref, h.at, h.data).select_from(v).join(history, and_(
+            h.binding == v.binding, d["product"].astext == f["product"].astext,
+            d["symbol"].astext == f["symbol"].astext, key,
+        )).where(v.owner == owner)
+
+    # Keep disjoint equality joins. An OR on the two IDs made PostgreSQL
+    # compare every intent to every observation on a busy market.
+    pairs = union_all(
+        match(d["id"].astext == v.venue_order_id).where(v.venue_order_id.is_not(None)),
+        match(d["request_id"].astext == cast(v.request_id, String)).where(
+            v.venue_order_id.is_(None), d["request_id"].astext.is_not(None),
+        ),
+    ).subquery().c
     links = select(
-        v.request_id, h.ref, h.at, h.data,
-        func.count().over(partition_by=v.request_id).label("observations"),
-        func.count().over(partition_by=h.ref).label("intents"),
-        func.row_number().over(partition_by=v.request_id, order_by=h.ref).label("position"),
-    ).select_from(v).join(history, match).where(v.owner == owner).cte()
+        *pairs,
+        func.count().over(partition_by=pairs.request_id).label("observations"),
+        func.count().over(partition_by=pairs.ref).label("intents"),
+        func.row_number().over(partition_by=pairs.request_id, order_by=pairs.ref).label("position"),
+    ).cte()
     link = links.c
     obs = link.data
     # Independent acknowledgements can conflict before the matching order

@@ -1,4 +1,5 @@
 """Append-only order evidence, committed with the source order or history import."""
+from decimal import Decimal
 from hashlib import sha256
 from uuid import UUID
 
@@ -40,9 +41,19 @@ def imported_ref(event):
     return func.encode(func.sha256(func.convert_to(key, "UTF8")), "hex")
 
 
+def _amount(filled):
+    # Wire precision can vary between REST, stream and repeated observations.
+    # A missing cumulative quantity is not an observed zero.
+    return Decimal(filled) if filled is not None else None
+
+
+def imported_state(data):
+    return data["status"], _amount(data.get("filled"))
+
+
 def imported_change(db, account, event, before, *, missing=False):
     data = event.data
-    if data["kind"] != "order" or before == (data["status"], data.get("filled")):
+    if data["kind"] != "order" or before == imported_state(data):
         return
     db.add(OrderChange(
         owner=account.owner, origin="imported", reference=imported_ref(event),
@@ -53,7 +64,7 @@ def imported_change(db, account, event, before, *, missing=False):
 
 
 def state_of(row):
-    return row.status, row.filled, row.venue_order_id
+    return row.status, _amount(row.filled), row.venue_order_id
 
 
 def record(db, row, adapter, operation, account=None):

@@ -222,6 +222,8 @@ def drill(directory):
         must_reject(lambda: verify(read(damaged_db, box, VENUE), VENUE, factor_key))
         old_cash = sandbox.sql("SELECT available FROM exchange_wallets")
         saved = sandbox.activate(dump)
+        assert sandbox.sql("SELECT EXISTS (SELECT 1 FROM pg_stats WHERE schemaname = 'public' "
+                           "AND tablename = 'exchange_venue_orders' AND attname = 'owner')") == "t"
         assert sandbox.sql("SELECT available FROM exchange_wallets", saved) == old_cash
         assert sandbox.sql("SELECT available FROM exchange_wallets") != old_cash
         assert sandbox.sql("SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL", saved) == "1"

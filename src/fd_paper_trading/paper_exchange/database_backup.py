@@ -84,6 +84,9 @@ class Instance:
         _docker("exec", "-i", self.container, "pg_restore", "-U", "postgres", "-d", database,
                 "--no-owner", "--no-privileges", "--exit-on-error", "--single-transaction", data=dump)
         self.require_source(database)
+        # pg_restore on PostgreSQL 17 does not repopulate planner statistics.
+        # Refresh staging before reconciliation or activation, while offline.
+        self.sql("ANALYZE", database)
 
     def activate(self, dump):
         self.require_source()
