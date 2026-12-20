@@ -165,7 +165,10 @@ async def overview(db, state) -> dict:
             quotes["closed"] += 1
         else:
             quotes["open" if row["open"] else "stale"] += 1
+    from .supervision import summary
+
     platform = state.exchange_runtime.snapshot()
+    platform["services"] = await summary(db)
     job = platform["jobs"]["settlement"]
     cycle = ({"at": job["at"], "wallets": job["processed"], "duration_ms": job["duration_ms"],
               "failures": job["failed"]} if job["runs"] else None)

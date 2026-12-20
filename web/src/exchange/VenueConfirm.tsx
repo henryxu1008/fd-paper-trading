@@ -11,6 +11,10 @@ import { NativeSummary } from "./VenueNative";
 function Terms({ action }: { action: Action }) {
   const t = useT(), w = liveText(t);
   switch (action.kind) {
+    case "recovery": return <>
+      <p>{w("holdSteps")}</p>
+      {!!action.review.missing_orders && <p className="down">{w("absentOrders")} · {action.review.missing_orders}</p>}
+    </>;
     case "check_keys": return <p>{w("keysHint")}</p>;
     case "disarm": return <p>{w("disarmHint")}</p>;
     case "arm": return <><p>{w("armHint")}</p><p>{w("restarts")}</p></>;
@@ -62,20 +66,23 @@ export function VenueConfirm({ account, email, action, disabled, busy, close, su
   const [phrase, setPhrase] = useState("");
   const exact = "LIVE " + account.id;
   const typed = challenge(action);
-  const ready = !busy && !disabled && (!typed || phrase === exact);
+  const [reviewed, setReviewed] = useState(false);
+  const restoring = action.kind === "recovery";
+  const readOnly = restoring || action.kind === "check_keys";
+  const ready = !busy && !disabled && (!restoring || reviewed) && (!typed || phrase === exact);
   function confirm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!ready) return;
     const field = event.currentTarget.elements.namedItem("current_password") as HTMLInputElement;
     const current_password = field.value;
     field.value = "";
-    if (action.kind === "check_keys" || action.kind === "disarm") submit({ current_password, review_id: account.review_id });
+    if (readOnly || action.kind === "disarm") submit({ current_password, review_id: account.review_id });
     else submit(typed ? { current_password, confirmation: phrase, review_id: account.review_id } : { current_password });
   }
   return <Dialog title={w(action.kind)} close={close} busy={busy}>
     <form className="money-form credential-form live-confirm" onSubmit={confirm}>
-      <strong className={action.kind === "check_keys" ? "gold" : "down"}>
-        {w(action.kind === "check_keys" ? "readonly" : "risk")} · {accountName(account)}
+      <strong className={readOnly ? "gold" : "down"}>
+        {w(readOnly ? "readonly" : "risk")} · {accountName(account)}
       </strong>
       <Terms action={action} />
       {typed && <>
@@ -85,9 +92,13 @@ export function VenueConfirm({ account, email, action, disabled, busy, close, su
             value={phrase} onChange={e => setPhrase(e.target.value)} />
         </label>
       </>}
+      {restoring && <label className="restore-consent">
+        <input type="checkbox" required checked={reviewed} onChange={event => setReviewed(event.target.checked)} />
+        {w("holdConfirm")}
+      </label>}
       <CurrentPassword email={email} />
       {disabled && !busy && <p role="alert" className="gold">{w("changed")}</p>}
-      <button className={action.kind === "check_keys" ? "primary" : "live-danger"} disabled={!ready}>
+      <button className={readOnly ? "primary" : "live-danger"} disabled={!ready}>
         {w("verify")} · {w(action.kind)}
       </button>
     </form>

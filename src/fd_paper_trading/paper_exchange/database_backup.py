@@ -25,6 +25,7 @@ from sqlalchemy import func, select, text
 from ..persistence.base import create_database
 from .accounting import inspect_wallet
 from .authenticator import Authenticator
+from .restore_seal import SEAL
 from .models import Entry, Holding, Trade, VenueConfig, Wallet
 
 DATABASE = "paper_trading_local"
@@ -88,7 +89,58 @@ class Instance:
         # Refresh staging before reconciliation or activation, while offline.
         self.sql("ANALYZE", database)
 
-    def activate(self, dump):
+    def _gaps(self, staged):
+        """Stream identifiers and wallet cursors only. Never copy orders or authority from the old DB."""
+        inventory = "SELECT user_id,NULL::text,NULL::uuid,sequence::bigint FROM exchange_wallets"
+        if self.sql("SELECT to_regclass('exchange_venue_orders') IS NOT NULL") == "t":
+            inventory += " UNION ALL SELECT owner,binding::text,request_id,NULL::bigint FROM exchange_venue_orders"
+        missing = "p.binding IS NOT NULL"
+        if self.sql("SELECT to_regclass('exchange_venue_orders') IS NOT NULL", staged) == "t":
+            missing += """ AND NOT EXISTS (SELECT FROM exchange_venue_orders o
+                WHERE (o.owner,o.binding,o.request_id)=(p.owner,p.binding,p.request_id))"""
+        compare = f"""
+            CREATE TEMP TABLE absent AS SELECT p.owner,p.binding,count(*) AS n
+                FROM prior p WHERE {missing} GROUP BY p.owner,p.binding;
+            INSERT INTO exchange_work.recovery AS r
+                (owner,binding,recovery_id,started_at,pending,after_revision,missing_orders)
+            SELECT a.owner,a.binding,gen_random_uuid(),extract(epoch FROM now())::bigint,ARRAY[]::uuid[],0,a.n
+                FROM absent a JOIN users u ON u.id=a.owner
+            ON CONFLICT (owner,binding) DO UPDATE
+                SET missing_orders=greatest(r.missing_orders, EXCLUDED.missing_orders);
+            SELECT json_build_object(
+                'missing_entries', (SELECT coalesce(sum(greatest(p.seq-coalesce(w.sequence,0),0)),0)
+                    FROM prior p LEFT JOIN exchange_wallets w ON p.owner=w.user_id WHERE p.seq IS NOT NULL),
+                'missing_orders', (SELECT coalesce(sum(n),0) FROM absent),
+                'unassigned_orders', (SELECT coalesce(sum(n),0) FROM absent a
+                    WHERE NOT EXISTS (SELECT FROM users u WHERE u.id=a.owner)),
+                'held_accounts', (SELECT count(*) FROM exchange_work.recovery)
+            );
+        """
+        # Same cluster and scalar column types. COPY streams into a temporary
+        # table without putting any row data in arguments, files or logs.
+        psql = ["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d"]
+        with subprocess.Popen(["docker", "exec", self.container, *psql, DATABASE, "-c",
+                               f"COPY ({inventory}) TO STDOUT WITH (FORMAT binary)"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as source:
+            try:
+                result = subprocess.run([
+                    "docker", "exec", "-i", self.container, *psql, staged,
+                    "-c", "CREATE TEMP TABLE prior(owner uuid,binding text,request_id uuid,seq bigint)",
+                    "-c", "COPY prior FROM STDIN WITH (FORMAT binary)", "-c", compare,
+                ], stdin=source.stdout, capture_output=True, timeout=300)
+            finally:
+                source.stdout.close()
+                if source.poll() is None:
+                    try:
+                        source.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        source.kill()
+            if source.returncode != 0 or result.returncode != 0:
+                raise BackupError("Could not compare the old and staged venue.")
+        return json.loads(result.stdout)
+
+    def activate(self, dump, *, measurements=None):
+        started = time.monotonic()
         self.require_source()
         self.require_offline()
         tag = uuid4().hex
@@ -137,13 +189,15 @@ class Instance:
                 DELETE FROM exchange_recovery;
                 DELETE FROM exchange_authenticators WHERE last_counter IS NULL;
                 UPDATE exchange_authenticators SET backup_digests = '{}';
-                COMMIT;
-            """, staged)
+            """ + SEAL + "COMMIT;", staged)
+            gaps = self._gaps(staged)
             self.require_offline()
             self.sql(f'BEGIN; ALTER DATABASE {DATABASE} RENAME TO "{saved}"; '
                      f'ALTER DATABASE "{staged}" RENAME TO {DATABASE}; COMMIT', "postgres")
         except (BackupError, subprocess.SubprocessError) as exc:
             raise BackupError(f"Activation did not complete normally. Inspect {staged} and {saved} before retrying.") from exc
+        if measurements is not None:
+            measurements.update(gaps, activation_ms=round((time.monotonic() - started) * 1000))
         return saved
 
 
@@ -298,8 +352,10 @@ def main():
     result = verify(dump, source, factor_key)
     print("Isolated restore and reconciliation passed", json.dumps(result))
     if args.action == "apply":
-        saved = local_instance(args.public).activate(dump)
+        measurements = {}
+        saved = local_instance(args.public).activate(dump, measurements=measurements)
         print(f"Activated verified backup. Previous database retained as {saved}.")
+        print("Review gaps and reconcile before enabling execution", json.dumps(measurements))
 
 
 if __name__ == "__main__":

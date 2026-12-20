@@ -1,0 +1,268 @@
+"""Offline-only release and load probes used by verify-paper-recovery.py."""
+import asyncio
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+from contextlib import asynccontextmanager
+from math import ceil
+from pathlib import Path
+from time import perf_counter
+from uuid import uuid4
+from zipfile import ZipFile
+
+import httpx
+
+BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
+VENUE = "local_synthetic"
+TICK = 1797840082
+
+
+def elapsed(start):
+    return round((perf_counter() - start) * 1000)
+
+
+@asynccontextmanager
+async def application(url, *, lifespan=False, factor=None):
+    from fd_paper_trading.api.app import create_app
+    from fd_paper_trading.persistence.base import init_db
+
+    app = create_app(database_url=url, paper_only=True, paper_exchange=True)
+    state = app.state
+    state.exchange_clock = lambda: TICK
+    state.exchange_factor_key = factor
+    try:
+        await init_db(state.db)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            if lifespan:
+                async with app.router.lifespan_context(app):
+                    yield state, client
+            else:
+                yield state, client
+    finally:
+        if not lifespan:
+            await state.exchange_runtime.stop()
+            await state.exchange_lab.close()
+            state.telemetry.provider.shutdown()
+        await state.db.engine.dispose()
+
+
+async def login(client, user):
+    response = await client.post("/api/v1/auth/login", json=user)
+    response.raise_for_status()
+    return {"Authorization": "Bearer " + response.json()["access_token"]}
+
+
+async def burst_and_failover(url):
+    """Use the normal API limits. Repeat every write on both sides of a leader failure."""
+    from sqlalchemy import text
+
+    async with application(url) as (primary, client), application(url) as (standby, replacement):
+        first, second = primary.exchange_runtime, standby.exchange_runtime
+        retired = asyncio.Event()
+        first.on_loss = retired.set
+        await first.wait_for_leadership()
+        users, headers, commands = [], [], []
+        for _ in range(4):
+            user = dict(email=f"test-{uuid4().hex}@example.invalid", password=secrets.token_hex(16))
+            (await client.post("/api/v1/auth/register", json=user)).raise_for_status()
+            users.append(user)
+            headers.append(await login(client, user))
+            commands.extend((len(users) - 1, dict(symbol="BTCUSDT", product="spot", side="BUY", quantity="0.02",
+                            quoted_at=TICK, request_id=str(uuid4()), limit_price="100", post_only=True))
+                            for _ in range(3))
+
+        times = []
+        orders = "/api/v1/exchange/orders"
+
+        async def request(transport, i, body):
+            start = perf_counter()
+            result = await transport.post(orders, headers=headers[i], json=body)
+            times.append(elapsed(start))
+            if result.is_error:
+                raise RuntimeError(f"Synthetic order HTTP {result.status_code} {result.json().get('error', {}).get('code')}")
+
+        async def burst(transport):
+            await asyncio.gather(*(request(transport, i, body) for i, body in commands * 4))
+
+        async def effects():
+            async with standby.db.engine.connect() as db:
+                rows = await db.execute(text("SELECT request_id FROM exchange_entries WHERE request_id IS NOT NULL"))
+                return sorted(str(r[0]) for r in rows)
+
+        original = set(await effects())
+        expected = sorted(body["request_id"] for _, body in commands)
+        await burst(client)
+        assert [key for key in await effects() if key not in original] == expected
+        follower = asyncio.create_task(second.wait_for_leadership(.05))
+        try:
+            await asyncio.sleep(.12)
+            assert not follower.done() and not second.leader
+            start = perf_counter()
+            first._connection.terminate()
+            await asyncio.wait_for(retired.wait(), 5)
+            await asyncio.wait_for(follower, 10)
+            assert second.leader and not first.leader
+            (await replacement.get("/api/v1/exchange/markets")).raise_for_status()
+            duration = elapsed(start)
+            old = await client.post(orders, headers=headers[0], json=commands[0][1])
+            assert old.status_code == 503
+            headers[:] = [await login(replacement, user) for user in users]
+            await burst(replacement)
+            actual = [key for key in await effects() if key not in original]
+            assert actual == expected
+            for auth in headers:
+                summary = await replacement.post("/api/v1/exchange/accounting/reconcile", headers=auth)
+                assert summary.json()["ok"]
+        finally:
+            follower.cancel()
+            await asyncio.gather(follower, return_exceptions=True)
+        times.sort()
+        return {
+            "peak": dict(concurrency=len(commands) * 4, requests=len(times), errors=0,
+                         ledger_effects=len(actual), p50_ms=times[ceil(len(times) * .50) - 1],
+                         p95_ms=times[ceil(len(times) * .95) - 1], p99_ms=times[ceil(len(times) * .99) - 1]),
+            "failover": dict(nodes=2, duration_ms=duration, duplicates=len(actual) - len(set(actual)),
+                             previous_http=old.status_code, disposition="taken_over"),
+        }
+
+
+def drill_env():
+    env = {k: v for k, v in os.environ.items() if k.upper() in {
+        "SYSTEMROOT", "PATH", "TEMP", "TMP", "WINDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "VIRTUAL_ENV",
+    }}
+    env.update(FD_VENUE_EXECUTION="0", LIVE_PRODUCTION_ENABLED="0", LIVE_KILL_SWITCH="1",
+               FD_EXCHANGE_VAULT="", FD_VENUE_ACCOUNTS_FILE="")
+    return env
+
+
+async def process_failover(directory, url, factor):
+    """Require a real second launcher to take over the same loopback endpoint."""
+    async with application(url):
+        pass  # create an empty, current, synthetic database before election
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    dist = directory / "assets"
+    dist.mkdir()
+    (dist / "index.html").write_text("<title>Offline</title>", encoding="utf-8")
+    env = drill_env()
+    env.update(PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"), PAPER_DATABASE_URL=url,
+               PAPER_TOTP_KEY=factor.decode())
+    children = []
+
+    async def start():
+        child = await asyncio.create_subprocess_exec(
+            sys.executable, "-B", "-m", "fd_paper_trading.local_paper", "--exchange", "--standby",
+            "--port", str(port), "--web-dist", str(dist), env=env, cwd=directory,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        children.append(child)
+        return child
+
+    async def serving(client, child):
+        async with asyncio.timeout(45):
+            while child.returncode is None:
+                try:
+                    result = await client.get("/health")
+                    if result.status_code == 200 and result.json().get("quotes") == VENUE:
+                        return
+                except httpx.TransportError:
+                    pass
+                await asyncio.sleep(.1)
+            raise RuntimeError("Isolated launcher exited before it became healthy")
+
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=2) as client:
+            first = await start()
+            await serving(client, first)
+            waiting = await start()
+            async with asyncio.timeout(45):
+                while line := await waiting.stderr.readline():
+                    if b"Standby waiting for scheduler leadership" in line:
+                        break
+                else:
+                    raise RuntimeError("Second launcher did not wait for leadership")
+            assert first.returncode is None and waiting.returncode is None
+            lost = perf_counter()
+            first.kill()  # only the child started above, never a configured service
+            await first.wait()
+            await serving(client, waiting)
+            (await client.get("/api/v1/exchange/markets")).raise_for_status()
+            return elapsed(lost)
+    finally:
+        for child in children:
+            if child.returncode is None:
+                child.kill()
+            await child.wait()
+
+
+async def _revision(url, downgrade):
+    from fd_paper_trading.paper_exchange import migrate
+    from fd_paper_trading.persistence.base import create_database
+
+    db = create_database(url)
+    try:
+        async with db.engine.begin() as conn:
+            if downgrade:
+                assert await migrate.rehearse(conn, VENUE) == migrate.HEAD
+            await migrate.migrate(conn, VENUE, migrate.BASE if downgrade else migrate.HEAD)
+    finally:
+        await db.engine.dispose()
+
+
+def unpack_previous(directory):
+    # Prepare immutable code before touching the disposable environment.
+    archive = directory / "release.zip"
+    subprocess.run(["git", "archive", "--format=zip", "-o", str(archive), BASELINE, "src"],
+                   cwd=Path(__file__).resolve().parents[1], check=True)
+    with ZipFile(archive) as source:
+        source.extractall(directory)
+
+
+def rollback(directory, url, factor, previous):
+    """Roll back a disposable store, smoke the pinned release, then roll forward."""
+    from fd_paper_trading.paper_exchange.database_backup import audit_restored
+
+    expected = asyncio.run(audit_restored(url, VENUE, factor))
+    start = perf_counter()
+    asyncio.run(_revision(url, True))
+    if previous:
+        # Only the pinned, repository-owned version is loaded. Supply the
+        # ephemeral URL and random test key over stdin, never via argv or logs.
+        payload = json.dumps([url, factor.decode(), expected]).encode()
+        result = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve())],
+                                input=payload, timeout=90, capture_output=True, cwd=directory, env=drill_env())
+        if result.returncode:
+            raise RuntimeError("Pinned V5.1 release startup or ledger check failed")
+    duration = elapsed(start)
+    asyncio.run(_revision(url, False))
+    assert asyncio.run(audit_restored(url, VENUE, factor)) == expected
+    return dict(duration_ms=duration, total_ms=elapsed(start), previous=BASELINE if previous else None,
+                disposition="rolled_back" if previous else "schema_only")
+
+
+async def _previous():
+    root = Path.cwd() / "src"
+    sys.path.insert(0, str(root))
+    from fd_paper_trading.paper_exchange import database_backup
+
+    assert Path(database_backup.__file__).resolve().is_relative_to(root.resolve())
+    url, key, expected = json.load(sys.stdin)
+    async with application(url, lifespan=True, factor=key.encode()) as (state, client):
+        runtime = state.exchange_runtime
+        assert runtime.leader and runtime.scheduler.running
+        async with asyncio.timeout(30):
+            while not all(job.runs for job in runtime.cycles.values()):
+                await asyncio.sleep(.05)
+        assert all(job.last_ok is not None for job in runtime.cycles.values())
+        assert (await client.get("/health")).json()["quotes"] == VENUE
+        (await client.get("/api/v1/exchange/markets")).raise_for_status()
+    assert not runtime.leader
+    assert await database_backup.audit_restored(url, VENUE, key.encode()) == expected
+
+
+if __name__ == "__main__":
+    asyncio.run(_previous())

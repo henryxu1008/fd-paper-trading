@@ -4,7 +4,6 @@ import json
 import os
 from contextlib import asynccontextmanager
 from decimal import Decimal
-from pathlib import Path
 from uuid import UUID, uuid4
 
 from sqlalchemy import BigInteger, ForeignKey, Index, Numeric, String, select, text
@@ -12,7 +11,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
-from . import access, venue_accounts
+from . import acceptance, access, recovery_gate, venue_accounts
 from .connections import SandboxOrder
 from .demo_records import latest as demo_result
 from .execution import TERMINAL
@@ -177,7 +176,8 @@ def operator(state):
 def permit(state, a):
     # A new server process, credentials, alias, limits or permissions require a new arm.
     return hashlib.sha256(json.dumps([
-        str(state.exchange_instance), str(a.owner), a.binding, a.id, a.key_id(), a.key_id(write=True),
+        str(state.exchange_instance), str(getattr(getattr(state, "exchange_runtime", None), "lease", None)),
+        str(a.owner), a.binding, a.id, a.key_id(), a.key_id(write=True),
         str(a.max_order), str(a.max_daily), a.max_leverage, a.allow_auto, a.allow_swap, a.private_stream,
     ]).encode()).hexdigest()
 
@@ -233,6 +233,7 @@ async def check_keys(db, state, a, session_id):
         ctl = Control(owner=a.owner, binding=a.binding)
         db.add(ctl)
     attempt = uuid4().hex
+    checked_permit = permit(state, a)
     ctl.keys_version, ctl.keys_checked_at = attempt, None
     audit(db, a, "check_keys")
     await db.commit()
@@ -246,13 +247,13 @@ async def check_keys(db, state, a, session_id):
         failure = exc
     await relock(db, state, a, session_id)
     await db.refresh(ctl)
-    if ctl.keys_version != attempt:
+    if ctl.keys_version != attempt or permit(state, a) != checked_permit:
         raise VenueError("conflict")
     if not failure and not 0 <= access.now() - started <= MAX_AGE:
         failure = VenueError("stale")
     if failure and ctl.permit and failure.code in DENIED:
         revoke(db, ctl)
-    ctl.keys_version = None if failure else permit(state, a)
+    ctl.keys_version = None if failure else checked_permit
     ctl.keys_checked_at = None if failure else started
     audit(db, a, "keys_failed" if failure else "keys_verified")
     await db.commit()
@@ -269,6 +270,8 @@ def require_fresh_stream(state, a):
 
 
 async def ready(db, state, a, *, reduce=False):
+    if await recovery_gate.held(db, a):
+        raise VenueError("unconfirmed")
     if not a.can_write or not operator(state) or not state.public_quotes:
         raise VenueError("disabled")
     snapshot = await venue_accounts.latest(db, a)
@@ -286,9 +289,15 @@ async def ready(db, state, a, *, reduce=False):
     return snapshot
 
 
-async def set_control(db, state, a, activate):
+async def set_control(db, state, a, activate, *, reviewed=None):
     # Caller holds the owner lock. Revocation must work even with a stale snapshot.
     ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
+    if activate:
+        if review_id(state, a, ctl) != reviewed:
+            raise VenueError("conflict")
+        # A permission lookup, a balance read or the commit can outlive a lease.
+        # Never mint a fresh permit for an earlier browser confirmation.
+        approved = permit(state, a)
     if not ctl:
         ctl = Control(owner=a.owner, binding=a.binding)
         db.add(ctl)
@@ -300,7 +309,9 @@ async def set_control(db, state, a, activate):
             raise VenueError("unconfirmed")
         if a.managed and not checked_at(state, a, ctl):
             raise VenueError("permissions")
-        ctl.permit = permit(state, a)
+        if permit(state, a) != approved:
+            raise VenueError("conflict")
+        ctl.permit = approved
     else:
         ctl.permit = None
         ctl.keys_version, ctl.keys_checked_at = None, None
@@ -311,15 +322,5 @@ async def set_control(db, state, a, activate):
 
 
 def manual_evidence():
-    """Operator records are separate from the automated release checks."""
-    path = os.getenv("FD_VENUE_EVIDENCE_FILE")
-    if not path or not Path(path).is_absolute():
-        return {}
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-        return {key: True for key in ("backup", "device")
-                if isinstance(data.get(key), dict) and data[key].get("passed") is True
-                and type(data[key].get("at")) is int and 0 <= access.now() - data[key]["at"] < 30 * 86400
-                and isinstance(data[key].get("reference"), str) and data[key]["reference"].strip()}
-    except (ValueError, OSError, AttributeError):
-        return {}
+    """Compatibility for the original two manual checklist items."""
+    return acceptance.legacy(acceptance.read(), access.now())

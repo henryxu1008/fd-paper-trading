@@ -6,8 +6,22 @@ x-restricted: &restricted
   read_only: true
   restart: unless-stopped
 
+x-service: &service
+  <<: *restricted
+  build:
+    context: .
+    dockerfile: Dockerfile.exchange
+    target: exchange
+  network_mode: service:gateway
+  init: true
+  tmpfs:
+    - /tmp
+  depends_on:
+    roles:
+      condition: service_completed_successfully
+
 services:
-  # All three processes use this network namespace. Only the gateway accepts
+  # API, worker, observer and DB share loopback. Only the gateway accepts
   # bridge traffic. Both PostgreSQL and the API stay on their native loopback.
   gateway:
     <<: *restricted
@@ -38,9 +52,9 @@ services:
     volumes:
       - database:/var/lib/postgresql/data
       - login:/venue-login
+      - socket:/var/run/postgresql
     tmpfs:
       - /tmp
-      - /var/run/postgresql:uid=70,gid=70,mode=0700
     healthcheck:
       test: [CMD-SHELL, "test -s /venue-login/password && pg_isready -h 127.0.0.1 -U venue -d paper_trading_local"]
       interval: 5s
@@ -49,6 +63,7 @@ services:
 
   api:
     <<: *restricted
+    command: ["--accounting-worker"]
     build:
       context: .
       dockerfile: Dockerfile.exchange
@@ -74,6 +89,40 @@ services:
       start_period: 20s
     stop_grace_period: 30s
 
+  roles:
+    <<: *restricted
+    restart: "no"
+    network_mode: none
+    build:
+      context: .
+      dockerfile: Dockerfile.exchange
+      target: database
+    depends_on:
+      api:
+        condition: service_healthy
+    entrypoint: [sh, -c, "umask 077 && exec psql -X -U postgres -d paper_trading_local -f /opt/service-roles.sql"]
+    volumes:
+      - socket:/var/run/postgresql:ro
+      - worker-login:/worker-login
+      - observer-login:/observer-login
+
+  worker:
+    <<: *service
+    environment:
+      EXCHANGE_SERVICE: worker
+      EXCHANGE_QUOTE_SOURCE: "${EXCHANGE_QUOTE_SOURCE:-synthetic}"
+    volumes:
+      - worker-login:/worker-login:ro
+
+  observer:
+    <<: *service
+    command: ["--metrics-port", "9124"]
+    environment:
+      EXCHANGE_SERVICE: observer
+      EXCHANGE_QUOTE_SOURCE: "${EXCHANGE_QUOTE_SOURCE:-synthetic}"
+    volumes:
+      - observer-login:/observer-login:ro
+
 configs:
   gateway:
     file: ./docker/exchange/haproxy.cfg
@@ -82,3 +131,6 @@ volumes:
   database:
   login:
   keys:
+  socket:
+  worker-login:
+  observer-login:

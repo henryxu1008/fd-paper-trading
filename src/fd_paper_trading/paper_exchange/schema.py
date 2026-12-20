@@ -1,4 +1,4 @@
-"""Additive upgrades exclusively for the loopback exchange, outside shared Alembic."""
+"""Idempotent V1–V5.1 compatibility bootstrap before the venue-only version chain."""
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection

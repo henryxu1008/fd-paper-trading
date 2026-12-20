@@ -1,0 +1,93 @@
+"""Run the venue-only Alembic chain on an already bootstrapped loopback exchange."""
+import asyncio
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+
+from ..persistence.base import is_local_paper_database
+from .work_store import LEADER, MIGRATE, WORKERS
+
+BASE = "venue_51"
+HEAD = "venue_55"
+REVISIONS = (BASE, "venue_54", HEAD)
+# Alembic installs module proxies while a command is running. Avoid
+# overlapping commands on independent venues in the same event loop.
+_commands = asyncio.Lock()
+
+
+# Shared with the leader's admission query. A marker alone is insufficient
+# after an interrupted or incomplete operator restore.
+HEALTHY_SCHEMA = """
+    to_regclass('exchange_work.fd_pgqueuer') IS NOT NULL
+    AND to_regclass('exchange_work.fd_pgqueuer_log') IS NOT NULL
+    AND to_regclass('exchange_work.pulse') IS NOT NULL
+    AND to_regclass('exchange_work.recovery') IS NOT NULL
+    AND to_regclass('exchange_work.health') IS NOT NULL
+"""
+
+
+async def serialize(connection):
+    if not is_local_paper_database(str(connection.engine.url)):
+        raise ValueError("An isolated loopback venue is required")
+    await connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATE})
+
+
+async def current(connection):
+    if not await connection.scalar(text("SELECT to_regclass('public.exchange_schema_version') IS NOT NULL")):
+        return None
+    revisions = (await connection.scalars(text("SELECT version_num FROM exchange_schema_version"))).all()
+    if len(revisions) != 1 or revisions[0] not in REVISIONS:
+        raise RuntimeError("Unsupported venue schema version")
+    return revisions[0]
+
+
+def _run(bind, target, down):
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).with_name("migrations")).replace("%", "%%"))
+    config.attributes["connection"] = bind
+    (command.downgrade if down else command.upgrade)(config, target)
+
+
+async def migrate(connection, source, target=HEAD):
+    """Caller owns the outer transaction, including all DDL and the version marker."""
+    if target not in REVISIONS or source not in ("local_synthetic", "public"):
+        raise ValueError("Invalid venue or revision")
+    await serialize(connection)
+    if await connection.scalar(text("SELECT source FROM exchange_venue WHERE id=1")) != source:
+        raise ValueError("Venue source mismatch")
+    before = await current(connection)
+    if before == target:
+        if target == HEAD and not await connection.scalar(text(f"SELECT {HEALTHY_SCHEMA}")):
+            raise RuntimeError("Missing venue infrastructure")
+        return before
+    if before is None and target != HEAD:
+        raise ValueError("Cannot downgrade an unversioned venue")
+    for key in (LEADER, WORKERS):
+        if not await connection.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}):
+            raise RuntimeError("Stop the active venue and accounting workers before migrating")
+    down = before is not None and REVISIONS.index(before) > REVISIONS.index(target)
+    async with _commands:
+        await connection.run_sync(_run, target, down)
+    if await current(connection) != target:
+        raise RuntimeError("Venue migration did not reach the requested revision")
+    return target
+
+
+async def rehearse(connection, source):
+    """Run a real down/up cycle in a savepoint. Always undo the rehearsal."""
+    await serialize(connection)
+    if await current(connection) != HEAD:
+        raise RuntimeError("Start the rollback rehearsal on the latest venue revision")
+    rehearsal = await connection.begin_nested()
+    try:
+        await migrate(connection, source, BASE)
+        if await connection.scalar(text("SELECT to_regclass('exchange_work.fd_pgqueuer') IS NOT NULL")):
+            raise RuntimeError("Rollback left the task table installed")
+        await migrate(connection, source)
+        from .work_store import queries
+        await (await queries(connection)).verify_schema()
+    finally:
+        await rehearsal.rollback()
+    return await current(connection)

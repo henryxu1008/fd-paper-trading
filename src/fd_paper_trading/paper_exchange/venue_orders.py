@@ -4,7 +4,7 @@ from uuid import UUID, uuid5
 
 from sqlalchemy import func, or_, select
 
-from . import access, order_history, venue_accounts, venue_amend, venue_linked, venue_native
+from . import access, order_history, recovery_gate, venue_accounts, venue_amend, venue_linked, venue_native
 from .execution import TERMINAL, merge_receipt
 from .venue_client_transport import GrantExpired, VenueError
 from .venue_inventory import inventory
@@ -224,6 +224,8 @@ async def _dispatch_check(db, state, a, order, epoch, session_id):
 
 
 async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=None, session_id=None):
+    runtime = state.exchange_runtime
+    lease = runtime.lease
     rows = (order, peer) if peer else (order,)
     initial = {row.request_id: row.status for row in rows}
     revisions, before = {}, {}
@@ -253,6 +255,7 @@ async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=N
         if operation == "cancel":
             require(execution_enabled(state), "disabled")
         require(permit(state, target(a.owner, a.id)) == permit(state, a), "conflict")
+        require(not runtime.retired and runtime.lease == lease and (not runtime.scheduler or runtime.leader), "disabled")
         sent = True
         if operation == "place":
             reply = await client.place(order.client_id, order.fields)
@@ -322,6 +325,11 @@ async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=N
         if Decimal(row.filled or "0") > (previous[1] or 0):
             await venue_accounts.invalidate_fill(db, a)
         audit(db, a, row.status, row.request_id)
+        if operation in ("fetch", "cancel"):
+            confirmed = (not error and not venue_amend.pending(row)
+                         and (row.status in TERMINAL or operation == "fetch" and row.status in ("open", "partial")))
+            await recovery_gate.receipt(db, a, row, confirmed=confirmed,
+                                        changed=previous != order_history.state_of(row))
     await db.commit()
     if error:
         raise error

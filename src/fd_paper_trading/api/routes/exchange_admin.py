@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST
 from sqlalchemy import func, select
 
-from ...paper_exchange import access
+from ...paper_exchange import access, supervision
 from ...paper_exchange.access import AdminAudit, Login
 from ...paper_exchange.models import Wallet
 from ...paper_exchange.governance import clear_assignment
@@ -114,17 +114,22 @@ async def monitor(db: DB, admin: Monitor, request: Request) -> dict:
 
 
 @router.get("/metrics", response_class=Response)
-async def metrics(admin: Monitor, request: Request) -> Response:
+async def metrics(db: DB, admin: Monitor, request: Request) -> Response:
     state = request.app.state
-    return Response(state.telemetry.export(state.exchange_runtime.snapshot()), headers={
+    snapshot = state.exchange_runtime.snapshot()
+    snapshot["services"] = await supervision.summary(db)
+    return Response(state.telemetry.export(snapshot), headers={
         "Content-Type": CONTENT_TYPE_LATEST, "Cache-Control": "no-store",
     })
 
 
 @router.get("/traces")
-async def traces(admin: Monitor, request: Request,
+async def traces(db: DB, admin: Monitor, request: Request,
                  trace_id: Annotated[str | None, Query(pattern="^[0-9a-f]{32}$")] = None) -> dict:
-    spans = request.app.state.telemetry.recent.rows
+    spans = list(request.app.state.telemetry.recent.rows)
+    if external := await supervision.latest_trace(db):
+        spans.append(external)
+        spans.sort(key=lambda s: s["at"], reverse=True)
     return {"items": [s for s in spans if not trace_id or s["trace"] == trace_id][:50]}
 
 

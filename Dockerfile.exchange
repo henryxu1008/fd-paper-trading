@@ -1,7 +1,9 @@
 # Dedicated loopback paper venue. The general service and its migration
 # entry point are deliberately absent from the runnable image.
 FROM postgres:17.2-alpine AS database
-RUN mkdir -m 0700 /venue-login && chown postgres:postgres /venue-login
+RUN mkdir -m 0700 /venue-login /worker-login /observer-login \
+    && chown postgres:postgres /venue-login /worker-login /observer-login
+COPY docker/exchange/service-roles.sql /opt/
 COPY docker/exchange/create-role.sql /docker-entrypoint-initdb.d/
 USER postgres
 
@@ -25,7 +27,7 @@ WORKDIR /app
 # Match the UID of postgres:17.2-alpine to read the private login file.
 # The database cannot mount the API's separate authenticator volume.
 RUN groupadd --system --gid 70 venue && useradd --system --gid venue --uid 70 --home-dir /tmp venue \
-    && install -o venue -g venue -m 0700 -d /venue-keys /venue-login
+    && install -o venue -g venue -m 0700 -d /venue-keys /venue-login /worker-login /observer-login
 COPY --from=dependencies /app/.venv /app/.venv
 COPY --from=web /build/dist-exchange ./web/dist-exchange
 COPY src/ ./src/

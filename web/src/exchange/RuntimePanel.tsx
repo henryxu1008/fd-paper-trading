@@ -12,6 +12,10 @@ type Job = {
 };
 export interface Platform {
   jobs: Record<string, Job>; alerts: string[];
+  services?: {
+    external: boolean; api_age: number | null; worker_age: number | null;
+    depth: number; oldest: number; processed: number; failed: number; alerts: string[];
+  };
   compute: Record<string, { busy: number; capacity: number }>;
   cache: Record<string, { hits: number; misses: number; size: number; capacity: number }>;
 }
@@ -74,6 +78,10 @@ export function RuntimePanel({ platform, admin, status }: {
   } });
   const labels: Record<string, string> = {
     settlement: t("后台撮合", "Settlement worker"), accounting: t("资金对账", "Reconciliation"),
+    supervision: t("服务监测", "Service monitoring"), worker: t("对账进程", "Reconciliation worker"),
+    scheduler: t("主调度器", "Scheduler"), queue: t("对账队列", "Reconciliation queue"),
+    database: t("数据库", "Database"), recovery: t("待核验还原", "Pending recovery review"),
+    reconciliation: t("账务差异", "Ledger discrepancy"),
     publish: t("行情发布", "Quote publishing"), comparisons: t("独立比价", "Independent quotes"),
     references: t("参考行情", "Reference prices"), retention: t("行情清理", "Quote retention"),
     lease: t("主调度器", "Scheduler"), feed: t("可用行情", "Price availability"),
@@ -87,7 +95,9 @@ export function RuntimePanel({ platform, admin, status }: {
     demo_cleanup: t("模拟盘演练恢复", "Demo rehearsal recovery"),
     market: t("行情", "Markets"), account: t("账户估值", "Account valuation"),
   };
-  const { alerts } = platform;
+  const { services } = platform;
+  const alerts = Array.from(new Set([...platform.alerts, ...services?.alerts ?? []]));
+  const age = (seconds: number | null) => seconds === null ? "—" : seconds + " s";
   return <section className="runtime-panel">
     <div className="runtime-tools"><h2><IconActivity size={18} />{t("任务调度", "Scheduled jobs")}</h2>
       {!alerts.length && <span className="up">{t("暂无告警", "No alerts")}</span>}
@@ -99,6 +109,18 @@ export function RuntimePanel({ platform, admin, status }: {
     {!!alerts.length && <p role="alert" className="down">
       {t("故障告警", "Service alert")} · {alerts.map(name => labels[name] ?? name).join(" / ")}
     </p>}
+    {services && <div className="ops-groups">
+      <section><h2>{services.external ? t("独立对账进程", "External worker") : t("内置对账", "Embedded worker")}</h2>
+        <dl><div><dt>{t("服务心跳", "API heartbeat age")}</dt><dd>{age(services.api_age)}</dd></div>
+          <div><dt>{t("对账心跳", "Worker heartbeat age")}</dt><dd>{age(services.worker_age)}</dd></div></dl>
+      </section>
+      <section><h2>{labels.queue}</h2><dl>
+        <div><dt>{t("排队任务", "Queued jobs")}</dt><dd>{services.depth}</dd></div>
+        <div><dt>{t("最长等待", "Oldest job")}</dt><dd>{age(services.oldest)}</dd></div>
+        <div><dt>{t("处理次数", "Attempts")}</dt><dd>{services.processed}</dd></div>
+        <div><dt>{t("失败次数", "Failures")}</dt><dd>{services.failed}</dd></div>
+      </dl></section>
+    </div>}
     <div className="runtime-jobs">{Object.entries(platform.jobs).map(([name, job]) =>
       <article key={name}><header><strong>{labels[name] ?? name}</strong>
         <span className={job.status === "ok" ? "up" : "down"}>{status[job.status]}</span></header>

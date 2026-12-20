@@ -1,8 +1,10 @@
 """Local simulator with isolated PostgreSQL and optional public, read-only quotes."""
 
 import asyncio
+import errno
 import os
 import secrets
+import socket
 
 import uvicorn
 
@@ -10,6 +12,27 @@ from .api.app import create_app
 from .config import get_settings
 from .persistence.base import init_db
 from .venue_runtime import read_runtime
+
+
+async def serve_elected(server, scheduler, port):
+    """Bind only after election. The outgoing HTTP process may still be draining."""
+    scheduler.on_loss = lambda: setattr(server, "should_exit", True)
+    await scheduler.wait_for_leadership()
+    deadline = asyncio.get_running_loop().time() + 30
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        if os.name != "nt":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        while scheduler.leader:
+            try:
+                listener.bind(("127.0.0.1", port))
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE or asyncio.get_running_loop().time() >= deadline:
+                    raise
+                await asyncio.sleep(.1)
+                continue
+            listener.setblocking(False)
+            await server.serve(sockets=[listener])
+            return
 
 
 def main() -> None:
@@ -25,13 +48,21 @@ def main() -> None:
                      paper_exchange=runtime.exchange, public_quotes=runtime.public_quotes)
     if runtime.exchange:
         app.state.exchange_factor_key = runtime.factor_key
+        app.state.accounting_worker = runtime.accounting_worker
 
     async def run() -> None:
         try:
-            await init_db(app.state.db)
             config = uvicorn.Config(app, host="127.0.0.1", port=runtime.port)
-            await uvicorn.Server(config).serve()
+            server = uvicorn.Server(config)
+            if runtime.standby:
+                # No HTTP, feeds, trading jobs or DDL before winning the lease.
+                await serve_elected(server, app.state.exchange_runtime, runtime.port)
+            else:
+                await init_db(app.state.db)
+                await server.serve()
         finally:
+            if runtime.standby:
+                await app.state.exchange_runtime.stop()
             await app.state.db.engine.dispose()
 
     asyncio.run(run())

@@ -1,0 +1,91 @@
+# V5.4 运行架构与 V5.5 恢复验收
+
+[路线图](./roadmap.md) · [容器](./containers.md) · [Windows 备份与恢复](./recovery.md) · [账户与订单](./accounts-orders.md)
+
+## 范围
+
+一个行情实例对应一个回环 PostgreSQL 数据库、一个持有主锁的 API 和零个或多个候选进程。只有当选的进程能开放 HTTP、启动定时任务和行情。普通启动仍拒绝第二个调度器。Windows 默认内置对账消费，Compose 默认将对账和监控分离。候选进程需单独启动。进程接管不能解决整机停机、数据库丢失或网络分区，仍需独立备份和现场恢复验证。
+
+外部交易所联调暂停。所有演练使用合成行情、一次性数据库或固定回报。真实账户、交易所模拟盘、目标设备、异机灾备和外部通知通道保留现场验收。页面中的“已核验”只表示对应的检查通过。
+
+## 服务和写入边界
+
+| 组件 | 负责 | 出错时 |
+| --- | --- | --- |
+| API 和 [APScheduler 3](https://apscheduler.readthedocs.io/en/3.x/faq.html) | 独立连接持有 PostgreSQL 会话锁，每次当选产生新任期。按业务游标撮合、结算和发布对账任务 | 失锁时拒绝新请求并取消在途调度。普通模式重新竞选，候选模式退出。先前任期的启用许可失效 |
+| [PgQueuer](https://github.com/janbjorge/pgqueuer) 消费者 | 只接收模拟钱包对账。每个钱包仅一个待处理任务，每轮最多 20 个，全库排队上限 512 | 取件、核对、保存检查点和确认共用一个 PostgreSQL 事务。连接中断会回滚，其他消费者可重新领取。业务异常短暂退避，耗尽后由未推进的游标重新发现 |
+| 独立监控进程 | 只读查询服务汇总视图，检查数据库、调度、消费、积压、账务差异和还原待核验状态 | 每 5 秒检查，状态变化时输出固定原因的 JSON，数据库不可用也能告警。外部采集器另查监控进程存活 |
+
+[PostgreSQL 行锁及 SKIP LOCKED](https://www.postgresql.org/docs/17/sql-select.html) 允许多个消费者竞争，队列使用持久表，队列日志定期分批清理。后台对账检查允许重试。交易、改单和撤单不会放进重试队列。订单继续使用请求编号、账户锁、上游回报及原单查证。连接断开时，已发往交易所的动作可能已经生效，需要按原单核验。
+
+## 启动与接管
+
+在仓库根目录运行。使用现有启动器管理的回环练习库和匹配的验证器密钥。只向对应进程提供所需环境变量。不要在命令、脚本、日志或报告中填写密码或连接串。以下示例针对合成行情。独立公开行情实例使用自己的库，所有命令同时加 `--public-quotes`。
+
+1. 用 `uv sync --locked --group paper-exchange` 安装依赖。在 `web` 目录构建 `npm run build:exchange`。首次启动或导入未标记的老库使用[常规启动器](./runtime.md)，确认升级完成后再停服。
+2. 可用 `uv run python -m fd_paper_trading.paper_exchange.ops_cli status` 检查版本。所有独立命令只接受 `PAPER_DATABASE_URL` 指向回环、显式端口的 `paper_trading_local`。检查行情来源和版本。不要对日常练习库运行故障注入。
+3. 如需同机进程接管，停掉普通 API 后，用相同的端口、库、行情来源和验证器文件，在不同的进程中各启动一次第一条命令。再用各自的登录权限启动消费和监控。仅使用内置消费时去掉两处 `--accounting-worker`，省略独立 worker。
+
+```sh
+uv run python -m fd_paper_trading.local_paper --exchange --standby --accounting-worker --port 38981
+uv run python -m fd_paper_trading.paper_exchange.ops_cli worker
+uv run python -m fd_paper_trading.paper_exchange.ops_cli observe --metrics-port 9124
+```
+
+候选进程每 2 秒竞选。取得锁后等待旧进程释放端口，最多等待 30 秒。接管后检查 `/health` 和管理后台，重新登录，核实原单、资金和自动计划。补充一个候选进程以保持冗余。不要把普通启动模式与候选模式混用。会话、缓存、限流和最近链路仍属进程本地。
+
+## 监控与报警
+
+管理后台的运行监控展示主进程和对账心跳、排队数、最旧任务等待时间、处理及失败次数。受监控权限保护的 `/api/v1/exchange/admin/metrics` 和 `/api/v1/exchange/admin/traces` 复用 [Prometheus](https://github.com/prometheus/client_python) 与 [OpenTelemetry](https://github.com/open-telemetry/opentelemetry-python)。生产者只向队列传递内部生成的 traceparent。管理端可查看最近一次独立消费的链路和父子关系。链路历史有上限，消费计数与心跳用于监控，审计以账本和订单记录为准。
+
+- 独立进程只在回环提供 `http://127.0.0.1:9124/metrics`，可用 `observe --once` 做一次检查。退出码 0 表示当前正常，2 表示有告警。监控输出不含订单、账户标识、凭据、异常文本和队列载荷。
+- 主锁丢失、服务心跳超过 30 秒、队列最老任务超过 60 秒、对账差异或恢复未完成都会告警。先检查进程和数据库，再检查队列及账本。恢复时输出已解除的原因。不要通过清表来消除告警。
+- 在同一网络空间用本地 Prometheus 以 `paper-observer` 作为采集任务名，每 5 秒采集。可加载[示例规则](../../docker/exchange/alerts.yml)，再按现场策略接入 Alertmanager。Compose 没有发布监控端口。独立采集端或外部存活探针负责发现监控进程自身退出。默认没有向第三方发送消息。
+
+## 升级与发布回退
+
+[独立 Alembic 版本链](../../src/fd_paper_trading/paper_exchange/migrations) 使用 `exchange_schema_version`。未标记的 V1–V5.1 数据库首次运行兼容升级，随后使用 `venue_51 → venue_54 → venue_55`。通用服务的版本表不参与。引导和变更在事务内串行执行。标记不认识、行情来源不一致或当前版本缺失基础表时停止启动。
+
+1. 停止 API 和所有候选进程。在停掉 worker 前排空对账任务，必要时重复运行 `worker --once`，等待退避任务到期。停止独立监控。保留已验证备份、部署版本和原配置。
+2. 使用当前版本的运维工具检查 `status` 并执行 `rehearse`。演练在保存点内实际回退、重新升级并验证队列，然后撤销演练。主锁、运行中的 worker、未完成的恢复核验或队列积压会阻止回退。
+3. 确认需要回退时再运行以下回退命令，保留业务账本，移除队列和服务监控结构。切换到已验证的 V5.1 版本和对应依赖。不要同时启动新版本，它会重新升级。回退不会还原备份之后的数据。
+4. 再次前进时先停掉旧服务，用新版本运行升级并确认版本、角色权限和行情来源。若使用 Compose，重新启动一次性 `roles` 服务后再启动 worker 和 observer。确认健康、账本、订单和登录后才开放操作。
+
+```sh
+uv run python -m fd_paper_trading.paper_exchange.ops_cli rehearse
+uv run python -m fd_paper_trading.paper_exchange.ops_cli rollback --confirm-rollback
+```
+
+```sh
+uv run python -m fd_paper_trading.paper_exchange.ops_cli upgrade
+uv run python -m fd_paper_trading.paper_exchange.ops_cli status
+```
+
+## 恢复后的交易限制
+
+[恢复工具](../../src/fd_paper_trading/paper_exchange/database_backup.py) 仅修改待切换库。它清空复制来的队列和心跳，撤销交易授权和密钥核验，暂停活动计划，保留未结订单、回报及资金流水。每个已知账户绑定独立记录恢复批次、还需查证的订单和资金快照版本。账户改名或轮换密钥不会改变原账户绑定。
+
+1. 保留旧库，记录备份时点、故障时点、恢复耗时、备份后新增的流水和未结订单。在资金对账中检查模拟账本。核对原库与外部原始记录，尤其注意备份后新建的订单。切换命令通过 PostgreSQL COPY 比对两个库的本机钱包序号和外部订单编号，仅输出切换耗时、流水序号缺口、缺失订单数、无法归属到还原用户的订单数和受限账户数。账户页面单独提示该绑定缺失的订单数。逐笔核实保留库和交易所的原始记录，缺失订单不会被补发。无法归属的记录须先由运维人工处理。
+2. 在“交易所账户”逐笔核对。查单失败、撤单待确认、改单待核实和未确定状态不能通过。明确的终态回报可以完成该笔查证。还原期间保留手工查单、明确撤单和紧急停止入口，暂停自动计划与自动撤单。
+3. 在最后一次有效查证后重新同步账户。快照须完整、匹配、含账单且未过期，不能有未平差异。在途同步或此前的资金快照无效。确认时再次检查最新批次和快照版本。
+4. 仅账户本人可勾选“我已核对”并使用本机密码确认。解除限制会留下审计记录。交易仍需按原有门槛分别核验、启用和授权。缺少外部证据时继续暂停，不要绕过核验。
+
+## 演练与现场记录
+
+```sh
+uv run python scripts/verify-paper-recovery.py --previous-release --report exchange-drill.json
+uv run python scripts/check-exchange-load.py
+```
+
+需预先准备 `postgres:17.2-alpine` 和仓库中的 V5.1 提交 `940205e2d1093bad5a8b625e175f2dd61c5d3e65`。首条命令只写新报告文件。省略 `--previous-release` 时仅演练数据库版本回退。CI 还会从固定提交导出旧代码，运行旧版本 API、读取原账本并重新升级。测试使用临时 PostgreSQL、随机回环端口和临时密钥。报告显式标记 `scope=offline`，不包含登录信息或具体订单。
+
+| 测量 | 口径 |
+| --- | --- |
+| 峰值 | 4 个合成账户、12 个不同请求编号，切换前后各 48 并发，通过 ASGI 运行 96 次下单和真实数据库写入，核对分位耗时及入账次数 |
+| 故障 | 分别计量两个应用实例的主锁断开接管，以及两个独立进程同端口接管至行情可用的用时。对账消费还覆盖事务中断与竞争 |
+| 还原 | 从开始切换到原库保留、账本及授权复核结束。缺口时间从备份开始保守计至故障，缺失条数来自切换前后实测。保留原库并暂停核验，不自动回放 |
+| 回退 | 记录数据库回退与旧代码冒烟用时，以及重新升级和复核的总时间。覆盖旧备份和破损归档 |
+
+现场验收使用 [JSON 模板](./acceptance.example.json) 的私有副本。保存在仓库与静态目录之外，限制读取权限。给 API 配置 `FD_VENUE_EVIDENCE_FILE` 绝对路径、`FD_EXCHANGE_TARGET` 环境代号（1–48 位小写字母、数字、短横线或下划线，首位字母或数字）及 `FD_EXCHANGE_RELEASE` 完整小写 40 位 Git SHA。匹配版本、目标、发布提交和行情来源的 `scope=target` 记录才进入“发布验收”。可在 `/venues?tab=checks` 查看或导出脱敏 JSON。文件最多 128 KiB，由受信任的运维人员维护，系统不会独立鉴定记录真伪。
+
+每一项按模板填写已完成的处置代码、UTC 秒时间戳 `at`、非空内部依据 `reference`、测量值和 `passed`。不要填写凭据或账户信息。提前确定耗时和缺口预算，模板中的零耗时上限不能通过。峰值测试至少两路并发且无错误，接管至少两个实例且无重复执行。恢复必须满足 RTO 和 RPO，未解记录、资金差异、未查证订单、回滚错误和停机后的意外写入都必须为零。超过或等于 30 天、未来时间、其他部署、缺失及超预算记录均无法通过。原有 `backup` 与 `device` 简单标志仅保留兼容展示。现场矩阵和账户恢复限制相互独立，均不会自动开启交易。

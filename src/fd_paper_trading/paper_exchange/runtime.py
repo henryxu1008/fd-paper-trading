@@ -1,7 +1,7 @@
 """Single-writer scheduling for one local practice venue.
 
-Jobs hold no durable state. Each invocation rediscovers work from the venue's
-committed quote, order, strategy and accounting cursors.
+APScheduler owns the timers. Trading work resumes from durable cursors,
+while independent wallet checks run through the transactional work queue.
 """
 
 import asyncio
@@ -10,16 +10,20 @@ import os
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from time import monotonic
+from uuid import uuid4
 
 import asyncpg
 from apscheduler.events import EVENT_JOB_MAX_INSTANCES, EVENT_JOB_MISSED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from . import vault_runtime as vault
+from . import supervision, vault_runtime as vault
+from .work_store import LEADER as _LEADER
 
 log = logging.getLogger(__name__)
-# Database-scoped, session-level lock. Never return this connection to a pool.
-_LEADER = 0x46445041504552
+
+
+class LeadershipBusy(RuntimeError):
+    """The database already has an elected API process."""
 
 
 @dataclass
@@ -53,7 +57,7 @@ class Runtime:
         self.state = app.state
         self.metrics = app.state.telemetry
         self.cycles = {"settlement": Cycle(self.state.exchange_tape.tick), "accounting": Cycle(10),
-                       "webhooks": Cycle(2)}
+                       "webhooks": Cycle(2), "supervision": Cycle(5)}
         if vault.enabled():
             expected = "public" if self.state.public_quotes else "practice"
             if os.getenv("FD_EXCHANGE_VAULT") != expected:
@@ -80,15 +84,25 @@ class Runtime:
         self._retiring = None
         self._connection = None
         self._acquiring = asyncio.Lock()
+        self.lease = None
+        self.on_loss = None
+        self.retired = False
 
     @property
     def leader(self):
         return self._connection is not None and not self._connection.is_closed()
 
     def _lost(self, connection):
-        if self._connection is not connection or self.scheduler is None:
+        if self._connection is not connection:
             return
-        self._connection = None
+        self._connection = self.lease = None
+        if self.on_loss is not None:
+            # Retire this process. Let a fresh instance with new sessions and
+            # no execution grants compete for the database, without failback.
+            self.retired = True
+            self.on_loss()
+        if self.scheduler is None:
+            return
         if "credentials" in self.cycles:
             vault.clear()
         log.error("Scheduler lost its database lock. Stopping work until reconnected.")
@@ -105,18 +119,43 @@ class Runtime:
             if self._retiring is not None:
                 await asyncio.shield(self._retiring)
                 self._retiring = None
+            if self.retired:
+                raise LeadershipBusy("Scheduler retired")
             url = self.state.db.engine.url.set(drivername="postgresql").render_as_string(hide_password=False)
             conn = await asyncpg.connect(url, timeout=5, command_timeout=5)
             try:
                 if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", _LEADER):
-                    raise RuntimeError("This practice database already has an active scheduler")
+                    raise LeadershipBusy("This practice database already has an active scheduler")
+                from .migrate import HEAD, HEALTHY_SCHEMA
+
+                if not await conn.fetchval(f"""
+                    SELECT {HEALTHY_SCHEMA} AND EXISTS (SELECT FROM exchange_venue, exchange_schema_version
+                                   WHERE id=1 AND source=$1 AND version_num=$2)
+                """, self.state.db.exchange_source, HEAD):
+                    raise RuntimeError("Incompatible venue source or schema")
+                lease = uuid4()
+                await supervision.elect(conn, lease, self.state.accounting_worker)
                 if self.scheduler and self.state.public_quotes:
                     await self.state.exchange_tape.restore(self.app)
                 conn.add_termination_listener(self._lost)
             except BaseException:
                 await conn.close(timeout=3)
                 raise
-            self._connection = conn
+            self._connection, self.lease = conn, lease
+
+    async def wait_for_leadership(self, interval=2.0):
+        """Wait before opening HTTP or starting any other background service."""
+        waiting = False
+        while not self.retired:
+            try:
+                await self._claim()
+                return
+            except (LeadershipBusy, OSError, TimeoutError, asyncpg.PostgresConnectionError) as exc:
+                if isinstance(exc, LeadershipBusy) and not waiting:
+                    log.warning("Standby waiting for scheduler leadership")
+                    waiting = True
+                await asyncio.sleep(interval)
+        raise LeadershipBusy("Scheduler retired")
 
     async def start(self):
         if self.scheduler:
@@ -160,8 +199,8 @@ class Runtime:
             if "credentials" in self.cycles:
                 vault.clear()
             if self._connection:
-                await self._connection.close(timeout=3)
-                self._connection = None
+                connection, self._connection, self.lease = self._connection, None, None
+                await connection.close(timeout=3)
 
     def _skip(self, event):
         self.cycles[event.job_id].skipped += 1
@@ -169,6 +208,21 @@ class Runtime:
 
     async def _invoke(self, name, now):
         state, tape = self.state, self.state.exchange_tape
+        if name == "supervision":
+            connection, lease = self._connection, self.lease
+            try:
+                healthy = not set(self.snapshot()["alerts"]).difference({"supervision"})
+                if not await supervision.heartbeat(connection, lease, healthy):
+                    raise RuntimeError("Lost leadership")
+            except Exception:
+                # A half-open TCP connection must not leave admission enabled.
+                self._lost(connection)
+                connection.terminate()
+                raise
+            if self.cycles[name].runs % 60 == 0:
+                async with state.db.session_factory.begin() as db:
+                    await supervision.prune(db)
+            return 1, 0
         if name == "credentials":
             return await vault.refresh(state.public_quotes)
         if name == "demo_cleanup":
