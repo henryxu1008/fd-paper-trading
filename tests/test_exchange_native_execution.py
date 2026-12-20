@@ -18,7 +18,7 @@ from fd_paper_trading.paper_exchange.venue_native_wire import NativeReport
 from test_exchange_order_center import read
 from test_exchange_venue_accounts import configure, entry, event
 from test_exchange_venue_client import ACCOUNT, CID, OKX, PERMS, SPOT as LIMIT, client, ok, wire
-from test_exchange_venue_execution import SPOT, YES, account, armed, desk, post, rehearse, ticket
+from test_exchange_venue_execution import SPOT, YES, account, armed, desk, page, post, rehearse, ticket
 from test_paper_exchange import user, venue, wallet
 
 FEATURES = ["take_profit", "stop_loss", "trigger", "oco", "amend_quantity", "amend_price"]
@@ -609,6 +609,8 @@ async def test_sweeper_checks_once_per_group_and_keeps_tracking_a_surviving_stop
     assert await venue_plans.sweep(v.state) == (1, 0)
     api.assert_awaited_once()
     assert {o["request_id"]: o["revision"] for o in (await desk(v))["orders"]} == initial
+    risk = (await page(v))["risk"]
+    assert risk["orders"] == 1 and Decimal(risk["pending"]) == Decimal(risk["daily"]) == Decimal("50.95")
     canceled = Snapshot("canceled", "81", "0")
     api.return_value = NativeReport((canceled, Snapshot("partial", "82", "0.0005")), "100")
     assert await venue_plans.sweep(v.state) == (1, 0)
@@ -616,8 +618,14 @@ async def test_sweeper_checks_once_per_group_and_keeps_tracking_a_surviving_stop
     assert partial["stop_loss"]["revision"] > initial[partial["stop_loss"]["request_id"]]
     assert partial["take_profit"]["status"] == "canceled"
     assert partial["stop_loss"]["filled"] == "0.0005"
+    # The original sibling holds the reservation, even after cancellation.
+    risk = (await page(v))["risk"]
+    assert risk["orders"] == 1 and Decimal(risk["pending"]) == Decimal("50.95")
     api.return_value = NativeReport((canceled, Snapshot("filled", "82", "0.001")), "100")
     assert await venue_plans.sweep(v.state) == (1, 0)
     assert await venue_plans.sweep(v.state) == (1, 0)
     assert api.await_count == 3
     assert {o["status"] for o in (await desk(v))["orders"]} == {"filled", "canceled"}
+    risk = (await page(v))["risk"]
+    assert risk["orders"] == 0 and Decimal(risk["pending"]) == 0
+    assert Decimal(risk["daily"]) == Decimal("50.95")

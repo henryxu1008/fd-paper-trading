@@ -10,13 +10,13 @@ from fd_paper_trading.execution.service import RateLimiter
 from fd_paper_trading.paper_exchange import access, venue_plans
 from fd_paper_trading.paper_exchange.connections import SandboxOrder
 from fd_paper_trading.paper_exchange.demo_records import DemoRun
-from fd_paper_trading.paper_exchange.models import CopyPlan, Entry, Wallet
+from fd_paper_trading.paper_exchange.models import Entry, Wallet
 from fd_paper_trading.paper_exchange.sandbox import Snapshot
 from fd_paper_trading.paper_exchange.venue_client import VenueError
 from fd_paper_trading.paper_exchange.venue_config import Account
 from fd_paper_trading.paper_exchange.venue_control import manual_evidence
 from test_exchange_venue_accounts import balance, configure, entry, snapshot
-from test_paper_exchange import BASE, user, venue, wallet
+from test_paper_exchange import BASE, command, user, venue, wallet
 
 PATH = BASE + "/venues"
 PASSWORD = {"current_password": "local-practice-123"}
@@ -332,21 +332,32 @@ async def signal(v, source, *, side="BUY", age=0):
         w.sequence += 1
         db.add(Entry(user_id=v.uid, sequence=w.sequence, kind="COPY_" + side, amount=0,
                      balance=w.available, occurred_at=access.now() - age,
-                     detail=dict(symbol="BTCUSDT", copy_id=str(source), source="public", sample=access.now() - age,
+                     detail=dict(symbol="BTCUSDT", copy_id=str(source), strategy_release=str(source),
+                                 source="public", sample=access.now() - age,
                                  price="50000", quantity="0.001")))
         await db.commit()
 
 
+async def funded_source(v, origin):
+    # The same database also runs the paper sweeper. Fund valid sources
+    # through the production entry points so every later worker can read them.
+    terms = dict(quoted_at=v.clock.now, budget="100")
+    if origin == "strategy":
+        plan = await command(v, "/strategies", symbol="BTCUSDT", template="dca",
+                             params={"interval_bars": 1, "quantity": 0.001}, **terms)
+    elif origin == "bot":
+        plan = await command(v, "/bots", symbol="BTCUSDT", bot="dca", fixed="40", interval_bars=6, **terms)
+    else:
+        plan = await command(v, "/copies", leader="atlas", fixed="50", mirror=False, **terms)
+    return UUID(plan["id"])
+
+
 async def authorize_plan(v, origin="copy"):
-    source, pid = uuid4(), str(uuid4())
-    async with v.state.db.session_factory() as db:
-        db.add(CopyPlan(user_id=v.uid, id=source, leader="fixture", symbol="BTCUSDT", status="RUNNING",
-                        spec={"origin": origin} if origin != "copy" else None, budget=100, cash=100,
-                        quantity=0, avg_price=0, cost_basis=0, realized_pnl=0, fees=0,
-                        fills=0, started_at=1, last_bar=1))
-        await db.commit()
+    source, pid = await funded_source(v, origin), str(uuid4())
     await signal(v, source)
     grant = dict(YES, source_id=str(source), request_id=pid, budget="100")
+    if origin == "strategy":
+        grant["source_release"] = str(source)
     await post(v, "plans", grant)
     return source, f"plans/{pid}/"
 
@@ -394,16 +405,17 @@ async def test_auto_sale_cannot_use_preexisting_personal_balance(armed, total, f
 async def test_explicit_grant_skips_history_and_paused_signals_and_tracks_inventory(armed, origin):
     v = armed
     source, path = await authorize_plan(v, origin)
+    resume = dict(YES, source_release=str(source)) if origin == "strategy" else YES
     assert await venue_plans.sweep(v.state) == (1, 0)
     v.client_stub.place.assert_not_called()
     await signal(v, source, side="SELL")
     assert await venue_plans.sweep(v.state) == (1, 1)
     assert (await desk(v))["plans"][0]["status"] == "paused"
-    await post(v, path + "resume", YES)
+    await post(v, path + "resume", resume)
     await signal(v, source, age=90)
     assert await venue_plans.sweep(v.state) == (1, 1)
     v.client_stub.place.assert_not_called()
-    await post(v, path + "resume", YES)
+    await post(v, path + "resume", resume)
     await signal(v, source)
     v.client_stub.place.return_value = Snapshot("filled", "42", "0.001")
     await venue_plans.sweep(v.state)
@@ -413,7 +425,7 @@ async def test_explicit_grant_skips_history_and_paused_signals_and_tracks_invent
     await sync_fills(v)
     v.client_stub.place.return_value = Snapshot("filled", "43", "0.001")
     await signal(v, source)
-    await post(v, path + "resume", YES)
+    await post(v, path + "resume", resume)
     await signal(v, source, side="SELL")
     assert await venue_plans.sweep(v.state) == (1, 0)
     assert v.client_stub.place.await_count == 2
@@ -422,7 +434,7 @@ async def test_explicit_grant_skips_history_and_paused_signals_and_tracks_invent
     plan = (await desk(v))["plans"][0]
     assert plan["status"] == "paused" and plan["used"] == "100.00000000"
     await post(v, path + "exit", PASSWORD)
-    await post(v, path + "resume", YES, 409)
+    await post(v, path + "resume", resume, 409)
     assert (await desk(v))["plans"][0]["status"] == "exited"
 
 

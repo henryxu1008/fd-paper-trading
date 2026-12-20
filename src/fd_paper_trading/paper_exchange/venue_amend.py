@@ -7,7 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
-from . import access, venue_native
+from . import access, venue_native, venue_risk
 from .execution import TERMINAL, merge_receipt
 from .venue_client_transport import require
 from .venue_control import Control, VenueOrder, armed, guard_identity, ready, require_fresh_stream, verify
@@ -95,6 +95,8 @@ async def submit(db, state, account, target, request_id, revision, params, sessi
             client = await verify(account, True)
             rules = await client.preflight(proposed)
         await relock(db, state, account, session_id)
+    # Repricing retains the original reservation. Do not count it twice.
+    await venue_risk.admit(db, state, account)
     same_terms(spec, rules)
     for name in features:
         venue_native.feature(rules, name)

@@ -106,6 +106,14 @@ async def test_exact_native_amounts_fees_duplicates_curve_and_ticket_access(arme
                                  expected="995.989", closing="995.989", funding="0", pnl="0", difference="0")
     assert lines["BTC"]["fee"] == "-0.001" and lines["BTC"]["difference"] == "0"
     await post(v, f"statements/{item['reference']}/ticket", expected=409)
+    # The ledger reconciles even without a quote. Portfolio admission must
+    # still refuse to treat a nonzero unpriced holding as zero exposure.
+    row = await desk(v)
+    assert row["matched"] and not row["writable"]
+    await post(v, "orders", ticket(), 409)
+    v.client_stub.place.assert_not_awaited()
+    data["balances"][2]["price"] = "2"
+    await post(v, "sync")
     assert (await desk(v))["writable"] and await wallet(v) == v.initial
     data["balances"][1] = balance("USDT", "995.999", "1")
     await post(v, "sync")

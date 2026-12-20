@@ -1,0 +1,175 @@
+"""Frozen strategy inputs shared by paper, shadow and exact signal replay.
+
+This module has no session for remote execution. A shadow can only change its
+own scratch balances and append a Decision. It cannot create a wallet Entry.
+"""
+import asyncio
+import hashlib
+import json
+from decimal import Decimal, localcontext
+from uuid import UUID
+
+from ..api.errors import APIError
+from ..marketdata.provider import Bar
+from ..strategy.spec import TemplateSpec
+from . import strategies
+from .catalogue import PAIRS
+from .leaders import completed_bars, replay_score
+from .matching import fill_facts, settle_spot, template_buy, walk
+from .models import CopyPlan, Wallet
+from .quant_models import Decision, Version
+from .rules import ZERO, number
+
+ENGINE = "template-4h-v1"
+FUNDS = ("cash", "quantity", "avg_price", "cost_basis", "realized_pnl", "fees")
+
+
+def fingerprint(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def release(plan):
+    if strategies.origin(plan) == "strategy":
+        return UUID(plan.spec["release"]) if plan.spec.get("release") else plan.id
+    return None
+
+
+def definition(plan, program=None):
+    program = program or plan.spec
+    return dict(symbol=plan.symbol, template=program["template"], params=program["params"],
+                budget=number(plan.budget.quantize(Decimal("0.00000001"))), engine=ENGINE)
+
+
+def version(plan, when, n=1, program=None):
+    spec = definition(plan, program)
+    return Version(plan_id=plan.id, number=n, definition=spec, digest=fingerprint(spec), created_at=when)
+
+
+async def approved_definition(db, plan, *, initialize=False):
+    """Do not let a copied or stale execution spec borrow a release's consent."""
+    if strategies.origin(plan) != "strategy":
+        return True
+    if not {"template", "params"}.issubset(plan.spec):
+        return False
+    n = plan.spec.get("version", 1)
+    row = await db.get(Version, (plan.id, n), populate_existing=True)
+    if row is None:
+        # A legacy plan may be materialized under the owner and wallet
+        # locks only when a user explicitly reviews the first grant.
+        if not initialize or n != 1 or plan.spec.get("release"):
+            return False
+        db.add(version(plan, plan.started_at))
+        return True
+    return row.digest == fingerprint(row.definition) == fingerprint(definition(plan))
+
+
+def _spec(data):
+    return TemplateSpec(kind="template", symbol=data["symbol"], template=data["template"], params=data["params"])
+
+
+def _calculate(inputs):
+    program = inputs["program"]
+    if program["engine"] != ENGINE:
+        raise APIError("strategy_version", "The stored evaluator is not available", 409)
+    spec = _spec(program)
+    bars = tuple(Bar(t, *(Decimal(x) for x in values)) for t, *values in inputs["bars"])
+    delta = strategies.signal(spec, bars, Decimal(inputs["quantity"]), Decimal(inputs["cash"]))
+    # A rolling backtest has its own inventory. Do not use its final position as the funded signal.
+    replay = asyncio.run(replay_score(spec, bars, Decimal(program["budget"])))
+    return dict(signal=number(delta), close=number(bars[-1].close), backtest_qty=replay["delta"])
+
+
+async def decide(tape, plan, end, *, shadow=False):
+    program = definition(plan)
+    bars = await completed_bars(tape, _spec(program), end)
+    if not bars:
+        return None
+    rows = [[b.ts, number(b.open), number(b.high), number(b.low), number(b.close), number(b.volume)] for b in bars]
+    inputs = dict(program=program, cash=number(plan.cash), quantity=number(plan.quantity),
+                  source=tape.name, end=end, bars=rows)
+    result = await asyncio.to_thread(_calculate, inputs)
+    return Decision(plan_id=plan.id, release=release(plan), bar_end=end, version=plan.spec.get("version", 1),
+                    shadow=shadow, inputs=inputs, digest=fingerprint(inputs), result=result)
+
+
+async def replay(inputs, expected, digest):
+    if fingerprint(inputs) != digest:
+        raise APIError("strategy_version", "Stored observation integrity check failed", 409)
+    actual = await asyncio.to_thread(_calculate, inputs)
+    return dict(matched=all(expected[k] == value for k, value in actual.items()), **actual,
+                digest=digest, bars=len(inputs["bars"]), end=inputs["end"], source=inputs["source"])
+
+
+def slippage(price, benchmark, side):
+    if price is None or not benchmark or not side:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 80
+        factor = 10000 if side == "BUY" else -10000
+        return number(((Decimal(price) / Decimal(benchmark) - 1) * factor).quantize(Decimal("0.0001")))
+
+
+def finish(decision, frame, *, facts=None, fee=None, reason=None):
+    result = decision.result
+    side = facts["side"] if facts else None
+    qty = Decimal(facts["quantity"]) * (1 if side == "BUY" else -1) if facts else ZERO
+    price = facts["price"] if facts else None
+    decision.result = dict(**result, sample=frame.at, side=side, price=price, quantity=number(qty),
+                           fee=number(fee), outcome="filled" if facts else reason or "hold",
+                           slippage_bps=slippage(price, result["close"], side),
+                           quantity_gap=number(qty - Decimal(result["backtest_qty"])))
+
+
+def balances(plan):
+    return {k: number(getattr(plan, k)) for k in FUNDS}
+
+
+async def advance_shadow(exchange, wallet, source, end, frame, *, starting=False):
+    shadow = source.spec.get("shadow")
+    if not shadow or shadow["last_bar"] >= end:
+        return
+    try:
+        sample = await _shadow_sample(exchange.tape, wallet, source, end, frame, shadow)
+    except Exception as exc:
+        # Isolate only the trial calculation. Database writes and task
+        # cancellations must still propagate to the caller's transaction.
+        if starting:
+            raise APIError("strategy_version", "Cannot evaluate this shadow", 409) from exc
+        sample = None
+    if sample is None:
+        if starting:
+            raise APIError("feed_stale", "Waiting for completed candles", 409)
+        source.spec = {**source.spec, "shadow": dict(shadow, missed_at=end)}
+        return
+    decision, state = sample
+    exchange.session.add(decision)
+    source.spec = {**source.spec, "shadow": dict(program=shadow["program"], last_bar=end, **state)}
+
+
+async def _shadow_sample(tape, wallet, source, end, frame, shadow):
+    # Use a transient plan and copy-on-write depth. Matching can neither consume
+    # the funded wallet's book nor transfer personal inventory to the candidate.
+    balances_in = {k: Decimal(shadow[k]) for k in FUNDS}
+    plan = CopyPlan(id=source.id, symbol=source.symbol, budget=source.budget,
+                    spec=dict(origin="strategy", **shadow["program"]), **balances_in)
+    decision = await decide(tape, plan, end, shadow=True)
+    if not decision:
+        return
+    size = Decimal(decision.result["signal"])
+    book = Wallet(liquidity=wallet.liquidity)
+    fill = reason = None
+    if size > 0 and (not plan.quantity or plan.spec["template"] == "dca"):
+        fill, reason = template_buy(book, frame, size, plan.cash)
+    elif size < 0 and plan.quantity:
+        fill = walk(book, frame, False, plan.quantity)
+        if not fill.filled_quantity:
+            fill, reason = None, "NO_DEPTH"
+    facts = fee = None
+    if fill:
+        side = "BUY" if size > 0 else "SELL"
+        facts = dict(fill_facts(fill), side=side)
+        change, fee, _ = settle_spot(plan, PAIRS[plan.symbol], side, facts)
+        plan.cash += change
+        plan.fees += fee
+    finish(decision, frame, facts=facts, fee=fee, reason=reason)
+    return decision, balances(plan)
