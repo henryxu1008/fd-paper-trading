@@ -216,6 +216,9 @@ class Copier:
             if strategies.origin(plan) == "trader" and not await strategies.source(self.exchange.session, plan.leader):
                 raise APIError("trader_unavailable", "This trader withdrew their listing", 409)
             plan.status, plan.last_bar, plan.reason = "RUNNING", self.end, None
+            shadow = plan.spec and plan.spec.get("shadow")
+            if shadow and not shadow.get("selling"):
+                plan.spec = dict(plan.spec, shadow=dict(shadow, next_at=self.end + STEP))
             if plan.spec and plan.spec.get("bot") == "grid":
                 bots.resume(plan, self.exchange.frame(plan.symbol, self.now), self.now)
             return self.record(plan, "COPY_RESUME")
@@ -248,7 +251,9 @@ class Copier:
         if p.status == "PAUSED" and not (p.stop_pct or p.take_pct):
             return
         grid = p.spec and p.spec.get("bot") == "grid"
-        if p.status == "RUNNING" and not grid and p.last_bar >= self.end and not (p.stop_pct or p.take_pct):
+        shadow = p.spec and p.spec.get("shadow")
+        if (p.status == "RUNNING" and not grid and p.last_bar >= self.end and not (p.stop_pct or p.take_pct)
+                and not (shadow and shadow.get("next_at", 0) <= self.now)):
             return
         frame = self.exchange.frame(p.symbol, self.now)
         if not frame.tradable:
@@ -263,9 +268,14 @@ class Copier:
                 if p.publication:
                     await self._withdraw(p)
                 self.record(p, "COPY_EXIT")
+        if shadow and p.status in ("RUNNING", "SELLING"):
+            await decisions.advance_shadow(self.exchange, self.wallet, p, self.end, frame)
         if p.status in ("EXITING", "SELLING"):
             if p.quantity:
-                self.fill(p, frame, False)
+                signal_exit = p.status == "SELLING" and strategies.origin(p) == "strategy"
+                entry = self.fill(p, frame, False)
+                if signal_exit and entry:
+                    await decisions.continue_exit(self.exchange.session, p, frame, entry)
             else:
                 self.finish(p)
             return
@@ -285,7 +295,6 @@ class Copier:
             observation = await decisions.decide(self.exchange.tape, p, self.end)
             if not observation:
                 return
-            await decisions.advance_shadow(self.exchange, self.wallet, p, self.end, frame)
             delta = Decimal(observation.result["signal"])
             sell = delta < 0
             dca = p.spec["template"] == "dca"
@@ -308,5 +317,6 @@ class Copier:
             filled = entry and entry.kind in ("COPY_BUY", "COPY_SELL")
             observation.sequence = entry.sequence if filled else None
             decisions.finish(observation, frame, facts=entry.detail if filled else None,
-                             fee=entry.fee if filled else None, reason=p.reason if entry else "NO_DEPTH" if sell else None)
+                             fee=entry.fee if filled else None, pending=p.status == "SELLING",
+                             reason=p.reason if entry else "NO_DEPTH" if sell else None)
             self.exchange.session.add(observation)

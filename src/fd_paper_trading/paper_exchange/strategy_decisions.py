@@ -1,7 +1,7 @@
 """Frozen strategy inputs shared by paper, shadow and exact signal replay.
 
 This module has no session for remote execution. A shadow can only change its
-own scratch balances and append a Decision. It cannot create a wallet Entry.
+own scratch balances and observations. It cannot create a wallet Entry.
 """
 import asyncio
 import hashlib
@@ -14,8 +14,8 @@ from ..marketdata.provider import Bar
 from ..strategy.spec import TemplateSpec
 from . import strategies
 from .catalogue import PAIRS
-from .leaders import completed_bars, replay_score
-from .matching import fill_facts, settle_spot, template_buy, walk
+from .leaders import STEP, completed_bars, replay_score
+from .matching import PRICE_STEP, fill_facts, settle_spot, template_buy, walk
 from .models import CopyPlan, Wallet
 from .quant_models import Decision, Version
 from .rules import ZERO, number
@@ -109,15 +109,35 @@ def slippage(price, benchmark, side):
         return number(((Decimal(price) / Decimal(benchmark) - 1) * factor).quantize(Decimal("0.0001")))
 
 
-def finish(decision, frame, *, facts=None, fee=None, reason=None):
+def finish(decision, frame, *, facts=None, fee=None, reason=None, pending=False):
+    """Attribute later sell legs to the same frozen decision without averaging rounded prices."""
     result = decision.result
-    side = facts["side"] if facts else None
-    qty = Decimal(facts["quantity"]) * (1 if side == "BUY" else -1) if facts else ZERO
-    price = facts["price"] if facts else None
-    decision.result = dict(**result, sample=frame.at, side=side, price=price, quantity=number(qty),
-                           fee=number(fee), outcome="filled" if facts else reason or "hold",
+    if not facts and "sample" in result:
+        return
+    side = price = None
+    qty = gross = ZERO
+    outcome = reason or "hold"
+    if facts:
+        side = facts["side"]
+        with localcontext() as ctx:
+            ctx.prec = 80
+            qty = Decimal(result.get("quantity", 0)) + Decimal(facts["quantity"]) * (1 if side == "BUY" else -1)
+            gross = Decimal(result.get("executed_quote", 0)) + sum(
+                Decimal(f["price"]) * Decimal(f["quantity"]) for f in facts["fills"])
+            price = number((gross / abs(qty)).quantize(PRICE_STEP))
+            fee = Decimal(result.get("fee") or 0) + fee
+        outcome = "partial" if pending else "filled"
+    decision.result = dict(result, sample=result.get("sample", frame.at), side=side, price=price, quantity=number(qty),
+                           fee=number(fee), executed_quote=number(gross), outcome=outcome,
                            slippage_bps=slippage(price, result["close"], side),
                            quantity_gap=number(qty - Decimal(result["backtest_qty"])))
+
+
+async def continue_exit(db, plan, frame, entry):
+    decision = await db.get(Decision, (plan.id, release(plan), plan.last_bar))
+    if decision and not decision.shadow:  # Older plans can be mid-exit at migration.
+        decision.sequence = decision.sequence or entry.sequence
+        finish(decision, frame, facts=entry.detail, fee=entry.fee, pending=bool(plan.quantity))
 
 
 def balances(plan):
@@ -126,10 +146,19 @@ def balances(plan):
 
 async def advance_shadow(exchange, wallet, source, end, frame, *, starting=False):
     shadow = source.spec.get("shadow")
-    if not shadow or shadow["last_bar"] >= end:
+    if not shadow or frame.at < shadow.get("next_at", 0):
+        return
+    prior = None
+    if shadow.get("selling"):
+        key = (source.id, UUID(shadow["program"]["release"]), shadow["last_bar"])
+        prior = await exchange.session.get(Decision, key)
+        if not prior or not prior.shadow:
+            source.spec = {**source.spec, "shadow": dict(shadow, missed_at=end)}
+            return
+    elif shadow["last_bar"] >= end:
         return
     try:
-        sample = await _shadow_sample(exchange.tape, wallet, source, end, frame, shadow)
+        sample = await _shadow_sample(exchange.tape, wallet, source, end, frame, shadow, prior)
     except Exception as exc:
         # Isolate only the trial calculation. Database writes and task
         # cancellations must still propagate to the caller's transaction.
@@ -139,20 +168,24 @@ async def advance_shadow(exchange, wallet, source, end, frame, *, starting=False
     if sample is None:
         if starting:
             raise APIError("feed_stale", "Waiting for completed candles", 409)
-        source.spec = {**source.spec, "shadow": dict(shadow, missed_at=end)}
+        retry = frame.at + 1 if prior else end + STEP
+        source.spec = {**source.spec, "shadow": dict(shadow, missed_at=end, next_at=retry)}
         return
     decision, state = sample
+    # A slow exit may consume the first quote of a newer bar. Evaluate
+    # that bar independently on the next fresh sample, even if paper is idle.
+    state["next_at"] = frame.at + 1 if state["selling"] else max(frame.at + 1, decision.bar_end + STEP)
     exchange.session.add(decision)
-    source.spec = {**source.spec, "shadow": dict(program=shadow["program"], last_bar=end, **state)}
+    source.spec = {**source.spec, "shadow": dict(program=shadow["program"], last_bar=decision.bar_end, **state)}
 
 
-async def _shadow_sample(tape, wallet, source, end, frame, shadow):
+async def _shadow_sample(tape, wallet, source, end, frame, shadow, prior):
     # Use a transient plan and copy-on-write depth. Matching can neither consume
     # the funded wallet's book nor transfer personal inventory to the candidate.
     balances_in = {k: Decimal(shadow[k]) for k in FUNDS}
     plan = CopyPlan(id=source.id, symbol=source.symbol, budget=source.budget,
                     spec=dict(origin="strategy", **shadow["program"]), **balances_in)
-    decision = await decide(tape, plan, end, shadow=True)
+    decision = prior or await decide(tape, plan, end, shadow=True)
     if not decision:
         return
     size = Decimal(decision.result["signal"])
@@ -171,5 +204,6 @@ async def _shadow_sample(tape, wallet, source, end, frame, shadow):
         change, fee, _ = settle_spot(plan, PAIRS[plan.symbol], side, facts)
         plan.cash += change
         plan.fees += fee
-    finish(decision, frame, facts=facts, fee=fee, reason=reason)
-    return decision, balances(plan)
+    state = dict(selling=size < 0 and bool(plan.quantity), **balances(plan))
+    finish(decision, frame, facts=facts, fee=fee, reason=reason, pending=state["selling"])
+    return decision, state

@@ -1,19 +1,20 @@
 """Closed-bar replay, independent shadows and external delegation on disposable data."""
 import asyncio
+from dataclasses import replace
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
 
-from fd_paper_trading.paper_exchange import access, strategy_decisions, venue_plans
+from fd_paper_trading.paper_exchange import access, strategy_attribution, strategy_decisions, venue_plans
 from fd_paper_trading.paper_exchange.leaders import STEP
 from fd_paper_trading.paper_exchange.models import CopyPlan, Entry, Wallet
 from fd_paper_trading.paper_exchange.quant_models import Decision, Version, VersionAction
 from fd_paper_trading.paper_exchange.sandbox import Snapshot
 from fd_paper_trading.paper_exchange.tape import SyntheticTape
 from fd_paper_trading.paper_exchange.venue_accounts import VenueEvent
-from fd_paper_trading.paper_exchange.venue_control import VenueOrder
+from fd_paper_trading.paper_exchange.venue_control import Plan, VenueOrder
 from test_exchange_strategies import dca
 from test_exchange_venue_execution import (
     PASSWORD, SPOT, YES, account, configure, desk, page, post, rehearse,
@@ -109,6 +110,107 @@ async def test_shadow_never_writes_wallet_publications_or_orders_and_replay_is_f
         event = await db.get(Decision, (plan_id, UUID(trial["release"]), trial["bar_end"]))
         event.inputs = dict(event.inputs, cash="0")
     await replay(v, path, trial, 409)
+
+
+@pytest.mark.parametrize("cross_bar", [False, True])
+async def test_pending_shadow_sell_retries_only_on_new_depth_and_keeps_the_original_decision(venue, monkeypatch, cross_bar):
+    v = venue
+    start_bar = v.clock.now - v.clock.now % STEP
+    tape = v.app.state.exchange_tape
+    frame = tape.frame
+
+    def candles(symbol, end, limit):
+        rows = []
+        for ts in range(end - STEP * limit, end, STEP):
+            px = "49000" if (ts - start_bar) // STEP % 2 else "51000"
+            rows.append(dict(time=ts, open=px, high=px, low=px, close=px, volume=10))
+        return rows
+
+    bids = []
+
+    def limited(symbol, now):
+        current = frame(symbol, now)
+        return replace(current, book={**current.book, "bids": list(bids)})
+
+    monkeypatch.setattr(tape, "completed", candles)
+    spec = dict(template="sma_cross", params=dict(fast=1, slow=2, quantity=0.001))
+    started = await command(v, "/strategies", symbol="BTCUSDT", budget="500", quoted_at=v.clock.now, **spec)
+    path = "/strategies/" + started["id"]
+    await vcmd(v, path, "versions", template=spec["template"], params=dict(spec["params"], quantity=0.002))
+    await shadow(v, path)
+    sweep = v.app.state.exchange_sweeper.sweep
+    v.clock.now += STEP
+    await sweep()
+    assert Decimal((await history(v, path))["shadow"]["quantity"]) == Decimal("0.002")
+
+    # A sell crossover first sees no bids. Later depth arrives on the same
+    # closed candle, including after the funded position is already flat.
+    monkeypatch.setattr(tape, "frame", limited)
+    v.clock.now += STEP
+    await sweep()
+    initial = await history(v, path)
+    assert initial["observations"][1]["outcome"] == "NO_DEPTH"
+    assert Decimal(initial["observations"][1]["signal"]) < 0
+    end = initial["observations"][1]["bar_end"]
+    for i, (price, left) in enumerate([("49000", "0.0015"), ("49100", "0.001"), ("49200", "0.0005"), ("49300", "0")]):
+        bids[:] = [dict(price=price, quantity="0.0005")]
+        v.clock.now += STEP if cross_bar and i == 3 else tape.tick
+        await asyncio.gather(sweep(), sweep())
+        state = await history(v, path)
+        assert Decimal(state["shadow"]["quantity"]) == Decimal(left)
+        assert state["shadow"]["selling"] == (i < 3)
+        paper, trial = [row for row in state["observations"] if row["bar_end"] == end]
+        assert trial["digest"] == initial["observations"][1]["digest"]
+        assert trial["outcome"] == ("partial" if i < 3 else "filled")
+        assert paper["outcome"] == ("partial" if i == 0 else "filled")
+        assert Decimal(trial["quantity"]) == Decimal(left) - Decimal("0.002")
+        assert len(state["observations"]) == len(initial["observations"]) + int(cross_bar and i == 3)
+    assert trial["outcome"] == paper["outcome"] == "filled"
+    assert Decimal(trial["price"]) == 49150 and Decimal(paper["price"]) == 49050
+    assert Decimal(paper["quantity"]) == Decimal("-0.001")
+    assert Decimal(trial["fee"]) > Decimal(paper["fee"]) > 0
+    assert (await replay(v, path, trial))["matched"]
+    if cross_bar:
+        # Once flat, the latest bar is still due. Never consume the same
+        # quote for both the previous exit and the next crossover.
+        v.clock.now += tape.tick
+        await sweep()
+        resumed = await history(v, path)
+        assert Decimal(resumed["shadow"]["quantity"]) == Decimal("0.002")
+        assert resumed["observations"][1]["bar_end"] == end + STEP
+    after = await wallet(v)
+    assert after["copies"][0]["fills"] == 3 + int(cross_bar) and after["copies"][0]["status"] == "RUNNING"
+    async with v.app.state.db.session_factory() as db:
+        plan = await db.get(CopyPlan, UUID(started["id"]))
+        sells = list(await db.scalars(select(Entry).where(Entry.user_id == plan.user_id, Entry.kind == "COPY_SELL")))
+        assert len(sells) == 2
+        assert not await db.scalar(select(VenueOrder).where(VenueOrder.owner == plan.user_id))
+        # Synthetic historical receipts only, rolled back at the end of this
+        # read. Each leg matches its own price and quantity, not the whole exit.
+        await check_exit_attribution(db, plan, sells, end)
+
+
+async def check_exit_attribution(db, plan, sells, end):
+    binding, pid = "fixture", uuid4()
+    db.add(Plan(owner=plan.user_id, id=pid, source_id=plan.id, epoch=uuid4(), binding=binding,
+                symbol=plan.symbol, kind="strategy", status="exited", budget=plan.budget, cursor=0))
+    for entry in sells:
+        leg = entry.detail
+        oid = str(entry.sequence)
+        fields = dict(product="spot", symbol=plan.symbol, quantity=leg["quantity"], side="SELL")
+        routing = dict(signal_sequence=entry.sequence, source_release=leg["strategy_release"])
+        db.add(VenueOrder(owner=plan.user_id, request_id=uuid4(), binding=binding, plan_id=pid, client_id=uuid4().hex,
+                          venue_order_id=oid, status="filled", fields=fields, routing=routing, filled=fields["quantity"],
+                          created_at=leg["sample"] + 1, notional=Decimal(fields["quantity"]) * Decimal(leg["price"])))
+        db.add(VenueEvent(user_id=plan.user_id, binding=binding, event_key=f"fill:spot:{plan.symbol}:{oid}",
+                          at=leg["sample"] + 2, data=dict(fields, kind="fill", order_id=oid, price=leg["price"])))
+    await db.flush()
+    rows = (await strategy_attribution.observations(db, plan))["observations"]
+    paper, trial = [row for row in rows if row["bar_end"] == end]
+    assert len(paper["live"]) == 2 and not trial["live"]
+    for item in paper["live"]:
+        assert item["matched"] and item["delay_seconds"] == 1
+        assert Decimal(item["quantity_gap"]) == Decimal(item["slippage_bps"]) == 0
 
 
 async def test_shadow_evaluation_failure_never_suppresses_a_funded_signal(venue, monkeypatch):

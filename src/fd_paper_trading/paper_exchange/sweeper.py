@@ -4,7 +4,7 @@ import asyncio
 import logging
 from itertools import batched
 
-from sqlalchemy import or_, select
+from sqlalchemy import BigInteger, or_, select
 
 from ..persistence.models import User
 from . import inbox
@@ -33,6 +33,7 @@ class ExchangeSweeper:
                 CopyPlan.take_pct.is_not(None), follower & withdrawn,
                 (CopyPlan.status == "RUNNING") & (
                     (CopyPlan.spec["bot"].astext == "grid") | (CopyPlan.last_bar < now - now % STEP)
+                    | (CopyPlan.spec["shadow"]["next_at"].astext.cast(BigInteger) <= now)
                 )),
         )
         async with factory() as session:

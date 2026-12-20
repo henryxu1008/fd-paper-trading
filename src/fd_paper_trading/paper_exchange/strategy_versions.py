@@ -159,7 +159,8 @@ async def history(exchange, pid, before=None):
     return dict(plan_id=pid, current=plan.spec.get("version", 1), release=decisions.release(plan), versions=live,
                 status=plan.status, published=bool(plan.publication), changes=records, review_id=_review(plan, versions),
                 shadow=dict(version=shadow["program"]["version"], cash=shadow["cash"], quantity=shadow["quantity"],
-                            last_bar=shadow["last_bar"], missed_at=shadow.get("missed_at")) if shadow else None, **page)
+                            selling=shadow.get("selling", False), last_bar=shadow["last_bar"],
+                            missed_at=shadow.get("missed_at")) if shadow else None, **page)
 
 
 async def replay(exchange, pid, release: UUID, bar_end: int, workshop):

@@ -30,7 +30,7 @@ type Observation = {
 };
 type History = {
   plan_id: string; review_id: string; current: number; status: string; published: boolean; versions: Version[];
-  shadow: null | { version: number; quantity: string; cash: string; last_bar: number; missed_at: number | null };
+  shadow: null | { version: number; quantity: string; cash: string; selling: boolean; last_bar: number; missed_at: number | null };
   observations: Observation[]; before: number | null;
   changes: { kind: Operation | "save"; version: number; previous: number; at: number }[];
 };
@@ -108,6 +108,7 @@ function Signal({ row, url }: { row: Observation; url: string }) {
       <div><dt>{w("paperSlip")}</dt><dd>{row.slippage_bps === null ? "—" : signed(row.slippage_bps, 4) + " bp"}</dd></div>
       <div><dt>{t("手续费", "Fee")}</dt><dd>{row.fee === null ? "—" : amount(row.fee) + " USDT"}</dd></div>
     </dl>
+    {row.outcome === "partial" && <p className="gold">{connectionText(t)("partial")}</p>}
     {copyReason[row.outcome] && <p className="gold">{t(...copyReason[row.outcome])}</p>}
     {!row.shadow && !row.live.length && <small>{w("noLive")}</small>}
     {row.live.map(fill => <details key={fill.request_id}>
@@ -202,6 +203,7 @@ export function StrategyVersions({ id, user, editor }: {
       {data.published && <p className="gold">{w("published")}</p>}
       {data.shadow && <p className="gold">{w("trial")} · v{data.shadow.version} · {amount(data.shadow.cash)} USDT
         {" · "}{amount(data.shadow.quantity)} {current.symbol.replace(/USDT$/, "")} · {utc(data.shadow.last_bar, true)} UTC</p>}
+      {data.shadow?.selling && <p className="gold" role="status">{w("pendingExit")}</p>}
       {data.shadow?.missed_at && <p className="gold" role="alert">{w("missed")} · {utc(data.shadow.missed_at, true)} UTC</p>}
       {notice && <p className="up" role="status">{notice}</p>}
       {(error || query.isError) && <p className="down" role="alert">{error || localError(query.error, t)}</p>}

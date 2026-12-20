@@ -7,6 +7,7 @@ const messages = {
   trial: ["影子运行", "Shadow", "シャドー運用"],
   shadow: ["开始影子运行", "Start shadow", "シャドー運用を開始"],
   stop: ["结束影子运行", "Stop shadow", "シャドー運用を停止"],
+  pendingExit: ["影子卖单尚未全部成交，将在买盘更新后继续卖出。", "The shadow will retry the remaining sale when bids update.", "買い板の更新後にシャドーの残りの売却を再試行します。"],
   promote: ["升级模拟策略", "Upgrade paper strategy", "模擬戦略を更新"],
   rollback: ["回退模拟策略", "Roll back paper strategy", "模擬戦略を戻す"],
   choose: ["选择个人策略", "Select a personal strategy", "自分の戦略を選択"],

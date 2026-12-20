@@ -2,8 +2,10 @@
 from collections import defaultdict
 from decimal import Decimal, localcontext
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import BigInteger, func, select, tuple_
 
+from .matching import COPY_FILLS, PRICE_STEP
+from .models import Entry
 from .quant_models import Decision
 from .rules import ZERO, number
 from .strategy_decisions import slippage
@@ -38,7 +40,7 @@ def _compare(order, fills, paper, duplicate):
             return output
         signed = qty if paper["side"] == "BUY" else -qty
         avg = total / qty
-        output.update(matched=True, price=number(avg.quantize(Decimal("0.000000000001"))),
+        output.update(matched=True, price=number(avg.quantize(PRICE_STEP)),
                       quantity=number(signed), quantity_gap=number(signed - Decimal(paper["quantity"])),
                       slippage_bps=slippage(avg, paper["price"], paper["side"]),
                       fees={key: number(value) for key, value in fees.items()})
@@ -47,17 +49,24 @@ def _compare(order, fills, paper, duplicate):
 
 async def _orders(db, plan, rows):
     results = defaultdict(list)
-    expected = {(str(r.release), str(r.sequence)): r for r in rows if not r.shadow and r.sequence is not None}
+    expected = {(str(r.release), str(r.bar_end)): r for r in rows if not r.shadow and r.sequence is not None}
     if not expected:
         return results
     o, d = VenueOrder, VenueEvent.data
-    seq, release = o.routing["signal_sequence"].astext, o.routing["source_release"].astext
-    orders = list(await db.scalars(select(o).join(Plan, Plan.id == o.plan_id).where(
+    # One decision may exit in several ledger entries. Join each delegated
+    # order to its exact fill, even if the plan has since changed release.
+    seq = o.routing["signal_sequence"].astext.cast(BigInteger)
+    release = o.routing["source_release"].astext
+    orders = (await db.execute(select(o, Entry.detail).join(Plan, Plan.id == o.plan_id).join(
+        Entry, (Entry.user_id == o.owner) & (Entry.sequence == seq),
+    ).where(
         o.owner == plan.user_id, Plan.owner == plan.user_id, Plan.source_id == plan.id, Plan.binding == o.binding,
         o.fields["product"].astext == "spot", o.fields["symbol"].astext == plan.symbol,
-        tuple_(release, seq).in_(list(expected)),
-    ).order_by(o.created_at.desc(), o.request_id)))
-    keys = {(r.binding, r.venue_order_id) for r in orders if r.venue_order_id}
+        Entry.kind.in_(COPY_FILLS), Entry.detail["reason"].astext == "SIGNAL",
+        Entry.detail["copy_id"].astext == str(plan.id), Entry.detail["strategy_release"].astext == release,
+        tuple_(release, Entry.detail["signal_at"].astext).in_(list(expected)),
+    ).order_by(o.created_at.desc(), o.request_id))).all()
+    keys = {(r.binding, r.venue_order_id) for r, _ in orders if r.venue_order_id}
     fills, duplicate = defaultdict(list), set()
     if keys:
         duplicates = await db.execute(select(o.binding, o.venue_order_id).where(
@@ -72,10 +81,12 @@ async def _orders(db, plan, rows):
         ))
         for binding, fill in records:
             fills[binding, fill["order_id"]].append(fill)
-    for order in orders:
+    for order, leg in orders:
         k = (order.binding, order.venue_order_id)
-        row = expected[order.routing["source_release"], str(order.routing["signal_sequence"])]
-        results[row.sequence].append(_compare(order, fills[k], row.result, k in duplicate))
+        row = expected[order.routing["source_release"], str(leg["signal_at"])]
+        signed = Decimal(leg["quantity"]) * (1 if leg["side"] == "BUY" else -1)
+        paper = dict(side=leg["side"], price=leg["price"], quantity=number(signed), sample=leg["sample"])
+        results[row.sequence].append(_compare(order, fills[k], paper, k in duplicate))
     return results
 
 
