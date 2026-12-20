@@ -287,6 +287,12 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 [服务、迁移与演练指南](./docs/paper-exchange/operations-resilience.md)覆盖同机主备、PgQueuer 任务队列、独立监控、Alembic 回退和恢复核验。管理后台可查看队列与进程状态，交易所账户的“发布验收”展示当前环境的现场记录。本机演练不计入现场验收。还原后需核实未结订单和资金，原交易授权不会恢复。
 
+## V5.2 统一风险引擎与 V5.3 量化自动交易
+
+「策略中心 → [策略版本](http://127.0.0.1:39081/strategies?tab=versions)」可为个人模板策略保存候选参数、启动影子运行、复算收盘信号并核对成交偏差。升级和回退保留模拟持仓，暂停关联的外部自动计划。
+
+「交易所实盘 → [组合风控](http://127.0.0.1:39081/venues?tab=risk)」汇总敞口、未结委托和自动计划预留，支持本人设置额度与回撤熔断。详见[计算口径和复核步骤](./docs/paper-exchange/risk-strategy-versions.md)。个人策略可离线使用，交易所联调继续暂停。
+
 ## V5.0 专业资产与对账和 V5.1 高级交易执行
 
 「交易所实盘 → [资产对账](http://127.0.0.1:39081/venues?tab=statements)」按账户查看 UTC 日报、资产曲线和逐笔流水。差额可关联原单并创建本机工单。缺少成交或资金证据时限制新增风险。

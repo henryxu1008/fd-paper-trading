@@ -44,7 +44,9 @@ uv run python -m fd_paper_trading.paper_exchange.ops_cli observe --metrics-port 
 
 ## 升级与发布回退
 
-[独立 Alembic 版本链](../../src/fd_paper_trading/paper_exchange/migrations) 使用 `exchange_schema_version`。未标记的 V1–V5.1 数据库首次运行兼容升级，随后使用 `venue_51 → venue_54 → venue_55`。通用服务的版本表不参与。引导和变更在事务内串行执行。标记不认识、行情来源不一致或当前版本缺失基础表时停止启动。
+[独立 Alembic 版本链](../../src/fd_paper_trading/paper_exchange/migrations) 使用 `exchange_schema_version`。未标记的 V1–V5.1 数据库首次运行兼容升级，随后使用 `venue_51 → venue_54 → venue_55 → venue_55_risk_quant`。通用服务的版本表不参与。引导和变更在事务内串行执行。标记不认识、行情来源不一致或当前版本缺失基础表时停止启动。
+
+[组合风控与策略版本](./risk-strategy-versions.md)在 V5.5 发布后追加迁移。升级会暂停旧版未绑定版本的个人策略交易授权。回退保留规则、峰值、决策和版本记录，撤销受影响的执行授权。旧程序不会执行这些新增检查，也不会记录新的可复算信号。回退期间保持外部执行关闭，重新升级后先核实所有持仓、未结委托与历史缺口。
 
 1. 停止 API 和所有候选进程。在停掉 worker 前排空对账任务，必要时重复运行 `worker --once`，等待退避任务到期。停止独立监控。保留已验证备份、部署版本和原配置。
 2. 使用当前版本的运维工具检查 `status` 并执行 `rehearse`。演练在保存点内实际回退、重新升级并验证队列，然后撤销演练。主锁、运行中的 worker、未完成的恢复核验或队列积压会阻止回退。
