@@ -14,6 +14,7 @@ from ..persistence.models import JSONB, User
 from . import access, venue_accounts
 from .connections import SandboxOrder
 from .demo_records import latest as demo_result
+from .demo_site import DemoSite
 from .execution import TERMINAL
 from .venue_client import VenueError
 
@@ -145,7 +146,8 @@ def fresh(snapshot):
 async def rehearsed(db, a):
     if a.venue == "okx":
         proof = await demo_result(db, a.owner)
-        return bool(proof and proof["result"] == "passed")
+        # The separate production adapter supports OKX Global only.
+        return bool(proof and proof["site"] == DemoSite.GLOBAL and proof["result"] == "passed")
     return bool(await db.scalar(select(SandboxOrder.client_id).where(
         SandboxOrder.user_id == a.owner, SandboxOrder.venue == a.venue,
         SandboxOrder.status.in_(("filled", "canceled")), SandboxOrder.venue_order_id.is_not(None),

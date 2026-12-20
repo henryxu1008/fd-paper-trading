@@ -20,6 +20,10 @@
 .venue-setup dt { margin-block: 10px 3px; }
 .venue-setup dt:first-child { margin-top: 0; }
 .venue-setup code { display: block; user-select: all; font-size: 13px; line-height: 1.7; }
+.okx-credentials { font-size: 13px; line-height: 1.6; }
+.okx-credentials summary { cursor: pointer; color: var(--gold); }
+.okx-credentials ol { margin: 8px 0 0; padding-inline-start: 22px; }
+.okx-credentials li + li { margin-top: 6px; }
 .venue-ticket fieldset { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .venue-ticket label { display: grid; gap: 5px; color: var(--sub); font-size: 13px; }
 .venue-ticket :is(input, select) { color: var(--text); font-size: 16px; padding: 9px 10px; }

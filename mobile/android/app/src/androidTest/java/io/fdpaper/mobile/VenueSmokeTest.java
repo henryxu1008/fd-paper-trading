@@ -2,6 +2,7 @@ package io.fdpaper.mobile;
 
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.junit.Assert.*;
 
@@ -107,7 +108,9 @@ public class VenueSmokeTest {
                 assertFalse(Alerts.enabled(context, Venue.SYNTHETIC));
                 assertEquals(0, notifications.getActiveNotifications().length);
                 scenario.onActivity(activity -> activity.findViewById(R.id.alerts).performClick());
-                onView(withText(R.string.allow)).perform(click());
+                // The activity loses focus while the consent window opens. Wait
+                // for the dialog root instead of selecting the activity mid-transition.
+                onView(withText(R.string.allow)).inRoot(isDialog()).perform(click());
                 await(scenario, activity -> notifications.getActiveNotifications().length == 1);
                 Notification notice = notifications.getActiveNotifications()[0].getNotification();
                 assertEquals(Notification.VISIBILITY_SECRET, notice.visibility);

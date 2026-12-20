@@ -120,7 +120,7 @@ async def test_slow_success_cannot_replace_a_newer_failed_preflight(desk, monkey
     started, release = asyncio.Event(), asyncio.Event()
     proposal = demo_probe._proposal(*market(), int(time.time() * 1000), int(time.time() * 1000))
 
-    async def delayed():
+    async def delayed(site):
         if started.is_set():
             raise SandboxError("stale")
         started.set()
@@ -161,7 +161,7 @@ async def test_signed_rehearsal_persists_each_receipt_and_scopes_proof(desk, mon
     assert await wallet(v) == v.initial
     assert not v.replies and len(v.calls) == 9
     for i, req in enumerate(v.calls):
-        assert req.url.host == "www.okx.com" and req.headers["x-simulated-trading"] == "1"
+        assert req.url.host == "openapi.okx.com" and req.headers["x-simulated-trading"] == "1"
         assert bool(req.headers.get("OK-ACCESS-SIGN")) == (i >= 3)
     assert [r.method for r in v.calls[-4:]] == ["POST", "GET", "POST", "GET"]
     assert json.loads(v.calls[-4].body.decode()) == dict(
@@ -176,7 +176,7 @@ async def test_signed_rehearsal_persists_each_receipt_and_scopes_proof(desk, mon
     await call(v, status=401)
 
 
-@pytest.mark.parametrize("mode", ["expired", "rotated", "disabled", "replaced", "failed_refresh"])
+@pytest.mark.parametrize("mode", ["expired", "rotated", "disabled", "replaced", "failed_refresh", "site"])
 async def test_changed_preview_rejected_before_submission(desk, monkeypatch, mode):
     v = desk
     review = await checked(v, monkeypatch)
@@ -184,6 +184,8 @@ async def test_changed_preview_rejected_before_submission(desk, monkeypatch, mod
         monkeypatch.setattr(access, "now", lambda: review["market"]["expires_at"])
     elif mode == "rotated":
         monkeypatch.setenv("FD_SANDBOX_OKX_KEY", "fixture-rotated")
+    elif mode == "site":
+        monkeypatch.setenv("FD_SANDBOX_OKX_SITE", "us")
     elif mode == "disabled":
         monkeypatch.setenv("FD_SANDBOX_OKX_ENABLED", "0")
     elif mode == "failed_refresh":
@@ -196,6 +198,41 @@ async def test_changed_preview_rejected_before_submission(desk, monkeypatch, mod
         assert second["review_id"] != v.run_id
     await call(v, v.path + "/run", START, status=403 if mode == "disabled" else 409)
     assert all(c.method == "GET" for c in v.calls) and not (await call(v))["orders"]
+
+
+@pytest.mark.parametrize("site", ["us", "eea"])
+async def test_regional_proof_is_site_scoped_and_cannot_unlock_global_production(desk, monkeypatch, site):
+    v = desk
+    monkeypatch.setenv("FD_SANDBOX_OKX_SITE", site)
+    assert (await call(v))["okx_site"] == site
+    await call(v, ROOT + "/preview", {"site": "global"}, status=422)
+    assert not v.calls
+    review = await checked(v, monkeypatch)
+    assert review["market"]["site"] == site
+    v.replies.extend([*ok(v.ack), TimeoutError()])
+    first = await call(v, v.path + "/run", START)
+    assert first["result"] == "pending" and first["site"] == site
+    # Same key text on a different site must not authorize a lookup or cancellation.
+    monkeypatch.setenv("FD_SANDBOX_OKX_SITE", "global")
+    await call(v, v.path + "/resume", VERIFY, status=409)
+    monkeypatch.setattr(access, "now", lambda: first["started_at"] + 60)
+    assert await demo_rehearsal.recover(v.state) == (1, 1)
+    assert len(v.calls) == 7
+    monkeypatch.setenv("FD_SANDBOX_OKX_SITE", site)
+    monkeypatch.setenv("FD_SANDBOX_OKX_ENABLED", "0")
+    v.replies.extend(ok(v.live, v.ack, v.final))
+    final = await call(v, v.path + "/resume", VERIFY)
+    assert final["result"] == "passed" and final["site"] == site
+    assert not await proven(v)
+    assert len(v.calls) == 10 and all(r.url.host == f"{site}.okx.com" for r in v.calls)
+    assert [r.method for r in v.calls[5:]] == ["POST", "GET", "GET", "POST", "GET"]
+    for i, request in enumerate(v.calls):
+        assert request.headers["x-simulated-trading"] == "1"
+        assert bool(request.headers.get("OK-ACCESS-SIGN")) == (i >= 3)
+    report = await v.client.get("/api/v1/exchange/venues/release-report", headers=v.auth)
+    assert report.status_code == 200
+    proof = report.json()["okx_demo"]
+    assert proof["site"] == site and proof["result"] == "passed" and "request_id" not in proof
 
 
 @pytest.mark.parametrize("mode", ["late_fill", "partial", "missing_ack", "never_open", "wrong_order", "bad_size"])

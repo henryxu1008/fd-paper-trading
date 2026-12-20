@@ -2,6 +2,9 @@ import type { Translate } from "../language";
 
 const messages = {
   title: ["OKX Demo 联调验收", "OKX Demo rehearsal", "OKX デモ接続検証"],
+  siteLabel: ["模拟盘站点", "Demo site", "デモサイト"],
+  site: ["模拟盘站点无效或已更改。请核对服务端站点，刷新后重新预检。", "The demo site is invalid or has changed. Check the server setting, reload and preview again.", "デモサイトが無効または変更されました。サーバー設定を確認し、再読み込みしてから事前確認してください。"],
+  siteRecovery: ["原单属于其他模拟盘站点。请用原站点和原密钥启动服务，再继续核对与撤单。", "Restart with the original demo site and key to check and cancel the pending order.", "元のデモサイトとキーでサーバーを再起動し、注文照会と取消を再開してください。"],
   intro: ["先检查时钟、盘口、交易规格和已配置的模拟密钥。预检不会提交订单。", "Check the clock, order book, trading rules and any configured demo keys. The preview places no order.", "時刻・板・取引条件と設定済みのデモキーを確認します。事前確認では発注しません。"],
   preview: ["运行预检", "Run preview", "事前確認"],
   progress: ["正在核对模拟账户与交易所回报…", "Checking the demo account and venue receipts…", "デモ口座と取引所の応答を確認しています…"],

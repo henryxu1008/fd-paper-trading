@@ -1,5 +1,7 @@
 """Exercise the SDK's real request signing with an in-memory final transport."""
 
+import base64
+import hmac
 import json
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs
@@ -11,7 +13,7 @@ from fd_paper_trading.paper_exchange.sandbox import Sandbox, SandboxError, Snaps
 
 CID = "abc01234" * 4
 BINANCE = "https://testnet.binance.vision/api/v3"
-OKX = "https://www.okx.com/api/v5"
+OKX = "https://openapi.okx.com/api/v5"
 ORDER = {"symbol": "BTCUSDT", "orderId": 123, "clientOrderId": CID, "status": "NEW", "type": "LIMIT", "timeInForce": "GTC", "executedQty": "0"}
 CANCELED = {**ORDER, "clientOrderId": "C" + CID, "status": "CANCELED", "executedQty": "0.002"}
 ACK = {"ordId": "123", "clOrdId": CID, "sCode": "0"}
@@ -23,6 +25,7 @@ def venue(name):
 
 @pytest.fixture
 def wire(monkeypatch):
+    monkeypatch.delenv("FD_SANDBOX_OKX_SITE", raising=False)
     calls, replies = [], []
     init = aiohttp.ClientSession.__init__
 
@@ -119,7 +122,11 @@ async def test_okx_cash_only_demo_headers_for_every_request_and_cancel_ack_is_pe
         assert call.headers["x-simulated-trading"] == "1"
         assert call.headers["OK-ACCESS-KEY"] == "demo-key"
         assert call.headers["OK-ACCESS-PASSPHRASE"] == "demo-passphrase"
-        assert call.headers["OK-ACCESS-SIGN"]
+        # Verify the SDK signed the bytes that actually reached the transport,
+        # including the GET query or the serialized POST body.
+        prefix = call.headers["OK-ACCESS-TIMESTAMP"] + call.method + call.url.raw_path_qs
+        message = (prefix + (call.body.decode() if call.body is not None else "")).encode()
+        assert base64.b64decode(call.headers["OK-ACCESS-SIGN"]) == hmac.digest(b"demo-secret", message, "sha256")
     match = {"instId": "ETH-USDT", "clOrdId": CID}
     assert json.loads(calls[1].body.decode()) == {
         **match, "tdMode": "cash", "side": "sell", "ordType": "limit", "sz": "0.1", "px": "1000",
@@ -216,3 +223,35 @@ async def test_signed_request_guard_fails_closed_on_sdk_routing_regression(wire,
     with pytest.raises(SandboxError, match="unavailable"):
         await venue(name).place(CID, "BTCUSDT", "BUY", "0.01", "1000")
     assert changed and not wire[0]
+
+
+@pytest.mark.parametrize("site", ["", "US", "www.okx.com", "https://us.okx.com", "other"])
+async def test_unknown_site_never_falls_back_or_uses_a_custom_host(wire, monkeypatch, site):
+    from fd_paper_trading.paper_exchange.demo_probe import probe
+
+    monkeypatch.setenv("FD_SANDBOX_OKX_SITE", site)
+    with pytest.raises(SandboxError, match="site"):
+        venue("okx")
+    with pytest.raises(SandboxError, match="site"):
+        await probe()
+    assert not wire[0]
+
+
+async def test_site_is_pinned_without_mutating_other_pybotters_clients(wire, monkeypatch):
+    from pybotters.auth import Hosts
+
+    registered = Hosts.items.copy()
+    calls, replies = wire
+    monkeypatch.setenv("FD_SANDBOX_OKX_SITE", "us")
+    us = venue("okx")
+    monkeypatch.setenv("FD_SANDBOX_OKX_SITE", "eea")
+    eu = venue("okx")
+    row = {"code": "0", "data": [{"details": []}]}
+    replies.extend([row, row, (302, row)])
+    await us.check("BTCUSDT")
+    await eu.check("BTCUSDT")
+    with pytest.raises(SandboxError, match="unavailable"):
+        await us.check("BTCUSDT")
+    assert [r.url.host for r in calls] == ["us.okx.com", "eea.okx.com", "us.okx.com"]
+    assert not replies and all(r.headers["x-simulated-trading"] == "1" for r in calls)
+    assert Hosts.items == registered

@@ -8,9 +8,31 @@
 | --- | --- | --- |
 | 原有交易终端、跟单、机器人、策略和开发者 SDK | 本机钱包和模拟撮合 | 保留原有风控、交易纪律和订单中心 |
 | 交易所模拟盘 → Binance Spot Testnet | Binance 现货测试账户 | BTC/USDT 和 ETH/USDT 限价买卖、查单与撤单 |
-| 交易所模拟盘 → OKX Demo | OKX Global 模拟账户 | 同上，仅现货现金模式 |
+| 交易所模拟盘 → OKX Demo | OKX Global、US / AU 或 EEA 模拟账户 | 同上，仅现货现金模式，须有对应交易对 |
 
 **本机限额、冷静期和练习金重置仅影响本机订单。** 关闭网页、重启应用或禁止新增委托均不会自动撤销普通模拟挂单。[OKX Demo 联调验收](./readiness.md)有独立确认步骤，授权后会尝试撤销该笔演练单。需要紧急处置时，也可直接在交易所模拟环境核对和处理。
+
+## 选择 OKX 模拟盘站点
+
+登录 OKX，在「交易 → 模拟交易」内点击头像，打开「模拟交易 API」，创建专用密钥。详见[欧易 API 常见问题](https://www.okx.com/zh-hans/help/api-faq)。操作前核对页面有「模拟交易」或「Demo trading」标识。选择 API trading，只勾选 Read 和 Trade，不勾选 Withdraw 或 Transfer。
+
+| 本机启动提示 | 来源 |
+| --- | --- |
+| `KEY` | 创建成功后由 OKX 显示的 API Key |
+| `SECRET` | 同一结果页的 Secret Key |
+| `PASSPHRASE` | 申请 API 时自己设置的 Passphrase。请与本机登录密码、OKX 登录密码分开 |
+
+若提示「Complete identity verification to access this feature」，请在 OKX 官方页面由本人完成身份验证，或暂停申请。更改本机站点不能更改账户所属地区。模拟单只使用模拟余额，遇到要求充值的提示时请先停止并核实是否处在模拟环境。
+
+按[账户注册站点](https://www.okx.com/docs-v5/en/)选择下表中的值。服务端只使用一个固定目标，不会根据 IP、语言或接口错误自动切换。不要将密钥在不同站点间试用。
+
+| 账户注册站点 | `-OkxDemoSite` 或 `FD_SANDBOX_OKX_SITE` | Demo REST 域名 |
+| --- | --- | --- |
+| [Global](https://www.okx.com/docs-v5/en/#overview-demo-trading-services) · `www.okx.com` | `global`（默认） | `openapi.okx.com` |
+| [US / AU](https://app.okx.com/docs-v5/en/#overview-demo-trading-services) · `app.okx.com` | `us` | `us.okx.com` |
+| [EEA](https://my.okx.com/docs-v5/en/#overview-demo-trading-services) · `my.okx.com` | `eea` | `eea.okx.com` |
+
+仅使用本人所在地区和账户支持的服务。公开行情可读并不代表可交易。站点、币对、账户模式、权限或余额不符合时请停止。切换站点前先处理所有未结订单，查单、撤单和断线恢复都需要原站点和原密钥。旧版 OKX 模拟订单沿用 Global 绑定。
 
 ## 在 Windows 上绑定账户
 
@@ -20,15 +42,16 @@
 
 ```powershell
 $ownerId = [guid](Read-Host '本机账户 UUID')
+$site = Read-Host 'OKX Demo site (global/us/eea)'
 ./scripts/stop-paper-exchange.ps1 -KeepDatabaseRunning
-./scripts/start-paper-exchange.ps1 -OkxDemoOwner $ownerId
+./scripts/start-paper-exchange.ps1 -OkxDemoSite $site -OkxDemoOwner $ownerId
 ```
 
 4. 重新登录并点击「测试连接」。该操作执行签名的账户查询，页面不返回密钥或余额。确认成功后，如需发模拟单，可使用以下命令重新启动。每次启动都需要重新输入凭据。
 
 ```powershell
 ./scripts/stop-paper-exchange.ps1 -KeepDatabaseRunning
-./scripts/start-paper-exchange.ps1 -OkxDemoOwner $ownerId -EnableSandboxOrders
+./scripts/start-paper-exchange.ps1 -OkxDemoSite $site -OkxDemoOwner $ownerId -EnableSandboxOrders
 ```
 
 Binance 改用 `-BinanceTestnetOwner $ownerId`。也可同时指定两个账户，开关对本次指定的两家都生效。公开行情实例需给停止和启动命令都加上 `-PublicQuotes`。脚本在完成依赖准备后隐藏输入，只向应用进程传递凭据，不将凭据写入启动参数或本地状态文件。
@@ -67,7 +90,7 @@ Binance 改用 `-BinanceTestnetOwner $ownerId`。也可同时指定两个账户�
 
 [订单记录](../../src/fd_paper_trading/paper_exchange/connections.py)在出站前提交，释放账户锁，按用户与请求编号去重。相同请求返回已保存的记录，更换交易所或参数返回冲突。网络调用不持有钱包锁。迟到响应必须匹配操作版本、原委托号和累计成交量。
 
-[适配器](../../src/fd_paper_trading/paper_exchange/sandbox.py)复用 [pybotters](https://github.com/pybotters/pybotters) 的签名和 aiohttp 的客户端中间件。仅在第三方请求时加载。Binance 固定为 `testnet.binance.vision`，OKX 使用[官方兼容域名](https://www.okx.com/docs-v5/log_en/#2026-05-20-new-rest-api-domain-openapi-okx-com) `www.okx.com`，每个请求都校验 `x-simulated-trading: 1`。签名后检查目标，禁止重定向。通用服务的实盘发单仍关闭，停止路由不会把远端订单直接标记为已撤。
+[适配器](../../src/fd_paper_trading/paper_exchange/sandbox.py)复用 [pybotters](https://github.com/pybotters/pybotters) 的签名和 aiohttp 的客户端中间件。仅在第三方请求时加载。Binance 固定为 `testnet.binance.vision`，OKX 使用[固定站点列表](../../src/fd_paper_trading/paper_exchange/demo_site.py)，每个请求都校验 `x-simulated-trading: 1`。签名后检查目标，禁止重定向。通用服务的实盘发单仍关闭，停止路由不会把远端订单直接标记为已撤。
 
 | 验收层次 | 覆盖范围 |
 | --- | --- |

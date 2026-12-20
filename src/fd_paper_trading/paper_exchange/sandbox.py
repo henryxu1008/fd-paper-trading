@@ -8,10 +8,10 @@ import json
 import re
 from decimal import Decimal
 
+from .demo_site import DemoSite
 from .order_wire import ProtocolError as SandboxError, Snapshot, _AMOUNT, _SYMBOLS, _decode, require, send_order
 
 _BINANCE = "https://testnet.binance.vision/api/v3"
-_OKX = "https://www.okx.com/api/v5"
 _OKX_PATHS = {
     "clock": "/public/time", "instrument": "/public/instruments", "ticker": "/market/ticker",
     "check": "/account/balance", "permissions": "/account/config",
@@ -20,18 +20,32 @@ _OKX_PATHS = {
 _PUBLIC = ("clock", "instrument", "ticker")
 
 
-async def _request(binance: bool, apis: dict, action: str, fields: dict) -> dict:
+def _sign_demo(client, method, url, headers, fields):
+    """Use the pinned pybotters OKX signer without changing its process-wide host registry."""
+    from multidict import CIMultiDict
+    from pybotters.auth import Auth
+    from yarl import URL
+
+    # pybotters 1.11 recognises only the legacy www and aws hosts. Pass the
+    # final query and reuse the SDK's exact serialized body for transmission.
+    target = URL(url).with_query(fields) if method == "GET" else URL(url)
+    options = dict(headers=CIMultiDict(headers), session=client._session, data=fields if method == "POST" else None)
+    Auth.okx((method, target), options)
+    return dict(headers=options["headers"], auth=None, data=options["data"], params=fields if method == "GET" else None)
+
+
+async def _request(binance: bool, apis: dict, action: str, fields: dict, site: DemoSite | None) -> dict:
     public = action in _PUBLIC
     require(public == (not apis))
     if binance:
-        require(action in ("check", "place", "fetch", "cancel"))
+        require(site is None and action in ("check", "place", "fetch", "cancel"))
         method = {"place": "POST", "cancel": "DELETE"}.get(action, "GET")
         url = _BINANCE + ("/account" if action == "check" else "/order")
         headers = {}
     else:
-        require(action in _OKX_PATHS)
+        require(isinstance(site, DemoSite) and action in _OKX_PATHS)
         method = "POST" if action in ("place", "cancel") else "GET"
-        url = _OKX + _OKX_PATHS[action]
+        url = site.rest + _OKX_PATHS[action]
         headers = {"x-simulated-trading": "1"}
 
     sent = False
@@ -48,7 +62,9 @@ async def _request(binance: bool, apis: dict, action: str, fields: dict) -> dict
             if public:
                 require(not any(k.lower().startswith("ok-access-") for k in request.headers))
             else:
-                require(request.headers.get("OK-ACCESS-KEY") and request.headers.get("OK-ACCESS-SIGN"))
+                require(request.headers.get("OK-ACCESS-KEY") == apis["okx_demo"][0]
+                        and request.headers.get("OK-ACCESS-SIGN") and request.headers.get("OK-ACCESS-TIMESTAMP")
+                        and request.headers.get("OK-ACCESS-PASSPHRASE") == apis["okx_demo"][2])
         return await send(request)
 
     try:
@@ -58,10 +74,13 @@ async def _request(binance: bool, apis: dict, action: str, fields: dict) -> dict
         async with pybotters.Client(
             apis=apis, trust_env=False, middlewares=(guard,), timeout=aiohttp.ClientTimeout(total=8),
         ) as client:
-            params = {"data": fields} if method == "POST" else {"params": fields}
-            if public:
-                params["auth"] = None
-            async with client.request(method, url, headers=headers, allow_redirects=False, **params) as response:
+            if binance:
+                params = {"data": fields} if method == "POST" else {"params": fields}
+            elif public:
+                params = dict(headers=headers, params=fields, auth=None)
+            else:
+                params = _sign_demo(client, method, url, headers, fields)
+            async with client.request(method, url, allow_redirects=False, **params) as response:
                 if response.status == 451:
                     raise SandboxError("restricted")
                 if response.status in (401, 403):
@@ -80,22 +99,23 @@ async def _request(binance: bool, apis: dict, action: str, fields: dict) -> dict
     raise SandboxError("unavailable")
 
 
-async def demo_public(action: str, fields: dict) -> dict:
+async def demo_public(site: DemoSite, action: str, fields: dict) -> dict:
     require(action in _PUBLIC)
-    return await _request(False, {}, action, fields)
+    return await _request(False, {}, action, fields, site)
 
 
 class Sandbox:
     def __init__(self, venue: str, key: str, secret: str, passphrase: str = ""):
         require(venue in ("binance", "okx"))
         self._binance = venue == "binance"
+        self.site = None if self._binance else DemoSite.configured()
         credentials = [key, secret] if self._binance else [key, secret, passphrase]
         if not all(isinstance(s, str) and re.fullmatch(r"[!-~]{1,512}", s) for s in credentials):
             raise SandboxError("auth")
         self._apis = {"binancespot_testnet" if self._binance else "okx_demo": credentials}
 
     async def _request(self, action: str, fields: dict) -> dict:
-        return await _request(self._binance, self._apis, action, fields)
+        return await _request(self._binance, self._apis, action, fields, self.site)
 
     async def check(self, symbol: str) -> None:
         require(isinstance(symbol, str) and symbol in _SYMBOLS)

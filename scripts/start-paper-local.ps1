@@ -1,6 +1,7 @@
 param(
   [switch]$Foreground, [switch]$Exchange, [switch]$PublicQuotes,
   [guid]$BinanceTestnetOwner = [guid]::Empty, [guid]$OkxDemoOwner = [guid]::Empty,
+  [ValidateSet('global','us','eea')][string]$OkxDemoSite = $(if ($null -eq $env:FD_SANDBOX_OKX_SITE) { 'global' } else { $env:FD_SANDBOX_OKX_SITE }),
   [switch]$EnableSandboxOrders
 )
 if ($PublicQuotes -and !$Exchange) { throw 'Public quotes require the dedicated paper exchange.' }
@@ -69,6 +70,7 @@ $existingApp = try { Invoke-RestMethod -TimeoutSec 2 -Uri $Health } catch { $nul
 if ($existingApp.mode -eq 'local_paper' -and [bool]$existingApp.exchange -eq [bool]$Exchange) {
   if (($existingApp.quotes -eq 'public') -ne [bool]$PublicQuotes) { throw 'Quote source mismatch. The existing simulator was not changed.' }
   Write-Output "Simulator already running: http://127.0.0.1:$AppPort/"
+  if ($Exchange) { Write-Output 'The existing service keeps its original demo site and credentials.' }
   return
 }
 if (Get-NetTCPConnection -LocalPort $AppPort -State Listen -ErrorAction SilentlyContinue) { throw "Local port $AppPort is already occupied." }
@@ -95,6 +97,8 @@ $password = [System.Net.NetworkCredential]::new('', (Import-Clixml -LiteralPath 
 $env:PAPER_DATABASE_URL = "postgresql+asyncpg://postgres:$password@127.0.0.1:$DbPort/paper_trading_local"
 try {
   if ($Exchange) {
+    $sandboxPrevious['FD_SANDBOX_OKX_SITE'] = $env:FD_SANDBOX_OKX_SITE
+    $env:FD_SANDBOX_OKX_SITE = $OkxDemoSite.ToLowerInvariant()
     $env:PAPER_TOTP_KEY = $null
     if (Test-Path -LiteralPath $factorFile) {
       try {
@@ -112,7 +116,7 @@ try {
   foreach ($venue in 'BINANCE','OKX') {
     $uid = if ($venue -eq 'OKX') { $OkxDemoOwner } else { $BinanceTestnetOwner }
     if ($uid -eq [guid]::Empty) { continue }
-    $label = if ($venue -eq 'OKX') { 'OKX Demo' } else { 'Binance Spot Testnet' }
+    $label = if ($venue -eq 'OKX') { "OKX Demo ($env:FD_SANDBOX_OKX_SITE)" } else { 'Binance Spot Testnet' }
     $fields = @('OWNER','ENABLED','KEY','SECRET')
     if ($venue -eq 'OKX') { $fields += 'PASSPHRASE' }
     foreach ($field in $fields) {

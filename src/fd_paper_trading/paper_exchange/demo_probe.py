@@ -4,6 +4,7 @@ import re
 import time
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
 
+from .demo_site import DemoSite
 from .order_wire import _AMOUNT, require
 from .sandbox import SandboxError, demo_public
 
@@ -54,13 +55,15 @@ def _proposal(clock, instrument, ticker, before, after):
                 sampled_at=sample // 1000, checked_at=after // 1000, expires_at=after // 1000 + PREVIEW_SECONDS)
 
 
-async def probe():
+async def probe(site: DemoSite | None = None):
     """No keys are accepted, even if the operator has configured a live account."""
+    if site is None:
+        site = DemoSite.configured()
     before = time.time_ns() // 1_000_000
     results = await asyncio.gather(
-        demo_public("clock", {}),
-        demo_public("instrument", {"instType": "SPOT", "instId": INSTRUMENT}),
-        demo_public("ticker", {"instId": INSTRUMENT}),
+        demo_public(site, "clock", {}),
+        demo_public(site, "instrument", {"instType": "SPOT", "instId": INSTRUMENT}),
+        demo_public(site, "ticker", {"instId": INSTRUMENT}),
         return_exceptions=True,
     )
     for result in results:
@@ -69,4 +72,4 @@ async def probe():
         require(isinstance(result, dict))
     with localcontext() as ctx:
         ctx.prec = 96
-        return _proposal(*results, before, time.time_ns() // 1_000_000)
+        return dict(_proposal(*results, before, time.time_ns() // 1_000_000), site=site.value)

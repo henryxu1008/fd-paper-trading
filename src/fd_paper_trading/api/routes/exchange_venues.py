@@ -136,7 +136,7 @@ async def release_report(request: Request, db: DB, owner: Owner) -> dict:
                  synced_at=row["synced_at"], armed=row["armed"], halted=row["halted"])
             for row in page["accounts"]
         ],
-        okx_demo={k: proof[k] for k in ("result", "started_at", "observed_at", "cancel_at", "finished_at", "expires_at")}
+        okx_demo={k: proof[k] for k in ("site", "result", "started_at", "observed_at", "cancel_at", "finished_at", "expires_at")}
         if proof else None,
     )
 

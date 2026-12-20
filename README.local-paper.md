@@ -273,7 +273,7 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 ## V3.7 统一执行层与 V3.8 交易所模拟盘
 
-登录后打开[交易所模拟盘](http://127.0.0.1:38981/connections)或[公开行情实例的模拟盘](http://127.0.0.1:39081/connections)。支持 Binance Spot Testnet 和 OKX Global Demo 的 BTC/USDT、ETH/USDT 现货限价委托、查单和撤单。默认未连接。请按[模拟账户绑定与验收说明](./docs/paper-exchange/connections.md)在服务器启动时输入专用模拟密钥，网页不接收交易所凭据。
+登录后打开[交易所模拟盘](http://127.0.0.1:38981/connections)或[公开行情实例的模拟盘](http://127.0.0.1:39081/connections)。支持 Binance Spot Testnet 和 OKX Demo（Global、US / AU、EEA，按账户站点配置）的 BTC/USDT、ETH/USDT 现货限价委托、查单和撤单。默认未连接。请按[模拟账户绑定与验收说明](./docs/paper-exchange/connections.md)在服务器启动时输入专用模拟密钥，网页不接收交易所凭据。
 
 模拟盘使用交易所提供的模拟资产，独立于本机账本与纪律限额。本机终端和开发者密钥仍只使用本机钱包。关闭本机应用不会撤销交易所挂单。
 

@@ -6,7 +6,7 @@ import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { Dialog } from "./Dialog";
 import { CurrentPassword } from "./PasswordForm";
-import { connectionError, endpoint, orderValue, type DemoReceipt } from "./connectionOrders";
+import { connectionError, demoSites, endpoint, orderValue, type DemoReceipt, type DemoSite } from "./connectionOrders";
 import { utc } from "./format";
 import { useT } from "./language";
 import { connectionText } from "./locales/connections";
@@ -16,9 +16,10 @@ const base = endpoint + "/okx/rehearsals/";
 const phrase = "OKX DEMO";
 type Preview = {
   stage: "ready" | "missing" | "disabled" | "pending" | "clock" | "stale" | "spec" | "limit" |
-    "permissions" | "mode" | "funds" | "restricted" | "auth" | "unavailable";
+    "permissions" | "mode" | "funds" | "restricted" | "auth" | "unavailable" | "site";
   review_id: string | null;
   market: null | {
+    site?: DemoSite;
     price: string; quantity: string; value: string; tick: string; step: string; minimum: string;
     bid: string; ask: string; skew_ms: number; expires_at: number;
   };
@@ -26,7 +27,7 @@ type Preview = {
 type Review = { id: string; action: "run" | "resume"; quantity: string; price: string };
 type Props = {
   email: string; enabled: boolean; configured: boolean; disabled: boolean;
-  receipt?: DemoReceipt | null; reload: () => Promise<unknown>;
+  site?: DemoSite | null; receipt?: DemoReceipt | null; reload: () => Promise<unknown>;
 };
 
 function Receipt({ receipt }: { receipt: DemoReceipt }) {
@@ -40,13 +41,14 @@ function Receipt({ receipt }: { receipt: DemoReceipt }) {
     <ol>{steps.map(([key, at], i) => <li key={key} className={at ? "complete" : ""}>
       <b>{i + 1}</b><div>{w(key)}<small>{at ? utc(at) + " UTC" : "—"}</small></div>
     </li>)}</ol>
+    <p>{w("siteLabel")} · {demoSites[receipt.site ?? "global"]}</p>
     <p>{c("request")} · {receipt.request_id} · {utc(receipt.started_at, true)} UTC</p>
     <p>{c(receipt.status)} · {t("成交 / 委托量", "Filled / Ordered")} · {receipt.filled ?? "—"} / {receipt.quantity} BTC
       {receipt.result === "passed" && receipt.expires_at && <> · {w("validUntil")} {utc(receipt.expires_at, true)} UTC</>}</p>
   </div>;
 }
 
-export function DemoRehearsal({ email, enabled, configured, disabled, receipt, reload }: Props) {
+export function DemoRehearsal({ email, enabled, configured, disabled, receipt, reload, site = "global" }: Props) {
   const t = useT(), w = rehearsalText(t), c = connectionText(t);
   const [preview, setPreview] = useState<Preview>();
   const [review, setReview] = useState<Review>();
@@ -56,6 +58,8 @@ export function DemoRehearsal({ email, enabled, configured, disabled, receipt, r
   const [, tick] = useState(0);
   const market = preview?.market;
   const pending = receipt?.result === "pending";
+  const siteMismatch = !site || (pending ? (receipt.site ?? "global") !== site
+    : !!market && (market.site ?? "global") !== site);
   const expires = market?.expires_at;
   useEffect(() => {
     if (!expires || expires * 1000 <= Date.now()) return;
@@ -63,9 +67,9 @@ export function DemoRehearsal({ email, enabled, configured, disabled, receipt, r
     return () => window.clearTimeout(timer);
   }, [expires]);
   const stage = preview?.stage === "ready" && expires && Date.now() >= expires * 1000 ? "stale" : preview?.stage;
-  const ready = stage === "ready" && preview?.review_id && market && enabled && configured && !pending;
+  const ready = stage === "ready" && preview?.review_id && market && enabled && configured && !pending && !siteMismatch;
   const run = review?.action === "run";
-  const blocked = busy || disabled || (run ? !ready || confirmation !== phrase :
+  const blocked = busy || disabled || siteMismatch || (run ? !ready || confirmation !== phrase :
     !pending || !configured || receipt?.request_id !== review?.id);
 
   async function check() {
@@ -109,12 +113,14 @@ export function DemoRehearsal({ email, enabled, configured, disabled, receipt, r
 
   return <section className="panel demo-rehearsal">
     <div className="demo-heading">
-      <div><h2><IconChecklist size={20} />{w("title")}</h2><p>{w("intro")}</p></div>
+      <div><h2><IconChecklist size={20} />{w("title")}</h2>
+        {site && <p>{w("siteLabel")} · {demoSites[site]}</p>}<p>{w("intro")}</p></div>
       {!pending && <button className="outline" disabled={disabled || busy} onClick={check}>{w("preview")}</button>}
     </div>
     {busy && !review && <p role="status">{w("progress")}</p>}
     {error && <p className="down" role="alert">{error}</p>}
-    {preview && stage && !pending && <div className="demo-result">
+    {siteMismatch && <p className="gold" role="alert">{w(pending ? "siteRecovery" : "site")}</p>}
+    {preview && stage && !pending && !siteMismatch && <div className="demo-result">
       {market && <>
         <strong>{w("market")} · BTC/USDT</strong>
         <dl>{([["skew", market.skew_ms + " ms"], ["bid", market.bid + " USDT"], ["tick", market.tick],
@@ -135,7 +141,7 @@ export function DemoRehearsal({ email, enabled, configured, disabled, receipt, r
     {receipt && <Receipt receipt={receipt} />}
     <div className="demo-heading">
       <Link className="text-action" to="/venues?tab=checks">{w("release")}</Link>
-      {pending && <button className="outline" disabled={disabled || busy || !configured} onClick={() => setReview({
+      {pending && <button className="outline" disabled={disabled || busy || !configured || siteMismatch} onClick={() => setReview({
         id: receipt.request_id, action: "resume", price: receipt.price, quantity: receipt.quantity,
       })}>{w("resume")}</button>}
     </div>
@@ -143,6 +149,7 @@ export function DemoRehearsal({ email, enabled, configured, disabled, receipt, r
       close={() => { setReview(undefined); setConfirmation(""); }}>
       <form className="money-form credential-form venue-review" onSubmit={confirm}>
         <strong className="gold">OKX Demo · BTC/USDT · Post Only</strong>
+        {site && <p>{w("siteLabel")} · {demoSites[site]}</p>}
         <p>{w(run ? "terms" : "resumeHint")}</p>
         {!run && <p>{c("request")} · {review.id}</p>}
         <div className="form-row"><span>{t("委托价格", "Limit price")}</span><b>{review.price} USDT</b></div>

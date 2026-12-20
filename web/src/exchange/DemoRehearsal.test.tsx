@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
-import { endpoint, type DemoReceipt } from "./connectionOrders";
+import { endpoint, type DemoReceipt, type DemoSite } from "./connectionOrders";
 import { DemoRehearsal } from "./DemoRehearsal";
 
 const api = vi.hoisted(() => ({ post: vi.fn() }));
@@ -26,10 +26,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function show(record?: DemoReceipt, enabled = true, configured = true) {
+function show(record?: DemoReceipt, enabled = true, configured = true, site: DemoSite | null = "global") {
   render(<MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <DemoRehearsal email="demo@example.invalid" enabled={enabled} configured={configured}
-      disabled={false} reload={reload} receipt={record} />
+      disabled={false} reload={reload} receipt={record} site={site} />
   </MemoryRouter>);
 }
 const button = (name: string) => screen.getByRole("button", { name });
@@ -57,6 +57,25 @@ it("does not offer a stale proposal for confirmation", async () => {
   await preview(-1);
   expect(screen.getByText(/预览或盘口已过期/)).toBeVisible();
   expect(screen.queryByText("核对演练委托")).toBeNull();
+});
+
+it("displays the serving region and does not submit a review from another site", async () => {
+  show(undefined, true, true, "us");
+  expect(screen.getByText(/US \/ AU · us\.okx\.com/)).toBeVisible();
+  api.post.mockResolvedValueOnce({ data: { market: { ...market, site: "eea", expires_at: Date.now() / 1000 + 50 },
+    stage: "ready", review_id: id } });
+  fireEvent.click(button("运行预检"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("站点无效或已更改");
+  expect(screen.queryByText("核对演练委托")).toBeNull();
+  expect(api.post).toHaveBeenCalledWith(base + "preview", {}, expect.anything());
+});
+
+it("keeps the original site visible while blocking recovery on the wrong site", () => {
+  show({ ...receipt, site: "eea" }, false, true, "us");
+  expect(screen.getByText(/EEA · eea\.okx\.com/)).toBeVisible();
+  expect(screen.getByRole("alert")).toHaveTextContent("原站点和原密钥");
+  expect(button("继续核对与撤单")).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 it("sends only the password and exact phrase for the server's immutable review", async () => {
