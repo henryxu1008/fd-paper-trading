@@ -15,6 +15,7 @@ from ..persistence.base import ExchangeBase
 from ..persistence.models import User
 from . import access
 from .demo_records import DemoRun, latest
+from .demo_site import DemoSite
 from .execution import TERMINAL, Venue, merge_receipt
 from .sandbox import Sandbox, SandboxError
 
@@ -75,7 +76,10 @@ def _connection(uid: UUID, venue: Venue) -> Connection | None:
         client = Sandbox(venue, key, secret, phrase)
     except SandboxError:
         return None
-    return Connection(client, hashlib.sha256(key.encode()).hexdigest(), os.getenv(prefix + "ENABLED") == "1")
+    # Preserve legacy Global and Binance bindings so outstanding orders remain
+    # recoverable. A regional credential must never manage another site's order.
+    identity = key if client.site in (None, DemoSite.GLOBAL) else f"okx-demo:{client.site}\0{key}"
+    return Connection(client, hashlib.sha256(identity.encode()).hexdigest(), os.getenv(prefix + "ENABLED") == "1")
 
 
 def _require(uid: UUID, venue: Venue) -> Connection:
@@ -106,7 +110,12 @@ async def overview(db: AsyncSession, uid: UUID) -> dict:
     )
     active = await db.scalars(query.where(SandboxOrder.status.not_in(TERMINAL)))
     recent = await db.scalars(query.where(SandboxOrder.status.in_(TERMINAL)).limit(30))
-    return {"owner_id": uid, "connections": connections, "orders": [row.public() for row in (*active, *recent)],
+    try:
+        site = DemoSite.configured().value
+    except SandboxError:
+        site = None
+    return {"owner_id": uid, "connections": connections, "okx_site": site,
+            "orders": [row.public() for row in (*active, *recent)],
             "okx_rehearsal": await latest(db, uid)}
 
 

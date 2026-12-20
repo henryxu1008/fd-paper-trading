@@ -13,18 +13,26 @@ import { connectionText } from "./locales/connections";
 import { ConfirmOrder, ConnectionTicket, type Intent } from "./ConnectionTicket";
 import { DemoRehearsal } from "./DemoRehearsal";
 import {
-  awaiting, connectionError, endpoint, pairs, resting, venues, type Connection, type Order, type Snapshot, type Ticket,
+  awaiting, connectionError, endpoint, pairs, registrationHosts, resting, venues, type Connection, type DemoSite,
+  type Order, type Snapshot, type Ticket,
 } from "./connectionOrders";
 import type { Portfolio } from "./types";
 import "./connections.css";
 
-function Setup({ owner, connection }: { owner: string; connection: Connection }) {
+function Setup({ owner, connection, site = "global" }: { owner: string; connection: Connection; site?: DemoSite | null }) {
   const w = connectionText(useT());
   const prefix = "FD_SANDBOX_" + connection.venue.toUpperCase() + "_";
   return <div className="panel venue-setup">
     <h2>{w("setup")}</h2>
     <p>{w("help")}</p>
+    {connection.venue === "okx" && <>
+      <p>{w("okxHelp")}</p>
+      <a className="text-action" href="https://www.okx.com/account/my-api?go-demo-trading=1"
+        target="_blank" rel="noreferrer">{w("okxApply")} ↗</a>
+    </>}
     <dl>
+      {connection.venue === "okx" && <><dt>{w("okxSite")}</dt>
+        <dd>{site && registrationHosts[site]}<code>{prefix}SITE={site ?? "?"}</code></dd></>}
       <dt>{w("owner")}</dt><dd><code>{prefix}OWNER={owner}</code></dd>
       <dt>{w("credentials")}</dt>
       <dd><code>{prefix}KEY</code><code>{prefix}SECRET</code>
@@ -147,7 +155,8 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
       </div>
     </div>
     <p>{w("mode")}</p>
-    {venue === "okx" && <DemoRehearsal key={user.id} email={user.email} enabled={enabled} configured={configured}
+    {venue === "okx" && <DemoRehearsal key={user.id + "/" + state.okx_site} site={state.okx_site}
+      email={user.email} enabled={enabled} configured={configured}
       disabled={locked} receipt={state.okx_rehearsal} reload={() => query.refetch()} />}
     <div className="venue-layout">
       <div className="panel venue-list">
@@ -163,7 +172,7 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
       </div>
       {configured && enabled ?
         <ConnectionTicket key={venue + revision} venue={venue} disabled={locked} preview={preview} /> :
-        <Setup connection={current} owner={state.owner_id} />}
+        <Setup connection={current} owner={state.owner_id} site={state.okx_site} />}
     </div>
     {stale && <p className="down" role="alert">{w("stale")}</p>}
     {error && <p className="down" role="alert">{error}</p>}

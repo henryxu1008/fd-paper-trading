@@ -11,7 +11,7 @@ from .demo_records import DemoRun, latest
 from .execution import TERMINAL
 from .sandbox import SandboxError
 
-BLOCKERS = {"auth", "restricted", "clock", "spec", "stale", "limit", "permissions", "mode", "funds"}
+BLOCKERS = {"auth", "restricted", "clock", "spec", "stale", "limit", "permissions", "mode", "funds", "site"}
 
 
 def conflict():
@@ -30,7 +30,7 @@ async def preview(db, state, uid, sid):
     await db.commit()
     report = {"market": None, "review_id": None}
     try:
-        market = await demo_probe.probe()
+        market = await demo_probe.probe(conn.client.site if conn else None)
         report["market"] = market
         if not conn:
             return dict(report, stage="missing")

@@ -25,7 +25,7 @@ KEY, SECRET, PASSPHRASE = "fixture-public-key", "fixture-private-secret", "fixtu
 def remote(monkeypatch):
     # Never use the operator's environment or contact a real account.
     for name in ("BINANCE", "OKX"):
-        for field in ("OWNER", "KEY", "SECRET", "PASSPHRASE", "ENABLED"):
+        for field in ("OWNER", "KEY", "SECRET", "PASSPHRASE", "ENABLED", "SITE"):
             monkeypatch.delenv(f"FD_SANDBOX_{name}_{field}", raising=False)
     client = create_autospec(Sandbox, instance=True, spec_set=True)
     for method in ("check", "place", "fetch", "cancel"):

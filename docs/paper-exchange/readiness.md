@@ -2,7 +2,7 @@
 
 [公开行情实例的 OKX Demo](http://127.0.0.1:39081/connections?venue=okx) · [发布验收](http://127.0.0.1:39081/venues?tab=checks) · [外部账户配置](./venues.md) · [路线图](./roadmap.md)
 
-先在公开行情实例完成联调，后续只读核对也使用同一实例、同一本机用户。合成行情实例可以单独演练，两边的证明互不通用。请使用本人所在地区可用的 OKX Global 模拟服务。所有步骤均可保持实盘执行关闭。
+先在公开行情实例完成联调，后续只读核对也使用同一实例、同一本机用户。合成行情实例可以单独演练，两边的证明互不通用。先按[注册站点选择 OKX Demo](./connections.md#选择-okx-模拟盘站点)，再核对页面中显示的模拟盘域名。所有步骤均可保持实盘执行关闭。
 
 | 检查 | 操作 | 能验证的范围 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 
 ## 不使用密钥
 
-先按[本机指南](../../README.local-paper.md)启动。首次运行时只需点击「运行预检」，打开页面不会自动访问私有账户。预检使用固定的 OKX Global 时钟、现货规格与行情接口，不接收用户提供的网址。模拟请求始终带 [OKX Demo 标识](https://www.okx.com/docs-v5/en/#overview-demo-trading-services)。
+先按[本机指南](../../README.local-paper.md)启动，启动命令可加 `-OkxDemoSite` 指定注册站点。首次运行时只需点击「运行预检」，打开页面不会自动访问私有账户。预检使用同一站点的时钟、现货规格与行情接口，不接收用户提供的网址。模拟请求始终带 [OKX Demo 标识](https://www.okx.com/docs-v5/en/#overview-demo-trading-services)。
 
 本应用要求时钟偏差不超过 20 秒，盘口相对交易所时间最多滞后 15 秒或超前 5 秒。若时钟异常，请校准应用服务器的系统时钟并重新预检。若接口受限，请核实官方服务可用范围。不会切换至生产交易接口或改用本机成交。
 
@@ -26,23 +26,24 @@
 
 ```powershell
 $ownerId = [guid](Read-Host '本机账户 UUID')
+$site = Read-Host 'OKX Demo site (global/us/eea)'
 $env:FD_VENUE_EXECUTION = '0'
 $env:LIVE_PRODUCTION_ENABLED = '0'
 ./scripts/stop-paper-exchange.ps1 -PublicQuotes -KeepDatabaseRunning
-./scripts/start-paper-exchange.ps1 -PublicQuotes -OkxDemoOwner $ownerId
+./scripts/start-paper-exchange.ps1 -PublicQuotes -OkxDemoSite $site -OkxDemoOwner $ownerId
 ```
 
 在脚本的隐藏输入提示中提供模拟 API Key、Secret 和 Passphrase。登录后预检，确认仅提示尚未允许新增模拟委托。准备好发送一笔**可能成交的模拟买单**后，再次运行以下命令并按提示重新输入模拟凭据。
 
 ```powershell
 ./scripts/stop-paper-exchange.ps1 -PublicQuotes -KeepDatabaseRunning
-./scripts/start-paper-exchange.ps1 -PublicQuotes -OkxDemoOwner $ownerId -EnableSandboxOrders
+./scripts/start-paper-exchange.ps1 -PublicQuotes -OkxDemoSite $site -OkxDemoOwner $ownerId -EnableSandboxOrders
 ```
 
 1. 重新预检。服务端按买一价的 98% 向下取价格步长，数量按最小数量和约 2 模拟 USDT 的较大者向上取数量步长。名义金额超过 **10 模拟 USDT** 时阻止演练。只接受 BTC/USDT 现货现金模式的 [Post Only 买单](https://www.okx.com/docs-v5/en/#order-book-trading-trade-post-place-order)。
 2. 在 60 秒内点击「核对演练委托」，确认价格、数量和金额，输入 `OKX DEMO` 与当前**本机登录密码**。服务端只接受原预览编号，禁止客户端修改方向、价格、数量或执行目标。重新预检会使旧预览失效，包括在其他标签页发起的预检。
 3. 核对「最近一次演练」中的时间和成交量。须独立查到零成交挂单、收到撤单受理、再次查到同一交易所订单号已撤销且累计成交为零，才记录通过。任一阶段发生部分或完全成交，请在交易所模拟环境处理模拟资产。应用不会自动反向交易。
-4. 仅同一本机用户最近一次演练可作为 OKX 的准入记录，有效期为 30 天。未完成、失败、过期或恢复自备份的记录均不放行新增风险。普通委托、取消请求本身和离线测试不会生成有效证明。
+4. 最近一次演练记录绑定本机用户和模拟站点，有效期为 30 天。实盘适配器只支持 OKX Global，仅最近一次为 Global 且通过的演练可满足其演练条件。区域模拟盘结果会列在脱敏报告中。未完成、失败、过期或恢复自备份的记录均不放行新增风险。普通委托、取消请求本身和离线测试不会生成有效证明。
 
 ### 断网、超时与恢复
 

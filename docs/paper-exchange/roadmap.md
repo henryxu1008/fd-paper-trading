@@ -16,7 +16,7 @@
 
 ## V3.5 至 V4.5 交付计划
 
-[V3.5 和 V3.6](https://github.com/henryxu1008/fd-paper-trading/pull/18)、[V3.7 和 V3.8](https://github.com/henryxu1008/fd-paper-trading/pull/19)、[V3.9 至 V4.4](https://github.com/henryxu1008/fd-paper-trading/pull/20) 已交付。V4.5 先在 OKX Global Demo 验证订单闭环。系统复用第三方交易所，资金与撮合由交易所管理。当前实现范围、自动化覆盖与待验收项见[外部账户指南](./venues.md)。P0 是后续版本依赖的基础，P1 是核心扩展。
+[V3.5 和 V3.6](https://github.com/henryxu1008/fd-paper-trading/pull/18)、[V3.7 和 V3.8](https://github.com/henryxu1008/fd-paper-trading/pull/19)、[V3.9 至 V4.4](https://github.com/henryxu1008/fd-paper-trading/pull/20) 已交付。V4.5 按注册站点在 OKX Demo 验证订单闭环，支持 Global、US / AU 和 EEA 模拟盘。系统复用第三方交易所，资金与撮合由交易所管理。当前实现范围、自动化覆盖与待验收项见[外部账户指南](./venues.md)。P0 是后续版本依赖的基础，P1 是核心扩展。
 
 | 版本 | 优先级 | 交付内容 | 验收重点 |
 | --- | --- | --- | --- |

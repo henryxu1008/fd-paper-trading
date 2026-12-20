@@ -25,12 +25,13 @@ test("separates public OKX preview, demo confirmation, recovery and release evid
     const now = Math.floor(Date.now() / 1000);
     if (suffix === path + "preview" && Object.keys(fields).length === 0) return route.fulfill({ json: {
       stage: okx.enabled ? "ready" : "missing", review_id: okx.enabled ? id : null,
-      market: { symbol: "BTCUSDT", side: "BUY", bid: "50000", ask: "50000.1", tick: "0.1", step: "0.00000001",
+      market: { site: fixture.okx_site, symbol: "BTCUSDT", side: "BUY", bid: "50000", ask: "50000.1", tick: "0.1", step: "0.00000001",
         skew_ms: -12, minimum: "0.00002", price: "49000", quantity: "0.00005", value: "2.45", expires_at: now + 60 },
     } });
     if (fields.current_password !== password) return route.abort();
     if (suffix === path + id + "/run" && fields.confirmation === "OKX DEMO" && Object.keys(fields).length === 2) {
       fixture.okx_rehearsal = {
+        site: fixture.okx_site ?? "global",
         request_id: id, started_at: now, observed_at: now, cancel_at: null, finished_at: null, expires_at: null,
         price: "49000", quantity: "0.00005", filled: "0", result: "pending", status: "open",
       };
@@ -50,6 +51,7 @@ test("separates public OKX preview, demo confirmation, recovery and release evid
   await expect(panel.getByText("核对演练委托")).toHaveCount(0);
   await width();
 
+  fixture.okx_site = "us";
   okx.configured = okx.enabled = true;
   await page.getByRole("button", { name: "重新加载记录" }).click();
   await expect(page.getByRole("button", { name: "测试连接" })).toBeVisible();
@@ -60,6 +62,7 @@ test("separates public OKX preview, demo confirmation, recovery and release evid
   await click("核对演练委托");
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("Post Only");
+  await expect(dialog).toContainText("US / AU · us.okx.com");
   const submit = dialog.getByRole("button", { name: "确认模拟演练" });
   await dialog.getByLabel("当前密码").fill(password);
   await dialog.getByLabel(/手动输入/).fill("OKX DEMO ");
@@ -75,6 +78,7 @@ test("separates public OKX preview, demo confirmation, recovery and release evid
   await dialog.getByLabel("当前密码").fill(password);
   await dialog.getByRole("button", { name: "继续核对与撤单" }).click();
   await expect(panel).toContainText("演练通过");
+  await expect(panel.locator(".demo-receipt")).toContainText("US / AU · us.okx.com");
   await expect(panel).toContainText("验收有效至");
   expect(calls.slice(2)).toEqual([path + id + "/run", path + id + "/resume"]);
   await width();
