@@ -17,10 +17,11 @@ import { journalJa } from "./journal";
 import { disciplineJa } from "./discipline";
 import { connectionsJa } from "./connections";
 import { liveJa } from "./venues";
+import { automationJa } from "./automation";
 import { vaultJa } from "./vault";
 import { orderCenterJa } from "./orderCenter";
 import { rehearsalJa } from "./rehearsal";
 
 export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
-  ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa };
+  ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa };

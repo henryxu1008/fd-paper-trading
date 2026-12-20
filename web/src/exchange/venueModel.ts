@@ -25,7 +25,8 @@ export type Instrument = Terms & {
 export type Request = Terms & Omit<Ticket, "venue"> & { reduce_only: boolean; native?: Instruction };
 export type LiveOrder = Request & Pick<Order, "client_id" | "venue_order_id" | "filled" | "status" | "created_at">
   & NativeLinks & { plan_id: string | null; revision?: number; reserved_notional?: string };
-export type Source = { id: string; kind: "copy" | "strategy" | "bot"; symbol: string; name: string };
+export type Source = { id: string; kind: "copy" | "strategy" | "bot"; symbol: string; name: string;
+  source_release?: string | null; version?: number | null };
 export type Plan = Omit<Source, "name"> & {
   source_id: string; budget: string; used: string; status: "active" | "paused" | "exited";
 };
@@ -63,7 +64,17 @@ export interface Account {
 }
 export type Check = "operator" | "public_quotes" | "credentials" | "limits" | "verified_keys" | "rehearsal" |
   "reconciliation" | "device" | "backup" | "orders_checked";
+export type RiskCaps = {
+  max_gross: string; max_pending: string; max_orders: number; max_daily: string; max_auto: string; max_drawdown_pct: string;
+};
+export type PortfolioRisk = {
+  limits: RiskCaps | null; reasons: string[]; circuit: string | null; review_id: string; since: number | null;
+  failures: number; accounts: number; equity: string; peak: string; drawdown_pct: string; daily: string;
+  spot: string; swaps: string; pending: string; orders: number; gross: string; capacity: string;
+  auto: string; allocated: string; manual_room: string; symbols: Record<string, string>;
+};
 export interface Overview {
+  risk?: PortfolioRisk;
   acceptance?: Acceptance;
   managed?: boolean;
   owner_id: string; accounts: Account[]; total_usdt: string; sources: Source[]; public_quotes: boolean;
@@ -96,8 +107,14 @@ export function command(action: Action) {
     case "cancel": return { path: "orders/" + encodeURIComponent(action.order.request_id) + "/cancel" };
     case "authorize": return { path: "plans", data: {
       request_id: action.request_id, source_id: action.source.id, budget: action.budget,
+      ...(action.source.source_release && { source_release: action.source.source_release }),
     } };
-    case "pause": case "resume": case "exit": return { path: "plans/" + encodeURIComponent(action.plan.id) + "/" + action.kind };
+    case "pause": case "resume": case "exit": return {
+      path: "plans/" + encodeURIComponent(action.plan.id) + "/" + action.kind,
+      ...(action.kind === "resume" && action.plan.source_release && {
+        data: { source_release: action.plan.source_release },
+      }),
+    };
   }
 }
 

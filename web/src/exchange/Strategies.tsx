@@ -18,6 +18,8 @@ import { Workshop, useScan } from "./Workshop";
 import type { Market, Portfolio, StrategySpec, Template } from "./types";
 import "./leaders.css";
 import "./strategies.css";
+import { StrategyVersions, type CandidateEditor } from "./StrategyVersions";
+import { automationText } from "./locales/automation";
 
 interface Result {
   initial: string; equity: number[]; return_pct: number; drawdown_pct: number; trades: number;
@@ -39,14 +41,14 @@ function explanation(template: Template, t: Translate) {
   }
 }
 
-function Preview({ result, spec, start, disabled }: {
-  result: Result; spec: StrategySpec; start: () => void; disabled: boolean;
+function Preview({ result, spec, start, disabled, candidate }: {
+  result: Result; spec: StrategySpec; start: () => void; disabled: boolean; candidate?: CandidateEditor;
 }) {
   const t = useT();
   const { snapshot, portfolio, stale, busy, unavailable } = useExchange();
   const market = snapshot?.markets.find(m => m.symbol === spec.symbol);
   const expired = !!snapshot && snapshot.time >= result.end + result.interval;
-  const insufficient = new Decimal(spec.budget).gt(portfolio?.risk?.spendable ?? portfolio?.available ?? "0");
+  const insufficient = !candidate && new Decimal(spec.budget).gt(portfolio?.risk?.spendable ?? portfolio?.available ?? "0");
   return <>
     <div className="strategy-market">
       {market && <AssetIcon market={market} size={36} />}
@@ -74,14 +76,18 @@ function Preview({ result, spec, start, disabled }: {
       : expired ? <p role="status">{t("已有新收盘价，请重新回测。", "A new bar has closed. Run the backtest again.")}</p>
       : insufficient ? <p role="status">{t("可用练习金不足，请减少预算。", "Not enough practice funds. Reduce the budget.")}</p>
       : (!market?.open || stale) && <p role="status">{t("等待有效报价", "Waiting for a quote")}</p>}
-    <button className="primary" onClick={start} disabled={disabled || insufficient || expired || !market?.open || stale || busy || unavailable}>
-      <IconPlayerPlay size={17} />{t("启动模拟交易", "Start paper trading")}
-    </button>
+    {candidate ? <button className="primary" onClick={() => candidate.save(spec)}
+      disabled={disabled || expired || candidate.disabled || busy || unavailable ||
+        (spec.template === candidate.base.template && hashKey([spec.params]) === hashKey([candidate.base.params]))}>
+      {automationText(t)("save")}</button> :
+      <button className="primary" onClick={start} disabled={disabled || insufficient || expired || !market?.open || stale || busy || unavailable}>
+        <IconPlayerPlay size={17} />{t("启动模拟交易", "Start paper trading")}
+      </button>}
   </>;
 }
 
-function Builder({ catalog, markets, wallet, started }: {
-  catalog: Catalog; markets: Market[]; wallet: Portfolio; started: () => void;
+function Builder({ catalog, markets, wallet, started, candidate }: {
+  catalog: Catalog; markets: Market[]; wallet: Portfolio; started?: () => void; candidate?: CandidateEditor;
 }) {
   const t = useT();
   const [search, setSearch] = useSearchParams();
@@ -89,7 +95,8 @@ function Builder({ catalog, markets, wallet, started }: {
   // Research and the assistant can seed the form only. Validation, fresh 4h replay
   // and explicit funding confirmation still apply to this single market.
   const state = useLocation().state as { owner: string; draft?: StrategySpec } | null;
-  const seed = state?.owner === wallet.user.id ? state.draft : undefined;
+  const seed = candidate ? { ...candidate.base, budget: new Decimal(candidate.base.budget).toFixed() }
+    : state?.owner === wallet.user.id ? state.draft : undefined;
   const initial = seed && catalog.symbols.includes(seed.symbol) && catalog.templates.some(row =>
     row.id === seed.template && Object.keys(row.params).every(k => Number.isFinite(seed.params?.[k])))
     && typeof seed.budget === "string" ? seed : undefined;
@@ -148,7 +155,7 @@ function Builder({ catalog, markets, wallet, started }: {
         <button type="button" className="text-action" onClick={() => { setSeries(undefined); setValues(defaults(definition, market)); }}>
           <IconRefresh size={15} />{t("恢复默认参数", "Restore defaults")}</button></div>
       <label>{t("交易对", "Pair")}
-        <select value={symbol} onChange={e => {
+        <select value={symbol} disabled={!!candidate} onChange={e => {
           const next = e.target.value;
           setSymbol(next);
           setSeries(undefined);
@@ -180,7 +187,7 @@ function Builder({ catalog, markets, wallet, started }: {
             }} />
         </label>)}
         <label><span>{t("策略预算", "Strategy budget")} · USDT</span>
-          <input inputMode="decimal" value={budget} maxLength={16} onChange={e => setBudget(e.target.value.trim())} />
+          <input inputMode="decimal" value={budget} disabled={!!candidate} maxLength={16} onChange={e => setBudget(e.target.value.trim())} />
         </label>
       </div>
       <div className="form-row">{t("交易可用", "Trading available")}<b>{amount((wallet.risk?.spendable ?? wallet.available))} USDT</b></div>
@@ -196,9 +203,9 @@ function Builder({ catalog, markets, wallet, started }: {
         <small>{t("近 {days} 天", "Last {days} days").replace("{days}", String(catalog.days))} · {period(catalog.interval)} · {t("手续费", "Fee")} {amount(Number(catalog.fee) * 100)}%</small></div>
       {workshop ? <Workshop scan={scan} apply={apply} /> : test.isError ? <p className="down" role="alert">{localError(test.error, t)}</p>
         : test.data && spec ? <>
-          <Preview result={test.data} spec={spec} disabled={changed || test.isFetching} start={() => setSetup(true)} />
-          {setup && <CopySetup origin="strategy" position={test.data.position} spec={spec} expires={test.data.end + test.data.interval}
-            close={ok => { setSetup(false); if (ok) started(); }} />}
+          <Preview result={test.data} spec={spec} candidate={candidate} disabled={changed || test.isFetching} start={() => setSetup(true)} />
+          {!candidate && setup && <CopySetup origin="strategy" position={test.data.position} spec={spec} expires={test.data.end + test.data.interval}
+            close={ok => { setSetup(false); if (ok) started?.(); }} />}
         </> : spec ? <Loading /> : <p>{t("请先填写参数并运行回测。", "Set the parameters and run a backtest.")}</p>}
     </section>
   </div>;
@@ -212,7 +219,10 @@ function Center({ wallet }: { wallet: Portfolio }) {
   const workshop = params.get("tab") === "workshop";
   const plans = wallet.copies?.filter(p => p.origin === "strategy") ?? [];
   const publicPlans = plans.filter(p => p.publication_id && p.status === "RUNNING");
+  const versions = params.get("tab") === "versions";
+  const selected = params.get("plan") || plans[0]?.id;
   const catalog = useStrategyCatalog(wallet.user.id, !mine);
+  const w = automationText(t);
   return <section className="demo-leaders strategy-center">
     <div className="page-top">
       <h1>{t("策略中心", "Strategies")}</h1>
@@ -223,11 +233,25 @@ function Center({ wallet }: { wallet: Portfolio }) {
       </div>
     </div>
     <div className="category-tabs">
-      <button aria-pressed={!mine && !workshop} onClick={() => setParams({})}>{t("策略回测", "Backtest")}</button>
+      <button aria-pressed={!mine && !workshop && !versions} onClick={() => setParams({})}>{t("策略回测", "Backtest")}</button>
       <button aria-pressed={workshop} onClick={() => setParams({ tab: "workshop" })}>{t("策略工坊", "Strategy lab")}</button>
       <button aria-pressed={mine} onClick={() => setParams({ tab: "mine" })}>{t("我的策略", "My strategies")} ({plans.length})</button>
+      <button aria-pressed={versions} onClick={() => setParams({ tab: "versions" })}>{w("versions")}</button>
     </div>
-    {mine ? <>
+    {versions ? <>
+      {!!plans.length && <label className="strategy-picker">{w("choose")}
+        <select value={selected} onChange={e => setParams({ tab: "versions", plan: e.target.value })}>
+          {selected && !plans.some(p => p.id === selected) && <option value={selected}>{selected.slice(0, 8)}</option>}
+          {plans.map(p => <option key={p.id} value={p.id}>{p.symbol} · {p.template && templateName(p.template, t)} · {p.id.slice(0, 8)}</option>)}
+        </select>
+      </label>}
+      {selected ? <StrategyVersions key={selected} id={selected} user={wallet.user}
+        editor={options => catalog.data && snapshot ?
+          <Builder key={selected} catalog={catalog.data} markets={snapshot.markets} wallet={wallet} candidate={options} /> :
+          <Loading retry={catalog.isError || marketFailed ? () => { void catalog.refetch(); refresh(); } : undefined} />} />
+        : <div className="empty panel"><p>{w("createFirst")}</p>
+          <button className="primary" onClick={() => setParams({})}>{t("策略回测", "Backtest")}</button></div>}
+    </> : mine ? <>
       <p className="strategy-hint">{t("启动后，策略随本机服务运行。运行中的策略可用公开别名入驻社区，供其他用户跟单。",
         "Strategies run with the local service. Publish a running strategy under an alias so other users can copy it.")}</p>
       {publicPlans.length > 0 && <div className="strategy-links strategy-hint">

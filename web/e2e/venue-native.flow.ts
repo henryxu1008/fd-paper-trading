@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { registerForExchange } from "./exchangeRegistration";
-import { liveFixture } from "./venueFixture";
+import { liveFixture, portfolioFixture } from "./venueFixture";
 import type { Overview } from "../src/exchange/venueModel";
 
 test.use({ serviceWorkers: "block" });
@@ -25,7 +25,10 @@ test("review both native OCO limits and amend a different partial order without 
   await page.context().route(url => url.pathname.startsWith(base), route => {
     const request = route.request(), path = new URL(request.url()).pathname.slice(base.length);
     if (request.method() === "GET" && !path)
-      return route.fulfill({ json: { ...snapshot, accounts: [account], total_usdt: account.total_usdt } });
+      return route.fulfill({ json: { ...snapshot, accounts: [account], total_usdt: account.total_usdt,
+        risk: portfolioFixture(account, account.orders.length === 1 ?
+          { daily: "89.4", pending: "74.5", gross: "74.5", manual_room: "110.6" } :
+          { daily: "150.8", pending: "135.9", gross: "135.9", manual_room: "49.2" }) } });
     if (request.method() !== "POST") return route.abort();
     const { confirmation, current_password, review_id, ...fields } = request.postDataJSON();
     if (confirmation !== "LIVE qa-only" || review_id !== account.review_id || current_password !== password)

@@ -5,6 +5,7 @@ import { useExchange } from "./data";
 import { validAmount } from "./estimate";
 import { amount, signed, tone, utc } from "./format";
 import { useT } from "./language";
+import { automationText } from "./locales/automation";
 import { Dialog } from "./Dialog";
 import { BotLadder } from "./BotLadder";
 import { strategySummary } from "./strategyLabels";
@@ -211,6 +212,7 @@ export function CopyPlans({ plans }: { plans: CopyPlan[] }) {
           {p.reason === "TOO_SMALL" && t(" · 余额或下单量不足", " · Insufficient balance or size")}
           {p.reason === "NO_DEPTH" && t(" · 深度不足", " · Insufficient depth")}
           {p.reason === "SOURCE_ENDED" && t(" · 来源策略已结束", " · Source ended")}</small>
+          {own && <Link to={"/strategies?tab=versions&plan=" + encodeURIComponent(p.id)}>{automationText(t)("versions")} →</Link>}
           <Link to={"/wallet?tab=history&section=copy&leader=" + encodeURIComponent(p.leader)}>
             {own || bot ? t("策略流水", "Strategy ledger") : t("跟单流水", "View fills")} →</Link>
         </div>

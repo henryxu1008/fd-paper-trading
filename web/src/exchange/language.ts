@@ -73,6 +73,8 @@ const errors: Record<string, readonly [string, string]> = {
   enrollment_expired: ["绑定已过期，请重新开始。", "Setup expired. Start again."],
   factor_unavailable: ["验证器密钥不可用，请使用备用码或联系本机管理员。", "Authenticator key unavailable. Use a backup code or contact the local operator."],
   invalid_strategy: ["请检查策略参数和交易数量。", "Check strategy parameters and size."],
+  strategy_version: ["请重新核对版本、策略状态和未结订单。相同参数无需重复保存。",
+    "Review versions, strategy state and open orders. Identical settings need only be saved once."],
   plan_limit: ["策略与社区跟单最多共 10 个。", "Up to 10 strategies and trader plans."],
   alias_taken: ["昵称已被占用，请换一个。", "Nickname already taken."],
   trader_unavailable: ["此策略已撤回或无法跟随。", "This strategy is unavailable for copying."],

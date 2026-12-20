@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { registerForExchange } from "./exchangeRegistration";
-import { liveFixture } from "./venueFixture";
+import { liveFixture, portfolioFixture } from "./venueFixture";
 import type { Overview } from "../src/exchange/venueModel";
 
 test.use({ serviceWorkers: "block" });
@@ -27,6 +27,7 @@ test("keep live execution closed by default and review a fixture order in an iso
       account.orders.push({ ...fields, client_id: "fixture", venue_order_id: null, filled: null, plan_id: null,
         status: "unknown", created_at: Math.floor(Date.now() / 1000) });
       account.writable = false;
+      fixture.risk = portfolioFixture(account, { reasons: ["uncertain"], manual_room: "0" });
     } else if (path === "/qa-only/recovery" && !confirmation && review_id === account.review_id
         && fields.reviewed === true && fields.recovery_id === account.recovery?.recovery_id && fields.snapshot_revision === 4) {
       delete account.recovery;
@@ -48,7 +49,8 @@ test("keep live execution closed by default and review a fixture order in an iso
     .toBeLessThanOrEqual(info.project.use.viewport!.width);
   await width();
   const account = liveFixture();
-  fixture = { ...snapshot, accounts: [account], public_quotes: true, total_usdt: account.total_usdt };
+  fixture = { ...snapshot, accounts: [account], public_quotes: true, total_usdt: account.total_usdt,
+    risk: portfolioFixture(account) };
   const button = (name: string) => panel.getByRole("button", { name, exact: true });
   await button("刷新").click();
   await expect(panel).toContainText("实盘已启用");
@@ -77,6 +79,7 @@ test("keep live execution closed by default and review a fixture order in an iso
   expect(calls).toEqual(["/qa-only/orders", "/qa-only/halt"]);
   account.halted = false;
   account.orders = [];
+  fixture.risk = portfolioFixture(account, { reasons: ["recovery"], manual_room: "0" });
   account.recovery = { recovery_id: crypto.randomUUID(), started_at: 1800000000, pending: 1, snapshot_revision: 3,
     funds_verified: false, orders_verified: false, can_confirm: false };
   fixture.acceptance = { scope: "matched", complete: false, checks: [
