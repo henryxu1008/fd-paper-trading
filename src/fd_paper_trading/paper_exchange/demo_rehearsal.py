@@ -18,7 +18,7 @@ def conflict():
     return APIError("sandbox_conflict", "Refresh the original OKX Demo review", 409)
 
 
-async def preview(db, state, uid, sid):
+async def preview(db, state, uid, sid, symbol=None):
     """Release the interactive lock for network I/O. Issue at most one preview per owner."""
     conn = connections._connection(uid, "okx")
     # A failed refresh must also revoke the previous preview. Reserve an
@@ -30,7 +30,7 @@ async def preview(db, state, uid, sid):
     await db.commit()
     report = {"market": None, "review_id": None}
     try:
-        market = await demo_probe.probe(conn.client.site if conn else None)
+        market = await demo_probe.probe(conn.client.adapter if conn else None, symbol)
         report["market"] = market
         if not conn:
             return dict(report, stage="missing")
@@ -44,7 +44,8 @@ async def preview(db, state, uid, sid):
     if not owner or not owner.is_active or not await access.valid(db, state.exchange_instance, uid, sid):
         raise APIError("unauthorized", "Session expired", 401)
     current = connections._connection(uid, "okx")
-    if not current or not current.enabled or current.binding != conn.binding:
+    if (not current or not current.enabled or current.binding != conn.binding
+            or current.client.adapter != conn.client.adapter):
         raise conflict()
     last = await latest(db, uid)
     if last and last["result"] == "pending":

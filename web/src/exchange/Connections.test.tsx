@@ -22,7 +22,7 @@ let cache: QueryClient;
 beforeEach(() => {
   cache = new QueryClient();
   state = { owner_id: wallet.user.id, connections: [
-    { venue: "binance", configured: true, enabled: true }, { venue: "okx", configured: false, enabled: false },
+    { venue: "binance", configured: true, enabled: true, review_id: "a".repeat(64) }, { venue: "okx", configured: false, enabled: false },
   ], orders: [] };
   api.get.mockImplementation(async () => ({ data: { ...state } }));
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -49,6 +49,31 @@ async function preview() {
   fireEvent.click(button("核对模拟委托"));
   type("当前密码", "test-fixture-only");
 }
+
+it("filters configured symbols with venue rules while retaining old order display", async () => {
+  const adapter = state.connections[0].adapter = {
+    site: "global", environment: "demo", rest_host: "testnet.binance.vision",
+    spot_symbols: ["ETHUSDT", "SOLUSDT"], products: ["spot"],
+  };
+  state.orders = [order];
+  state.connections[0].stream = { phase: "recovering", updates: 13, reconnects: 2 };
+  api.post.mockResolvedValueOnce({ data: { ok: true, adapter, instruments: [
+    { symbol: "SOLUSDT", tick: "0.05", step: "0.01", minimum: "0.02", min_notional: "5" },
+  ] } });
+  show();
+  await screen.findByText("私有推送 · 正在核对缺口");
+  expect(screen.getByText("BTC/USDT")).toBeInTheDocument();
+  fireEvent.click(button("测试连接"));
+  await screen.findByText(/价格步长 0.05/);
+  expect(screen.queryByRole("option", { name: "ETH/USDT" })).toBeNull();
+  type("委托价格 (USDT)", "100.01");
+  type("数量 (SOL)", "0.05");
+  expect(button("核对模拟委托")).toBeDisabled();
+  type("委托价格 (USDT)", "100.00");
+  fireEvent.click(button("核对模拟委托"));
+  expect(screen.getByRole("dialog")).toHaveTextContent("SOL/USDT");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
 
 it("keeps decimal order values exact and rejects invalid formats", () => {
   expect(orderValue("0.00000001", "0.00000001")).toBe("0.0000000000000001");
@@ -109,7 +134,7 @@ it("requires password confirmation and retains the same ID after an incorrect pa
   fireEvent.click(button("确认模拟下单"));
   await screen.findByText("已受理");
   expect(api.post).toHaveBeenLastCalledWith(endpoint + "/binance/orders", {
-    request_id, current_password: "test-fixture-only", price: order.price, quantity: order.quantity,
+    request_id, review_id: "a".repeat(64), current_password: "test-fixture-only", price: order.price, quantity: order.quantity,
     side: "BUY", symbol: "BTCUSDT",
   }, expect.anything());
   expect(JSON.stringify(cache.getQueryCache().getAll().map(q => q.state))).not.toContain("test-fixture-only");

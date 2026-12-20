@@ -9,7 +9,9 @@ from pydantic import Field, StrictBool
 
 from ...paper_exchange import access, venue_accounts, venue_control as control, venue_orders, venue_plans
 from ...paper_exchange.execution import TERMINAL
+from ...paper_exchange.venue_adapter import Symbol
 from ...paper_exchange.venue_client import VenueError
+from ...paper_exchange.venue_streams import live_status
 from ...paper_exchange.venue_control import Control, Plan, VenueAudit, VenueOrder, scoped
 from ..errors import APIError
 from .exchange_connections import Amount, Confirm, Empty
@@ -30,7 +32,7 @@ class Consent(AccountReview):
 
 class Ticket(Consent):
     request_id: UUID
-    symbol: Literal["BTCUSDT", "ETHUSDT"]
+    symbol: Symbol
     product: Literal["spot", "swap"]
     side: Literal["BUY", "SELL"]
     quantity: Amount
@@ -83,10 +85,12 @@ async def account_status(db, state, a, row, shared, rehearsed):
     active = list(await db.scalars(query.where(VenueOrder.status.not_in(TERMINAL))))
     recent = await db.scalars(query.where(VenueOrder.status.in_(TERMINAL)).limit(30))
     settled = not any(o.status in control.UNCERTAIN for o in active) and not (ctl and ctl.halted and active)
-    writable = bool(a.can_write and control.operator(state) and rehearsed and control.fresh(row) and settled)
+    stream = live_status(state, a)
+    streaming = not stream or stream["phase"] == "live"
+    writable = bool(a.can_write and control.operator(state) and rehearsed and control.fresh(row) and settled and streaming)
     verified = control.checked_at(state, a, ctl)
     checks = dict(**shared, credentials=a.has_key_pair, limits=a.has_limits, verified_keys=verified is not None,
-                  rehearsal=rehearsed, reconciliation=control.fresh(row), orders_checked=settled)
+                  rehearsal=rehearsed, reconciliation=control.fresh(row) and streaming, orders_checked=settled)
     plans = []
     for p in await db.scalars(scoped(Plan, a)):
         paused = p.status == "active" and (not armed or p.epoch != ctl.epoch)
@@ -94,7 +98,7 @@ async def account_status(db, state, a, row, shared, rehearsed):
                           budget=format(p.budget, "f"), used=format(p.used, "f"),
                           status="paused" if paused else p.status))
     logs = await db.scalars(scoped(VenueAudit, a).order_by(VenueAudit.id.desc()).limit(30))
-    row.update(review_id=control.review_id(state, a, ctl),
+    row.update(review_id=control.review_id(state, a, ctl), stream=stream,
                checks=checklist(checks), keys_checked_at=verified,
                armed=armed, halted=bool(ctl and ctl.halted), rehearsed=rehearsed, writable=writable, plans=plans,
                orders=[o.public() for o in (*active, *recent)], audit=[dict(at=r.at, action=r.action) for r in logs])
@@ -110,12 +114,12 @@ async def overview(request: Request, db: DB, owner: Owner) -> dict:
         shared = dict(public_quotes=state.public_quotes, operator=control.operator(state),
                       device=False, backup=False)
         shared.update(control.manual_evidence())
-        # Evidence belongs to an owner and a venue, independent of the number of aliases.
         proofs = {}
         for a, row in zip(configured, rows, strict=True):
-            if a.venue not in proofs:
-                proofs[a.venue] = await control.rehearsed(db, a)
-            await account_status(db, state, a, row, shared, proofs[a.venue])
+            key = (a.venue, a.site)
+            if key not in proofs:
+                proofs[key] = await control.rehearsed(db, a)
+            await account_status(db, state, a, row, shared, proofs[key])
         checks = dict(shared)
         for key in ("credentials", "limits", "verified_keys", "rehearsal", "reconciliation", "orders_checked"):
             checks[key] = bool(rows) and all(any(c["id"] == key and c["passed"] for c in r["checks"]) for r in rows)
@@ -130,10 +134,10 @@ async def release_report(request: Request, db: DB, owner: Owner) -> dict:
     page = await overview(request, db, owner)
     proof = await control.demo_result(db, owner.id)
     return dict(
-        version="4.5", checked_at=page["checked_at"], public_quotes=page["public_quotes"],
+        version="4.7", checked_at=page["checked_at"], public_quotes=page["public_quotes"],
         checks=page["checks"], accounts=[
-            dict(venue=row["venue"], checks=row["checks"], keys_checked_at=row["keys_checked_at"],
-                 synced_at=row["synced_at"], armed=row["armed"], halted=row["halted"])
+            dict(venue=row["venue"], site=row["adapter"]["site"], checks=row["checks"], keys_checked_at=row["keys_checked_at"],
+                 stream=row["stream"], synced_at=row["synced_at"], armed=row["armed"], halted=row["halted"])
             for row in page["accounts"]
         ],
         okx_demo={k: proof[k] for k in ("site", "result", "started_at", "observed_at", "cancel_at", "finished_at", "expires_at")}

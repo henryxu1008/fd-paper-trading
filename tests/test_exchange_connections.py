@@ -25,12 +25,13 @@ KEY, SECRET, PASSPHRASE = "fixture-public-key", "fixture-private-secret", "fixtu
 def remote(monkeypatch):
     # Never use the operator's environment or contact a real account.
     for name in ("BINANCE", "OKX"):
-        for field in ("OWNER", "KEY", "SECRET", "PASSPHRASE", "ENABLED", "SITE"):
+        for field in ("OWNER", "KEY", "SECRET", "PASSPHRASE", "ENABLED", "SITE", "SYMBOLS", "STREAM"):
             monkeypatch.delenv(f"FD_SANDBOX_{name}_{field}", raising=False)
     client = create_autospec(Sandbox, instance=True, spec_set=True)
-    for method in ("check", "place", "fetch", "cancel"):
+    for method in ("check", "instruments", "validate_order", "place", "fetch", "cancel"):
         monkeypatch.setattr(Sandbox, method, getattr(client, method))
     client.check.return_value = None
+    client.instruments.return_value = []
     client.place.return_value = Snapshot("open", "1234", "0")
     client.fetch.return_value = Snapshot("partial", "1234", "0.001")
     client.cancel.return_value = Snapshot("cancel_pending", "1234")
@@ -53,6 +54,11 @@ async def call(v, path="", body=None, *, headers=None, status=200, code=None):
     if body is None:
         result = await v.client.get(PATH + path, headers=headers)
     else:
+        if path in (BINANCE, OKX) and "review_id" not in body:
+            info = await v.client.get(PATH, headers=headers)
+            current = info.json().get("connections", []) if info.status_code == 200 else []
+            review = next((c["review_id"] for c in current if path.startswith("/" + c["venue"])), None)
+            body = {**body, "review_id": review or "0" * 64}
         result = await v.client.post(PATH + path, headers=headers, json=body)
     assert result.status_code == status, (path, result.text)
     if status == 200:
@@ -182,6 +188,22 @@ async def test_timeout_reconciles_by_original_client_id_without_touching_paper_f
     events = (await profile(v, v.auth))["events"]
     for value in (PASSWORD, KEY, SECRET, PASSPHRASE):
         assert value not in str((events, caplog.text, list(v.app.state.telemetry.recent.rows)))
+
+
+async def test_review_never_switches_sites_or_policies_between_confirm_and_send(venue, monkeypatch, remote):
+    v = venue
+    owner = (await call(v))["owner_id"]
+    configure(monkeypatch, owner, "OKX")
+    info = (await call(v))["connections"]
+    review = next(c["review_id"] for c in info if c["venue"] == "okx")
+    monkeypatch.setenv("FD_SANDBOX_OKX_SITE", "us")
+    await call(v, OKX, intent(review_id=review), status=409, code="sandbox_conflict")
+    monkeypatch.setenv("FD_SANDBOX_OKX_SITE", "global")
+    monkeypatch.setenv("FD_SANDBOX_OKX_SYMBOLS", "BTCUSDT")
+    await call(v, OKX, intent(review_id=review), status=409, code="sandbox_conflict")
+    remote.validate_order.side_effect = lambda *_: monkeypatch.setenv("FD_SANDBOX_OKX_ENABLED", "0")
+    assert (await call(v, OKX, intent()))["status"] == "rejected"
+    remote.place.assert_not_awaited()
 
 
 async def test_rotated_credentials_cannot_manage_an_order_on_another_account(venue, monkeypatch, remote):

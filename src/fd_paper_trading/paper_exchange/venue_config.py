@@ -12,6 +12,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, StrictInt, field_validator
 
+from .venue_adapter import Adapter, DEFAULT_SPOT, Site, Symbol
 from .venue_client import VenueClient, VenueError
 
 Prefix = Annotated[str, Field(pattern=r"^FD_[A-Z][A-Z0-9_]{0,59}$")]
@@ -40,6 +41,9 @@ class Account(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")
     owner: UUID
     venue: Literal["binance", "okx"]
+    site: Site = Site.GLOBAL
+    spot_symbols: tuple[Symbol, ...] = Field(default=DEFAULT_SPOT, min_length=1, max_length=6)
+    private_stream: StrictBool = False
     uid: str = Field(pattern=r"^[1-9][0-9]{0,63}$", repr=False, exclude=True)
     read_env: Prefix = Field(repr=False, exclude=True)
     write_env: Prefix | None = Field(default=None, repr=False, exclude=True)
@@ -61,7 +65,13 @@ class Account(BaseModel):
             raise ValueError("Invalid limit")
         return Decimal(value)
 
+    @property
+    def adapter(self) -> Adapter:
+        return Adapter(self.venue, self.site, False, self.spot_symbols)
+
     def model_post_init(self, context):
+        if not self.adapter.swaps and self.allow_swap:
+            raise ValueError("Swaps unavailable for this account")
         if self.max_order > self.max_daily:
             raise ValueError("Order limit exceeds daily limit")
         if any(p and p.startswith("FD_SANDBOX_") for p in (self.read_env, self.write_env)):
@@ -84,17 +94,24 @@ class Account(BaseModel):
     @property
     def binding(self) -> str:
         # Aliases, permissions, and key rotation cannot change the historical identity.
-        return _fingerprint(self.venue, self.uid)
+        # Preserve existing order, budget and recovery keys for Global.
+        if self.site == Site.GLOBAL:
+            return _fingerprint(self.venue, self.uid)
+        return _fingerprint(self.venue, self.site, self.uid)
 
     def key_id(self, write: bool = False) -> str:
         credentials = self._write if write else self._read
-        return _fingerprint(*credentials) if credentials else ""
+        if not credentials:
+            return ""
+        if self.spot_symbols != DEFAULT_SPOT:
+            return _fingerprint(*credentials, "spot", *self.spot_symbols)
+        return _fingerprint(*credentials)
 
     def client(self, write: bool = False) -> VenueClient:
         credentials = self._write if write else self._read
         if not credentials:
             raise VenueError("configuration")
-        return VenueClient(self.venue, *credentials)
+        return VenueClient(self.venue, *credentials, adapter=self.adapter)
 
 
 def _unique_fields(pairs):
@@ -119,7 +136,7 @@ def _load(path: Path) -> list[Account]:
         raise ValueError("Invalid account list")
     rows = [Account.model_validate(item) for item in entries]
     # One external account belongs to one local owner, irrespective of key or alias.
-    if len({row.binding for row in rows}) != len(rows) or len({(r.owner, r.id) for r in rows}) != len(rows):
+    if len({(r.venue, r.uid) for r in rows}) != len(rows) or len({(r.owner, r.id) for r in rows}) != len(rows):
         raise ValueError("Duplicate account")
     prefixes = [p for row in rows for p in (row.read_env, row.write_env) if p]
     keys = [c[0] for row in rows for c in (row._read, row._write) if c]

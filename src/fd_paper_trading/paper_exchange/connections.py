@@ -15,9 +15,9 @@ from ..persistence.base import ExchangeBase
 from ..persistence.models import User
 from . import access
 from .demo_records import DemoRun, latest
-from .demo_site import DemoSite
+from .venue_adapter import Site
 from .execution import TERMINAL, Venue, merge_receipt
-from .sandbox import Sandbox, SandboxError
+from .sandbox import Sandbox, SandboxError, sandbox_adapter
 
 Operation = Literal["place", "fetch", "cancel"]
 
@@ -78,7 +78,7 @@ def _connection(uid: UUID, venue: Venue) -> Connection | None:
         return None
     # Preserve legacy Global and Binance bindings so outstanding orders remain
     # recoverable. A regional credential must never manage another site's order.
-    identity = key if client.site in (None, DemoSite.GLOBAL) else f"okx-demo:{client.site}\0{key}"
+    identity = key if client.site in (None, Site.GLOBAL) else f"okx-demo:{client.site}\0{key}"
     return Connection(client, hashlib.sha256(identity.encode()).hexdigest(), os.getenv(prefix + "ENABLED") == "1")
 
 
@@ -87,6 +87,18 @@ def _require(uid: UUID, venue: Venue) -> Connection:
     if not conn:
         raise APIError("sandbox_not_configured", "No simulation account configured for this user", 403)
     return conn
+
+
+def review_id(state, uid: UUID, conn: Connection) -> str:
+    adapter = conn.client.adapter
+    fields = (str(state.exchange_instance), str(uid), conn.binding, adapter.venue, adapter.site,
+              str(conn.enabled), *adapter.symbols)
+    return hashlib.sha256("\0".join(fields).encode()).hexdigest()
+
+
+def check_review(state, uid: UUID, venue: Venue, review: str):
+    if review_id(state, uid, _require(uid, venue)) != review:
+        raise APIError("sandbox_conflict", "Simulation account changed. Refresh the order form", 409)
 
 
 def _failure(code: str | None) -> APIError:
@@ -99,21 +111,26 @@ def _failure(code: str | None) -> APIError:
     return APIError("sandbox_unavailable", "Cannot confirm the simulation order. Check again.", 503)
 
 
-async def overview(db: AsyncSession, uid: UUID) -> dict:
+async def overview(db: AsyncSession, uid: UUID, state=None) -> dict:
+    from .venue_streams import sandbox_status
+
     connections = []
     for venue in ("binance", "okx"):
         conn = _connection(uid, venue)
-        connections.append({"venue": venue, "configured": bool(conn), "enabled": bool(conn and conn.enabled)})
+        try:
+            adapter = sandbox_adapter(venue).describe()
+        except SandboxError:
+            adapter = None
+        connections.append({"venue": venue, "configured": bool(conn), "enabled": bool(conn and conn.enabled),
+                            "review_id": review_id(state, uid, conn) if conn and state else None,
+                            "adapter": adapter, "stream": sandbox_status(state, uid, conn)})
     # Never page an outstanding order out of reach of the cancel control.
     query = select(SandboxOrder).where(SandboxOrder.user_id == uid).order_by(
         SandboxOrder.created_at.desc(), SandboxOrder.request_id.desc()
     )
     active = await db.scalars(query.where(SandboxOrder.status.not_in(TERMINAL)))
     recent = await db.scalars(query.where(SandboxOrder.status.in_(TERMINAL)).limit(30))
-    try:
-        site = DemoSite.configured().value
-    except SandboxError:
-        site = None
+    site = next((c["adapter"]["site"] for c in connections if c["venue"] == "okx" and c["adapter"]), None)
     return {"owner_id": uid, "connections": connections, "okx_site": site,
             "orders": [row.public() for row in (*active, *recent)],
             "okx_rehearsal": await latest(db, uid)}
@@ -123,10 +140,11 @@ async def check(db: AsyncSession, uid: UUID, venue: Venue) -> dict:
     conn = _require(uid, venue)
     await db.commit()  # Release the interactive user lock before any network I/O.
     try:
-        await conn.client.check("BTCUSDT")
+        await conn.client.check(conn.client.adapter.symbols[0])
+        instruments = await conn.client.instruments()
     except SandboxError as exc:
         raise _failure(exc.code) from None
-    return {"ok": True}
+    return {"ok": True, "instruments": instruments, "adapter": conn.client.adapter.describe()}
 
 
 @dataclass
@@ -157,6 +175,8 @@ class SandboxOrders:
             return previous.public()
 
         conn = _require(self.uid, self.venue)
+        if not conn.client.adapter.supports("spot", fields["symbol"]):
+            raise APIError("sandbox_conflict", "Market is not configured", 409)
         if not conn.enabled:
             raise APIError("sandbox_disabled", "New simulation orders are disabled", 403)
         now = access.now()
@@ -209,6 +229,13 @@ class SandboxOrders:
         reply = None
         try:
             if operation == "place":
+                if not run:
+                    await client.validate_order(row.symbol, row.quantity, row.price)
+                    # A slow public lookup must not send to a disabled or rotated account.
+                    current = _connection(self.uid, self.venue)
+                    if (not current or not current.enabled or current.binding != row.binding
+                            or current.client.adapter != client.adapter):
+                        raise SandboxError("rejected")
                 args = (row.client_id, row.symbol, row.side, row.quantity, row.price)
                 reply = await client.place(*args, post_only=True) if run else await client.place(*args)
             elif operation == "cancel":

@@ -80,7 +80,7 @@ export function VenueChecks({ checks, account, checkKeys, disabled }: {
     setFailed(false);
     try {
       const { data } = await api.get<Blob>(endpoint + "/release-report", { responseType: "blob", timeout: 15000 });
-      if (token === useAuth.getState().token) downloadBlob(data, "release-4.5.json");
+      if (token === useAuth.getState().token) downloadBlob(data, "release-4.7.json");
     } catch { setFailed(true); }
     finally { setDownloading(false); }
   }

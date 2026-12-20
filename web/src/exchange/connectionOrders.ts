@@ -6,10 +6,22 @@ import { connectionText, isConnectionError } from "./locales/connections";
 export const endpoint = "/exchange/connections";
 export const venues = { binance: "Binance Spot Testnet", okx: "OKX Demo" };
 export type Venue = keyof typeof venues;
-export interface Connection { venue: Venue; configured: boolean; enabled: boolean }
-export const pairs = { BTCUSDT: "BTC", ETHUSDT: "ETH" };
+export type Adapter = {
+  site: DemoSite; environment: "demo" | "live"; rest_host: string;
+  spot_symbols: string[]; products: ("spot" | "swap")[];
+};
+export type Rules = { symbol: string; tick: string; step: string; minimum: string; min_notional: string };
+export type StreamStatus = {
+  phase: "connecting" | "recovering" | "live" | "retrying" | "delayed" | "stopped";
+  synced_at?: number | null; last_event?: number | null; updates?: number; reconnects?: number;
+};
+export interface Connection {
+  venue: Venue; configured: boolean; enabled: boolean; review_id?: string | null; adapter?: Adapter | null; stream?: StreamStatus | null;
+}
+export const defaultPairs = ["BTCUSDT", "ETHUSDT"];
+export const asset = (symbol: string) => symbol.slice(0, -4);
 export interface Ticket {
-  request_id: string; venue: Venue; symbol: keyof typeof pairs; side: "BUY" | "SELL";
+  request_id: string; venue: Venue; symbol: string; side: "BUY" | "SELL";
   quantity: string; price: string;
 }
 export interface Order extends Ticket {
@@ -23,7 +35,7 @@ export const registrationHosts: Record<DemoSite, string> = {
   global: "www.okx.com", us: "app.okx.com", eea: "my.okx.com",
 };
 export type DemoReceipt = {
-  site?: DemoSite;
+  site?: DemoSite; symbol?: string;
   request_id: string; started_at: number; observed_at: number | null; cancel_at: number | null;
   finished_at: number | null; expires_at: number | null; result: "pending" | "passed" | "failed" | "expired";
   status: Order["status"]; filled: string | null; price: string; quantity: string;
@@ -42,6 +54,13 @@ const valid = (s: string) => /^(?:0|[1-9]\d{0,9})(?:\.\d{1,8})?$/.test(s) && new
 export function orderValue(price: string, quantity: string, contractSize = "1") {
   return valid(price) && valid(quantity) && /^\d{1,24}(?:\.\d{1,24})?$/.test(contractSize) && new Exact(contractSize).gt(0)
     ? new Exact(price).times(quantity).times(contractSize).toFixed() : null;
+}
+
+export function conforms(price: string, quantity: string, spec?: Rules) {
+  if (!spec) return true;
+  const total = orderValue(price, quantity);
+  return !!total && new Exact(price).mod(spec.tick).isZero() && new Exact(quantity).mod(spec.step).isZero()
+    && new Exact(quantity).gte(spec.minimum) && new Exact(total).gte(spec.min_notional);
 }
 
 export function connectionError(err: unknown, t: Translate) {

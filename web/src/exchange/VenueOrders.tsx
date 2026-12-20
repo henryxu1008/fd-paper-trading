@@ -4,7 +4,7 @@ import { Table } from "./Wallet";
 import { sideLabel, useT } from "./language";
 import { liveText } from "./locales/venues";
 import { connectionText } from "./locales/connections";
-import { awaiting, orderValue, pairs, resting } from "./connectionOrders";
+import { awaiting, orderValue, asset, resting } from "./connectionOrders";
 import { active, type Account, type Instrument, type Confirm, type Source } from "./venueModel";
 import { time } from "./VenueOverview";
 
@@ -19,7 +19,7 @@ function Ticket({ account: a, instrument: i, disabled, confirm }: Props & { inst
   const { symbol, product, leverage, margin_mode, position_mode, contract_size } = i;
   const swap = product === "swap";
   const reduce_only = swap && (reduce || !active(a));
-  const unit = swap ? w("contracts") : pairs[symbol];
+  const unit = swap ? w("contracts") : asset(symbol);
   const restricted = swap && a.positions.some(p => !p.margin_ratio || new Decimal(p.margin_ratio).lte("1.2"));
   const value = orderValue(price, quantity, contract_size);
   const valid = value !== null && new Decimal(price).mod(i.tick).isZero() &&
@@ -38,7 +38,7 @@ function Ticket({ account: a, instrument: i, disabled, confirm }: Props & { inst
   }}>
     <p>{w("mark")} {i.mark_price ?? "—"} USDT · {w("tick")} {i.tick} · {w("step")} {i.step} · {w("min")} {i.minimum}
       {i.min_notional && <> · {w("minAmount")} {i.min_notional} USDT</>}</p>
-    {swap && <><p>{w("unit")} {contract_size} {pairs[symbol]} · {w("net")} · {w(margin_mode)} {leverage}×</p>
+    {swap && <><p>{w("unit")} {contract_size} {asset(symbol)} · {w("net")} · {w(margin_mode)} {leverage}×</p>
       <p>{w("switch")}</p>
       {restricted && <p className="gold">{w("lowMargin")}</p>}</>}
     {!reduce_only && <p>{w("priceLimit")}</p>}

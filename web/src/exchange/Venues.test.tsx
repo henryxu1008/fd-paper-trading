@@ -75,6 +75,19 @@ const ticket = () => {
   type("数量 (BTC)", "0.001");
 };
 
+it("identifies regional accounts and exposes the stream recovery state without writing", async () => {
+  account.adapter = { site: "us", rest_host: "us.okx.com", environment: "live",
+    spot_symbols: ["ETHUSDT"], products: ["spot"] };
+  account.stream = { phase: "retrying", synced_at: 1800000000, updates: 7, reconnects: 2 };
+  account.writable = false;
+  await show();
+  expect(await screen.findByText("私有推送 · 已断开，正在重连")).toBeVisible();
+  expect(screen.getByText("更新 7 · 重连 2")).toBeVisible();
+  expect(screen.getByRole("button", { name: /us.okx.com/ })).toBeVisible();
+  expect(button("紧急停单")).toBeEnabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 it("makes no mutations by default and keeps the release checks visible without an account", async () => {
   state.accounts = [];
   await show();
@@ -104,7 +117,7 @@ it("separates permission checks from live authorization and exports only the ser
   const data = new Blob(["{}"]);
   api.get.mockResolvedValueOnce({ data });
   click("导出脱敏验收记录");
-  await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(data, "release-4.5.json"));
+  await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(data, "release-4.7.json"));
   expect(api.get).toHaveBeenLastCalledWith(endpoint + "/release-report", expect.objectContaining({ responseType: "blob" }));
 });
 

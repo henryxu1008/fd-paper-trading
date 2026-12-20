@@ -6,7 +6,7 @@ import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { Dialog } from "./Dialog";
 import { CurrentPassword } from "./PasswordForm";
-import { connectionError, demoSites, endpoint, orderValue, type DemoReceipt, type DemoSite } from "./connectionOrders";
+import { asset, connectionError, demoSites, endpoint, orderValue, type DemoReceipt, type DemoSite } from "./connectionOrders";
 import { utc } from "./format";
 import { useT } from "./language";
 import { connectionText } from "./locales/connections";
@@ -19,7 +19,7 @@ type Preview = {
     "permissions" | "mode" | "funds" | "restricted" | "auth" | "unavailable" | "site";
   review_id: string | null;
   market: null | {
-    site?: DemoSite;
+    symbol?: string; site?: DemoSite;
     price: string; quantity: string; value: string; tick: string; step: string; minimum: string;
     bid: string; ask: string; skew_ms: number; expires_at: number;
   };
@@ -27,7 +27,7 @@ type Preview = {
 type Review = { id: string; action: "run" | "resume"; quantity: string; price: string };
 type Props = {
   email: string; enabled: boolean; configured: boolean; disabled: boolean;
-  site?: DemoSite | null; receipt?: DemoReceipt | null; reload: () => Promise<unknown>;
+  symbols?: string[]; site?: DemoSite | null; receipt?: DemoReceipt | null; reload: () => Promise<unknown>;
 };
 
 function Receipt({ receipt }: { receipt: DemoReceipt }) {
@@ -43,13 +43,14 @@ function Receipt({ receipt }: { receipt: DemoReceipt }) {
     </li>)}</ol>
     <p>{w("siteLabel")} · {demoSites[receipt.site ?? "global"]}</p>
     <p>{c("request")} · {receipt.request_id} · {utc(receipt.started_at, true)} UTC</p>
-    <p>{c(receipt.status)} · {t("成交 / 委托量", "Filled / Ordered")} · {receipt.filled ?? "—"} / {receipt.quantity} BTC
+    <p>{c(receipt.status)} · {t("成交 / 委托量", "Filled / Ordered")} · {receipt.filled ?? "—"} / {receipt.quantity} {asset(receipt.symbol ?? "BTCUSDT")}
       {receipt.result === "passed" && receipt.expires_at && <> · {w("validUntil")} {utc(receipt.expires_at, true)} UTC</>}</p>
   </div>;
 }
 
-export function DemoRehearsal({ email, enabled, configured, disabled, receipt, reload, site = "global" }: Props) {
+export function DemoRehearsal({ email, enabled, configured, disabled, receipt, reload, site = "global", symbols = ["BTCUSDT"] }: Props) {
   const t = useT(), w = rehearsalText(t), c = connectionText(t);
+  const [symbol, setSymbol] = useState(symbols[0]);
   const [preview, setPreview] = useState<Preview>();
   const [review, setReview] = useState<Review>();
   const [confirmation, setConfirmation] = useState("");
@@ -58,8 +59,9 @@ export function DemoRehearsal({ email, enabled, configured, disabled, receipt, r
   const [, tick] = useState(0);
   const market = preview?.market;
   const pending = receipt?.result === "pending";
+  const unit = asset(pending ? receipt.symbol ?? "BTCUSDT" : symbol);
   const siteMismatch = !site || (pending ? (receipt.site ?? "global") !== site
-    : !!market && (market.site ?? "global") !== site);
+    : !!market && ((market.site ?? "global") !== site || (market.symbol ?? "BTCUSDT") !== symbol));
   const expires = market?.expires_at;
   useEffect(() => {
     if (!expires || expires * 1000 <= Date.now()) return;
@@ -78,7 +80,7 @@ export function DemoRehearsal({ email, enabled, configured, disabled, receipt, r
     setError("");
     setBusy(true);
     try {
-      const { data } = await api.post<Preview>(base + "preview", {}, { timeout: 30000 });
+      const { data } = await api.post<Preview>(base + "preview", symbols.length === 1 && symbol === "BTCUSDT" ? {} : { symbol }, { timeout: 30000 });
       if (token !== useAuth.getState().token) return;
       setPreview(data);
       if (data.stage === "pending") await reload();
@@ -115,6 +117,11 @@ export function DemoRehearsal({ email, enabled, configured, disabled, receipt, r
     <div className="demo-heading">
       <div><h2><IconChecklist size={20} />{w("title")}</h2>
         {site && <p>{w("siteLabel")} · {demoSites[site]}</p>}<p>{w("intro")}</p></div>
+      {!pending && symbols.length > 1 && <label>{c("demoPair")}
+        <select value={symbol} disabled={disabled || busy || !!review} onChange={e => {
+          setSymbol(e.target.value); setPreview(undefined); setError("");
+        }}>{symbols.map(s => <option key={s} value={s}>{asset(s)}/USDT</option>)}</select>
+      </label>}
       {!pending && <button className="outline" disabled={disabled || busy} onClick={check}>{w("preview")}</button>}
     </div>
     {busy && !review && <p role="status">{w("progress")}</p>}
@@ -122,7 +129,7 @@ export function DemoRehearsal({ email, enabled, configured, disabled, receipt, r
     {siteMismatch && <p className="gold" role="alert">{w(pending ? "siteRecovery" : "site")}</p>}
     {preview && stage && !pending && !siteMismatch && <div className="demo-result">
       {market && <>
-        <strong>{w("market")} · BTC/USDT</strong>
+        <strong>{w("market")} · {unit}/USDT</strong>
         <dl>{([["skew", market.skew_ms + " ms"], ["bid", market.bid + " USDT"], ["tick", market.tick],
           ["step", market.step], ["min", market.minimum]] as const).map(([key, value]) =>
           <div key={key}><dt>{w(key)}</dt><dd>{value}</dd></div>)}</dl>
@@ -131,7 +138,7 @@ export function DemoRehearsal({ email, enabled, configured, disabled, receipt, r
         {stage === "auth" || stage === "restricted" || stage === "unavailable" ? c(`sandbox_${stage}`) : w(stage)}
       </p>
       {ready && market && preview.review_id && <div className="demo-heading">
-        <div><strong>{market.quantity} BTC × {market.price} USDT · {market.value} USDT</strong>
+        <div><strong>{market.quantity} {unit} × {market.price} USDT · {market.value} USDT</strong>
           <p>{w("expires")} {utc(market.expires_at, true)} UTC</p></div>
         <button className="primary" disabled={disabled || busy} onClick={() => setReview({
           id: preview.review_id!, action: "run", price: market.price, quantity: market.quantity,
@@ -148,12 +155,12 @@ export function DemoRehearsal({ email, enabled, configured, disabled, receipt, r
     {review && <Dialog title={w(run ? "review" : "resume")} busy={busy}
       close={() => { setReview(undefined); setConfirmation(""); }}>
       <form className="money-form credential-form venue-review" onSubmit={confirm}>
-        <strong className="gold">OKX Demo · BTC/USDT · Post Only</strong>
+        <strong className="gold">OKX Demo · {unit}/USDT · Post Only</strong>
         {site && <p>{w("siteLabel")} · {demoSites[site]}</p>}
         <p>{w(run ? "terms" : "resumeHint")}</p>
         {!run && <p>{c("request")} · {review.id}</p>}
         <div className="form-row"><span>{t("委托价格", "Limit price")}</span><b>{review.price} USDT</b></div>
-        <div className="form-row"><span>{t("数量", "Size")}</span><b>{review.quantity} BTC</b></div>
+        <div className="form-row"><span>{t("数量", "Size")}</span><b>{review.quantity} {unit}</b></div>
         <div className="form-row"><span>{c("amount")}</span><b>{orderValue(review.price, review.quantity)} USDT</b></div>
         {run && <label>{w("phrase")} · {phrase}
           <input autoComplete="off" required value={confirmation} onChange={e => setConfirmation(e.target.value)} />

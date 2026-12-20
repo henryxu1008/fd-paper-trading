@@ -26,7 +26,7 @@ const messages = {
   funds: ["模拟账户可用 USDT 不足或无法核实。", "Available demo USDT is insufficient or unverified.", "デモ口座の利用可能な USDT が不足または未確認です。"],
   review: ["核对演练委托", "Review rehearsal order", "検証注文を確認"],
   confirm: ["确认模拟演练", "Confirm demo rehearsal", "デモ検証を確定"],
-  terms: ["将提交一笔 BTC/USDT 现货只挂单买单，查单后立即申请撤单并核对终态。仅使用模拟资金，仍可能成交。", "Submit one BTC/USDT spot post-only buy, check it, request cancellation and verify the final state. Only demo funds are used. A fill is possible.", "BTC/USDT の現物買いを1件だけメイカー限定で発注し、照会後すぐに取消と最終確認を行います。デモ資金のみを使い、約定する場合があります。"],
+  terms: ["将提交一笔所选交易对的现货只挂单买单，查单后立即申请撤单并核对终态。仅使用模拟资金，仍可能成交。", "Submit one spot post-only buy for this pair, check it, request cancellation and verify the final state. Only demo funds are used. A fill is possible.", "選択したペアの現物買いを1件だけメイカー限定で発注し、照会後すぐに取消と最終確認を行います。デモ資金のみを使い、約定する場合があります。"],
   resume: ["继续核对与撤单", "Resume check and cancel", "照会と取消を再開"],
   resumeHint: ["仅查询原模拟委托并尝试撤销未成交部分，不会重新下单。", "Check the original test order and try to cancel its remainder. No new order will be sent.", "元のデモ注文を照会し、未約定分の取消を試みます。再発注はしません。"],
   phrase: ["手动输入", "Type to confirm", "確認文字を入力"],

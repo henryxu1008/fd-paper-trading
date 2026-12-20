@@ -13,6 +13,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
 from . import access
+from .venue_adapter import Symbol
 from .venue_client import VenueError
 from .venue_config import Account, accounts
 
@@ -46,7 +47,6 @@ class VenueEvent(ExchangeBase):
 # Only explicitly modeled fields can cross into the database and the browser.
 Amount = Annotated[str, Field(pattern=r"^[0-9]{1,24}(?:\.[0-9]{1,24})?$")]
 Asset = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")]
-Symbol = Literal["BTCUSDT", "ETHUSDT"]
 Product = Literal["spot", "swap"]
 
 
@@ -92,6 +92,7 @@ class Instrument(Record):
 class Event(Record):
     id: str = Field(pattern=r"^[A-Za-z0-9.:_-]{1,64}$")
     order_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,31}$", exclude_if=lambda value: value is None)
+    filled: Amount | None = Field(default=None, exclude_if=lambda value: value is None)
     kind: Literal["order", "fill", "funding", "liquidation"]
     symbol: Symbol
     product: Product
@@ -193,14 +194,37 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
             if event.kind != "order":
                 matched = False
             elif event.at >= row.at:
-                if row.data["status"] in ("open", "partial", "unknown"):
+                before = row.data["status"]
+                # Stored timestamps are in seconds. A late open may have the
+                # same timestamp as a partial or terminal fill. Never regress it.
+                if (row.data.get("filled") and event.filled is not None
+                        and Decimal(event.filled) < Decimal(row.data["filled"])):
+                    matched = False
+                elif before == "partial" and event.status == "open":
+                    matched = False
+                elif before in ("open", "partial", "unknown"):
                     row.data, row.at = data, event.at
+                elif "filled" not in row.data and data == {**row.data, "filled": event.filled}:
+                    row.data = data
                 else:
                     matched = False
     return matched
 
 
-async def sync(db: AsyncSession, account: Account) -> None:
+async def _observed(db, account, expected):
+    if not expected:
+        return True
+    await db.flush()
+    events = await db.scalars(select(VenueEvent).where(
+        VenueEvent.user_id == account.owner, VenueEvent.binding == account.binding,
+        VenueEvent.event_key.in_([p.key for p in expected]),
+    ))
+    history = {e.event_key: e.data for e in events}
+    return all((row := history.get(obs.key)) and obs.verified(row["status"], row.get("filled"))
+               for obs in expected)
+
+
+async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
     """Reserve a revision under the user lock, then release DB locks during I/O."""
     owner = await access.locked_user(db, account.owner)
     if not owner or not owner.is_active:
@@ -216,6 +240,10 @@ async def sync(db: AsyncSession, account: Account) -> None:
     revision = row.revision
     row.busy_until = started + 120
     since = max((row.cursor or 0) - 60, 0)
+    # A newly monitored pair needs its own first-day overlap. Never advance
+    # an older cursor or discard a backlog when changing credentials.
+    if row.read_key and row.read_key != account.key_id():
+        since = min(since, started - 86400)
     await db.commit()
 
     error = None
@@ -258,6 +286,11 @@ async def sync(db: AsyncSession, account: Account) -> None:
     if not await _history(db, account, events, caught_up=through is None):
         changes.append("event_conflict")
         data["complete"] = False
+    elif through is None and not await _observed(db, account, expected):
+        # A push can arrive before the order enters REST history. Keep the
+        # original cursor so the next pull cannot skip the late receipt.
+        changes.append("event_conflict")
+        data["complete"] = False
     elif through is not None:
         # An explicitly complete prefix of a longer catch-up advances only
         # that interval. The trading gate stays closed until caught up.
@@ -294,7 +327,8 @@ async def overview(db: AsyncSession, uid: UUID, configured: list[Account] | None
         if account.owner != uid:
             raise VenueError("permissions")
         summary = dict(
-            id=account.id, venue=account.venue, can_write=account.can_write, max_order=format(account.max_order, "f"),
+            id=account.id, venue=account.venue, adapter=account.adapter.describe(),
+            can_write=account.can_write, max_order=format(account.max_order, "f"),
             max_daily=format(account.max_daily, "f"), max_leverage=account.max_leverage, allow_swap=account.allow_swap,
             allow_auto=account.allow_auto, synced_at=None, complete=False, matched=False,
             balances=[], positions=[], instruments=[], events=[], changes=[],

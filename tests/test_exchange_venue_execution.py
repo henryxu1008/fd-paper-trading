@@ -76,6 +76,7 @@ async def account(venue, configure, monkeypatch):
     client.identity.return_value = "123456789"
     client.read.return_value = snapshot(balances=[balance("USDT", "1000", "1")],
                                         positions=[], instruments=[SPOT, SWAP], events=[])
+    client.preflight.side_effect = lambda fields: SPOT if fields["product"] == "spot" else SWAP
     client.place.return_value = Snapshot("open", "42", "0")
     client.cancel.return_value = Snapshot("cancel_pending", "42")
     client.fetch.return_value = Snapshot("canceled", "42", "0")
@@ -430,6 +431,16 @@ async def test_operator_stop_can_finish_for_a_frozen_login_without_rearming(arme
     assert await venue_plans.sweep(v.state) == (1, 0)
     v.client_stub.cancel.assert_awaited_once()
     v.client_stub.place.assert_awaited_once()
+
+
+@pytest.mark.parametrize("change", [{"tick": "0.1"}, {"step": "0.002"}, {"minimum": "0.01"},
+                                    {"symbol": "ETHUSDT"}, {"min_notional": "10"}])
+async def test_market_terms_changed_since_review_block_reservation(armed, change):
+    armed.client_stub.preflight.side_effect = None
+    armed.client_stub.preflight.return_value = SPOT | change
+    await post(armed, "orders", ticket(), 409)
+    armed.client_stub.place.assert_not_awaited()
+    assert not (await desk(armed))["orders"]
 
 
 async def test_halt_during_preflight_invalidates_pending_submission(armed):

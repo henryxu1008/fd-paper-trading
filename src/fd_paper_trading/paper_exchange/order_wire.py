@@ -3,6 +3,8 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
+from .venue_adapter import SWAPS, SYMBOL_PATTERN, okx_id
+
 
 @dataclass(frozen=True)
 class Snapshot:
@@ -17,7 +19,6 @@ class ProtocolError(Exception):
         super().__init__(code)
 
 
-_SYMBOLS = {"BTCUSDT": "BTC-USDT", "ETHUSDT": "ETH-USDT"}
 _AMOUNT = re.compile(r"[0-9]{1,18}(?:\.[0-9]{1,18})?")
 _BINANCE_STATES = {
     "NEW": "open", "PARTIALLY_FILLED": "partial", "FILLED": "filled", "CANCELED": "canceled",
@@ -86,9 +87,11 @@ def _decode(body, status: int, action: str, binance: bool) -> dict:
 
 
 def _instrument(product: str, symbol: str, binance: bool) -> str:
-    require(isinstance(symbol, str) and symbol in _SYMBOLS, "unsupported")
-    require(product == "spot" or (product == "swap" and not binance), "unsupported")
-    return _SYMBOLS[symbol] + ("-SWAP" if product == "swap" else "")
+    # Fetch and cancel must still work after a market is removed from the
+    # configured watchlist. Only placement requires the current capability.
+    require(isinstance(symbol, str) and re.fullmatch(SYMBOL_PATTERN, symbol) and symbol != "USDTUSDT", "unsupported")
+    require(product == "spot" or (product == "swap" and not binance and symbol in SWAPS), "unsupported")
+    return okx_id(symbol) + ("-SWAP" if product == "swap" else "")
 
 
 def _recover(row: dict, order: dict, binance: bool) -> None:
