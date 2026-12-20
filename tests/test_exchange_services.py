@@ -171,6 +171,12 @@ async def test_standby_cannot_schedule_before_lock_and_retired_leader_cannot_ret
     first.on_loss = retired.set
     await submit(venue, order(quantity="0.03", limit_price="200000", twap_slices=3, twap_interval=4))
     owner = UUID((await wallet(venue))["user"]["id"])
+    # Keep both scheduled jobs scoped to this fixture. A full batch of
+    # unrelated wallet audits in the shared database can outlast failover.
+    async def publish_owner(state):
+        return int(await enqueue(state, owner) is not None)
+
+    monkeypatch.setattr(work_queue, "publish", publish_owner)
     monkeypatch.setattr(state.exchange_sweeper, "_pending", AsyncMock(return_value=({owner}, set(), set(), set())))
     await first.start()
     follower = asyncio.create_task(second.wait_for_leadership(.05))
@@ -198,6 +204,9 @@ async def test_standby_cannot_schedule_before_lock_and_retired_leader_cannot_ret
         await second.start()
         await settled(second)
         second.scheduler.pause()
+        for runtime in (first, second):
+            audit = runtime.cycles["accounting"]
+            assert audit.processed == 1 and not audit.failures
         monkeypatch.setattr(state, "exchange_runtime", second)
         assert permit(state, account) != before
         rows = (await wallet(venue))["history"]["entries"]
