@@ -34,7 +34,17 @@ type Entry = {
   side: string | null; quantity: string | null; price: string | null; fee: string | null;
   fee_asset: string | null; status: string | null; at: number;
 };
+export type RestoreReview = {
+  recovery_id: string; started_at: number; snapshot_revision: number; pending: number;
+  orders_verified: boolean; funds_verified: boolean; can_confirm: boolean; missing_orders?: number;
+};
+export type Acceptance = {
+  scope: "matched" | "missing" | "mismatch"; complete: boolean;
+  checks: { id: string; status: "passed" | "failed" | "missing" | "expired" | "invalid";
+    measures?: Record<string, number>; disposition?: string; measured_at?: number }[];
+};
 export interface Account {
+  recovery?: RestoreReview;
   credential?: Credential;
   adapter?: Adapter; stream?: StreamStatus | null;
   review_id: string;
@@ -54,6 +64,7 @@ export interface Account {
 export type Check = "operator" | "public_quotes" | "credentials" | "limits" | "verified_keys" | "rehearsal" |
   "reconciliation" | "device" | "backup" | "orders_checked";
 export interface Overview {
+  acceptance?: Acceptance;
   managed?: boolean;
   owner_id: string; accounts: Account[]; total_usdt: string; sources: Source[]; public_quotes: boolean;
   checks: { id: Check; passed: boolean }[];
@@ -61,6 +72,7 @@ export interface Overview {
 
 export type Action = { kind: "arm" | "halt" | "check_keys" | "disarm" }
   | { kind: "submit"; order: Request; contractSize: string; value: string }
+  | { kind: "recovery"; review: RestoreReview }
   | { kind: "cancel"; order: LiveOrder }
   | { kind: "amend"; order: LiveOrder; request_id: string; revision: number; price: string; quantity: string }
   | { kind: "authorize"; request_id: string; source: Source; budget: string }
@@ -73,6 +85,9 @@ export const challenge = (action: Action) => ["arm", "submit", "amend", "authori
 export function command(action: Action) {
   switch (action.kind) {
     case "check_keys": return { path: "check-keys" };
+    case "recovery": return { path: "recovery", data: {
+      recovery_id: action.review.recovery_id, snapshot_revision: action.review.snapshot_revision, reviewed: true,
+    } };
     case "arm": case "halt": case "disarm": return { path: action.kind };
     case "submit": return { path: "orders", data: action.order };
     case "amend": return { path: "orders/" + encodeURIComponent(action.order.request_id) + "/amend", data: {

@@ -1,0 +1,184 @@
+"""Real PostgreSQL scheduling, queue failure injection and offline migration checks."""
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import text
+
+from fd_paper_trading.paper_exchange import migrate, observer, ops_cli, supervision, work_queue, work_store
+from fd_paper_trading.paper_exchange.accounting import Reconciliation
+from fd_paper_trading.paper_exchange.runtime import Runtime
+from fd_paper_trading.paper_exchange.venue_control import permit
+from fd_paper_trading.persistence.base import init_db
+from test_exchange_runtime import settled
+from test_paper_exchange import BASE, NOW, command, order, submit, venue, wallet
+
+
+async def enqueue(state, uid, headers=None):
+    async with state.db.session_factory.begin() as db:
+        q = await work_queue._store(db)
+        rid, = await q.enqueue(work_store.AUDIT, uid.bytes, headers=headers, dedupe_key=str(uid), on_conflict="skip")
+        return rid
+
+
+async def test_concurrent_boot_venue_revisions_rollback_and_guards(venue):
+    state = venue.app.state
+    db = state.db
+    uid = UUID((await wallet(venue))["user"]["id"])
+    await asyncio.gather(init_db(db), init_db(db))
+    async with db.engine.begin() as conn:
+        assert await migrate.current(conn) == migrate.HEAD
+        with pytest.raises(ValueError):
+            await migrate.migrate(conn, "public", migrate.BASE)
+        assert await migrate.rehearse(conn, db.exchange_source) == migrate.HEAD
+        queue = await work_store.queries(conn)
+        await queue.verify_schema()
+        assert await conn.scalar(text("SELECT relpersistence='p' FROM pg_class WHERE "
+                                      "oid='exchange_work.fd_pgqueuer'::regclass"))
+    await enqueue(state, uid)
+    with pytest.raises(RuntimeError, match="Drain"):
+        async with db.engine.begin() as conn:
+            await migrate.migrate(conn, db.exchange_source, migrate.BASE)
+    async with db.engine.begin() as conn:
+        assert await migrate.current(conn) == migrate.HEAD
+        assert await conn.scalar(text("SELECT count(*) FROM exchange_work.fd_pgqueuer")) == 1
+    assert (await work_queue.drain(state)) == (1, 0)
+    async with db.engine.begin() as conn:
+        assert await migrate.migrate(conn, db.exchange_source, migrate.BASE) == migrate.BASE
+    await init_db(db)
+    assert UUID((await wallet(venue))["user"]["id"]) == uid
+
+
+async def test_job_crash_rolls_back_claim_and_checkpoint_then_only_one_worker_commits(venue, monkeypatch):
+    state = venue.app.state
+    uid = UUID((await wallet(venue))["user"]["id"])
+    await command(venue, "/assets", operation="deposit", amount="200")
+    assert sum(k is not None for k in await asyncio.gather(*(enqueue(state, uid) for _ in range(6)))) == 1
+    worker = state.exchange_accounting
+    original = worker.reconcile
+    entered = asyncio.Event()
+
+    async def disconnect_after_flush(*args):
+        await original(*args)
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(worker, "reconcile", disconnect_after_flush)
+    first = asyncio.create_task(work_queue.consume(state, uuid4()))
+    try:
+        await asyncio.wait_for(entered.wait(), 10)
+        assert await asyncio.wait_for(work_queue.consume(state, uuid4()), 5) is None
+        async with state.db.session_factory() as db:
+            assert not await db.get(Reconciliation, uid)
+    finally:
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+    async with state.db.session_factory() as db:
+        assert not await db.get(Reconciliation, uid)
+        assert (await supervision.summary(db))["depth"] == 1
+    monkeypatch.setattr(worker, "reconcile", original)
+    results = await asyncio.gather(*(work_queue.consume(state, uuid4()) for _ in range(4)))
+    assert [item["failed"] for item in results if item] == [False]
+    async with state.db.session_factory() as db:
+        record = await db.get(Reconciliation, uid)
+        assert record.report["ok"] and record.sequence == 2  # initial funding and deposit
+        assert (await supervision.summary(db))["depth"] == 0
+
+
+async def test_worker_retry_is_redacted_linked_to_producer_and_persists_on_restart(venue, monkeypatch, caplog):
+    state = venue.app.state
+    state.accounting_worker = True
+    uid = UUID((await wallet(venue))["user"]["id"])
+    await command(venue, "/assets", operation="deposit", amount="250")
+    worker = state.exchange_accounting
+    # Scope the fixture to this one wallet even when the shared test store
+    # already contains earlier, independently due accounts.
+    with state.telemetry.operation("queue.publish"):
+        headers = {}
+        work_queue._CARRIER.inject(headers)
+        rid = await enqueue(state, uid, headers)
+    parent = state.telemetry.recent.rows[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "reconcile", AsyncMock(side_effect=RuntimeError("private queue failure")))
+        assert await work_queue.drain(state) == (1, 1)
+        assert await work_queue.drain(state) == (0, 0)
+    async with state.db.session_factory.begin() as db:
+        assert not await db.get(Reconciliation, uid)
+        assert "worker" in (await supervision.summary(db))["alerts"]
+        report = await supervision.latest_trace(db)
+        assert (report["trace"], report["parent"], report["result"]) == (parent["trace"], parent["id"], "error")
+        assert not await db.scalar(text("SELECT count(*) FROM exchange_work.fd_pgqueuer_log "
+                                        "WHERE job_id=:rid AND traceback IS NOT NULL"), {"rid": rid})
+        await db.execute(text("UPDATE exchange_work.fd_pgqueuer SET execute_after=now() WHERE id=:rid"), {"rid": rid})
+    assert await ops_cli.worker(state.db, state.db.exchange_source, once=True) == 0
+    async with state.db.session_factory() as db:
+        result = await supervision.latest_trace(db)
+        assert result["result"] == "ok" and result["trace"] == parent["trace"]
+        assert "worker" not in (await supervision.summary(db))["alerts"]
+        assert (await db.get(Reconciliation, uid)).report["ok"]
+        data = json.dumps([result, await supervision.summary(db), report, list(state.telemetry.recent.rows)])
+        assert str(uid) not in data and "private queue failure" not in data + caplog.text
+
+
+async def test_standby_cannot_schedule_before_lock_and_retired_leader_cannot_return(venue, monkeypatch):
+    state = venue.app.state
+    first = state.exchange_runtime
+    second = Runtime(venue.app)
+    retired = asyncio.Event()
+    first.on_loss = retired.set
+    await submit(venue, order(quantity="0.03", limit_price="200000", twap_slices=3, twap_interval=4))
+    owner = UUID((await wallet(venue))["user"]["id"])
+    monkeypatch.setattr(state.exchange_sweeper, "_pending", AsyncMock(return_value=({owner}, set(), set(), set())))
+    await first.start()
+    follower = asyncio.create_task(second.wait_for_leadership(.05))
+    try:
+        await settled(first)
+        first.scheduler.pause()
+        await asyncio.sleep(.12)
+        assert not second.leader and not follower.done()
+        with pytest.raises(RuntimeError, match="Stop the active venue"):
+            async with state.db.engine.begin() as conn:
+                await migrate.rehearse(conn, state.db.exchange_source)
+        active = first.lease
+        account = SimpleNamespace(owner=owner, binding="test", id="test", key_id=lambda **_: "test",
+                                  max_order=1, max_daily=1, max_leverage=1, allow_auto=False,
+                                  allow_swap=False, private_stream=False)
+        before = permit(state, account)
+        venue.clock.now += 4
+        first._connection.terminate()
+        await asyncio.wait_for(retired.wait(), 5)
+        await asyncio.wait_for(follower, 5)
+        assert second.lease != active and second.leader and not first.leader
+        assert (await venue.client.get(BASE + "/markets")).status_code == 503
+        await first.run("settlement")
+        assert not first.leader
+        await second.start()
+        await settled(second)
+        second.scheduler.pause()
+        monkeypatch.setattr(state, "exchange_runtime", second)
+        assert permit(state, account) != before
+        rows = (await wallet(venue))["history"]["entries"]
+        assert sorted(r["time"] for r in rows if r["kind"] == "BUY") == [NOW, NOW + 4]
+        assert "scheduler" not in (await observer.poll(state.db, state.db.exchange_source))["alerts"]
+    finally:
+        follower.cancel()
+        await asyncio.gather(follower, return_exceptions=True)
+        await first.stop()
+        await second.stop()
+    assert "scheduler" in (await observer.poll(state.db, state.db.exchange_source))["alerts"]
+
+
+async def test_watchdog_works_without_api_and_reports_no_sensitive_fields(venue, capsys):
+    db = venue.app.state.db
+    assert await observer.watch(db, db.exchange_source, once=True) == 2
+    assert "scheduler" in json.loads(capsys.readouterr().out)["alerts"]
+    assert await observer.poll(db, "public") == {"alerts": ["database"]}
+    def broken():
+        raise RuntimeError("postgres://private-host:password")
+    unavailable = SimpleNamespace(session_factory=SimpleNamespace(begin=broken))
+    assert await observer.watch(unavailable, "public", once=True) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["alerts"] == ["database"] and "private" not in str(report)

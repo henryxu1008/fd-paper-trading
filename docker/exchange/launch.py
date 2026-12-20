@@ -8,8 +8,6 @@ from pathlib import Path
 import asyncpg
 from cryptography.fernet import Fernet
 
-from fd_paper_trading import local_paper
-from fd_paper_trading.paper_exchange import admin_cli
 
 
 async def initialize_key(path: Path, dsn: str):
@@ -31,13 +29,25 @@ def main():
     source = os.environ["EXCHANGE_QUOTE_SOURCE"]
     if source not in ("synthetic", "public"):
         raise SystemExit("Choose synthetic or public for EXCHANGE_QUOTE_SOURCE")
-    password = Path("/venue-login/password").read_text().strip()
+    mode = os.getenv("EXCHANGE_SERVICE", "api")
+    if mode not in ("worker", "observer", "api"):
+        raise SystemExit("Unknown venue service")
+    folder, role = ("venue", "venue") if mode == "api" else (mode, "venue_" + mode)
+    password = Path(f"/{folder}-login/password").read_text().strip()
     if len(password) != 64 or any(c not in "0123456789abcdef" for c in password):
         raise SystemExit("Invalid venue login file")
-    dsn = f"postgresql+asyncpg://venue:{password}@127.0.0.1:5432/paper_trading_local"
+    dsn = f"postgresql+asyncpg://{role}:{password}@127.0.0.1:5432/paper_trading_local"
     os.environ["PAPER_DATABASE_URL"] = dsn
     if source == "public":
         sys.argv.append("--public-quotes")
+    if mode != "api":
+        from fd_paper_trading.paper_exchange import ops_cli
+
+        operation = "worker" if mode == "worker" else "observe"
+        raise SystemExit(ops_cli.main([operation, *sys.argv[1:]]))
+    from fd_paper_trading import local_paper
+    from fd_paper_trading.paper_exchange import admin_cli
+
     if sys.argv[1:2] == ["admin"]:
         del sys.argv[1]
         admin_cli.main()

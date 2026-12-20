@@ -20,6 +20,8 @@ class VenueRuntime:
     exchange: bool
     public_quotes: bool
     factor_key: str | None = field(repr=False)
+    standby: bool = False
+    accounting_worker: bool = False
 
 
 def _file_key(path: Path, dist: Path) -> str:
@@ -50,7 +52,11 @@ def read_runtime(argv: Sequence[str] | None = None, *, environ: Mapping[str, str
     parser.add_argument("--web-dist", type=Path, default=env.get("PAPER_WEB_DIST"))
     parser.add_argument("--exchange", action="store_true", help="Enable the local multi-market paper venue")
     parser.add_argument("--public-quotes", action="store_true", help="Read public prices in a separate practice venue")
+    parser.add_argument("--standby", action="store_true", help="Wait for leadership on an already migrated venue")
+    parser.add_argument("--accounting-worker", action="store_true", help="Delegate wallet checks to separate workers")
     args = parser.parse_args(argv)
+    if (args.standby or args.accounting_worker) and not args.exchange:
+        parser.error("Standby and separate workers require the isolated exchange")
     if args.public_quotes and not args.exchange:
         parser.error("Public quotes require the isolated paper exchange")
     if not 1 <= args.port <= 65535:
@@ -82,4 +88,5 @@ def read_runtime(argv: Sequence[str] | None = None, *, environ: Mapping[str, str
             key = _file_key(Path(key_file), dist)
         except (OSError, ValueError, RuntimeError):
             parser.error("PAPER_TOTP_KEY_FILE must be a private, owned 0400 or 0600 Fernet file outside web assets")
-    return VenueRuntime(dsn, dist, args.port, args.exchange, args.public_quotes, key)
+    return VenueRuntime(dsn, dist, args.port, args.exchange, args.public_quotes, key,
+                        args.standby, args.accounting_worker)

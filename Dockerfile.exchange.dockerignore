@@ -15,6 +15,7 @@
 !web/src/**
 !docker/exchange/launch.py
 !docker/exchange/create-role.sql
+!docker/exchange/service-roles.sql
 **/__pycache__/
 **/*.pyc
 **/.env*

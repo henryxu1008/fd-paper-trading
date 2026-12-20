@@ -82,3 +82,10 @@
   .live-page .records tr { padding-inline: 0; }
   .live-page .live-tabs { gap: 0 9px; }
 }
+.restore-review { border-inline-start: 3px solid var(--gold); padding-inline: 14px 0; margin: 12px 0; }
+.live-confirm .restore-consent { display: flex; align-items: flex-start; gap: 10px; line-height: 1.55; }
+.live-confirm .restore-consent input { width: 18px; height: 18px; flex: none; margin-top: 2px; }
+.site-checks details, .site-checks > .live-line:not(:first-child) { padding: 12px 0; border-top: 1px solid var(--line); }
+.site-checks summary { cursor: pointer; }
+.site-checks summary span { float: right; margin-left: 8px; }
+.site-checks dl { font-variant-numeric: tabular-nums; }

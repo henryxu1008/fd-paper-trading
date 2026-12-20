@@ -283,6 +283,10 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 **真实成交会影响本人在交易所的资金。** 查看[服务器配置、停单和发布验收](./docs/paper-exchange/venues.md)。请勿把交易所密钥交给网页、客服、聊天工具或代码仓库。CI 使用测试凭据和隔离数据库，真实账户验收另行记录。
 
+## V5.4 生产基础设施与 V5.5 验收和容灾
+
+[服务、迁移与演练指南](./docs/paper-exchange/operations-resilience.md)覆盖同机主备、PgQueuer 任务队列、独立监控、Alembic 回退和恢复核验。管理后台可查看队列与进程状态，交易所账户的“发布验收”展示当前环境的现场记录。本机演练不计入现场验收。还原后需核实未结订单和资金，原交易授权不会恢复。
+
 ## V5.0 专业资产与对账和 V5.1 高级交易执行
 
 「交易所实盘 → [资产对账](http://127.0.0.1:39081/venues?tab=statements)」按账户查看 UTC 日报、资产曲线和逐笔流水。差额可关联原单并创建本机工单。缺少成交或资金证据时限制新增风险。

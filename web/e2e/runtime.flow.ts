@@ -18,6 +18,9 @@ test("an operator can inspect job health, drill into a trace and export metrics"
   await expect(runtime.getByRole("heading", { name: "任务调度" })).toBeVisible();
   await expect(runtime.locator(".runtime-jobs")).toContainText("资金对账");
   await expect(runtime.locator(".runtime-jobs")).toContainText("后台撮合");
+  await expect(runtime).toContainText("内置对账");
+  await expect(runtime).toContainText("对账心跳");
+  await expect(runtime).toContainText("排队任务");
   await runtime.getByRole("button", { name: "请求链路" }).click();
   const spans = runtime.locator(".runtime-traces li");
   await spans.filter({ hasText: "GET /admin/overview" }).first().getByRole("button").click();
@@ -28,5 +31,8 @@ test("an operator can inspect job health, drill into a trace and export metrics"
   if (process.env.FD_EXCHANGE_CAPTURE) await runtime.screenshot({ path: info.outputPath("jobs.png") });
   const metrics = page.waitForResponse(r => r.url().endsWith("/exchange/admin/metrics"));
   await runtime.getByRole("button", { name: "导出指标" }).click();
-  expect(await (await metrics).text()).toContain("paper_operation_seconds");
+  const body = await (await metrics).text();
+  expect(body).toContain("paper_operation_seconds");
+  expect(body).toContain("paper_service_alert");
+  expect(body).not.toContain(data.email);
 });

@@ -1,0 +1,17 @@
+groups:
+  - name: paper-exchange
+    rules:
+      - alert: PaperObserverMissing
+        expr: absent(up{job="paper-observer"}) or up{job="paper-observer"} == 0 or time() - paper_service_poll_seconds{job="paper-observer"} > 20
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Check the independent paper exchange observer and its collector"
+      - alert: PaperServiceFault
+        expr: paper_service_alert{job="paper-observer"} == 1
+        for: 10s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Paper exchange requires attention ({{ $labels.reason }})"

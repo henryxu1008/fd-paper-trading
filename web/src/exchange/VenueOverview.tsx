@@ -68,8 +68,35 @@ export function VenueOverview({ account: a }: { account: Account }) {
   </>;
 }
 
-export function VenueChecks({ checks, account, checkKeys, disabled }: {
-  checks: Overview["checks"]; account?: Account; checkKeys?: () => void; disabled?: boolean;
+function SiteChecks({ matrix }: { matrix: NonNullable<Overview["acceptance"]> }) {
+  const t = useT(), w = liveText(t);
+  const label = (id: string) => liveLabel("site_" + id, t);
+  return <section className="panel site-checks">
+    <div className="live-line">
+      <h2>{w("siteTitle")}</h2>
+      <strong className={matrix.complete ? "up" : "gold"}>
+        {matrix.checks.filter(row => row.status === "passed").length} / {matrix.checks.length}
+      </strong>
+    </div>
+    <p>{w("siteNote")}</p>
+    {matrix.scope === "mismatch" && <p role="alert" className="down">{w("siteMismatch")}</p>}
+    {matrix.checks.map(row => {
+      const status = <span className={row.status === "passed" ? "up" : row.status === "failed" ? "down" : "gold"}>
+        {label(row.status)}
+      </span>;
+      if (!row.measured_at) return <div key={row.id} className="live-line">{label(row.id)}{status}</div>;
+      return <details key={row.id}>
+        <summary>{label(row.id)}{status}</summary>
+        <p>{time(row.measured_at)} UTC · {label(row.disposition ?? "pending")}</p>
+        <dl className="live-checks">{Object.entries(row.measures ?? {}).map(([key, value]) =>
+          <div key={key}><dt>{label(key)}</dt><dd>{value}</dd></div>)}</dl>
+      </details>;
+    })}
+  </section>;
+}
+
+export function VenueChecks({ checks, account, acceptance, checkKeys, disabled }: {
+  checks: Overview["checks"]; acceptance?: Overview["acceptance"]; account?: Account; checkKeys?: () => void; disabled?: boolean;
 }) {
   const t = useT(), w = liveText(t);
   const [downloading, setDownloading] = useState(false);
@@ -80,12 +107,13 @@ export function VenueChecks({ checks, account, checkKeys, disabled }: {
     setFailed(false);
     try {
       const { data } = await api.get<Blob>(endpoint + "/release-report", { responseType: "blob", timeout: 15000 });
-      if (token === useAuth.getState().token) downloadBlob(data, "release-4.7.json");
+      if (token === useAuth.getState().token) downloadBlob(data, "release-5.5.json");
     } catch { setFailed(true); }
     finally { setDownloading(false); }
   }
   const audit = (action: string) => {
     const code = action.replace(/^plan_(?!blocked$)/, "");
+    if (code === "restore_review") return w("restore_review");
     if (code === "fetch") return w("checkOrder");
     if (code === "revoke") return w("revoke");
     if (code === "place") return w("submit");
@@ -113,6 +141,7 @@ export function VenueChecks({ checks, account, checkKeys, disabled }: {
       <p>{w("restarts")}</p>
       <code>LIVE_PRODUCTION_ENABLED=1 · FD_VENUE_EXECUTION=1 · LIVE_KILL_SWITCH=0</code>
     </section>
+    {acceptance && <SiteChecks matrix={acceptance} />}
     {account && <section className="panel"><h2>{w("audit")}</h2>
       <Table columns={[t("时间 (UTC)", "Time (UTC)"), t("操作", "Actions")]}
         rows={account.audit.map((e, i) => ({ key: i, cells: [time(e.at), audit(e.action)] }))} />

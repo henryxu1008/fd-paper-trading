@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import Field, StrictBool
 
 from ...paper_exchange import access, vault_runtime, venue_accounts, venue_control as control, venue_orders, venue_plans
-from ...paper_exchange import venue_amend, venue_statement
+from ...paper_exchange import acceptance, recovery_gate, venue_amend, venue_statement
 from ...paper_exchange.execution import TERMINAL
 from ...paper_exchange.venue_adapter import Symbol
 from ...paper_exchange.venue_client import VenueError
@@ -25,6 +25,12 @@ Name = Annotated[str, Path(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
 
 class AccountReview(Confirm):
     review_id: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+class RecoveryReview(AccountReview):
+    recovery_id: UUID
+    snapshot_revision: int = Field(strict=True, ge=0, le=2**63 - 1)
+    reviewed: StrictBool
 
 
 class Consent(AccountReview):
@@ -107,7 +113,8 @@ def checklist(status):
 
 async def account_status(db, state, a, row, shared, rehearsed):
     ctl = await db.get(Control, (a.owner, a.binding))
-    armed = control.armed(state, a, ctl)
+    recovery = await recovery_gate.status(db, a)
+    armed = not recovery and control.armed(state, a, ctl)
     query = scoped(VenueOrder, a).order_by(VenueOrder.created_at.desc())
     active = list(await db.scalars(query.where(VenueOrder.status.not_in(TERMINAL))))
     recent = await db.scalars(query.where(VenueOrder.status.in_(TERMINAL)).limit(30))
@@ -116,10 +123,14 @@ async def account_status(db, state, a, row, shared, rehearsed):
     streaming = not stream or stream["phase"] == "live"
     writable = bool(a.can_write and control.operator(state) and rehearsed and control.fresh(row) and settled and streaming)
     verified = control.checked_at(state, a, ctl)
-    if a.managed and not armed and not verified:
+    if recovery or (a.managed and not armed and not verified):
         writable = False
     checks = dict(**shared, credentials=a.has_key_pair, limits=a.has_limits, verified_keys=verified is not None,
                   rehearsal=rehearsed, reconciliation=control.fresh(row) and streaming, orders_checked=settled)
+    if recovery:
+        checks["orders_checked"] = recovery["orders_verified"] and settled
+        checks["reconciliation"] = recovery["funds_verified"] and streaming
+        row["recovery"] = recovery
     plans = []
     for p in await db.scalars(scoped(Plan, a)):
         paused = p.status == "active" and (not armed or p.epoch != ctl.epoch)
@@ -142,7 +153,9 @@ async def overview(request: Request, db: DB, owner: Owner) -> dict:
         rows = page["accounts"]
         shared = dict(public_quotes=state.public_quotes, operator=control.operator(state),
                       device=False, backup=False)
-        shared.update(control.manual_evidence())
+        evidence, now = acceptance.read(), access.now()
+        shared.update(acceptance.legacy(evidence, now))
+        matrix = acceptance.matrix(evidence, "public" if state.public_quotes else "local_synthetic", now)
         proofs = {}
         for a, row in zip(configured, rows, strict=True):
             key = (a.venue, a.site)
@@ -154,7 +167,7 @@ async def overview(request: Request, db: DB, owner: Owner) -> dict:
             checks[key] = bool(rows) and all(any(c["id"] == key and c["passed"] for c in r["checks"]) for r in rows)
         return dict(**page, owner_id=owner.id, public_quotes=state.public_quotes, managed=vault_runtime.enabled(),
                     sources=await venue_plans.sources(db, owner.id) if state.public_quotes else [],
-                    checks=checklist(checks), checked_at=access.now())
+                    checks=checklist(checks), checked_at=now, acceptance=matrix)
 
 
 @router.get("/release-report")
@@ -163,15 +176,24 @@ async def release_report(request: Request, db: DB, owner: Owner) -> dict:
     page = await overview(request, db, owner)
     proof = await control.demo_result(db, owner.id)
     return dict(
-        version="4.7", checked_at=page["checked_at"], public_quotes=page["public_quotes"],
+        version="5.5", acceptance=page["acceptance"], checked_at=page["checked_at"], public_quotes=page["public_quotes"],
         checks=page["checks"], accounts=[
             dict(venue=row["venue"], site=row["adapter"]["site"], checks=row["checks"], keys_checked_at=row["keys_checked_at"],
-                 stream=row["stream"], synced_at=row["synced_at"], armed=row["armed"], halted=row["halted"])
+                 stream=row["stream"], synced_at=row["synced_at"], armed=row["armed"], halted=row["halted"],
+                 recovery_pending=bool(row.get("recovery")))
             for row in page["accounts"]
         ],
         okx_demo={k: proof[k] for k in ("site", "result", "started_at", "observed_at", "cancel_at", "finished_at", "expires_at")}
         if proof else None,
     )
+
+
+@router.post("/{name}/recovery", dependencies=[Depends(_limit_orders)])
+async def review_restore(name: Name, payload: RecoveryReview, request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        a = await consent(request, db, owner, name, payload)
+        await recovery_gate.confirm(db, a, payload)
+    return {"ok": True}
 
 
 @router.post("/{name}/check-keys", dependencies=[Depends(_limit_orders)])
@@ -211,16 +233,11 @@ async def arm(name: Name, payload: Consent, request: Request, db: DB, owner: Own
     with boundary():
         a = await consent(request, db, owner, name, payload)
         await control.ready(db, state, a)
-        ctl = await db.get(Control, (a.owner, a.binding))
-        epoch = ctl.epoch if ctl else None
         await db.commit()
         async with control.guard_identity(db, a):
             await control.verify(a, True)
         await venue_orders.relock(db, state, a, request.state.exchange_session_id)
-        ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
-        if (ctl.epoch if ctl else None) != epoch:
-            raise VenueError("conflict")
-        await control.set_control(db, state, a, True)
+        await control.set_control(db, state, a, True, reviewed=payload.review_id)
     return {"ok": True}
 
 

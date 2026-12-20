@@ -38,7 +38,10 @@ class RecentSpans(SpanExporter):
 
 class Telemetry:
     def __init__(self):
+        from .observer import ServiceMetrics
+
         self.registry = CollectorRegistry()
+        self.services = ServiceMetrics(self.registry)
         self.recent = RecentSpans()
         # Do not install a global provider, exporter or propagator. A workstation
         # may have two venues and other ASGI applications in the same process.
@@ -60,10 +63,12 @@ class Telemetry:
                              ("queue",), registry=self.registry)
 
     @contextmanager
-    def operation(self, name):
+    def operation(self, name, *, context=None):
         """The caller chooses a constant name or the registered route template."""
         start = monotonic()
-        with self.tracer.start_as_current_span(name, record_exception=False, set_status_on_exception=False) as span:
+        with self.tracer.start_as_current_span(
+            name, context=context, record_exception=False, set_status_on_exception=False,
+        ) as span:
             try:
                 yield span
             except APIError as exc:
@@ -82,6 +87,8 @@ class Telemetry:
                 self.durations.labels(span.name, result).observe(monotonic() - start)
 
     def export(self, report):
+        if "services" in report:
+            self.services.record(report["services"])
         for scope, cache in report["cache"].items():
             for outcome in ("hits", "misses"):
                 self.cache.labels(scope, outcome).set(cache[outcome])
@@ -99,16 +106,18 @@ class TraceRequests:
         self.app, self.telemetry = app, telemetry
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not scope["path"].startswith("/api/v1/exchange/"):
+        if scope["type"] != "http":
             return await self.app(scope, receive, send)
 
         runtime = scope["app"].state.exchange_runtime
-        if runtime.scheduler and not runtime.leader:
+        if runtime.retired or (runtime.scheduler and not runtime.leader):
             # Reject new exchange operations until the scheduler reconnects.
             unavailable = JSONResponse({"error": {"code": "unavailable", "message": "Scheduler unavailable"}},
                                        status_code=503, headers={"Cache-Control": "no-store"})
             return await unavailable(scope, receive, send)
 
+        if not scope["path"].startswith("/api/v1/exchange/"):
+            return await self.app(scope, receive, send)
         with self.telemetry.operation("http.unmatched") as span:
             async def respond(message):
                 if message["type"] == "http.response.start":

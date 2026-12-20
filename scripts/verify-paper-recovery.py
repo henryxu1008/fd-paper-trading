@@ -1,6 +1,10 @@
 """Exercise backup, recovery and non-destructive cutover using disposable containers only."""
 
+import argparse
 import asyncio
+import json
+import time
+from math import ceil
 import secrets
 import socket
 import tempfile
@@ -12,6 +16,7 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import httpx
+from exchange_resilience import burst_and_failover, elapsed, process_failover, rollback, unpack_previous
 from cryptography.fernet import Fernet
 from sqlalchemy import select, text
 
@@ -129,6 +134,11 @@ async def check_external(url, seeded, *, legacy=False):
             ))
             assert audit.action == "plan_authorize"
             stored = await session.get(venue_accounts.VenueSnapshot, key)
+            from fd_paper_trading.paper_exchange import recovery_gate
+            recovery = await recovery_gate.status(session, account)
+            if not legacy:
+                assert recovery["missing_orders"] == 1
+            assert recovery["pending"] == len(orders) and not recovery["can_confirm"]
             assert stored.cursor == snapshot.cursor and stored.data["balances"] == snapshot.data["balances"]
             assert not stored.data["complete"] and not stored.data["matched"]
             assert stored.data["changes"] == ["restore_required"]
@@ -248,14 +258,20 @@ async def check_offline_guards(sandbox, url):
         await db.engine.dispose()
 
 
-def drill(directory):
+def drill(directory, previous_release=False):
     pin_local_docker()
+    if previous_release:
+        unpack_previous(directory)
     box = Fernet(Fernet.generate_key())
     factor_key = Fernet.generate_key()
     file = directory / "recovery.fdbackup"
     with isolated(VENUE) as (sandbox, url):
+        switch_ms = asyncio.run(process_failover(directory, url, factor_key))
         external = asyncio.run(seed(url, factor_key))
         asyncio.run(check_offline_guards(sandbox, url))
+        report = dict(scope="offline", source=VENUE, version="5.5", at=int(time.time()),
+                      rollback=rollback(directory, url, factor_key, previous_release))
+        backup_point = time.perf_counter()
         save(sandbox, file, box)
         must_reject(lambda: read(file, box, "public"))
         must_reject(lambda: read(file, Fernet(Fernet.generate_key()), VENUE))
@@ -267,13 +283,31 @@ def drill(directory):
         expected = verify(dump, VENUE, factor_key)
         assert expected == dict(source=VENUE, entries=3, wallets=1, holdings=1, open_orders_and_positions=1)
 
+        # Commit real synthetic commands after the backup. Count their gap
+        # independently of the deliberately corrupted balance below.
+        report.update(asyncio.run(burst_and_failover(url)))
+        report["failover"]["process_restart_ms"] = switch_ms
+        # This post-checkpoint intent is absent from the restored order list.
+        # The owner must see a discrepancy, not a replacement transaction.
+        sandbox.sql("""INSERT INTO exchange_venue_orders
+            (owner,request_id,binding,client_id,fields,notional,status,created_at,busy_until,revision)
+            SELECT owner,gen_random_uuid(),binding,replace(gen_random_uuid()::text,'-',''),fields,notional,
+                   'unknown',created_at+1,0,1 FROM exchange_venue_orders LIMIT 1""")
+        before = int(sandbox.sql("SELECT count(*) FROM exchange_entries"))
+        assert before > expected["entries"]
         # Deliberate inconsistency only inside this generated, ephemeral test instance.
         sandbox.sql("UPDATE exchange_wallets SET available = available + 1")
         damaged_db = directory / "bad-balance.fdbackup"
         save(sandbox, damaged_db, box)
         must_reject(lambda: verify(read(damaged_db, box, VENUE), VENUE, factor_key))
         old_cash = sandbox.sql("SELECT available FROM exchange_wallets")
-        saved = sandbox.activate(dump)
+        failure = time.perf_counter()
+        measurements = {}
+        saved = sandbox.activate(dump, measurements=measurements)
+        assert measurements["missing_orders"] == measurements["held_accounts"] == 1
+        assert measurements["unassigned_orders"] == 0
+        assert sandbox.sql("SELECT count(*) FROM exchange_venue_orders", saved) == "4"
+        assert sandbox.sql("SELECT count(*) FROM exchange_venue_orders") == "3"
         assert sandbox.sql("SELECT EXISTS (SELECT 1 FROM pg_stats WHERE schemaname = 'public' "
                            "AND tablename = 'exchange_venue_orders' AND attname = 'owner')") == "t"
         assert sandbox.sql("SELECT available FROM exchange_wallets", saved) == old_cash
@@ -292,13 +326,22 @@ def drill(directory):
         assert sandbox.sql("SELECT count(*) FROM exchange_demo_rehearsals WHERE NOT invalidated", saved) == "2"
         asyncio.run(check_external(url, external))
         assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
+        restored = int(sandbox.sql("SELECT count(*) FROM exchange_entries"))
+        assert int(sandbox.sql("SELECT count(*) FROM exchange_entries", saved)) == before
+        assert measurements["missing_entries"] == before - restored == report["peak"]["ledger_effects"] + 4  # four new wallets
+        assert sandbox.sql("SELECT count(*) FROM exchange_work.pulse") == "0"
+        assert sandbox.sql("SELECT count(*) FROM exchange_work.fd_pgqueuer") == "0"
+        report["restore"] = dict(rto_ms=elapsed(failure), gap_seconds=ceil(failure - backup_point),
+                                 **measurements, retained_entries=before,
+                                 pending_orders=len(external[-1]), disposition="held_for_review")
         # V4.8 archives have orders but no transition log. Startup adds the
         # empty journal without synthesizing past confirmations or grants.
         sandbox.sql("UPDATE exchange_venue_snapshots SET data = data - 'ledger'")
         sandbox.sql("ALTER TABLE exchange_venue_orders DROP COLUMN routing, DROP COLUMN review_revision")
         sandbox.sql("ALTER TABLE exchange_venue_events DROP COLUMN opening_fill")
         previous = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
-                           "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_order_changes*",
+                           "--no-owner", "--no-privileges", "-N", "exchange_work",
+                           "--exclude-table=exchange_schema_version", "--exclude-table=exchange_venue_order_changes*",
                            "--exclude-table=exchange_venue_days*", "--exclude-table=exchange_venue_postings*",
                            "--exclude-table=exchange_venue_amendments*", DATABASE)
         sandbox.activate(previous)
@@ -308,21 +351,33 @@ def drill(directory):
         # V4.4 snapshots have controls without the new verification fields.
         sandbox.sql("ALTER TABLE exchange_venue_controls DROP COLUMN keys_version, DROP COLUMN keys_checked_at")
         prior = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
-                        "--no-owner", "--no-privileges", "--exclude-table=exchange_demo_*", DATABASE)
+                        "--no-owner", "--no-privileges", "-N", "exchange_work",
+                           "--exclude-table=exchange_schema_version", "--exclude-table=exchange_demo_*", DATABASE)
         sandbox.activate(prior)
         assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
         # A pre-V3.9 archive has no external accounts. Exercise the same
         # activation cleanup on that schema in this disposable instance.
         legacy = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
-                         "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_*",
+                         "--no-owner", "--no-privileges", "-N", "exchange_work",
+                           "--exclude-table=exchange_schema_version", "--exclude-table=exchange_venue_*",
                          "--exclude-table=exchange_demo_*", DATABASE)
         assert verify(legacy, VENUE, factor_key) == expected
         sandbox.activate(legacy)
         assert sandbox.sql("SELECT to_regclass('exchange_venue_controls') IS NULL") == "t"
         assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
         print("Recovery drill passed. Verified local and external records, revoked grants and retained database.")
+        return report
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--report", type=Path, help="Create an aggregate offline rehearsal JSON file")
+    parser.add_argument("--previous-release", action="store_true", help="Smoke the pinned V5.1 Git revision")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        drill(Path(tmp))
+        results = drill(Path(tmp), args.previous_release)
+    print(json.dumps(results))
+    if args.report:
+        with args.report.open("x", encoding="utf-8") as stream:
+            json.dump(results, stream, indent=2)
+            stream.write("\n")

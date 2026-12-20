@@ -6,7 +6,7 @@ from uuid import uuid5
 from sqlalchemy import select
 from sqlalchemy.orm import lazyload
 
-from . import access, strategies, venue_accounts, venue_linked
+from . import access, recovery_gate, strategies, venue_accounts, venue_linked
 from .models import CopyPlan, Entry, Wallet
 from .venue_adapter import DEFAULT_SPOT
 from .venue_client import VenueError
@@ -150,7 +150,8 @@ async def _process(db, state, a, pid):
 async def _cycle(db, state, a):
     user = await access.locked_user(db, a.owner)
     ctl = await db.get(Control, (a.owner, a.binding))
-    if not user or not ctl:
+    # A restored halt or exit must never replay an automatic cancellation.
+    if not user or not ctl or await recovery_gate.held(db, a):
         return 0
     if ctl.halted or state.settings.live_kill_switch:
         if not ctl.halted:

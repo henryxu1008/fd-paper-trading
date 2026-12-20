@@ -23,7 +23,7 @@ import "./venues.css";
 const tabs = ["overview", "statements", "orders", "plans", "checks"] as const;
 type Modal = { action: Action; version: string; account: string };
 const version = (a: Account) => JSON.stringify([a.id, a.review_id, a.venue, a.armed, a.halted, a.writable, a.synced_at,
-  a.allow_auto, a.allow_swap, a.max_order, a.max_daily, a.max_leverage, a.plans, a.orders, a.instruments]);
+  a.recovery, a.allow_auto, a.allow_swap, a.max_order, a.max_daily, a.max_leverage, a.plans, a.orders, a.instruments]);
 
 function LiveAccounts({ user }: { user: Portfolio["user"] }) {
   const t = useT(), w = liveText(t);
@@ -33,7 +33,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     queryFn: async ({ signal }) => (await api.get<Overview>(endpoint, { signal, timeout: 15000 })).data,
     refetchInterval: result => result.state.data?.accounts.some(a => a.stream) ? 3000
       : result.state.data?.managed ? 5000
-      : result.state.data?.accounts.some(a => a.armed || a.writable || a.keys_checked_at) ? 15000 : false,
+      : result.state.data?.accounts.some(a => a.armed || a.writable || a.keys_checked_at || a.recovery) ? 15000 : false,
   });
   const [params, setParams] = useSearchParams();
   const [initial, setInitial] = useState<string>();
@@ -121,7 +121,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
         <h2>{w("noAccounts")}</h2><p>{w("noKeys")}</p>{!state.managed && <code>FD_VENUE_ACCOUNTS_FILE</code>}
         <p>{t("本机账户编号", "Local account ID")} · <code>{user.id}</code></p>
       </section>
-      <VenueChecks checks={state.checks} />
+      <VenueChecks checks={state.checks} acceptance={state.acceptance} disabled={locked} />
     </> : <>
       <section className="panel live-accounts">
         <div className="live-line">
@@ -161,7 +161,22 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
         <VenueStream stream={current.stream} />
         <p>{w("rehearsal")} · {w(current.rehearsed ? "passed" : "unchecked")}</p>
         {current.can_write && <p>{w("limit")} {current.max_order} USDT · {w("daily")} {current.max_daily} USDT · {w("maxLeverage")} {current.max_leverage}×</p>}
-        {!current.writable && <p>{w("readyHint")}</p>}
+        {current.recovery ? <div className="restore-review">
+          <h3 className="gold">{w("holdTitle")}</h3>
+          <p>{w("holdSteps")}</p>
+          {!!current.recovery.missing_orders && <p role="alert" className="down">
+            {w("absentOrders")} · {current.recovery.missing_orders} · {w("checkPrevious")}
+          </p>}
+          <dl className="live-checks">
+            <div><dt>{w("lookupCount")}</dt><dd>{current.recovery.pending}</dd></div>
+            <div><dt>{w("holdOrders")}</dt><dd>{w(current.recovery.orders_verified ? "passed" : "unchecked")}</dd></div>
+            <div><dt>{w("holdFunds")}</dt><dd>{w(current.recovery.funds_verified ? "passed" : "unchecked")}</dd></div>
+          </dl>
+          <button className="outline" disabled={!current.recovery.can_confirm || locked}
+            onClick={() => current.recovery && confirm({ kind: "recovery", review: current.recovery })}>
+            {w("recovery")}
+          </button>
+        </div> : !current.writable && <p>{w("readyHint")}</p>}
       </section>
       {error && <p role="alert" className="down">{error}</p>}
       {busy && <p role="status">{t("处理中…", "Working…")}</p>}
@@ -175,7 +190,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
       {tab === "orders" && <VenueOrders key={current.id + revision} account={current} {...shared}
         refresh={id => void send("orders/" + encodeURIComponent(id) + "/refresh", {}, id)} />}
       {tab === "plans" && <LivePlans key={current.id + revision} account={current} {...shared} sources={state.sources} />}
-      {tab === "checks" && <VenueChecks checks={current.checks ?? state.checks} account={current}
+      {tab === "checks" && <VenueChecks acceptance={state.acceptance} checks={current.checks ?? state.checks} account={current}
         checkKeys={state.public_quotes && (current.credential?.status === "ready" || current.checks?.some(c => c.id === "credentials" && c.passed))
           ? () => confirm({ kind: "check_keys" }) : undefined}
         disabled={locked} />}

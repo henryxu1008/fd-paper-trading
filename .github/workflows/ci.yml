@@ -107,7 +107,16 @@ jobs:
           FD_EXCHANGE_TEST_URL: postgresql+asyncpg://postgres:ephemeral-test-only@127.0.0.1:${{ job.services.exchange-db.ports[5432] }}/paper_trading_local
         run: uv run pytest -ra
       - name: Verify isolated exchange backup and restore
-        run: uv run python scripts/verify-paper-recovery.py
+        run: |
+          git fetch --no-tags --depth=1 origin 940205e2d1093bad5a8b625e175f2dd61c5d3e65
+          uv run python scripts/verify-paper-recovery.py --previous-release --report "$RUNNER_TEMP/exchange-drill.json"
+      - name: Preserve aggregate offline measurements
+        uses: actions/upload-artifact@v4
+        with:
+          name: exchange-drill-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/exchange-drill.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Compare coalesced and direct market snapshots
         run: uv run python scripts/check-exchange-load.py
       # Keep the optional framework out of the base suite and verify its sandbox node separately.

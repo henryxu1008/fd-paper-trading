@@ -1,7 +1,6 @@
 """Private, price-independent reconciliation and UTC statements for the local venue."""
 
 import asyncio
-import logging
 from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException
 from uuid import UUID
@@ -16,12 +15,10 @@ from ..api.errors import APIError
 from ..execution.service import RateLimiter
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB
-from .catalogue import DAY
 from .ledger import Books, Inventory, Lot, Replay
 from .models import Balance, CopyPlan, Entry, Holding, Trade, Wallet
 from .rules import ACTIVE
 
-log = logging.getLogger(__name__)
 PAGE = 31
 FULL_INTERVAL = 3600
 REFRESH = 60
@@ -80,7 +77,10 @@ async def _actual(session, wallet):
         lots = actual.orders if row.status == "PENDING" else actual.positions
         lots[str(row.id)] = Lot(row.symbol, row.side, row.product, row.quantity, row.collateral)
     funded = or_(CopyPlan.status != "STOPPED", CopyPlan.cash != 0, CopyPlan.quantity != 0, CopyPlan.cost_basis != 0)
-    for row in await session.scalars(select(CopyPlan).where(CopyPlan.user_id == uid, funded)):
+    # Select only inventory columns. Loading the plan entity would also join
+    # the community publication, outside the worker's read permissions.
+    plans = select(CopyPlan.id, CopyPlan.symbol, CopyPlan.quantity, CopyPlan.cost_basis, CopyPlan.cash)
+    for row in await session.execute(plans.where(CopyPlan.user_id == uid, funded)):
         actual.plans[str(row.id)] = Inventory(row.symbol, row.quantity, row.cost_basis, row.cash)
     return actual, locks
 
@@ -158,64 +158,59 @@ class Accounting:
                     # PostgreSQL takes a KEY SHARE lock on the FK when inserting
                     # a report/day. A wallet update since our snapshot can abort
                     # that check. Roll back and replay from a fresh snapshot.
-                    if getattr(error.orig, "sqlstate", None) not in {"40001", "40P01"} or attempt == 3:
+                    if getattr(error.orig, "sqlstate", None) not in {"40001", "40P01", "23505"} or attempt == 3:
                         raise
                     await asyncio.sleep(0.02 * 2**attempt)
 
     async def _report(self, owner: UUID, force: bool, background: bool):
-        state = self.app.state
-        async with state.db.session_factory.begin() as session:
+        async with self.app.state.db.session_factory.begin() as session:
             await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-            wallet = await session.get(Wallet, owner)
-            now = state.exchange_clock()
-            if wallet is None:
-                return dict(ok=True, issue_count=0, sequence=0, checked_at=now, checks=[], issues=[],
-                            source=state.exchange_tape.name, snapshot=Books().snapshot(), days=[])
-            current = await session.get(Reconciliation, owner)
-            full = (force or not current or not 0 <= now - current.full_at < FULL_INTERVAL
-                    or _utc(current.checked_at) != _utc(now) or current.sequence > wallet.sequence)
-            if full or current.sequence != wallet.sequence or now - current.checked_at >= REFRESH:
-                full = full or not current.report["ok"]
-                result, days, existing = await _inspect(session, wallet, current, full=full)
-                if not result["ok"] and not full:
-                    # Recover source sequences for holdings or orders before the checkpoint.
-                    result, days, existing = await _inspect(session, wallet, current)
-                    full = True
-                if not current:
-                    current = Reconciliation(user_id=owner)
-                    session.add(current)
-                current.sequence, current.checked_at = wallet.sequence, now
-                if full:
-                    current.full_at = now
-                current.report = result
-                if result["ok"]:
-                    current.verified_sequence, current.verified_at = wallet.sequence, now
-                    for day, payload in days.items():
-                        if day not in existing:
-                            session.add(Statement(user_id=owner, day=day, payload=payload))
-                        elif existing[day].payload != payload:
-                            existing[day].payload = payload
-                    await session.flush()
-            if not background:
-                return {**current.report, "checked_at": current.checked_at, "source": state.exchange_tape.name,
-                        "days": await statements(session, owner, now)}
+            return await self.reconcile(session, owner, force=force, background=background)
+
+    async def reconcile(self, session, owner, *, force=False, background=True):
+        """Caller owns the repeatable-read transaction and, for background work, its queue receipt."""
+        state = self.app.state
+        wallet = await session.get(Wallet, owner)
+        now = state.exchange_clock()
+        if wallet is None:
+            return dict(ok=True, issue_count=0, sequence=0, checked_at=now, checks=[], issues=[],
+                        source=state.exchange_tape.name, snapshot=Books().snapshot(), days=[])
+        current = await session.get(Reconciliation, owner)
+        full = (force or not current or not 0 <= now - current.full_at < FULL_INTERVAL
+                or _utc(current.checked_at) != _utc(now) or current.sequence > wallet.sequence)
+        if full or current.sequence != wallet.sequence or now - current.checked_at >= REFRESH:
+            full = full or not current.report["ok"]
+            result, days, existing = await _inspect(session, wallet, current, full=full)
+            if not result["ok"] and not full:
+                # Recover source sequences for holdings or orders before the checkpoint.
+                result, days, existing = await _inspect(session, wallet, current)
+                full = True
+            if not current:
+                current = Reconciliation(user_id=owner)
+                session.add(current)
+            current.sequence, current.checked_at = wallet.sequence, now
+            if full:
+                current.full_at = now
+            current.report = result
+            if result["ok"]:
+                current.verified_sequence, current.verified_at = wallet.sequence, now
+                for day, payload in days.items():
+                    if day not in existing:
+                        session.add(Statement(user_id=owner, day=day, payload=payload))
+                    elif existing[day].payload != payload:
+                        existing[day].payload = payload
+                await session.flush()
+        if not background:
+            return {**current.report, "checked_at": current.checked_at, "source": state.exchange_tape.name,
+                    "days": await statements(session, owner, now)}
 
     async def sweep(self):
+        from .work_queue import drain, publish
+
         state = self.app.state
-        now = state.exchange_clock()
-        r = Reconciliation
-        due = (select(Wallet.user_id).outerjoin(r, r.user_id == Wallet.user_id)
-               .where(or_(r.user_id.is_(None), r.sequence != Wallet.sequence,
-                          r.checked_at < now - now % DAY, r.checked_at <= now - REFRESH,
-                          r.checked_at > now))
-               .order_by(r.checked_at.asc().nulls_first(), Wallet.user_id).limit(20))
-        async with state.db.session_factory() as session:
-            owners = (await session.scalars(due)).all()
+        accepted = await publish(state)
         self.last_failures = 0
-        for owner in owners:
-            try:
-                await self.report(owner, background=True)
-            except Exception:
-                self.last_failures += 1
-                log.exception("Could not reconcile a practice wallet")
-        return len(owners)
+        if state.accounting_worker:
+            return accepted
+        processed, self.last_failures = await drain(state)
+        return processed

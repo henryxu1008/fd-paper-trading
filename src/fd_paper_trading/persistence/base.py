@@ -84,6 +84,16 @@ def create_database(
 async def init_db(database: Database) -> None:
     """Bootstrap shared tables first, then the local schemas explicitly enabled for this DB."""
     async with database.engine.begin() as conn:
+        if ExchangeBase.metadata in database.local_schemas:
+            from ..paper_exchange.migrate import current, migrate, serialize
+
+            # All check-first DDL, including shared tables, races on first boot.
+            await serialize(conn)
+            # Bootstrap only unversioned stores. A normal restart must never
+            # re-run legacy ALTERs or backfills against an active scheduler.
+            if await current(conn) is not None:
+                await migrate(conn, database.exchange_source)
+                return
         await conn.run_sync(Base.metadata.create_all)
         for schema in database.local_schemas:
             await conn.run_sync(schema.create_all)
@@ -91,3 +101,4 @@ async def init_db(database: Database) -> None:
             from ..paper_exchange.schema import upgrade
 
             await upgrade(conn, database.exchange_source)
+            await migrate(conn, database.exchange_source)

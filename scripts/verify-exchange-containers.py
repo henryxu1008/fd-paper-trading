@@ -81,6 +81,47 @@ print(key.st_mtime_ns)
     return base, key_time
 
 
+def service_metrics(compose, *, processed=False, alert=False):
+    # No published metrics port or account credentials. The monitor must
+    # continue reporting through a complete loss of the worker process.
+    compose("exec", "-T", "observer", "python", "-c", f"""
+from pathlib import Path
+from time import monotonic, sleep
+from urllib.request import urlopen
+
+assert not Path("/venue-keys/totp.key").exists() and not Path("/venue-login/password").exists()
+deadline = monotonic() + 60
+while monotonic() < deadline:
+    try:
+        with urlopen('http://127.0.0.1:9124/metrics', timeout=3) as response:
+            data = response.read().decode()
+    except OSError:
+        sleep(1)
+        continue
+    assert "password" not in data and "user_id" not in data and "postgresql" not in data
+    metrics = dict(row.split() for row in data.splitlines() if row and not row.startswith("#"))
+    worker = float(metrics['paper_service_alert{{reason="worker"}}'])
+    if worker == {int(alert)} and not float(metrics['paper_service_alert{{reason="database"}}']):
+        if not {processed} or float(metrics['paper_checks{{outcome="processed"}}']) >= 1:
+            break
+    sleep(1)
+else:
+    raise SystemExit("Independent observer did not report expected state")
+""")
+
+
+def check_roles(compose):
+    roles = compose("exec", "-T", "db", "psql", "-U", "postgres", "-d", "paper_trading_local", "-Atc", """
+        SELECT count(*)=2 AND bool_and(NOT (rolsuper OR rolcreatedb OR rolcreaterole)
+            AND NOT has_table_privilege(rolname, 'exchange_authenticators', 'SELECT')
+            AND NOT has_table_privilege(rolname, 'exchange_venue_orders', 'UPDATE')
+            AND NOT has_table_privilege(rolname, 'exchange_wallets', 'UPDATE')
+            AND NOT has_table_privilege(rolname, 'exchange_work.recovery', 'DELETE')
+            AND (rolname <> 'venue_observer' OR NOT has_table_privilege(rolname, 'exchange_entries', 'SELECT')))
+        FROM pg_roles WHERE rolname IN ('venue_worker', 'venue_observer')""", capture=True)
+    assert roles == "t"
+
+
 def main():
     env = local_env()
     command = ["docker", "compose", "-f", "compose.exchange.yaml", "-p", "fd-check-" + uuid4().hex]
@@ -102,12 +143,19 @@ def main():
                      quoted_at=request(base, EXCHANGE + "/markets?symbol=BTCUSDT")["time"])
         first = request(base, EXCHANGE + "/orders", order, token)
         assert first["event"] == "HOLD" and not first["replayed"]
+        check_roles(compose)
+        service_metrics(compose, processed=True)
+        compose("stop", "-t", "5", "worker")
+        service_metrics(compose, alert=True)
+        compose("start", "worker")
+        service_metrics(compose)
         before = request(base, EXCHANGE + "/accounting/reconcile", {}, token)
         assert before["ok"] and before["sequence"] == 2
 
-        # Recreate every container. Only the three generated volumes survive.
+        # Recreate every container. Only the generated volumes survive.
         compose("down")
         base, same_key = check_stack(compose)
+        service_metrics(compose)
         assert key_time == same_key
         request(base, EXCHANGE + "/accounting", token=token, expected=401)
         token = request(base, "/api/v1/auth/login", account)["access_token"]
@@ -115,7 +163,7 @@ def main():
         assert retry["replayed"] and retry["id"] == first["id"]
         after = request(base, EXCHANGE + "/accounting/reconcile", {}, token)
         assert after["ok"] and after["sequence"] == 2 and after["snapshot"] == before["snapshot"]
-        print("Container check passed. HTTP, WebSocket, limited role, keys, sessions, orders and balances verified.")
+        print("Container check passed. HTTP, WebSocket, limited roles, worker recovery, alerts, keys, sessions and orders verified.")
     finally:
         # The project is generated here. No external volumes, user containers
         # or shared source images are selected by these flags.

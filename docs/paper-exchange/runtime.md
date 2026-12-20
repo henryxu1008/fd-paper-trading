@@ -1,5 +1,7 @@
 # 本机交易所运行配置
 
+普通模式保持单主进程。使用同机候选进程、独立对账消费、告警和迁移工具时请参阅[V5.4 运行架构与 V5.5 恢复验收](./operations-resilience.md)。
+
 Windows 继续使用 [PowerShell 启动脚本](../../scripts/start-paper-exchange.ps1)。脚本管理两个实例的独立 PostgreSQL、前端构建、端口和 [DPAPI 加密凭据](./authenticator.md)。Windows 启动时请勿设置 `PAPER_TOTP_KEY_FILE`。
 
 Linux 和 macOS 可在项目目录内直接使用 Python 入口。进程仅监听 `127.0.0.1`，没有对外监听选项。运行前需要安装项目依赖、准备独立的本机 PostgreSQL，并构建前端。

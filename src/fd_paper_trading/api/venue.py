@@ -51,6 +51,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     state.exchange_lab = Laboratory(state.db.session_factory, state.exchange_tape, state.telemetry)
     state.exchange_assistant = exchange_assistant.Assistant(state.telemetry)
     state.exchange_sweeper = ExchangeSweeper(app)
+    state.accounting_worker = False
     state.exchange_accounting = Accounting(app)
     state.exchange_feed = ExchangeFeed(state)
     state.exchange_runtime = Runtime(app)

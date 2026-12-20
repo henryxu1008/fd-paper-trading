@@ -27,6 +27,9 @@ test("keep live execution closed by default and review a fixture order in an iso
       account.orders.push({ ...fields, client_id: "fixture", venue_order_id: null, filled: null, plan_id: null,
         status: "unknown", created_at: Math.floor(Date.now() / 1000) });
       account.writable = false;
+    } else if (path === "/qa-only/recovery" && !confirmation && review_id === account.review_id
+        && fields.reviewed === true && fields.recovery_id === account.recovery?.recovery_id && fields.snapshot_revision === 4) {
+      delete account.recovery;
     } else if (path === "/qa-only/halt" && !confirmation) {
       account.armed = false;
       account.halted = true;
@@ -72,5 +75,32 @@ test("keep live execution closed by default and review a fixture order in an iso
   await confirm.click();
   await expect(panel).toContainText("已停单");
   expect(calls).toEqual(["/qa-only/orders", "/qa-only/halt"]);
+  account.halted = false;
+  account.orders = [];
+  account.recovery = { recovery_id: crypto.randomUUID(), started_at: 1800000000, pending: 1, snapshot_revision: 3,
+    funds_verified: false, orders_verified: false, can_confirm: false };
+  fixture.acceptance = { scope: "matched", complete: false, checks: [
+    { id: "restore", status: "failed", disposition: "pending", measured_at: 1800000000,
+      measures: { gap_seconds: 20, missing_entries: 2 } },
+    { id: "orders", status: "missing" },
+  ] };
+  await button("刷新").click();
+  await expect(button("确认恢复核验")).toBeDisabled();
+  await button("发布验收").click();
+  await panel.locator(".site-checks summary").click();
+  await expect(panel.locator(".site-checks")).toContainText("数据缺口 (s)");
+  await width();
+  Object.assign(account.recovery, { pending: 0, snapshot_revision: 4, orders_verified: true,
+    funds_verified: true, can_confirm: true });
+  await button("刷新").click();
+  await button("确认恢复核验").click();
+  await dialog.getByLabel("当前密码").fill(password);
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole("checkbox").check();
+  await width();
+  await confirm.click();
+  await expect(panel.locator(".restore-review")).toHaveCount(0);
+  await expect(panel).toContainText("禁止新增委托");
+  expect(calls).toEqual(["/qa-only/orders", "/qa-only/halt", "/qa-only/recovery"]);
   expect(errors).toEqual([]);
 });

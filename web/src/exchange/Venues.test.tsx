@@ -121,6 +121,42 @@ it("identifies regional accounts and exposes the stream recovery state without w
   expect(api.post).not.toHaveBeenCalled();
 });
 
+it("keeps an unverified restore locked and shows scoped field results separately", async () => {
+  account.armed = account.writable = false;
+  account.recovery = { recovery_id: "hold", started_at: 1800000000, snapshot_revision: 2, pending: 1,
+    orders_verified: false, funds_verified: false, can_confirm: false, missing_orders: 3 };
+  state.acceptance = { scope: "matched", complete: false, checks: [
+    { id: "restore", status: "failed", measured_at: 1800000000, disposition: "pending",
+      measures: { missing_entries: 13, gap_seconds: 17 } },
+    { id: "peak", status: "expired" },
+  ] };
+  await show();
+  expect(button("确认恢复核验")).toBeDisabled();
+  expect(screen.getByText(/原库有记录、备份中缺失的订单 · 3/)).toBeVisible();
+  click("发布验收");
+  expect(screen.getByText("目标环境验收")).toBeVisible();
+  fireEvent.click(screen.getByText("备份还原", { selector: "summary" }));
+  expect(screen.getByText("数据缺口 (s)")).toBeVisible();
+  expect(screen.getByText("17")).toBeVisible();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("requires a positive owner review and binds the restore to the displayed snapshot without arming", async () => {
+  account.armed = account.writable = false;
+  account.recovery = { recovery_id: "hold", started_at: 1800000000, snapshot_revision: 4, pending: 0,
+    orders_verified: true, funds_verified: true, can_confirm: true };
+  await show();
+  click("确认恢复核验");
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByRole("button", { name: /核对后确认/ })).toBeDisabled();
+  fireEvent.click(dialog.getByRole("checkbox"));
+  await confirm();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(endpoint + "/primary/recovery",
+    { current_password: code, review_id: account.review_id, recovery_id: "hold", snapshot_revision: 4, reviewed: true },
+    expect.anything());
+});
+
 it("makes no mutations by default and keeps the release checks visible without an account", async () => {
   state.accounts = [];
   await show();
@@ -150,7 +186,7 @@ it("separates permission checks from live authorization and exports only the ser
   const data = new Blob(["{}"]);
   api.get.mockResolvedValueOnce({ data });
   click("导出脱敏验收记录");
-  await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(data, "release-4.7.json"));
+  await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(data, "release-5.5.json"));
   expect(api.get).toHaveBeenLastCalledWith(endpoint + "/release-report", expect.objectContaining({ responseType: "blob" }));
 });
 
