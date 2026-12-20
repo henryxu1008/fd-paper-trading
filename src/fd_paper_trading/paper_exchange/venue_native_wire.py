@@ -7,7 +7,7 @@ from .order_wire import (
     _AMOUNT, _BINANCE_STATES, _OKX_STATES, _snapshot, check_creation, require, Snapshot,
 )
 from .venue_adapter import okx_id, valid_spot_symbol
-from .venue_native import list_cid, stop_cid, trigger_type
+from .venue_native import LIST_ID_PATTERN, list_cid, stop_cid, trigger_type
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,11 @@ class LimitReport:
 
 def _id(value):
     require(type(value) in (int, str) and re.fullmatch(r"[1-9][0-9]{0,31}", str(value)), "unconfirmed")
+    return str(value)
+
+
+def _list_id(value):
+    require(type(value) in (int, str) and re.fullmatch(LIST_ID_PATTERN, str(value)), "unconfirmed")
     return str(value)
 
 
@@ -78,8 +83,8 @@ def _binance_leg(row, fields, cid, oid, group, *, stop=False, recover=False):
         require(_id(row.get("orderId")) == oid, "unconfirmed")
     if recover:
         check_creation(row, fields["created_at"], True)
-    if group:
-        require(_id(row.get("orderListId")) == group, "unconfirmed")
+    if group is not None:
+        require(_list_id(row.get("orderListId")) == group, "unconfirmed")
     else:
         require(row.get("orderListId", -1) == -1, "unconfirmed")
     _same(row.get("origQty"), fields["quantity"])
@@ -95,7 +100,7 @@ def _list_ids(row, symbol, cid):
     require(isinstance(items, list) and len(items) == 2 and all(x.get("symbol") == symbol for x in items), "unconfirmed")
     ids = {x.get("clientOrderId"): _id(x.get("orderId")) for x in items}
     require(set(ids) == {cid, stop_cid(cid)} and len(set(ids.values())) == 2, "unconfirmed")
-    return _id(row.get("orderListId")), ids[cid], ids[stop_cid(cid)]
+    return _list_id(row.get("orderListId")), ids[cid], ids[stop_cid(cid)]
 
 
 def _pair(first, second, group):
@@ -138,13 +143,16 @@ async def _binance(wire, action, cid, fields, oid, group, peer):
         return _pair(_binance_leg(evidence[oid], fields, cid, None, group),
                      _binance_leg(evidence[peer], fields, stop_cid(cid), None, group, stop=True), group)
     if action == "cancel":
-        row = await wire.request("cancel_list", dict(symbol=symbol, orderListId=_id(group)))
-        require(_id(row.get("orderListId")) == group and row.get("symbol") == symbol, "unconfirmed")
+        group = _list_id(group)
+        row = await wire.request("cancel_list", dict(symbol=symbol, orderListId=group))
+        require(_list_id(row.get("orderListId")) == group and row.get("symbol") == symbol, "unconfirmed")
         return NativeReport(group_id=group, state="cancel_pending")
-    recover = not group
+    recover = group is None
     if recover:
         row = await wire.request("fetch_list", {"origClientOrderId": list_cid(cid)})
         group, oid, peer = _list_ids(row, symbol, cid)
+    else:
+        group = _list_id(group)
     # Reading both legs also works after cancellation changes the client IDs.
     tp = await wire.request("fetch", dict(symbol=symbol, orderId=_id(oid)))
     sl = await wire.request("fetch", dict(symbol=symbol, orderId=_id(peer)))

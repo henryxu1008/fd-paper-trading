@@ -43,21 +43,36 @@ def form(request):
     return {k: v[0] for k, v in parse_qs(request.body.decode()).items()}
 
 
-def binance_oco(at):
+def binance_oco(at, group=900):
     tp = dict(symbol="BTCUSDT", side="BUY", orderId=18, clientOrderId=CID, status="NEW", executedQty="0",
               stopPrice="1950", price="1951", origQty="0.1", type="TAKE_PROFIT_LIMIT", timeInForce="GTC",
-              orderListId=900, time=at * 1000)
+              orderListId=group, time=at * 1000)
     sl = dict(tp, type="STOP_LOSS_LIMIT", orderId=19, clientOrderId=stop_cid(CID), stopPrice="2050", price="2051")
-    return dict(contingencyType="OCO", listClientOrderId=list_cid(CID), orderListId=900, symbol="BTCUSDT",
+    return dict(contingencyType="OCO", listClientOrderId=list_cid(CID), orderListId=group, symbol="BTCUSDT",
                 orders=[dict(symbol="BTCUSDT", orderId=x["orderId"], clientOrderId=x["clientOrderId"]) for x in (sl, tp)],
                 orderReports=[tp, sl])
 
 
-async def test_binance_oco_lookup_after_lost_ack_pins_list_and_both_legs(wire):
+def test_binance_list_identifier_does_not_relax_child_identifiers():
+    from fd_paper_trading.paper_exchange.order_wire import ProtocolError
+    from fd_paper_trading.paper_exchange.venue_native_wire import _list_ids
+
+    pair = binance_oco(1, "0")
+    assert _list_ids(pair, "BTCUSDT", CID) == ("0", "18", "19")
+    for invalid in (-1, None, False, "00", "1.0", "1" * 33):
+        with pytest.raises(ProtocolError, match="unconfirmed"):
+            _list_ids(dict(pair, orderListId=invalid), "BTCUSDT", CID)
+    pair["orders"][0]["orderId"] = 0
+    with pytest.raises(ProtocolError, match="unconfirmed"):
+        _list_ids(pair, "BTCUSDT", CID)
+
+
+@pytest.mark.parametrize("group", [0, 900])
+async def test_binance_oco_lookup_after_lost_ack_pins_list_and_both_legs(wire, group):
     calls, h = wire
     ready(h, "binance")
     now = int(time.time())
-    pair = binance_oco(now)
+    pair = binance_oco(now, group)
     tp, sl = pair["orderReports"]
     h["POST", "/api/v3/orderList/oco"] = aiohttp.ServerDisconnectedError("test-secret")
     api = client()
@@ -83,7 +98,10 @@ async def test_binance_oco_lookup_after_lost_ack_pins_list_and_both_legs(wire):
     await api.identity()
     recovered = await api.manage_native("fetch", CID, dict(fields, created_at=now))
     assert calls[-3].url.query["origClientOrderId"] == list_cid(CID)
-    assert recovered == NativeReport((Snapshot("partial", "18", "0.03"), Snapshot("canceled", "19", "0")), "900")
+    assert recovered == NativeReport((Snapshot("partial", "18", "0.03"), Snapshot("canceled", "19", "0")), str(group))
+    await api.identity()
+    assert await api.manage_native("fetch", CID, fields, group=group, oid="18", peer="19") == recovered
+    assert sum(r.url.path == "/api/v3/orderList" for r in calls) == 1
     for bad in (dict(orderListId=999), dict(time=(now - 40) * 1000), dict(stopPrice="2160"),
                 dict(status="PARTIALLY_FILLED", executedQty="0.01")):
         old = sl.copy()
@@ -93,10 +111,10 @@ async def test_binance_oco_lookup_after_lost_ack_pins_list_and_both_legs(wire):
             await api.manage_native("fetch", CID, dict(fields, created_at=now))
         sl.update(old)
     ready(h, "binance")
-    h["DELETE", "/api/v3/orderList"] = dict(orderListId=900, symbol="BTCUSDT")
+    h["DELETE", "/api/v3/orderList"] = dict(orderListId=group, symbol="BTCUSDT")
     await api.identity(True)
-    canceled = await api.manage_native("cancel", CID, fields, oid="18", group="900", peer="19")
-    assert canceled.state == "cancel_pending" and calls[-1].url.query["orderListId"] == "900"
+    canceled = await api.manage_native("cancel", CID, fields, oid="18", group=recovered.group_id, peer="19")
+    assert canceled.state == "cancel_pending" and calls[-1].url.query["orderListId"] == str(group)
     assert sum(r.method == "POST" for r in calls) == 1
 
 
@@ -480,7 +498,9 @@ async def test_cancel_and_second_amend_cannot_race_a_reserved_native_change(acco
     v.client_stub.amend.assert_awaited_once()
 
 
-async def test_binance_native_pair_across_full_signed_api_and_replay(account, configure, wire, monkeypatch):
+@pytest.mark.parametrize("group", [0, 900])
+async def test_binance_native_pair_across_full_signed_api_and_replay(account, configure, wire, monkeypatch, group):
+    from fd_paper_trading.paper_exchange.venue_client_read import _event
     from fd_paper_trading.paper_exchange.venue_config import Account
 
     calls, h = wire
@@ -494,23 +514,32 @@ async def test_binance_native_pair_across_full_signed_api_and_replay(account, co
     monkeypatch.setattr(Account, "client", lambda self, write=False: client("binance"))
     body = ticket(side="SELL", price="50950", native=PAIR)
 
+    events = []
+
     def accept(req):
         params = form(req)
         cid = params["aboveClientOrderId"]
         assert params["belowClientOrderId"] == stop_cid(cid)
         assert params["abovePrice"] == "50950" and params["belowPrice"] == "48950"
-        pair = binance_oco(access.now())
+        pair = binance_oco(access.now(), group)
         pair["listClientOrderId"] = list_cid(cid)
         tp, sl = pair["orderReports"]
         tp.update(clientOrderId=cid, price="50950", stopPrice="51000", side="SELL", origQty="0.001")
         sl.update(clientOrderId=stop_cid(cid), price="48950", stopPrice="49000", side="SELL", origQty="0.001")
         pair["orders"] = [dict(symbol=x["symbol"], orderId=x["orderId"], clientOrderId=x["clientOrderId"]) for x in (sl, tp)]
+        events.extend(_event(dict(x, updateTime=x["time"]), "BTCUSDT", "spot", "order", True) for x in (tp, sl))
         return pair
 
     h["POST", "/api/v3/orderList/oco"] = accept
     await post(v, "orders", body)
     await post(v, "orders", body)
-    rows = (await read(v, environment="live", q="900"))["items"]
+    assert len(events) == 2 and all(e["list_id"] == str(group) for e in events)
+    monkeypatch.setattr(Account, "client", lambda self, write=False: v.client_stub)
+    v.client_stub.read.return_value["events"] = events
+    await post(v, "sync")
+    assert (await desk(v))["matched"]
+    rows = (await read(v, environment="live", q=str(group)))["items"]
+    assert len(rows) == 2 and all(r["group_id"] == str(group) and not r["attention"] for r in rows)
     assert {r["member"] for r in rows} == {"take_profit", "stop_loss"}
     assert {r["reference"] for r in rows} == {r["peer"] for r in rows}
     assert {r["venue_order_id"] for r in rows} == {"18", "19"}

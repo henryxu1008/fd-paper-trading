@@ -8,6 +8,9 @@ from .venue_client_transport import require
 
 Feature = Literal["take_profit", "stop_loss", "trigger", "oco", "amend_quantity", "amend_price"]
 
+# Binance lists start at zero. The negative sentinel identifies an unlinked order.
+LIST_ID_PATTERN = r"^(?:0|[1-9][0-9]{0,31})$"
+
 
 def capabilities(adapter, instrument):
     if not adapter or adapter.demo or adapter.site != Site.GLOBAL:

@@ -16,7 +16,7 @@ from . import access, order_history, venue_book, venue_statement
 from .venue_adapter import Symbol
 from .venue_client import VenueError
 from .venue_cash import Movement
-from .venue_native import Feature
+from .venue_native import LIST_ID_PATTERN, Feature
 from .venue_config import Account, accounts
 
 __all__ = ["Account", "accounts", "latest", "overview", "sync"]
@@ -124,7 +124,7 @@ class Event(Record):
     filled: Amount | None = Field(default=None, exclude_if=lambda value: value is None)
     native_type: Literal["TAKE_PROFIT_LIMIT", "STOP_LOSS_LIMIT"] | None = Field(default=None, exclude_if=lambda v: v is None)
     trigger: Amount | None = Field(default=None, exclude_if=lambda v: v is None)
-    list_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,31}$", exclude_if=lambda v: v is None)
+    list_id: str | None = Field(default=None, pattern=LIST_ID_PATTERN, exclude_if=lambda v: v is None)
     kind: Literal["order", "fill", "funding", "liquidation"]
     symbol: Symbol
     product: Product
