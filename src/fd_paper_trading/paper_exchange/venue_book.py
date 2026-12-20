@@ -279,3 +279,14 @@ def receipts_after_sample(receipts, lines, cash_through):
                         return None
                     match = chosen
         return match
+
+
+def explains_offset(receipts, entries, gaps, opening, closing, until):
+    """A net-zero batch needs an actual intermediate observation to be booked."""
+    if any(Decimal(r["difference"]) for r in statement({}, {}, receipts)):
+        return False
+    prior = checkpoints(gaps, closing, statement(opening, closing, entries), entries, until)
+    if not prior:
+        return False
+    ordered = sorted(entries + receipts, key=lambda p: (p["at"], p.get("millisecond", 1000)))
+    return not checkpoints(prior, closing, statement(opening, closing, ordered), ordered, until)

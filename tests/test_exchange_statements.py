@@ -127,7 +127,7 @@ async def test_exact_native_amounts_fees_duplicates_curve_and_ticket_access(arme
     assert info.status_code == 200 and info.json()["category"] == "assets" and item["reference"] in info.text
     assert all(s not in info.text for s in ("BTC", "995.999", "desk", "dummy-"))
     assert not (await desk(v))["matched"]
-    data["movements"].append(change(63, "0.010", at))
+    data["movements"].append(change(63, "0.010", page["statement"]["gaps"][0]["at"]))
     await post(v, "sync")
     assert (await desk(v))["writable"]
     assert case == await post(v, path)
@@ -673,3 +673,103 @@ async def test_late_opening_receipt_inside_the_acquisition_window_remains_eligib
         item = (await statements.report(db, a))["statement"]
         assert item["opened_at"] == start + 1
         assert [r["id"] for r in item["entries"]] == ["1"]
+
+
+@pytest.mark.parametrize(("lag", "already_paid"), [(0, True), (2, True), (0, False), (2, False)])
+async def test_late_opening_history_uses_the_first_independent_close_even_after_restart(
+    account, monkeypatch, lag, already_paid,
+):
+    v = account
+    a, = service.accounts(v.uid)
+    start = now = 1_800_000_000
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+
+    async def slow(*args, **kwargs):
+        nonlocal now
+        now += lag
+        return data | dict(observed_from=start, observed_at=now)
+
+    async with v.state.db.session_factory() as db:
+        v.client_stub.read.side_effect = slow
+        await service.sync(db, a)
+        v.client_stub.read.side_effect = None
+        now += 10
+        data["balances"] = [balance("USDT", "1000" if already_paid else "1070", "1")]
+        await service.sync(db, a)
+        assert (await service.latest(db, a))["matched"] == already_paid
+    async with v.state.db.session_factory() as db:
+        now += 10
+        data["movements"] = [change(7, "70", start + lag // 2)]
+        for _ in range(2):
+            await service.sync(db, a)
+            row = (await statements.report(db, a))["statement"]
+            assert not row["blocked"] and not row["gaps"]
+            assert row["count"] == int(not already_paid)
+            assert (await service.latest(db, a))["matched"]
+        # A later unexplained change cannot move an opening payment forward.
+        if already_paid:
+            now += 10
+            data["balances"] = [balance("USDT", "1070", "1")]
+            await service.sync(db, a)
+            assert not (await service.latest(db, a))["matched"]
+
+
+async def test_delayed_opening_payment_must_not_explain_a_later_unrelated_increase(account, monkeypatch):
+    v = account
+    a, = service.accounts(v.uid)
+    start = now = 1_800_000_000
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        now += 30
+        await service.sync(db, a)
+        now += 30
+        data.update(movements=[change(7, "70", start)], balances=[balance("USDT", "1070", "1")])
+        await service.sync(db, a)
+        assert not (await service.latest(db, a))["matched"]
+        row = (await statements.report(db, a))["statement"]
+        assert row["count"] == 0 and by_asset(row)["USDT"]["difference"] == "70"
+        data["movements"].append(change(8, "70", now - 1))
+        await service.sync(db, a)
+        assert (await service.latest(db, a))["matched"]
+        assert [r["id"] for r in (await statements.report(db, a))["statement"]["entries"]] == ["8"]
+
+
+async def test_late_offset_in_the_opening_second_is_preserved_when_a_change_was_observed(account, monkeypatch):
+    v = account
+    a, = service.accounts(v.uid)
+    start = now = 1_800_000_000
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    async with v.state.db.session_factory() as db:
+        for value in ("1000", "1070", "1000"):
+            data["balances"] = [balance("USDT", value, "1")]
+            await service.sync(db, a)
+        now += 20
+        assert not (await service.latest(db, a))["matched"]
+        data["movements"] = [change(1, "70", start, millisecond=50), change(2, "-70", start, millisecond=850)]
+        await service.sync(db, a)
+        item = (await statements.report(db, a))["statement"]
+        assert not item["blocked"] and not item["gaps"] and item["count"] == 2
+
+
+async def test_late_receipt_at_yesterdays_close_cannot_cover_an_unrelated_change_today(account, monkeypatch):
+    v = account
+    a, = service.accounts(v.uid)
+    midnight = 1_800_000_000 // statements.DAY * statements.DAY
+    now = midnight - 30
+    monkeypatch.setattr(access, "now", lambda: now)
+    data = v.client_stub.read.return_value
+    async with v.state.db.session_factory() as db:
+        await service.sync(db, a)
+        now = midnight - 1
+        await service.sync(db, a)
+        now = midnight + 10
+        await service.sync(db, a)
+        now += 60
+        data.update(balances=[balance("USDT", "1070", "1")], movements=[change(1, "70", midnight - 1)])
+        await service.sync(db, a)
+        assert not (await service.latest(db, a))["matched"]
+        assert (await statements.report(db, a))["statement"]["blocked"]

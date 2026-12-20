@@ -66,20 +66,31 @@ def _open(db, account, at, view, prior=None, *, requested=None):
     closing = book.amounts(view)
     start = prior.closing if prior else closing
     opened_at = prior.through if prior else (at if requested is None else requested)
+    boundary = dict(cash=at, through=at, count=0)
+    if prior:
+        # This is the first independent comparison for the previous close.
+        # Later activity during this day must not alter the cutoff.
+        boundary.update(day=at // DAY, until=at, closing=closing)
     day = VenueDay(owner=account.owner, binding=account.binding, day=at // DAY,
                    opened_at=opened_at, through=at, opening=start, closing=closing,
                    lines=book.statement(start, closing, []), points=[_mark(view, at)], count=0,
-                   blocked=False, issues=[])
+                   blocked=False, issues=[], boundary=boundary)
     db.add(day)
     return day
 
 
-async def _ingest(db, account, accepted, movements, opening, requested):
+async def _ingest(db, account, accepted, movements, first, requested):
     """History overlap can cross both a day boundary and the first complete snapshot."""
     rows = {key: value for key, value in accepted if value["kind"] != "order"}
     enrichable = set(rows)
     for m in movements:
         rows[m["kind"] + ":" + m["id"]] = m
+    # A receipt can be missing from the opening history even if the
+    # balance already included it. Its settlement time, not the page on
+    # which it arrived, determines whether the opening is uncertain.
+    start = first.opened_at if first else requested
+    boundary = first.boundary if first else None
+    staged = 0
     keys = list(rows)
     conflicts = False
     for i in range(0, len(keys), 8000):
@@ -102,12 +113,17 @@ async def _ingest(db, account, accepted, movements, opening, requested):
                     else:
                         conflicts = True
                 continue
-            if opening is None:
-                day = None if data["at"] < requested else OPENING
-            else:
-                day = None if data["at"] < opening else PENDING
+            day = None
+            if data["at"] >= start:
+                if not first or (boundary and data["at"] <= boundary["through"]):
+                    day = OPENING
+                    staged += 1
+                else:
+                    day = PENDING
             db.add(VenuePosting(owner=account.owner, binding=account.binding, event_key=key, day=day,
                                 at=data["at"], data=item))
+    if boundary and staged:
+        first.boundary = dict(boundary, count=boundary["count"] + staged)
     await db.flush()
     return conflicts
 
@@ -133,9 +149,13 @@ async def _rollover(db, account, earlier, later, changed):
     rows = list(await db.scalars(_query(VenuePosting, account).where(
         VenuePosting.day == earlier.day, window,
     ).order_by(*_order())))
-    if not rows or earlier.boundary:
+    if not rows or (earlier.boundary or {}).get("count"):
         return
-    lines = book.statement(later.opening, later.closing, await _items(db, account, later))
+    check = later.boundary or {}
+    if "until" not in check:
+        return  # No independent balance survived this restore.
+    entries = await _items(db, account, later, VenuePosting.at <= check["until"])
+    lines = book.statement(later.opening, check["closing"], entries)
     cash = earlier.through if earlier.cash_through is None else earlier.cash_through
     chosen = book.receipts_after_sample([p.data for p in rows], lines, cash)
     if not chosen:
@@ -181,8 +201,16 @@ async def _opening(db, account, first, current, initial, requested, cash_through
     Keep the original comparison when a history page is late. A subsequent
     unrelated balance change must never be able to consume the same proof.
     """
-    if not initial and not first.boundary:
+    check = first.boundary
+    if not check:
         return
+    if not initial:
+        # Retain this independent comparison even when there are no
+        # candidates yet. History can be delayed longer than this read.
+        if "day" not in check and requested > check["through"]:
+            first.boundary = check = dict(check, day=current.day, until=current.through, closing=current.closing)
+        if not check["count"]:
+            return
     rows = list(await db.scalars(_query(VenuePosting, account).where(
         VenuePosting.day == OPENING,
     ).order_by(*_order())))
@@ -190,12 +218,13 @@ async def _opening(db, account, first, current, initial, requested, cash_through
         for p in rows:
             if p.at < requested:
                 p.day = None  # prefix of a partial import before this opening
-        if count := sum(p.day == OPENING for p in rows):
-            first.boundary = dict(cash=cash_through, count=count, through=first.through)
+        count = sum(p.day == OPENING for p in rows)
+        first.boundary = dict(check, cash=cash_through, count=count)
+        if count:
             changed[first.day] = first
         return
 
-    check = first.boundary
+    changed[first.day] = first
     target = current
     if "day" in check:
         target = await db.get(VenueDay, (account.owner, account.binding, check["day"]))
@@ -203,20 +232,26 @@ async def _opening(db, account, first, current, initial, requested, cash_through
         return  # A partial restore cannot certify the opening.
     until = check.get("until", current.through)
     entries = await _items(db, account, target, VenuePosting.at <= until)
-    lines = book.statement(target.opening, check.get("closing", current.closing), entries)
-    chosen = book.receipts_after_sample([p.data for p in rows], lines, check["cash"])
+    closing = check.get("closing", current.closing)
+    receipts = [p.data for p in rows]
+    first.boundary = check = dict(check, incomplete=any(p.get("incomplete") for p in receipts))
+    lines = book.statement(target.opening, closing, entries)
+    chosen = book.receipts_after_sample(receipts, lines, check["cash"])
+    if chosen == set() and target.gaps:
+        # Two offsetting receipts can explain an observed, nonzero
+        # intermediate balance even when the independent close is flat.
+        gaps = [g for g in target.gaps if g["at"] <= check["through"]]
+        if gaps and book.explains_offset(receipts, entries, gaps, target.opening, closing, until):
+            chosen = set(range(len(rows)))
     if not chosen and requested <= check["through"]:
         # A repeated unchanged sample within the same second cannot
         # establish on which side of the opening a receipt settled.
         return
     if chosen is None:
-        if "day" not in check:
-            first.boundary = dict(check, day=target.day, until=until, closing=target.closing)
         return
     for i, p in enumerate(rows):
         p.day = target.day if i in chosen else None
-    first.boundary = None
-    changed[first.day] = first
+    first.boundary = dict(check, count=0, incomplete=False)
     changed[target.day] = target
     await db.flush()
 
@@ -232,11 +267,11 @@ async def _sum(db, account, day, previous, observed_from, cash_through):
     day.gaps = book.checkpoints(day.gaps, previous, day.lines, items, day.through,
                                 observed_from=observed_from, cash_through=cash_through)
     issues = []
-    if day.boundary:
+    if (day.boundary or {}).get("count"):
         issues.append("opening_pending")
     if day.gaps:
         issues.append("intraday_gap")
-    if any(p.get("incomplete") for p in items):
+    if (day.boundary or {}).get("incomplete") or any(p.get("incomplete") for p in items):
         issues.append("missing_receipt")
     if any(Decimal(line["difference"]) for line in day.lines):
         issues.append("ledger_difference")
@@ -265,7 +300,7 @@ async def reconcile(db, account, previous, data, accepted, movements, observed_a
         changes.append("clock_regressed")
     initial = first is None
     requested = observed_at if observed_from is None else observed_from
-    if await _ingest(db, account, accepted, movements, first.opened_at if first else None, requested):
+    if await _ingest(db, account, accepted, movements, first, requested):
         changes.append("event_conflict")
     if changes or not data["complete"]:
         data["complete"] = False
