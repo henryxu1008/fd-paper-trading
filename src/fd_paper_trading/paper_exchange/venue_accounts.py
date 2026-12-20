@@ -348,7 +348,7 @@ async def overview(db: AsyncSession, uid: UUID, configured: list[Account] | None
         if account.owner != uid:
             raise VenueError("permissions")
         summary = dict(
-            id=account.id, venue=account.venue, adapter=account.adapter.describe(),
+            id=account.id, venue=account.venue, adapter=account.adapter.describe(), credential=account.key_status(),
             can_write=account.can_write, max_order=format(account.max_order, "f"),
             max_daily=format(account.max_daily, "f"), max_leverage=account.max_leverage, allow_swap=account.allow_swap,
             allow_auto=account.allow_auto, synced_at=None, complete=False, matched=False,

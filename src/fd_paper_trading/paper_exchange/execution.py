@@ -41,14 +41,14 @@ class LocalOrders:
         return await self.exchange.execute(request_id, {"action": "cancel", "id": str(order_id)})
 
 
-def orders_for(exchange: Exchange, target: Literal["local"] | Venue) -> OrderExecution:
+def orders_for(exchange: Exchange, target: Literal["local"] | Venue, *, reviewed_key=None) -> OrderExecution:
     if target == "local":
         return LocalOrders(exchange)
     if target in ("binance", "okx"):
         from .connections import SandboxOrders
 
         # Deliberately pass no wallet, price source, or local matching engine.
-        return SandboxOrders(exchange.session, exchange.user_id, target)
+        return SandboxOrders(exchange.session, exchange.user_id, target, reviewed_key)
     raise APIError("paper_only", "Only simulated orders are available")
 
 

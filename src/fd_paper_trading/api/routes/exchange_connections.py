@@ -80,9 +80,9 @@ async def check(venue: Venue, payload: Empty, db: DB, owner: Owner) -> dict:
 @router.post("/{venue}/orders", dependencies=[Depends(_limit_orders)])
 async def submit(venue: Venue, payload: LimitOrder, request: Request, owner: Owner, exchange: Account) -> dict:
     await access.confirm(request, owner, payload.current_password)
-    connections.check_review(request.app.state, owner.id, venue, payload.review_id)
+    key = connections.check_review(request.app.state, owner.id, venue, payload.review_id)
     fields = payload.model_dump(include={"symbol", "side", "price", "quantity"})
-    return await orders_for(exchange, venue).place(payload.request_id, fields)
+    return await orders_for(exchange, venue, reviewed_key=key).place(payload.request_id, fields)
 
 
 @router.post("/{venue}/orders/{request_id}/refresh", dependencies=[Depends(_limit_orders)])

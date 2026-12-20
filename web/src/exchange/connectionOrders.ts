@@ -15,7 +15,13 @@ export type StreamStatus = {
   phase: "connecting" | "recovering" | "live" | "retrying" | "delayed" | "stopped";
   synced_at?: number | null; last_event?: number | null; updates?: number; reconnects?: number;
 };
+export type Credential = {
+  source: "system" | "environment"; expires_at: number | null; trading_key: boolean;
+  status: "ready" | "missing" | "expired" | "invalid" | "unavailable" | "revoked" | "loading";
+  events: { action: "created" | "rotated" | "revoked"; at: number }[];
+};
 export interface Connection {
+  credential?: Credential;
   venue: Venue; configured: boolean; enabled: boolean; review_id?: string | null; adapter?: Adapter | null; stream?: StreamStatus | null;
 }
 export const defaultPairs = ["BTCUSDT", "ETHUSDT"];
@@ -41,6 +47,7 @@ export type DemoReceipt = {
   status: Order["status"]; filled: string | null; price: string; quantity: string;
 };
 export interface Snapshot {
+  public_quotes?: boolean;
   owner_id: string; connections: Connection[]; orders: Order[];
   okx_site?: DemoSite | null; okx_rehearsal?: DemoReceipt | null;
 }

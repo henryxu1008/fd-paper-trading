@@ -1,12 +1,11 @@
 """OKX Demo-only acceptance. Only a fresh, explicitly approved review can initiate a test order."""
-import os
 from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import delete, select
 
 from ..api.errors import APIError
-from . import access, connections, demo_probe
+from . import access, connections, demo_probe, vault_runtime as vault
 from .demo_records import DemoRun, latest
 from .execution import TERMINAL
 from .sandbox import SandboxError
@@ -30,7 +29,7 @@ async def preview(db, state, uid, sid, symbol=None):
     await db.commit()
     report = {"market": None, "review_id": None}
     try:
-        market = await demo_probe.probe(conn.client.adapter if conn else None, symbol)
+        market = await demo_probe.probe(conn.client.adapter if conn else connections.demo_adapter(uid, "okx"), symbol)
         report["market"] = market
         if not conn:
             return dict(report, stage="missing")
@@ -45,6 +44,7 @@ async def preview(db, state, uid, sid, symbol=None):
         raise APIError("unauthorized", "Session expired", 401)
     current = connections._connection(uid, "okx")
     if (not current or not current.enabled or current.binding != conn.binding
+            or current.client.stream_key() != conn.client.stream_key()
             or current.client.adapter != conn.client.adapter):
         raise conflict()
     last = await latest(db, uid)
@@ -55,7 +55,7 @@ async def preview(db, state, uid, sid, symbol=None):
     run = await db.get(DemoRun, (uid, run.request_id), populate_existing=True)
     if not run or run.started_at is not None:
         raise conflict()
-    run.proposal = market
+    run.proposal = {**market, "account_version": conn.client.stream_key()}
     await db.commit()
     return dict(report, stage="ready", review_id=run.request_id)
 
@@ -109,10 +109,15 @@ async def execute(db, uid, sid, request_id, *, resume):
 
 async def recover(state):
     """A restart can finish the authorized cancellation, never initiate a placement."""
-    try:
-        uid = UUID(os.getenv("FD_SANDBOX_OKX_OWNER", ""))
-    except ValueError:
-        return 0, 0
+    count = failed = 0
+    for uid in vault.demo_owners("okx"):
+        processed, errors = await _recover_owner(state, uid)
+        count += processed
+        failed += errors
+    return count, failed
+
+
+async def _recover_owner(state, uid: UUID):
     async with state.db.session_factory() as db:
         now = access.now()
         run = await db.scalar(select(DemoRun).where(

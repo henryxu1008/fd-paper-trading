@@ -5,7 +5,7 @@ from time import monotonic
 
 from . import access
 from .venue_client_transport import VenueError, require
-from .venue_refresh import Source, demo_enabled, sources
+from .venue_refresh import Source, sources
 
 # One invalidation bit per account, independent of message rate. A quiet
 # connection still needs a fresh REST snapshot and a periodic missing-order check.
@@ -168,6 +168,6 @@ def live_status(state, account):
 
 
 def sandbox_status(state, owner, conn):
-    if conn and demo_enabled(conn.client.adapter.venue):
+    if conn and conn.private_stream:
         return _status(state, Source.sandbox(owner, conn))
     return None

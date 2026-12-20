@@ -150,7 +150,7 @@ async def submit(db, state, a, rid, fields, *, session_id=None, plan_id=None, se
     order = VenueOrder(owner=a.owner, binding=a.binding, request_id=rid, fields=fields, plan_id=plan_id,
                        client_id=uuid5(rid, a.binding).hex, created_at=now, notional=value, status="submitting")
     db.add(order)
-    await transmit(db, a, order, client, "place")
+    await transmit(db, state, a, order, client, "place")
 
 
 async def manage(db, state, a, rid: UUID, *, cancel=False, session_id=None):
@@ -176,10 +176,10 @@ async def manage(db, state, a, rid: UUID, *, cancel=False, session_id=None):
             plan = await db.get(Plan, order.plan_id, populate_existing=True) if order.plan_id else None
             require((ctl and ctl.halted) or (plan and plan.status == "exited"), "disabled")
         order.status = "cancel_pending"
-    await transmit(db, a, order, client, "cancel" if cancel else "fetch")
+    await transmit(db, state, a, order, client, "cancel" if cancel else "fetch")
 
 
-async def transmit(db, a, order, client, operation):
+async def transmit(db, state, a, order, client, operation):
     order.busy_until = access.now() + 45
     order.revision = (order.revision or 0) + 1
     revision = order.revision
@@ -187,7 +187,12 @@ async def transmit(db, a, order, client, operation):
     await db.commit()
     error = None
     reply = None
+    sent = False
     try:
+        # Rotation or expiry during the durable intent commit invalidates the
+        # reviewed credential set. A local refusal is not an ambiguous send.
+        require(permit(state, target(a.owner, a.id)) == permit(state, a), "conflict")
+        sent = True
         if operation == "place":
             reply = await client.place(order.client_id, order.fields)
         else:
@@ -206,7 +211,8 @@ async def transmit(db, a, order, client, operation):
         except (ArithmeticError, ValueError):
             error = VenueError("unconfirmed")
     if error and operation == "place":
-        order.status = "rejected" if error.code in ("auth", "permissions", "rejected", "restricted") else "unknown"
+        definite = not sent or error.code in ("auth", "permissions", "rejected", "restricted")
+        order.status = "rejected" if definite else "unknown"
     elif error and operation == "fetch" and order.status != "cancel_pending":
         # A failed lookup must not leave a stale open order eligible for new risk.
         order.status = "unknown"

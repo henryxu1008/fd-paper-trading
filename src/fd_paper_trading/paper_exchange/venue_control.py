@@ -90,12 +90,25 @@ def audit(db, account, action, request_id=None):
     db.add(VenueAudit(owner=account.owner, binding=account.binding, action=action, request_id=request_id))
 
 
+def revoke(db, ctl):
+    # Change the epoch as well as the permit. Re-arming never resumes an old plan.
+    ctl.permit, ctl.epoch = None, uuid4()
+    ctl.keys_version, ctl.keys_checked_at = None, None
+    audit(db, ctl, "revoke")
+
+
+async def disarm(db, a):
+    """Withdraw local execution consent without issuing any remote command."""
+    ctl = await db.get(Control, (a.owner, a.binding))
+    if ctl:
+        revoke(db, ctl)
+        await db.commit()
+
+
 async def revoke_authorizations(db, uid):
     """The same owner lock protects password resets, order reservation and re-arming."""
     for ctl in await db.scalars(select(Control).where(Control.owner == uid)):
-        ctl.permit, ctl.epoch = None, uuid4()
-        ctl.keys_version, ctl.keys_checked_at = None, None
-        audit(db, ctl, "revoke")
+        revoke(db, ctl)
 
 
 def target(uid, name):
@@ -167,10 +180,10 @@ def checked_at(state, a, ctl):
 
 
 async def check_keys(db, state, a, session_id):
-    """Verify both UIDs and scopes via GET only. Never persist an execution grant."""
+    """Verify configured UIDs and scopes via GET only. Never grant execution."""
     from .venue_orders import relock
 
-    if not state.public_quotes or not a.has_key_pair:
+    if not state.public_quotes or not a.has_reader or (a.trade_requested and not a.has_key_pair):
         raise VenueError("disabled")
     ctl = await db.get(Control, (a.owner, a.binding))
     if not ctl:
@@ -184,7 +197,8 @@ async def check_keys(db, state, a, session_id):
     failure = None
     try:
         await verify(a, False)
-        await verify(a, True)
+        if a.trade_requested:
+            await verify(a, True)
     except VenueError as exc:
         failure = exc
     await relock(db, state, a, session_id)
@@ -193,6 +207,8 @@ async def check_keys(db, state, a, session_id):
         raise VenueError("conflict")
     if not failure and not 0 <= access.now() - started <= MAX_AGE:
         failure = VenueError("stale")
+    if failure and ctl.permit and failure.code in ("auth", "permissions", "restricted"):
+        revoke(db, ctl)
     ctl.keys_version = None if failure else permit(state, a)
     ctl.keys_checked_at = None if failure else started
     audit(db, a, "keys_failed" if failure else "keys_verified")
@@ -239,6 +255,8 @@ async def set_control(db, state, a, activate):
             return
         if ctl.halted and await db.scalar(scoped(VenueOrder, a).where(VenueOrder.status.not_in(TERMINAL)).limit(1)):
             raise VenueError("unconfirmed")
+        if a.managed and not checked_at(state, a, ctl):
+            raise VenueError("permissions")
         ctl.permit = permit(state, a)
     else:
         ctl.permit = None

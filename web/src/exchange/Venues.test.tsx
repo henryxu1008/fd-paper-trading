@@ -75,6 +75,38 @@ const ticket = () => {
   type("数量 (BTC)", "0.001");
 };
 
+it("shows the local wizard and rotates away from a reviewed execution grant without canceling", async () => {
+  state.managed = true;
+  account.credential = { source: "system", status: "ready", expires_at: Math.floor(Date.now() / 1000) + 3600,
+    trading_key: true, events: [{ action: "rotated", at: 1800000000 }] };
+  await show();
+  fireEvent.click(screen.getByText("连接向导"));
+  expect(screen.getByText(/已读取 · 七日内到期/)).toBeVisible();
+  expect(screen.getByText(/整组轮换/)).toBeVisible();
+  expect(screen.getByText(/vault_cli/)).toHaveTextContent("--mode public --owner " + wallet.user.id);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  click("撤回执行授权");
+  expect(screen.getByText(/未结订单仍在交易所/)).toBeVisible();
+  expect(api.post).not.toHaveBeenCalled();
+  await confirm();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(path + "disarm", {
+    current_password: code, review_id: account.review_id,
+  }, expect.anything());
+});
+
+it("shows revoked credentials and cannot initiate a sync against an inactive binding", async () => {
+  state.managed = true;
+  account.credential = { source: "system", status: "revoked", expires_at: null, trading_key: false, events: [] };
+  account.can_write = account.writable = account.armed = false;
+  await show();
+  expect(screen.getByText("本机已撤销")).toBeVisible();
+  expect(button("同步账户")).toBeDisabled();
+  click("发布验收");
+  expect(screen.queryByRole("button", { name: "核验密钥权限" })).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 it("identifies regional accounts and exposes the stream recovery state without writing", async () => {
   account.adapter = { site: "us", rest_host: "us.okx.com", environment: "live",
     spot_symbols: ["ETHUSDT"], products: ["spot"] };

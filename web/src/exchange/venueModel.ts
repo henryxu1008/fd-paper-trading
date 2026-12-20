@@ -1,7 +1,7 @@
 import { isAxiosError } from "axios";
 import { localError, type Translate } from "./language";
 import { liveText, isVenueError } from "./locales/venues";
-import type { Adapter, Order, StreamStatus, Ticket, Venue } from "./connectionOrders";
+import type { Adapter, Credential, Order, StreamStatus, Ticket, Venue } from "./connectionOrders";
 
 export const endpoint = "/exchange/venues";
 export const labels = { binance: "Binance", okx: "OKX" };
@@ -26,6 +26,7 @@ type Entry = {
   fee_asset: string | null; status: string | null; at: number;
 };
 export interface Account {
+  credential?: Credential;
   adapter?: Adapter; stream?: StreamStatus | null;
   review_id: string;
   checks?: Overview["checks"];
@@ -44,11 +45,12 @@ export interface Account {
 export type Check = "operator" | "public_quotes" | "credentials" | "limits" | "verified_keys" | "rehearsal" |
   "reconciliation" | "device" | "backup" | "orders_checked";
 export interface Overview {
+  managed?: boolean;
   owner_id: string; accounts: Account[]; total_usdt: string; sources: Source[]; public_quotes: boolean;
   checks: { id: Check; passed: boolean }[];
 }
 
-export type Action = { kind: "arm" | "halt" | "check_keys" }
+export type Action = { kind: "arm" | "halt" | "check_keys" | "disarm" }
   | { kind: "submit"; order: Request; contractSize: string; value: string }
   | { kind: "cancel"; order: LiveOrder }
   | { kind: "authorize"; request_id: string; source: Source; budget: string }
@@ -61,7 +63,7 @@ export const challenge = (action: Action) => ["arm", "submit", "authorize", "res
 export function command(action: Action) {
   switch (action.kind) {
     case "check_keys": return { path: "check-keys" };
-    case "arm": case "halt": return { path: action.kind };
+    case "arm": case "halt": case "disarm": return { path: action.kind };
     case "submit": return { path: "orders", data: action.order };
     case "cancel": return { path: "orders/" + encodeURIComponent(action.order.request_id) + "/cancel" };
     case "authorize": return { path: "plans", data: {

@@ -13,6 +13,7 @@ import { liveText } from "./locales/venues";
 import { accountName, active, command, endpoint, venueError, type Account, type Action, type Overview } from "./venueModel";
 import { VenueConfirm } from "./VenueConfirm";
 import { VenueStream } from "./VenueStream";
+import { CredentialPanel } from "./CredentialPanel";
 import { VenueChecks, VenueOverview, time } from "./VenueOverview";
 import { LivePlans, VenueOrders } from "./VenueOrders";
 import type { Portfolio } from "./types";
@@ -30,6 +31,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     queryKey: ["exchange", "portfolio", "venues", user.id], retry: false, gcTime: 0,
     queryFn: async ({ signal }) => (await api.get<Overview>(endpoint, { signal, timeout: 15000 })).data,
     refetchInterval: result => result.state.data?.accounts.some(a => a.stream) ? 3000
+      : result.state.data?.managed ? 5000
       : result.state.data?.accounts.some(a => a.armed || a.writable || a.keys_checked_at) ? 15000 : false,
   });
   const [selected, setSelected] = useState<string>();
@@ -101,9 +103,11 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     </div>
     <div className="live-banner"><IconAlertTriangle size={19} /><strong>{w("risk")}</strong><span>{w("warning")}</span></div>
     {stale && <p role="alert" className="down">{w("venue_stale")}</p>}
+    <CredentialPanel key={current?.id} owner={user.id} managed={state.managed} publicQuotes={state.public_quotes}
+      credential={current?.credential} />
     {!current ? <>
       <section className="panel">
-        <h2>{w("noAccounts")}</h2><p>{w("noKeys")}</p><code>FD_VENUE_ACCOUNTS_FILE</code>
+        <h2>{w("noAccounts")}</h2><p>{w("noKeys")}</p>{!state.managed && <code>FD_VENUE_ACCOUNTS_FILE</code>}
         <p>{t("本机账户编号", "Local account ID")} · <code>{user.id}</code></p>
       </section>
       <VenueChecks checks={state.checks} />
@@ -130,7 +134,10 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
             {w(current.halted ? "halted" : !current.can_write ? "readonly" : active(current) ? "armed" : current.writable ? "ready" : "locked")}
           </span></h2>
           <div className="live-buttons">
-            <button className="outline" disabled={busy} onClick={() => void send("sync", {})}>{w("sync")}</button>
+            <button className="outline" disabled={busy || !!current.credential && current.credential.status !== "ready"}
+              onClick={() => void send("sync", {})}>{w("sync")}</button>
+            {current.armed && <button className="outline" disabled={locked}
+              onClick={() => confirm({ kind: "disarm" })}>{w("disarm")}</button>}
             {current.can_write && !current.armed &&
               <button className="outline down" disabled={!current.writable || locked} onClick={() => confirm({ kind: "arm" })}>{w("arm")}</button>}
             {(current.can_write || current.armed || current.orders.length > 0) && <button className="live-danger" disabled={halting}
@@ -152,7 +159,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
         refresh={id => void send("orders/" + encodeURIComponent(id) + "/refresh", {}, id)} />}
       {tab === "plans" && <LivePlans key={current.id + revision} {...shared} sources={state.sources} />}
       {tab === "checks" && <VenueChecks checks={current.checks ?? state.checks} account={current}
-        checkKeys={state.public_quotes && current.checks?.some(c => c.id === "credentials" && c.passed)
+        checkKeys={state.public_quotes && (current.credential?.status === "ready" || current.checks?.some(c => c.id === "credentials" && c.passed))
           ? () => confirm({ kind: "check_keys" }) : undefined}
         disabled={locked} />}
       {modal && <VenueConfirm action={modal.action} email={user.email} account={current}

@@ -5,7 +5,7 @@ param(
   [switch]$Foreground, [switch]$Rebuild, [switch]$PublicQuotes,
   [guid]$BinanceTestnetOwner = [guid]::Empty, [guid]$OkxDemoOwner = [guid]::Empty,
   [ValidateSet('global','us','eea')][string]$OkxDemoSite = ($env:FD_SANDBOX_OKX_SITE ?? 'global'),
-  [switch]$EnableSandboxOrders
+  [switch]$EnableSandboxOrders, [switch]$UseExchangeVault
 )
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -57,5 +57,6 @@ try {
   } finally { Pop-Location }
 
   & (Join-Path $PSScriptRoot 'start-paper-local.ps1') -Exchange -PublicQuotes:$PublicQuotes -Foreground:$Foreground `
-    -BinanceTestnetOwner $BinanceTestnetOwner -OkxDemoOwner $OkxDemoOwner -OkxDemoSite $OkxDemoSite -EnableSandboxOrders:$EnableSandboxOrders
+    -BinanceTestnetOwner $BinanceTestnetOwner -OkxDemoOwner $OkxDemoOwner -OkxDemoSite $OkxDemoSite `
+    -EnableSandboxOrders:$EnableSandboxOrders -UseExchangeVault:$UseExchangeVault
 } finally { Pop-Location }

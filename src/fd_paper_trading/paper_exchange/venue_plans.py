@@ -204,7 +204,7 @@ async def _cycle(db, state, a):
 async def sweep(state):
     factory = state.db.session_factory
     try:
-        configured = {(a.owner, a.binding): a for a in configured_accounts()}
+        configured = {(a.owner, a.binding): a for a in configured_accounts() if a.has_reader}
     except VenueError:
         return 0, 1
     if not configured:

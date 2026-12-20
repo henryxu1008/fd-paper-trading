@@ -13,9 +13,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 from ..api.errors import APIError
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User
-from . import access
+from . import access, vault_runtime as vault
 from .demo_records import DemoRun, latest
-from .venue_adapter import Site
+from .venue_adapter import Adapter, Site
+from .venue_profile import credentials
+from .vault_store import VaultError
 from .execution import TERMINAL, Venue, merge_receipt
 from .sandbox import Sandbox, SandboxError, sandbox_adapter
 
@@ -61,25 +63,45 @@ class Connection:
     client: Sandbox
     binding: str
     enabled: bool
+    private_stream: bool = False
+
+
+def demo_adapter(uid, venue):
+    if not vault.enabled():
+        return sandbox_adapter(venue)
+    try:
+        item = vault.demo(uid, venue)
+        return item.profile.adapter if item else Adapter(venue, Site.GLOBAL, True)
+    except VaultError:
+        raise SandboxError("site") from None
 
 
 def _connection(uid: UUID, venue: Venue) -> Connection | None:
     prefix = f"FD_SANDBOX_{venue.upper()}_"
-    if os.getenv(prefix + "OWNER") != str(uid):
-        return None
-    key = os.getenv(prefix + "KEY", "")
-    secret = os.getenv(prefix + "SECRET", "")
-    phrase = os.getenv(prefix + "PASSPHRASE", "") if venue == "okx" else ""
-    if not key or not secret or (venue == "okx" and not phrase):
-        return None
     try:
-        client = Sandbox(venue, key, secret, phrase)
-    except SandboxError:
+        if vault.enabled():
+            item = vault.demo(uid, venue)
+            if not item or not item.values:
+                return None
+            client = Sandbox(venue, *item.values[0], adapter=item.profile.adapter, generation=item.generation)
+            key = item.values[0][0]
+            stream = item.profile.private_stream
+        else:
+            if os.getenv(prefix + "OWNER") != str(uid):
+                return None
+            fields = ["KEY", "SECRET"] + (["PASSPHRASE"] if venue == "okx" else [])
+            parts = credentials(venue, [os.getenv(prefix + name, "") for name in fields])
+            if not parts:
+                return None
+            key = parts[0]
+            client = Sandbox(venue, *parts)
+            stream = os.getenv(prefix + "STREAM") == "1"
+    except (SandboxError, VaultError):
         return None
     # Preserve legacy Global and Binance bindings so outstanding orders remain
     # recoverable. A regional credential must never manage another site's order.
     identity = key if client.site in (None, Site.GLOBAL) else f"okx-demo:{client.site}\0{key}"
-    return Connection(client, hashlib.sha256(identity.encode()).hexdigest(), os.getenv(prefix + "ENABLED") == "1")
+    return Connection(client, hashlib.sha256(identity.encode()).hexdigest(), os.getenv(prefix + "ENABLED") == "1", stream)
 
 
 def _require(uid: UUID, venue: Venue) -> Connection:
@@ -92,13 +114,15 @@ def _require(uid: UUID, venue: Venue) -> Connection:
 def review_id(state, uid: UUID, conn: Connection) -> str:
     adapter = conn.client.adapter
     fields = (str(state.exchange_instance), str(uid), conn.binding, adapter.venue, adapter.site,
-              str(conn.enabled), *adapter.symbols)
+              str(conn.enabled), conn.client.stream_key(), *adapter.symbols)
     return hashlib.sha256("\0".join(fields).encode()).hexdigest()
 
 
 def check_review(state, uid: UUID, venue: Venue, review: str):
-    if review_id(state, uid, _require(uid, venue)) != review:
+    conn = _require(uid, venue)
+    if review_id(state, uid, conn) != review:
         raise APIError("sandbox_conflict", "Simulation account changed. Refresh the order form", 409)
+    return conn.client.stream_key()
 
 
 def _failure(code: str | None) -> APIError:
@@ -117,13 +141,19 @@ async def overview(db: AsyncSession, uid: UUID, state=None) -> dict:
     connections = []
     for venue in ("binance", "okx"):
         conn = _connection(uid, venue)
+        managed = vault.enabled()
+        status = dict(source="system" if managed else "environment", status="ready" if conn else "missing",
+                      trading_key=True, expires_at=None, events=[])
         try:
-            adapter = sandbox_adapter(venue).describe()
-        except SandboxError:
+            adapter = demo_adapter(uid, venue).describe()
+            if managed and (item := vault.demo(uid, venue)):
+                status = item.public()
+        except (SandboxError, VaultError):
             adapter = None
+            status["status"] = "unavailable"
         connections.append({"venue": venue, "configured": bool(conn), "enabled": bool(conn and conn.enabled),
                             "review_id": review_id(state, uid, conn) if conn and state else None,
-                            "adapter": adapter, "stream": sandbox_status(state, uid, conn)})
+                            "adapter": adapter, "credential": status, "stream": sandbox_status(state, uid, conn)})
     # Never page an outstanding order out of reach of the cancel control.
     query = select(SandboxOrder).where(SandboxOrder.user_id == uid).order_by(
         SandboxOrder.created_at.desc(), SandboxOrder.request_id.desc()
@@ -132,6 +162,7 @@ async def overview(db: AsyncSession, uid: UUID, state=None) -> dict:
     recent = await db.scalars(query.where(SandboxOrder.status.in_(TERMINAL)).limit(30))
     site = next((c["adapter"]["site"] for c in connections if c["venue"] == "okx" and c["adapter"]), None)
     return {"owner_id": uid, "connections": connections, "okx_site": site,
+            "public_quotes": bool(state and state.public_quotes),
             "orders": [row.public() for row in (*active, *recent)],
             "okx_rehearsal": await latest(db, uid)}
 
@@ -144,6 +175,8 @@ async def check(db: AsyncSession, uid: UUID, venue: Venue) -> dict:
         instruments = await conn.client.instruments()
     except SandboxError as exc:
         raise _failure(exc.code) from None
+    if _require(uid, venue).client.stream_key() != conn.client.stream_key():
+        raise APIError("sandbox_conflict", "Simulation credentials changed", 409)
     return {"ok": True, "instruments": instruments, "adapter": conn.client.adapter.describe()}
 
 
@@ -154,6 +187,7 @@ class SandboxOrders:
     db: AsyncSession
     uid: UUID
     venue: Venue
+    reviewed_key: str | None = None
 
     async def place(self, request_id: UUID, fields: dict) -> dict:
         if await self.db.get(DemoRun, (self.uid, request_id)):
@@ -175,6 +209,9 @@ class SandboxOrders:
             return previous.public()
 
         conn = _require(self.uid, self.venue)
+        expected = run.proposal.get("account_version") if run else self.reviewed_key
+        if (run or expected) and expected != conn.client.stream_key():
+            raise APIError("sandbox_conflict", "Simulation credentials changed", 409)
         if not conn.client.adapter.supports("spot", fields["symbol"]):
             raise APIError("sandbox_conflict", "Market is not configured", 409)
         if not conn.enabled:
@@ -228,14 +265,14 @@ class SandboxOrders:
         failure = None
         reply = None
         try:
+            if operation == "place" and not run:
+                await client.validate_order(row.symbol, row.quantity, row.price)
+            # Recheck the complete generation after the durable reservation and public lookup.
+            current = _connection(self.uid, self.venue)
+            if (not current or current.binding != row.binding or current.client.stream_key() != client.stream_key()
+                    or current.client.adapter != client.adapter or operation == "place" and not current.enabled):
+                raise SandboxError("rejected")
             if operation == "place":
-                if not run:
-                    await client.validate_order(row.symbol, row.quantity, row.price)
-                    # A slow public lookup must not send to a disabled or rotated account.
-                    current = _connection(self.uid, self.venue)
-                    if (not current or not current.enabled or current.binding != row.binding
-                            or current.client.adapter != client.adapter):
-                        raise SandboxError("rejected")
                 args = (row.client_id, row.symbol, row.side, row.quantity, row.price)
                 reply = await client.place(*args, post_only=True) if run else await client.place(*args)
             elif operation == "cancel":
