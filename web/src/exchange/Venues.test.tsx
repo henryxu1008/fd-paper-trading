@@ -321,3 +321,84 @@ it("authorizes an independent budget and lets a paused source exit without submi
   await confirm();
   expect(api.post).toHaveBeenLastCalledWith(path + "plans/plan-1/exit", { current_password: code }, expect.anything());
 });
+
+
+it("disables unsupported native types and never converts the choice to a plain limit", async () => {
+  await show();
+  ticket();
+  for (const label of ["止盈限价", "止损限价", "条件限价", "OCO 止盈止损"])
+    expect(screen.getByRole("option", { name: label })).toBeDisabled();
+  expect(screen.getByText(/未提供该原生指令/)).toBeVisible();
+  type("委托类型", "trigger");
+  type("触发价 (USDT)", "51000");
+  expect(button("核对实盘委托")).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("checks both OCO limits and signs only after an exact typed confirmation", async () => {
+  account.instruments[0].native = ["oco"];
+  await show();
+  ticket();
+  type("委托类型", "oco");
+  type("止盈触发价 (USDT)", "49000");
+  type("止盈限价 (USDT)", "49050");
+  type("止损触发价 (USDT)", "51000");
+  type("止损限价 (USDT)", "51050.01");
+  expect(button("核对实盘委托")).toBeDisabled();
+  type("止损限价 (USDT)", "51050");
+  type("数量 (BTC)", "0.002");
+  expect(button("核对实盘委托")).toBeDisabled();
+  type("数量 (BTC)", "0.001");
+  click("核对实盘委托");
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent("51050");
+  expect(dialog).toHaveTextContent("49050");
+  expect(dialog).toHaveTextContent("51.05 USDT");
+  expect(api.post).not.toHaveBeenCalled();
+  await confirm(request.confirmation);
+  expect(api.post).toHaveBeenCalledWith(path + "orders", expect.objectContaining({
+    ...request, price: "49050", quantity: "0.001",
+    native: { kind: "oco", trigger: "49000", stop_trigger: "51000", stop_price: "51050" },
+  }), expect.anything());
+});
+
+it("reviews a partial order as total quantity and pins the amendment to the order revision", async () => {
+  account.instruments[0].native = ["amend_quantity"];
+  account.orders = [{ request_id: "order-1", client_id: "client", product: "spot", symbol: "BTCUSDT",
+    side: "SELL", status: "partial", venue_order_id: "72", revision: 8, price: "50000", quantity: "0.002",
+    filled: "0.0008", created_at: 1800000000, leverage: "1", margin_mode: "cash", position_mode: "net",
+    reduce_only: false, plan_id: null }];
+  await show("/venues?account=primary&tab=orders");
+  click("改单");
+  expect(screen.getByLabelText("新限价 (USDT)")).toBeDisabled();
+  type("新委托总量", "0.0008");
+  expect(button("修改实盘委托")).toBeDisabled();
+  type("新委托总量", "0.001");
+  click("修改实盘委托");
+  expect(screen.getByRole("dialog")).toHaveTextContent("0.002 → 0.001");
+  expect(api.post).not.toHaveBeenCalled();
+  await confirm(request.confirmation);
+  expect(api.post).toHaveBeenCalledWith(path + "orders/order-1/amend", {
+    ...request, request_id: expect.any(String), quantity: "0.001", price: "50000", revision: 8,
+  }, expect.anything());
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+
+it("uses the original reservation after an earlier size reduction without allowing a size increase", async () => {
+  account.instruments[0].native = ["amend_quantity", "amend_price"];
+  account.orders = [{ request_id: "order-2", client_id: "client", product: "spot", symbol: "BTCUSDT",
+    side: "BUY", status: "open", venue_order_id: "75", revision: 4, price: "50000", quantity: "0.001",
+    filled: "0", created_at: 1800000000, leverage: "1", margin_mode: "cash", position_mode: "net",
+    amended: true, reserved_notional: "51.00000000", reduce_only: false, plan_id: null }];
+  await show("/venues?account=primary&tab=orders");
+  click("改单");
+  expect(screen.getByText(/原预留金额/)).toHaveTextContent("51 USDT");
+  type("新限价 (USDT)", "51000.1");
+  expect(button("修改实盘委托")).toBeDisabled();
+  type("新限价 (USDT)", "51000");
+  expect(button("修改实盘委托")).toBeEnabled();
+  type("新委托总量", "0.002");
+  expect(button("修改实盘委托")).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});

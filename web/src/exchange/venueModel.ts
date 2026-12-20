@@ -10,12 +10,21 @@ type Terms = {
   symbol: Ticket["symbol"]; product: Product; leverage: string; margin_mode: "cash" | "isolated" | "cross";
   position_mode: "net" | "hedge";
 };
+export type Instruction = { kind: "take_profit" | "stop_loss"; trigger: string }
+  | { kind: "trigger"; trigger: string; direction: "above" | "below" }
+  | { kind: "oco"; trigger: string; stop_trigger: string; stop_price: string };
+export type NativeFeature = Instruction["kind"] | "amend_quantity" | "amend_price";
+export type NativeLinks = {
+  group_id?: string; member?: "take_profit" | "stop_loss"; peer?: string; amended?: boolean;
+  pending?: { request_id: string; quantity: string; price: string };
+};
 export type Instrument = Terms & {
+  native?: NativeFeature[];
   tick: string; step: string; minimum: string; contract_size: string; mark_price: string | null; min_notional?: string | null;
 };
-export type Request = Terms & Omit<Ticket, "venue"> & { reduce_only: boolean };
+export type Request = Terms & Omit<Ticket, "venue"> & { reduce_only: boolean; native?: Instruction };
 export type LiveOrder = Request & Pick<Order, "client_id" | "venue_order_id" | "filled" | "status" | "created_at">
-  & { plan_id: string | null };
+  & NativeLinks & { plan_id: string | null; revision?: number; reserved_notional?: string };
 export type Source = { id: string; kind: "copy" | "strategy" | "bot"; symbol: string; name: string };
 export type Plan = Omit<Source, "name"> & {
   source_id: string; budget: string; used: string; status: "active" | "paused" | "exited";
@@ -53,18 +62,22 @@ export interface Overview {
 export type Action = { kind: "arm" | "halt" | "check_keys" | "disarm" }
   | { kind: "submit"; order: Request; contractSize: string; value: string }
   | { kind: "cancel"; order: LiveOrder }
+  | { kind: "amend"; order: LiveOrder; request_id: string; revision: number; price: string; quantity: string }
   | { kind: "authorize"; request_id: string; source: Source; budget: string }
   | { kind: "pause" | "resume" | "exit"; plan: Plan };
 export type Confirm = (action: Action) => void;
 export const accountName = (a: Account) =>
   [labels[a.venue], a.adapter?.rest_host, a.id].filter(Boolean).join(" · ");
 export const active = (a: Account) => a.writable && a.armed && !a.halted;
-export const challenge = (action: Action) => ["arm", "submit", "authorize", "resume"].includes(action.kind);
+export const challenge = (action: Action) => ["arm", "submit", "amend", "authorize", "resume"].includes(action.kind);
 export function command(action: Action) {
   switch (action.kind) {
     case "check_keys": return { path: "check-keys" };
     case "arm": case "halt": case "disarm": return { path: action.kind };
     case "submit": return { path: "orders", data: action.order };
+    case "amend": return { path: "orders/" + encodeURIComponent(action.order.request_id) + "/amend", data: {
+      request_id: action.request_id, revision: action.revision, price: action.price, quantity: action.quantity,
+    } };
     case "cancel": return { path: "orders/" + encodeURIComponent(action.order.request_id) + "/cancel" };
     case "authorize": return { path: "plans", data: {
       request_id: action.request_id, source_id: action.source.id, budget: action.budget,

@@ -13,13 +13,14 @@ import { liveText } from "./locales/venues";
 import { accountName, active, command, endpoint, venueError, type Account, type Action, type Overview } from "./venueModel";
 import { VenueConfirm } from "./VenueConfirm";
 import { VenueStream } from "./VenueStream";
+import { VenueStatements } from "./VenueStatements";
 import { CredentialPanel } from "./CredentialPanel";
 import { VenueChecks, VenueOverview, time } from "./VenueOverview";
 import { LivePlans, VenueOrders } from "./VenueOrders";
 import type { Portfolio } from "./types";
 import "./venues.css";
 
-const tabs = ["overview", "orders", "plans", "checks"] as const;
+const tabs = ["overview", "statements", "orders", "plans", "checks"] as const;
 type Modal = { action: Action; version: string; account: string };
 const version = (a: Account) => JSON.stringify([a.id, a.review_id, a.venue, a.armed, a.halted, a.writable, a.synced_at,
   a.allow_auto, a.allow_swap, a.max_order, a.max_daily, a.max_leverage, a.plans, a.orders, a.instruments]);
@@ -89,7 +90,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
         + (requestId ? " · " + requestId : ""));
     } finally {
       if (token === useAuth.getState().token) {
-        if (path === "orders" || path === "plans") setRevision(prev => prev + 1);
+        if (path === "orders" || path === "plans" || path.endsWith("/amend")) setRevision(prev => prev + 1);
         await query.refetch();
       }
       inflight.current.delete(path);
@@ -169,6 +170,8 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
         <button key={key} aria-pressed={tab === key} disabled={busy}
           onClick={() => setParams({ account: current.id, tab: key }, { replace: true })}>{w(key)}</button>)}</div>
       {tab === "overview" && <VenueOverview account={current} />}
+      {tab === "statements" && <VenueStatements key={current.id + current.review_id}
+        account={current} owner={user.id} disabled={locked} updated={query.dataUpdatedAt} />}
       {tab === "orders" && <VenueOrders key={current.id + revision} account={current} {...shared}
         refresh={id => void send("orders/" + encodeURIComponent(id) + "/refresh", {}, id)} />}
       {tab === "plans" && <LivePlans key={current.id + revision} account={current} {...shared} sources={state.sources} />}

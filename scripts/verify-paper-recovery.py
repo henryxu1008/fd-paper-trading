@@ -16,10 +16,11 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select, text
 
 from fd_paper_trading.api.app import create_app
-from fd_paper_trading.paper_exchange import order_history, venue_accounts, venue_control, venue_orders
+from fd_paper_trading.paper_exchange import order_history, venue_accounts, venue_book, venue_control, venue_orders, venue_statement
 from fd_paper_trading.paper_exchange.access import Recovery
 from fd_paper_trading.paper_exchange.authenticator import Authenticator
 from fd_paper_trading.paper_exchange.demo_records import DemoRun
+from fd_paper_trading.paper_exchange.venue_amend import Amendment
 from fd_paper_trading.paper_exchange.database_backup import (
     DATABASE, BackupError, _docker, audit_restored, isolated, pin_local_docker, read, save, verify,
 )
@@ -66,6 +67,15 @@ def seed_external(session, uid, instance, now):
             ("unknown", None, None), ("partial", "123", "0.0004"), ("cancel_pending", "124", "0"),
         )
     ]
+    # The cutover must preserve an ambiguous in-flight amendment. Recovery
+    # may verify the original order, but must never replay the write.
+    orders[0].venue_order_id = "122"
+    orders[0].plan_id = None
+    attempt = Amendment(owner=uid, request_id=uuid4(), target=orders[0].request_id, revision=1,
+                        previous={"price": "20000", "quantity": "0.001"},
+                        proposed={"price": "20000", "quantity": "0.0008"}, at=now, status="pending")
+    orders[0].routing = {"pending": dict(attempt.proposed, request_id=str(attempt.request_id))}
+    session.add(attempt)
     balance = dict(asset="USDT", total="100", free="80", locked="20", price="1")
     snapshot = venue_accounts.VenueSnapshot(
         user_id=uid, binding=account.binding, read_key=account.key_id(), synced_at=now, revision=5, cursor=now,
@@ -76,7 +86,23 @@ def seed_external(session, uid, instance, now):
         data=dict(kind="fill", id="42", order_id="123", product="spot", symbol="BTCUSDT", side="BUY", fee="-0.01",
                   fee_asset="USDT", at=now, quantity="0.0004", price="20000", status="filled"),
     )
-    session.add_all([control, plan, snapshot, event, *orders])
+    partial = venue_accounts.VenueEvent(
+        user_id=uid, binding=account.binding, at=now - 600, event_key="order:spot:BTCUSDT:125",
+        data=dict(kind="order", id="125", product="spot", symbol="BTCUSDT", side="BUY", at=now - 600,
+                  quantity="1", filled="0.4", price="10", status="partial"),
+        opening_fill=dict(at=now - 600, side="BUY", filled="0.4"),
+    )
+    session.add(partial)
+    snapshot.data["ledger"] = True
+    posting = venue_book.posting(dict(kind="deposit", id="payment", at=now, asset="USDT", amount="1", fee="0"))
+    day = venue_statement.VenueDay(
+        **scope, day=now // 86400, opened_at=now - 60, through=now, opening={"USDT": "99"}, closing={"USDT": "100"},
+        lines=venue_book.statement({"USDT": "99"}, {"USDT": "100"}, [posting]), count=1, issues=[], blocked=False,
+        points=[dict(at=now, usdt="100", unpriced=[])],
+    )
+    session.add_all([control, plan, snapshot, event, *orders, day, venue_statement.VenuePosting(
+        **scope, event_key="deposit:payment", at=now, day=day.day, data=posting,
+    )])
     for order in orders:
         order_history.record(session, order, account.adapter, "fetch", account.id)
     return account, control, plan, snapshot, event, orders
@@ -108,9 +134,17 @@ async def check_external(url, seeded, *, legacy=False):
             assert stored.data["changes"] == ["restore_required"]
             history = await session.get(venue_accounts.VenueEvent, (*key, event.event_key))
             assert history.data == event.data
+            partial = await session.get(venue_accounts.VenueEvent, (*key, "order:spot:BTCUSDT:125"))
+            assert partial.opening_fill == (None if legacy else dict(at=partial.at, side="BUY", filled="0.4"))
             for order in orders:
                 record = await session.get(venue_control.VenueOrder, (account.owner, order.request_id))
-                assert record.public() == order.public()
+                expected_order = order.public()
+                if legacy:
+                    expected_order.pop("pending", None)
+                assert record.public() == expected_order
+                if not legacy and record.routing:
+                    action = await session.get(Amendment, (account.owner, UUID(record.routing["pending"]["request_id"])))
+                    assert action.status == "pending" and action.target == order.request_id
                 change = await session.scalar(select(order_history.OrderChange).where(
                     order_history.OrderChange.owner == account.owner,
                     order_history.OrderChange.origin == "live",
@@ -120,7 +154,25 @@ async def check_external(url, seeded, *, legacy=False):
                     assert change is None
                 else:
                     assert (change.status, change.filled, change.account) == (order.status, order.filled, account.id)
-                assert await venue_orders.duplicate(session, account, order.request_id, order.fields, plan.id)
+                assert await venue_orders.duplicate(session, account, order.request_id, order.fields, order.plan_id)
+            original = (await venue_statement.report(session, account))["statement"]
+            if legacy:
+                assert not original
+            else:
+                assert original["count"] == 1 and original["entries"][0]["id"] == "payment"
+            # Repeated post-cutover observations without the missing debit
+            # must not clear reconciliation. Roll back this synthetic probe.
+            view = dict(snapshot.data, balances=[dict(snapshot.data["balances"][0], total="98", free="78")])
+            for _ in range(2):
+                changes = []
+                await venue_statement.reconcile(session, account, stored, view, [], [], snapshot.synced_at, changes)
+                assert {"ledger_difference", "restore_required", "USDT -2"} <= set(changes)
+                assert (await venue_statement.report(session, account))["unresolved"]
+            movements = [dict(kind="transfer", at=snapshot.synced_at, asset="USDT", amount="-2", id="late", fee="0")]
+            changes = []
+            await venue_statement.reconcile(session, account, stored, view, [], movements, snapshot.synced_at, changes)
+            assert not changes and not (await venue_statement.report(session, account))["unresolved"]
+            await session.rollback()
     finally:
         await db.engine.dispose()
 
@@ -242,8 +294,13 @@ def drill(directory):
         assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
         # V4.8 archives have orders but no transition log. Startup adds the
         # empty journal without synthesizing past confirmations or grants.
+        sandbox.sql("UPDATE exchange_venue_snapshots SET data = data - 'ledger'")
+        sandbox.sql("ALTER TABLE exchange_venue_orders DROP COLUMN routing, DROP COLUMN review_revision")
+        sandbox.sql("ALTER TABLE exchange_venue_events DROP COLUMN opening_fill")
         previous = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
-                           "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_order_changes*", DATABASE)
+                           "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_order_changes*",
+                           "--exclude-table=exchange_venue_days*", "--exclude-table=exchange_venue_postings*",
+                           "--exclude-table=exchange_venue_amendments*", DATABASE)
         sandbox.activate(previous)
         assert sandbox.sql("SELECT to_regclass('exchange_venue_order_changes') IS NULL") == "t"
         asyncio.run(upgrade_legacy(url))

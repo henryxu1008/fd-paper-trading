@@ -6,6 +6,7 @@ import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { connectionError } from "./connectionOrders";
 import { venueError } from "./venueModel";
+import { NativeSummary } from "./VenueNative";
 import { utc } from "./format";
 import { eventLabel, productLabel, sideLabel, useT } from "./language";
 import { connectionText } from "./locales/connections";
@@ -16,6 +17,14 @@ import { accountName, explanation, lookup, originalPage, path, rowKey, status, t
 function Timeline({ info }: { info: Detail }) {
   const t = useT(), w = orderText(t);
   return <>
+    {!!info.amendments?.length && <>
+      <h3>{w("amendments")}</h3>
+      <ol className="oc-events">{info.amendments.map(a => <li key={a.request_id}>
+        <div><b>{w(a.status)}</b><time>{utc(a.at, true)} UTC</time></div>
+        <span>{a.previous.quantity} × {a.previous.price} → {a.proposed.quantity} × {a.proposed.price} USDT</span>
+        <small>{a.request_id}</small>
+      </li>)}</ol>
+    </>}
     <h3>{w("detail")} <span>{info.events.length} · UTC</span></h3>
     {!info.events.length && <p>{w("noEvents")}</p>}
     <ol className="oc-events">{info.events.map((e, i) => <li key={i} data-operation={e.operation}>
@@ -91,6 +100,7 @@ export function OrderTimeline({ owner, item, stale, back, pin }: {
       </div>
       {disabled && <p role="alert" className="down">{w("stale")}</p>}
       {row.attention && <p className="oc-warning">{explanation(row.attention, t)}</p>}
+      <NativeSummary order={row} />
       <dl>
         {row.environment !== "paper" && <><dt>{w("identity")}</dt><dd>{accountName(row, t)}</dd></>}
         {row.current_account && row.current_account !== row.account &&
@@ -99,6 +109,7 @@ export function OrderTimeline({ owner, item, stale, back, pin }: {
         <dd>{row.filled ?? "—"} / {row.quantity ?? "—"} {row.product === "swap" ? w("contracts") : ""}</dd>
         {row.price != null && <><dt>{t("价格", "Price")}</dt><dd>{row.price} USDT</dd></>}
         {info.attributed != null && <><dt>{w("linked")}</dt><dd>{info.attributed}</dd></>}
+        {info.opening_unitemized && <><dt>{w("openingUnitemized")}</dt><dd>{info.opening_unitemized}</dd></>}
         {!!info.fees.length && <><dt>{w("fees")}</dt>
           <dd>{info.fees.map(f => <div key={f.asset}>{f.amount} {f.asset}</div>)}</dd></>}
         {row.origin !== "imported" && <><dt>{w("full")}</dt><dd><code>{row.reference}</code></dd></>}

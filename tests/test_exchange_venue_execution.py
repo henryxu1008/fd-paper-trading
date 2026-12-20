@@ -358,9 +358,13 @@ async def sync_fills(v, *, total="0.001", fee="0", order="42"):
                      side="BUY", quantity="0.001", price="50000", fee=fee, fee_asset="BTC",
                      status="filled", at=access.now())],
     )
+    if total == "1":
+        v.client_stub.read.return_value["movements"].append(
+            dict(id="out", kind="transfer", at=access.now(), asset="BTC", amount="-0.001"))
     await post(v, "sync")
     await post(v, "sync")
-    assert (await desk(v))["matched"]
+    # A same-size fill for a different order cannot confirm a local execution.
+    assert (await desk(v))["matched"] == (order == "42")
 
 
 @pytest.mark.parametrize(("total", "fee", "order"), [
@@ -371,6 +375,8 @@ async def sync_fills(v, *, total="0.001", fee="0", order="42"):
 async def test_auto_sale_cannot_use_preexisting_personal_balance(armed, total, fee, order):
     v = armed
     v.client_stub.read.return_value["balances"].append(balance("BTC", "1", "50000"))
+    v.client_stub.read.return_value["movements"] = [
+        dict(id="in", kind="transfer", at=access.now(), asset="BTC", amount="1")]
     await post(v, "sync")
     await post(v, "sync")
     source, _ = await authorize_plan(v)

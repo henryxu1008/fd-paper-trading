@@ -12,9 +12,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
-from . import access, order_history
+from . import access, order_history, venue_book, venue_statement
 from .venue_adapter import Symbol
 from .venue_client import VenueError
+from .venue_cash import Movement
+from .venue_native import LIST_ID_PATTERN, Feature
 from .venue_config import Account, accounts
 
 __all__ = ["Account", "accounts", "latest", "overview", "sync"]
@@ -42,6 +44,26 @@ class VenueEvent(ExchangeBase):
     event_key: Mapped[str] = mapped_column(String(112), primary_key=True)
     at: Mapped[int] = mapped_column(BigInteger)
     data: Mapped[dict] = mapped_column(JSONB)
+    opening_fill: Mapped[dict | None] = mapped_column(JSONB)
+
+
+async def anchor_partial_orders(db, account, opening):
+    """Freeze only signed, strictly pre-opening observations of existing orders.
+
+    This amount is evidence about earlier executions, never a synthetic fill,
+    commission, tradable inventory or cash movement.
+    """
+    rows = await db.scalars(select(VenueEvent).where(
+        VenueEvent.user_id == account.owner, VenueEvent.binding == account.binding,
+        VenueEvent.data["kind"].astext == "order", VenueEvent.data["status"].astext == "partial",
+        VenueEvent.at < opening, VenueEvent.opening_fill["filled"].astext.is_(None),
+    ))
+    for row in rows:
+        data = row.data
+        if (data.get("side") and data.get("filled") and data.get("quantity")
+                and 0 < Decimal(data["filled"]) < Decimal(data["quantity"])):
+            row.opening_fill = dict(at=row.at, side=data["side"], filled=data["filled"])
+    await db.flush()
 
 
 # Only explicitly modeled fields can cross into the database and the browser.
@@ -82,11 +104,15 @@ class Instrument(Record):
     step: Amount
     minimum: Amount
     min_notional: Amount = "0"
+    native: list[Feature] = Field(default_factory=list, exclude_if=lambda v: not v)
     contract_size: Amount
     mark_price: Amount | None
     leverage: Amount
     margin_mode: Literal["cash", "isolated", "cross"]
     position_mode: Literal["net", "hedge"]
+
+
+Signed = Annotated[str, Field(pattern=r"^-?[0-9]{1,24}(?:\.[0-9]{1,24})?$")]
 
 
 class Event(Record):
@@ -96,16 +122,23 @@ class Event(Record):
     id: str = Field(pattern=r"^[A-Za-z0-9.:_-]{1,64}$")
     order_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,31}$", exclude_if=lambda value: value is None)
     filled: Amount | None = Field(default=None, exclude_if=lambda value: value is None)
+    native_type: Literal["TAKE_PROFIT_LIMIT", "STOP_LOSS_LIMIT"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    trigger: Amount | None = Field(default=None, exclude_if=lambda v: v is None)
+    list_id: str | None = Field(default=None, pattern=LIST_ID_PATTERN, exclude_if=lambda v: v is None)
     kind: Literal["order", "fill", "funding", "liquidation"]
     symbol: Symbol
     product: Product
     side: Literal["BUY", "SELL"] | None
     quantity: Amount | None
     price: Amount | None
-    fee: Annotated[str, Field(pattern=r"^-?[0-9]{1,24}(?:\.[0-9]{1,24})?$")] | None
+    fee: Signed | None
+    quote: Amount | None = Field(default=None, exclude_if=lambda v: v is None)
+    pnl: Signed | None = Field(default=None, exclude_if=lambda v: v is None)
+    cash_change: Signed | None = Field(default=None, exclude_if=lambda v: v is None)
     fee_asset: Asset | None
     status: Literal["open", "partial", "filled", "canceled", "rejected", "unknown", "settled"]
     at: int = Field(ge=0, le=9999999999)
+    millisecond: int | None = Field(default=None, ge=0, lt=1000, exclude_if=lambda v: v is None)
 
 
 class Snapshot(Record):
@@ -113,31 +146,12 @@ class Snapshot(Record):
     positions: list[Position]
     instruments: list[Instrument]
     events: list[Event] = Field(max_length=20000)
+    movements: list[Movement] = Field(default_factory=list, max_length=11000)
     complete: bool
     history_through: int | None = None
-
-
-def _changes(old: dict, data: dict) -> list[str]:
-    def amounts(view):
-        # OKX equity changes continuously with unrealized P&L. Compare cash
-        # amounts, while continuing to value the full marked equity below.
-        result = {b["asset"]: Decimal(b.get("cash") or b["total"]) for b in view["balances"]}
-        for p in view["positions"]:
-            result[f"{p['symbol']} {p['side']} {p['margin_mode']}"] = Decimal(p["quantity"])
-        return result
-
-    differences = []
-    with localcontext() as ctx:
-        ctx.prec = 64
-        if any(Decimal(b["free"]) + Decimal(b["locked"]) != Decimal(b["total"]) for b in data["balances"]):
-            differences.append("balance_mismatch")
-        if old:
-            new, previous = amounts(data), amounts(old)
-            for key in sorted(new.keys() | previous.keys()):
-                delta = new.get(key, 0) - previous.get(key, 0)
-                if delta:
-                    differences.append(f"{key} {delta:+f}")
-    return differences
+    observed_from: int | None = Field(default=None, ge=0, le=9999999999)
+    observed_at: int | None = Field(default=None, ge=0, le=9999999999)
+    cash_through: int | None = Field(default=None, ge=0, le=9999999999)
 
 
 def _validate(raw: dict) -> tuple[dict, list[Event], int | None]:
@@ -156,6 +170,15 @@ def _validate(raw: dict) -> tuple[dict, list[Event], int | None]:
             raise VenueError("unavailable")
     if any((e.fee is None) != (e.fee_asset is None) for e in result.events):
         raise VenueError("unavailable")
+    for event in result.events:
+        if event.native_type or event.trigger or event.list_id:
+            if (event.kind != "order" or event.product != "spot" or not event.native_type
+                    or not event.trigger or Decimal(event.trigger) <= 0):
+                raise VenueError("unavailable")
+    transfers = {}
+    for movement in result.movements:
+        if transfers.setdefault((movement.kind, movement.id), movement) != movement:
+            raise VenueError("conflict")
     data = result.model_dump(exclude={"events", "history_through"})
     return data, result.events, result.history_through
 
@@ -197,14 +220,32 @@ async def _originals(db, account, incoming):
 
 
 def _same_order(order, event):
-    fields = order.fields
+    from .venue_native import trigger_type
+
+    fields, route = order.fields, order.routing or {}
+    if event.native_type:
+        if "native" not in fields:
+            return False
+        stop = route.get("member") == "stop_loss"
+        kind = "STOP_LOSS_LIMIT" if stop else trigger_type(fields)
+        trigger = fields["native"]["stop_trigger" if stop else "trigger"]
+        if event.native_type != kind or not event.trigger or Decimal(event.trigger) != Decimal(trigger):
+            return False
+        if bool(route.get("peer")) != bool(event.list_id) or route.get("group_id", event.list_id) != event.list_id:
+            return False
+    elif "native" in fields and (route.get("peer") or not order.venue_order_id):
+        # In particular, an OKX algo client ID is not a spawned order ID.
+        return False
+    if pending := route.get("pending"):
+        if event.quantity and event.price and all(Decimal(getattr(event, k)) == Decimal(pending[k]) for k in ("quantity", "price")):
+            fields = pending | {k: fields[k] for k in ("symbol", "side", "product")}
     return ((not order.venue_order_id or order.venue_order_id == event.id)
             and (fields["product"], fields["symbol"], fields["side"]) == (event.product, event.symbol, event.side)
             and event.quantity and Decimal(event.quantity) == Decimal(fields["quantity"])
             and event.price and Decimal(event.price) == Decimal(fields["price"]))
 
 
-async def _history(db: AsyncSession, account: Account, events: list[Event], *, caught_up=True) -> bool:
+async def _history(db: AsyncSession, account: Account, events: list[Event], *, caught_up=True, accepted=None) -> bool:
     """Overlap may repeat a fill or advance an order. Never rewrite a disputed payment."""
     incoming = [(f"{e.kind}:{e.product}:{e.symbol}:{e.id}", e) for e in events]
     keys = {key for key, _ in incoming}
@@ -232,6 +273,18 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
         row = saved.get(key)
         before = order_history.imported_state(row.data) if row else None
         if event.kind == "order":
+            if row and row.opening_fill and row.opening_fill["side"] != event.side:
+                matched = False
+                continue
+            # Older imports did not store native activation terms. Once
+            # supplied, these terms must remain bound to the same order even
+            # if a cancellation changes the exchange's client identifier.
+            if row and row.data.get("native_type"):
+                if (event.native_type != row.data["native_type"] or event.list_id != row.data.get("list_id")
+                        or not event.trigger or Decimal(event.trigger) != Decimal(row.data["trigger"])):
+                    matched = False
+                    continue
+                data["trigger"] = row.data["trigger"]
             if row and row.data.get("request_id"):
                 data["request_id"] = row.data["request_id"]
             if original := originals.get(event.client_id):
@@ -243,11 +296,15 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
             row = VenueEvent(user_id=account.owner, binding=account.binding, event_key=key, at=event.at, data=data)
             db.add(row)
             saved[key] = row
-        elif (event.kind == "fill" and event.order_id
-              and "order_id" not in row.data and data == {**row.data, "order_id": event.order_id}):
-            # Older snapshots predate order linkage. Only enrich an exact
-            # match, never replace an existing order ID or a disputed fill.
+            if accepted is not None:
+                accepted.append((key, data))
+        elif (event.kind != "order" and data != row.data
+              and data.keys() - row.data.keys() <= {"order_id", "quote", "pnl", "cash_change", "millisecond"}
+              and all(data.get(k) == v for k, v in row.data.items())):
+            # Enrich only fields absent from legacy receipts.
             row.data = data
+            if accepted is not None:
+                accepted.append((key, data))
         elif data != row.data:
             if event.kind != "order":
                 matched = False
@@ -264,9 +321,11 @@ async def _history(db: AsyncSession, account: Account, events: list[Event], *, c
                     row.data, row.at = data, event.at
                 elif (all(data.get(k) == v for k, v in row.data.items() if k not in ("filled", "at"))
                       and (previous_filled is None or previous_filled == filled)
-                      and data.keys() - row.data.keys() <= {"filled", "request_id"}):
-                    # Keep terminal evidence stable. Only enrich a missing
-                    # cumulative amount or a newly verified client link.
+                      and data.keys() - row.data.keys() <= {
+                          "filled", "request_id", "native_type", "trigger", "list_id",
+                      }):
+                    # Keep terminal evidence stable. Enrich only absent
+                    # fields, including native terms omitted before V5.1.
                     row.data = {**data, **row.data}
                 else:
                     matched = False
@@ -328,8 +387,20 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
             if await client.identity(write=False) != account.uid:
                 identity_mismatch = True
                 raise VenueError("conflict")
-            data, events, through = _validate(await client.read(since, history_symbols=history_symbols))
-            if through is not None and (data["complete"] or not since + 60 < through <= started):
+            raw = await client.read(since, history_symbols=history_symbols)
+            received = access.now()
+            data, events, through = _validate(raw)
+            # Older adapters provide only a completed read. Never confuse
+            # the cursor's start time with when the balance was observed.
+            observed = data.pop("observed_at")
+            observed = received if observed is None else observed
+            requested = data.pop("observed_from")
+            requested = observed if requested is None else requested
+            cash_through = data.pop("cash_through")
+            cash_through = observed if cash_through is None else cash_through
+            if not started <= requested <= cash_through <= observed <= received:
+                raise VenueError("unavailable")
+            if through is not None and (data["complete"] or not since + 60 < through <= observed):
                 raise VenueError("unavailable")
     except VenueError as exc:
         error = exc.code
@@ -358,12 +429,20 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
         if identity_mismatch or error in DENIED:
             await invalidate_access(db, account)
         # Keep the last known observations visible, but revoke trading eligibility.
-        row.data = {**row.data, "matched": False, "complete": False, "changes": ["sync_failed"]}
+        failures = ["sync_failed"]
+        if "restore_required" in row.data.get("changes", ()) or row.data.get("restoring"):
+            failures.append("restore_required")
+        row.data = {**row.data, "matched": False, "complete": False, "changes": failures}
         await db.commit()
         raise VenueError(error)
 
-    changes = _changes(row.data if row.synced_at else {}, data)
-    if not await _history(db, account, events, caught_up=through is None):
+    changes, accepted = [], []
+    movements = data.pop("movements")
+    if row.synced_at and "ledger" not in row.data and "balances" in row.data:
+        # A first upgrade sync can replace a partial order with a terminal
+        # report. Capture the earlier observation before that replacement.
+        await anchor_partial_orders(db, account, row.synced_at)
+    if not await _history(db, account, events, caught_up=through is None, accepted=accepted):
         changes.append("event_conflict")
         data["complete"] = False
     elif through is None and not await _observed(db, account, expected):
@@ -371,19 +450,26 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
         # original cursor so the next pull cannot skip the late receipt.
         changes.append("event_conflict")
         data["complete"] = False
-    elif through is not None:
+    await venue_statement.reconcile(db, account, row, data, accepted, movements, observed, changes,
+                                    observed_from=requested, cash_through=cash_through)
+    if through is not None and set(changes) <= {"incomplete", "restore_required"}:
         # An explicitly complete prefix of a longer catch-up advances only
         # that interval. The trading gate stays closed until caught up.
         row.cursor = through
-    if not data["complete"]:
-        changes.append("incomplete")
-    else:
+    elif not changes:
         # Base the next overlap on request start, not response completion.
         row.cursor = started
     row.data = {**data, "matched": not changes, "changes": changes}
     row.synced_at = started
     row.read_key = account.key_id()
     await db.commit()
+
+
+async def invalidate_fill(db, account):
+    """An execution acknowledgement invalidates the pre-fill balance immediately."""
+    row = await db.get(VenueSnapshot, (account.owner, account.binding), with_for_update=True, populate_existing=True)
+    if row and row.data.get("matched"):
+        row.data = dict(row.data, matched=False, changes=["resync_fill"])
 
 
 async def latest(db: AsyncSession, account: Account) -> dict | None:
@@ -395,6 +481,8 @@ async def latest(db: AsyncSession, account: Account) -> dict | None:
         snapshot.update(matched=False, complete=False, changes=["syncing" if row.busy_until > access.now() else "sync_failed"])
     elif row.read_key and row.read_key != account.key_id():
         snapshot.update(matched=False, complete=False, changes=["configuration_changed"])
+    if snapshot.get("matched") and not snapshot.get("ledger"):
+        snapshot.update(matched=False, changes=["statement_required"])
     return snapshot
 
 
@@ -417,19 +505,9 @@ async def overview(db: AsyncSession, uid: UUID, configured: list[Account] | None
         events = await db.scalars(select(VenueEvent.data).where(
             VenueEvent.user_id == uid, VenueEvent.binding == account.binding,
         ).order_by(VenueEvent.at.desc(), VenueEvent.event_key.desc()).limit(50))
-        subtotal = Decimal(0)
-        unpriced = []
-        # Quantities remain in their source currency. Derivative notional and
-        # locked amounts are exposures, never additional account balances.
+        subtotal, unpriced = venue_book.valuation(summary["balances"])
         with localcontext() as ctx:
             ctx.prec = 110
-            for balance in summary["balances"]:
-                quantity = Decimal(balance["total"])
-                price = Decimal(balance["price"] or "0")
-                if price > 0:
-                    subtotal += quantity * price
-                elif quantity:
-                    unpriced.append(balance["asset"])
             total += subtotal
         summary.update(events=list(events), total_usdt=format(subtotal, "f"), unpriced=unpriced)
         rows.append(summary)

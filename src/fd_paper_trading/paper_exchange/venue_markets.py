@@ -5,6 +5,7 @@ from decimal import Decimal, localcontext
 from .order_wire import _AMOUNT, _decode, require
 from .venue_adapter import Adapter, okx_id
 from .venue_http import request_json
+from .venue_native import capabilities
 
 
 async def read_markets(*requests):
@@ -23,7 +24,7 @@ def _positive(value: str) -> str:
     return value
 
 
-def spot_rules(item: dict, symbol: str, binance: bool) -> dict | None:
+def spot_rules(item: dict, symbol: str, binance: bool, *, adapter=None) -> dict | None:
     require(isinstance(item, dict), "spec")
     if binance:
         require(item.get("symbol") == symbol and item.get("quoteAsset") == "USDT"
@@ -48,8 +49,11 @@ def spot_rules(item: dict, symbol: str, binance: bool) -> dict | None:
             return None
         tick, step, minimum = item.get("tickSz"), item.get("lotSz"), item.get("minSz")
         notional = "0"
-    return dict(symbol=symbol, tick=_positive(tick), step=_positive(step), minimum=_positive(minimum),
-                min_notional=notional)
+    rules = dict(symbol=symbol, tick=_positive(tick), step=_positive(step), minimum=_positive(minimum),
+                 min_notional=notional)
+    if features := capabilities(adapter, item):
+        rules["native"] = features
+    return rules
 
 
 def swap_rules(item: dict, symbol: str) -> tuple[str, dict | None]:
@@ -78,7 +82,7 @@ async def current_rules(adapter: Adapter, symbol: str, product="spot"):
         require(isinstance(rows, list) and len(rows) == 1, "spec")
         item = rows[0]
     if product == "spot":
-        return spot_rules(item, symbol, binance)
+        return spot_rules(item, symbol, binance, adapter=adapter)
     _, rules = swap_rules(item, symbol)
     return rules
 

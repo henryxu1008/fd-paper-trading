@@ -1,5 +1,5 @@
 import { endpoint as demoPath, type Order, type Venue } from "./connectionOrders";
-import { endpoint as livePath, labels } from "./venueModel";
+import { endpoint as livePath, labels, type Instruction, type NativeLinks } from "./venueModel";
 import { statusLabel } from "./TradeReport";
 import { connectionText } from "./locales/connections";
 import { orderText } from "./locales/orderCenter";
@@ -14,7 +14,8 @@ type Environment = typeof environments[number];
 type Status = keyof typeof statusLabel | Order["status"];
 type Reason = "unbound" | "unverified" | "order_mismatch" | "fill_mismatch" | "liquidated" |
   "submitting" | "unknown" | "cancel_pending" | "rejected";
-export interface CenterOrder {
+export interface CenterOrder extends NativeLinks {
+  native?: Instruction | null;
   origin: Environment | "imported"; environment: Environment; reference: string;
   venue: Venue | null; site: string | null; account: string | null; current_account: string | null;
   product: Product | "swap"; symbol: string; side: Side | null; source: typeof sources[number];
@@ -27,12 +28,17 @@ export interface Page {
 }
 type Receipt = {
   at: number; event_id?: string; status?: Status; filled?: string | null; kind?: EventKind;
-  operation: "ledger" | "fill" | "sync" | "gap" | "place_intent" | "cancel_intent" | "fetch" | "place" | "cancel" | "unverified";
+  operation: "ledger" | "fill" | "sync" | "gap" | "place_intent" | "cancel_intent" | "fetch" | "place" | "cancel" |
+    "amend" | "amend_intent" | "not_sent" | "unverified";
   quantity?: string | null; price?: string | null; fee?: string | null; fee_asset?: string | null;
   levels?: { price: string; quantity: string }[];
 };
+type Terms = { price: string; quantity: string };
 export interface Detail {
+  amendments?: { request_id: string; at: number; previous: Terms; proposed: Terms;
+    status: "confirmed" | "superseded" | "not_sent" | "pending"; resolved_at: number | null }[];
   owner_id: string; order: CenterOrder; events: Receipt[]; attributed: string | null;
+  opening_unitemized?: string | null;
   fees: { asset: string; amount: string }[];
 }
 

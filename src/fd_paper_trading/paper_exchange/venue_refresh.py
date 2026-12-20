@@ -12,6 +12,7 @@ from .venue_adapter import Adapter
 from .venue_client_transport import VenueError, require
 from .venue_config import configured_accounts
 from .venue_control import VenueOrder, guard_identity, scoped
+from .venue_linked import outstanding
 from .venue_orders import manage
 from .venue_socket import Observation
 
@@ -98,12 +99,10 @@ class Source:
         return True
 
     async def _orders(self, db, state, account):
-        ids = list(await db.scalars(scoped(VenueOrder, account).where(
-            VenueOrder.status.not_in(TERMINAL),
-        ).with_only_columns(VenueOrder.request_id)))
+        work = await outstanding(db, scoped(VenueOrder, account))
         await db.commit()
         settled = True
-        for rid in ids:
+        for rid, _, _ in work:
             require(state.exchange_runtime.leader, "disabled")
             try:
                 await manage(db, state, account, rid, cancel=False)

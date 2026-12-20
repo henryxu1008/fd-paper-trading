@@ -44,6 +44,11 @@
 .live-page .live-reduce { display: flex; align-items: center; color: var(--text); }
 .live-reduce input { width: 18px; accent-color: var(--gold); }
 .live-ticket b { color: var(--text); }
+.live-ticket fieldset { border: 0; padding: 0; min-width: 0; }
+.live-page .amend-ticket { border-top: 1px solid var(--line); padding-top: 16px; scroll-margin-top: 78px; }
+.live-ticket option:disabled { color: var(--sub); }
+.live-page .records td .native-summary { white-space: normal; max-width: 250px; }
+.live-page .records td div > span.gold { display: block; white-space: normal; max-width: 235px; }
 .live-page .records details { white-space: normal; }
 .live-page .records summary { color: var(--gold); }
 .live-page .records details[open] { max-width: 260px; }
@@ -52,6 +57,19 @@
 .live-change ul { margin: 0; padding-left: 18px; }
 .live-checks { display: grid; gap: 8px 22px; grid-template-columns: repeat(auto-fit, minmax(min(315px, 100%), 1fr)); }
 .live-checks > div { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); padding: 10px 0; }
+.statement-curve .demo-curve { width: 100%; height: 136px; min-width: 0; }
+.statement-curve .live-line span, .statement-panel > p { font-size: 13px; color: var(--sub); }
+.statement-panel > p.gold { color: var(--gold); }
+.statement-panel select {
+  background: var(--bg); color: var(--text); padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px;
+  max-width: 100%; min-width: 0; font-variant-numeric: tabular-nums;
+}
+.statement-issue {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  background: #f0b90b0a; border-left: 3px solid var(--gold); padding: 12px 14px;
+}
+.statement-issue > div { flex: 1 1 410px; min-width: 0; }
+.statement-panel .records { font-variant-numeric: tabular-nums; }
 @media (max-width: 720px) {
   .live-page .panel { padding: 14px; }
   .live-page button { min-height: 44px; }

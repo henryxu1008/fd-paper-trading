@@ -94,13 +94,16 @@ def _instrument(product: str, symbol: str, binance: bool) -> str:
     return okx_id(symbol) + ("-SWAP" if product == "swap" else "")
 
 
-def _recover(row: dict, order: dict, binance: bool) -> None:
-    """Client IDs can be reused. Only bind an unacknowledged placement to a matching receipt."""
-    submitted = order.get("created_at")
+def check_creation(row: dict, submitted: int, binance: bool) -> None:
     created = str(row.get("time" if binance else "cTime"))
     require(type(submitted) is int and re.fullmatch(r"[0-9]{13}", created), "unconfirmed")
     # Allow 30s of venue clock skew, our 30s signing grant and a 7s request.
     require(submitted - 30 <= int(created) // 1000 <= submitted + 67, "unconfirmed")
+
+
+def _recover(row: dict, order: dict, binance: bool) -> None:
+    """Client IDs can be reused. Only bind an unacknowledged placement to a matching receipt."""
+    check_creation(row, order.get("created_at"), binance)
     require(order.get("side") in ("BUY", "SELL"), "unconfirmed")
     require(row.get("side") == (order["side"] if binance else order["side"].lower()), "unconfirmed")
     for name, field in (("price", "price" if binance else "px"), ("quantity", "origQty" if binance else "sz")):

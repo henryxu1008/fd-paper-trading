@@ -163,10 +163,14 @@ def test_pending_terminal_notification_survives_late_partial_before_rest():
 
 
 def test_stalled_initial_catchup_is_visible_even_without_a_successful_refresh(monkeypatch):
+    # Subtracting this fractional start from its deadline rounds down.
+    now = 50.0005
+    monkeypatch.setattr(streams, "monotonic", lambda: now)
     worker = streams.Stream(None, None, None)
     worker.notify("connected")
+    now = worker.started + streams.STALE - 0.000001
     assert worker.status()["phase"] == "recovering"
-    monkeypatch.setattr(streams, "monotonic", lambda: worker.started + streams.STALE)
+    now = worker.started + streams.STALE
     assert worker.status()["phase"] == "delayed"
     assert worker.status()["synced_at"] is None
 

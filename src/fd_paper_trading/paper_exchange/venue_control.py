@@ -55,15 +55,29 @@ class VenueOrder(ExchangeBase):
     client_id: Mapped[str] = mapped_column(String(32), unique=True)
     venue_order_id: Mapped[str | None] = mapped_column(String(64))
     fields: Mapped[dict] = mapped_column(JSONB)
+    routing: Mapped[dict | None] = mapped_column(JSONB)
     notional: Mapped[Decimal] = mapped_column(Numeric(38, 8))
     status: Mapped[str] = mapped_column(String(16))
     filled: Mapped[str | None] = mapped_column(String(48))
     created_at: Mapped[int] = mapped_column(BigInteger)
     busy_until: Mapped[int] = mapped_column(BigInteger, default=0)
+    # Every worker lease needs a new fence. A no-op read must not expire
+    # the terms being reviewed in a user's confirmation dialog.
     revision: Mapped[int] = mapped_column(BigInteger, default=0)
+    review_revision: Mapped[int | None] = mapped_column(BigInteger)
+
+    @property
+    def terms_version(self):
+        return self.revision if self.review_revision is None else self.review_revision
+
+    def links(self):
+        return {key: value for key, value in (self.routing or {}).items()
+                if key in ("group_id", "member", "peer", "pending", "amended")}
 
     def public(self):
-        return {**self.fields, "request_id": self.request_id, "client_id": self.client_id,
+        return {**self.fields, **self.links(), "revision": self.terms_version,
+                "reserved_notional": format(self.notional, ".8f"),
+                "request_id": self.request_id, "client_id": self.client_id,
                 "venue_order_id": self.venue_order_id, "plan_id": self.plan_id, "filled": self.filled,
                 "status": self.status, "created_at": self.created_at}
 

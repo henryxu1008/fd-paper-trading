@@ -9,6 +9,7 @@ from .order_wire import _BINANCE_STATES, _OKX_STATES
 from .venue_adapter import MAX_SPOT, SWAPS, okx_id, valid_spot_symbol
 from .venue_markets import read_markets, spot_rules, swap_rules
 from .venue_client_transport import VenueError, require
+from .venue_cash import read_movements
 
 _ASSET = re.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 _NUMBER = re.compile(r"-?[0-9]{1,24}(?:\.[0-9]{1,24})?")
@@ -85,13 +86,27 @@ def _event(row, symbol, product, kind, binance):
     event = dict(id=str(uid), kind=kind, symbol=symbol, product=product, side=side, quantity=_optional(quantity),
                  price=_optional(price), fee=fee, fee_asset=asset, status="unknown" if status == "cancel_pending" else status,
                  at=int(at) // 1000)
+    if kind != "order":
+        event["millisecond"] = int(at) % 1000
     if kind == "order":
+        if binance and row.get("type") in ("TAKE_PROFIT_LIMIT", "STOP_LOSS_LIMIT"):
+            event["native_type"] = row["type"]
+            event["trigger"] = _num(row["stopPrice"], positive=True)
+            if row.get("orderListId") not in (None, -1):
+                event["list_id"] = str(row["orderListId"])
         cumulative = row.get("executedQty" if binance else "accFillSz")
         if cumulative is not None:
             event["filled"] = _num(cumulative)
         client = row.get("clientOrderId" if binance else "clOrdId")
         if isinstance(client, str) and re.fullmatch(r"[a-f0-9]{32}", client):
             event["client_id"] = client
+    if kind == "funding":
+        event["cash_change"] = _num(row["balChg"], signed=True)
+    if kind in ("fill", "liquidation"):
+        if binance and row.get("quoteQty") is not None:
+            event["quote"] = _num(row["quoteQty"], positive=True)
+        if product == "swap" and row.get("fillPnl") not in ("", None):
+            event["pnl"] = _num(row["fillPnl"], signed=True)
     if kind == "fill":
         # Trade IDs, bill IDs and client IDs are not venue order IDs. Never
         # infer a link when the venue omits its assigned order identifier.
@@ -102,22 +117,29 @@ def _event(row, symbol, product, kind, binance):
 
 
 class _Import:
-    def __init__(self, wire, account, since):
-        self.wire, self.account = wire, account
-        now = int(time.time())
-        require(type(since) is int and 0 <= since <= now)
-        start = since or now - _DAY + 1
+    def __init__(self, wire, account, since, balance_window):
+        self.wire, self.account, self.since = wire, account, since
+        self.cash_through = None
+        self.instruments = []
+        self.positions = []
+        self.prices = {"USDT": "1"}
+        self.events = {}
+        self.order_updates = {}
+        if wire.binance:
+            # The account identity call already supplied the cash balances.
+            require(balance_window)
+            self._observation(*balance_window)
+
+    def _observation(self, requested, now):
+        self.observed_from, self.observed_at = requested, now
+        require(type(self.since) is int and 0 <= self.since <= now and requested <= now)
+        start = self.since or now - _DAY + 1
         # One sync covers at most seven days. Never silently skip a gap
         # outside the OKX three-month history or cross a truncated page.
         self.start = max(start, now - 89 * _DAY)
         self.complete = self.start == start
         self.end = min(now, self.start + 7 * _DAY - 1)
         self.catchup = self.end < now
-        self.instruments = []
-        self.positions = []
-        self.prices = {"USDT": "1"}
-        self.events = {}
-        self.order_updates = {}
 
     def _add(self, row, symbol, product, kind, *, pending=False):
         event = _event(row, symbol, product, kind, self.wire.binance)
@@ -157,7 +179,7 @@ class _Import:
         # Binance windows are limited to one day. Include recent orders
         # across the cursor for updates on previously resting orders.
         for start in range(self.start, self.end + 1, _DAY):
-            end = min((start + _DAY) * 1000 - 1, self.end * 1000)
+            end = min((start + _DAY) * 1000 - 1, self.end * 1000 + 999)
             fields = dict(symbol=symbol, limit="1000", endTime=str(end))
             orders = _rows(await self.wire.request("history", fields))
             if len(orders) >= 1000 and int(orders[0]["time"]) >= start * 1000:
@@ -185,7 +207,7 @@ class _Import:
             symbol = item["symbol"]
             require(symbol in watch and symbol not in seen)
             seen.add(symbol)
-            rules = spot_rules(item, symbol, True)
+            rules = spot_rules(item, symbol, True, adapter=self.wire.adapter)
             if rules:
                 self.instruments.append(dict(
                     **rules, product="spot", contract_size="1", mark_price=self.prices[symbol[:-4]],
@@ -204,9 +226,9 @@ class _Import:
         for action in endpoints:
             fields = dict(instType=product.upper(), instId=inst, limit="100")
             if action in ("fills", "bills"):
-                fields.update(begin=str(self.start * 1000), end=str(self.end * 1000))
+                fields.update(begin=str(self.start * 1000), end=str(self.end * 1000 + 999))
             elif action == "history":
-                fields.update(end=str(self.end * 1000))
+                fields.update(end=str(self.end * 1000 + 999))
             cursor = "billId" if action in ("fills", "bills") else "ordId"
             for _ in range(5):
                 rows = _rows(await self.wire.request(action, fields))
@@ -233,7 +255,9 @@ class _Import:
         inst = okx_id(symbol) + ("-SWAP" if swap else "")
         params = {"instType": product.upper(), "instId": inst}
         spec = _one(await self.wire.request("instruments", params))
-        size, rules = swap_rules(spec, symbol) if swap else ("1", spot_rules(spec, symbol, False))
+        size, rules = swap_rules(spec, symbol) if swap else (
+            "1", spot_rules(spec, symbol, False, adapter=self.wire.adapter),
+        )
         if rules:
             if swap:
                 quote = _one(await self.wire.request("marks", params))
@@ -258,16 +282,21 @@ class _Import:
         return size
 
     async def okx(self):
-        balances = _one(await self.wire.request("account", {}))
         swaps = self.account.get("acctLv") in ("2", "3", "4")
         require(swaps or self.account.get("acctLv") == "1", "unsupported")
+        # Keep the related observations together, before any history pages.
+        requested = int(time.time())
+        balances = _one(await self.wire.request("account", {}))
+        self.cash_through = int(time.time())
+        positions = _rows(await self.wire.request("positions", {"instType": "SWAP"})) if swaps else []
+        self._observation(requested, int(time.time()) if swaps else self.cash_through)
         await read_markets(*(self._okx_market(s, "spot") for s in self.wire.adapter.symbols))
         if swaps:
             contracts = {}
             if self.wire.adapter.swaps:
                 sizes = await read_markets(*(self._okx_market(s, "swap") for s in SWAPS))
                 contracts = {f"{okx_id(s)}-SWAP": (s, size) for s, size in zip(SWAPS, sizes, strict=True)}
-            for row in _rows(await self.wire.request("positions", {"instType": "SWAP"})):
+            for row in positions:
                 qty = Decimal(_num(row["pos"], signed=True))
                 if not qty:
                     continue
@@ -312,24 +341,30 @@ class _Import:
                 # equity and never count borrowing capacity as a free balance.
                 total = Decimal(_num(row["eq"]))
                 free = min(Decimal(_num(row["availBal"])), total)
-            if total:
+            if total or (not binance and Decimal(_num(row["cashBal"]))):
                 result = dict(asset=asset, free=format(free, "f"), locked=format(total - free, "f"),
                               total=format(total, "f"), price=self.prices.get(asset))
                 if not binance:
                     result["cash"] = _num(row["cashBal"])
                 balances.append(result)
+        movements, covered = await read_movements(self.wire, self.start, self.end)
+        self.complete &= covered
         snapshot = dict(balances=balances, instruments=self.instruments, positions=self.positions,
+                        observed_from=self.observed_from, observed_at=self.observed_at,
+                        movements=[m.model_dump() for m in movements],
                         events=list(self.events.values()), complete=self.complete and not self.catchup)
+        if self.cash_through is not None:
+            snapshot["cash_through"] = self.cash_through
         if self.complete and self.catchup:
             snapshot["history_through"] = self.end
         return snapshot
 
 
-async def read_account(wire, account, since, *, history_symbols=()):
+async def read_account(wire, account, since, *, history_symbols=(), balance_window=None):
     try:
         with localcontext() as ctx:
             ctx.prec = 72
-            return await _Import(wire, account, since).run(history_symbols)
+            return await _Import(wire, account, since, balance_window).run(history_symbols)
     except VenueError:
         raise
     except Exception:

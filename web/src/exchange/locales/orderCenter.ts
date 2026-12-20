@@ -1,6 +1,13 @@
 import type { Translate } from "../language";
 
 const labels = {
+  amend_intent: ["已登记改单请求", "Amendment recorded", "変更依頼を記録"],
+  amend: ["改单回执", "Amendment receipt", "変更応答"],
+  pending: ["待核验", "Awaiting verification", "確認待ち"],
+  confirmed: ["已生效", "Applied", "反映済み"],
+  superseded: ["原单已终结", "Original order settled", "元の注文が終了"],
+  not_sent: ["本地已拦截，未发送", "Blocked locally before sending", "送信前にローカルで停止"],
+  amendments: ["改单记录", "Amendments", "変更履歴"],
   filters: ["筛选条件", "Filters", "絞り込み条件"],
   venue: ["交易所", "Exchange", "取引所"],
   account: ["外部账户", "Live account", "実取引口座"],
@@ -49,6 +56,7 @@ const labels = {
   noRecords: ["没有符合条件的订单", "No matching orders", "該当する注文はありません"],
   noEvents: ["仅有历史快照，没有可用的状态变更记录。", "Only a historical snapshot is available.", "過去のスナップショットのみです。"],
   linked: ["已关联成交量", "Attributed fills", "関連付け済み約定数量"],
+  openingUnitemized: ["期初已成交（无逐笔明细）", "Opening fills without receipts", "期首の約定数量（明細なし）"],
   fees: ["手续费变动", "Fee changes", "手数料の増減"],
   cumulative: ["累计成交", "Cumulative fills", "累計約定"],
   place_intent: ["保存下单请求", "Placement recorded", "注文依頼を記録"],

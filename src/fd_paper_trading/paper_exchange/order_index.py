@@ -139,18 +139,66 @@ def _changes(owner):
 
 
 def _fills(owner):
+    """Combine itemized fills with only the uncovered part of a verified opening.
+
+    A window keeps the order and its fills in one account/market partition.
+    A late pre-observation fill replaces historical coverage, never a fill
+    that occurred after the observed cumulative amount.
+    """
     e = VenueEvent
-    d = e.data
-    by_order = (e.binding, d["product"].astext, d["symbol"].astext, d["order_id"].astext)
+    d, base = e.data, e.opening_fill
+    is_fill = d["kind"].astext == "fill"
+    product, symbol = d["product"].astext, d["symbol"].astext
+    oid = case((is_fill, d["order_id"].astext), else_=d["id"].astext)
+    cutoff = func.max(cast(base["at"].astext, BigInteger)).over(partition_by=(e.binding, product, symbol, oid))
+    rows = select(
+        e.binding, product.label("product"), symbol.label("symbol"), oid.label("order_id"), e.at,
+        is_fill.label("itemized"), case((is_fill, d["side"].astext), else_=base["side"].astext).label("side"),
+        case((is_fill, cast(d["quantity"].astext, Numeric))).label("quantity"), cutoff.label("cutoff"),
+        cast(base["filled"].astext, Numeric).label("initial"),
+    ).where(e.user_id == owner, or_(
+        and_(is_fill, d["order_id"].astext.is_not(None)),
+        and_(d["kind"].astext == "order", base["filled"].astext.is_not(None)),
+    )).subquery().c
+    by_order = (rows.binding, rows.product, rows.symbol, rows.order_id)
+    old = func.coalesce(func.sum(rows.quantity).filter(rows.at <= rows.cutoff), 0)
+    initial = func.max(rows.initial)
+    remainder = func.greatest(func.coalesce(initial, 0) - old, 0)
+    incomplete = func.bool_or(and_(rows.itemized, or_(
+        rows.quantity.is_(None), rows.quantity <= 0, rows.side.is_(None),
+    )))
+    side, last_side = func.min(rows.side), func.max(rows.side)
+    conflict = and_(initial.is_not(None), or_(old > initial, side != last_side, incomplete))
     return select(
-        e.binding, by_order[1].label("product"), by_order[2].label("symbol"), by_order[3].label("order_id"),
-        func.sum(cast(d["quantity"].astext, Numeric)).label("total"),
-        func.bool_or(or_(
-            d["quantity"].astext.is_(None), cast(d["quantity"].astext, Numeric) <= 0, d["side"].astext.is_(None),
-        )).label("incomplete"),
-        func.min(d["side"].astext).label("side"), func.max(d["side"].astext).label("last_side"),
-        func.max(e.at).label("at"),
-    ).where(e.user_id == owner, d["kind"].astext == "fill", d["order_id"].astext.is_not(None)).group_by(*by_order).cte()
+        *by_order, (func.coalesce(func.sum(rows.quantity), 0) + remainder).label("total"),
+        remainder.label("opening_unitemized"), conflict.label("opening_conflict"),
+        incomplete.label("incomplete"), side.label("side"), last_side.label("last_side"),
+        func.max(rows.at).label("at"),
+    ).group_by(*by_order).cte()
+
+
+def _fill_join(f, r):
+    return and_(~r.ambiguous, f.binding == r.binding, f.product == r.product,
+                f.symbol == r.symbol, f.order_id == r.venue_order_id)
+
+
+def _fill_difference(f, r, live):
+    return or_(
+        f.side != r.side, f.last_side != r.side, f.incomplete, f.opening_conflict, f.total > cast(r.quantity, Numeric),
+        and_(live, func.coalesce(f.total, 0) != cast(r.filled, Numeric)),
+    )
+
+
+async def receipt_gap(db, account, opened_at):
+    """Use the same exact linkage and quantity checks as the order center."""
+    orders, fills = union_all(*_external(account.owner)).cte(), _fills(account.owner)
+    r, f = orders.c, fills.c
+    query = select(literal(True)).select_from(orders).outerjoin(fills, _fill_join(f, r)).where(
+        r.binding == account.binding, or_(func.greatest(r.at, f.at) >= opened_at, f.opening_conflict),
+        or_(r.conflict, _fill_difference(f, r, True),
+            and_(r.status.in_(("partial", "filled")), r.filled.is_(None))),
+    ).limit(1)
+    return bool(await db.scalar(query))
 
 
 def index(exchange, accounts):
@@ -168,11 +216,7 @@ def index(exchange, accounts):
     live = r.origin.in_(("live", "imported"))
     environment = case((live, "live"), else_=r.origin)
     ready = func.coalesce(a.ready, False)
-    count = cast(r.filled, Numeric)
-    discrepancy = or_(
-        f.side != r.side, f.last_side != r.side, f.incomplete, f.total > cast(r.quantity, Numeric),
-        and_(live, func.coalesce(f.total, 0) != count),
-    )
+    discrepancy = _fill_difference(f, r, live)
     reason = case(
         (r.status.in_(("unknown", "cancel_pending", "submitting", "rejected", "LIQUIDATED")), func.lower(r.status)),
         (c.operation == "unverified", "unverified"),
@@ -187,11 +231,9 @@ def index(exchange, accounts):
         func.coalesce(c.account, a.name).label("account"), a.name.label("current_account"),
         func.greatest(r.at, c.at, f.at).label("updated_at"), reason.label("attention"),
         and_(r.origin.in_(("live", "demo")), r.active, ready).label("recoverable"),
-        r.binding, r.imported, r.ambiguous,
+        r.binding, r.imported, r.ambiguous, f.opening_unitemized,
     ).select_from(source).outerjoin(changes, and_(
         c.origin == r.origin, c.reference == r.reference,
     )).outerjoin(directory, and_(
         a.demo == (r.origin == "demo"), a.binding == r.binding, or_(live, a.venue == r.venue),
-    )).outerjoin(fills, and_(
-        live, ~r.ambiguous, f.binding == r.binding, f.product == r.product, f.symbol == r.symbol, f.order_id == r.venue_order_id,
-    )).cte()
+    )).outerjoin(fills, and_(live, _fill_join(f, r))).cte()
