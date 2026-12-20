@@ -174,7 +174,8 @@ async def arm(name: Name, payload: Consent, request: Request, db: DB, owner: Own
         ctl = await db.get(Control, (a.owner, a.binding))
         epoch = ctl.epoch if ctl else None
         await db.commit()
-        await control.verify(a, True)
+        async with control.guard_identity(db, a):
+            await control.verify(a, True)
         await venue_orders.relock(db, state, a, request.state.exchange_session_id)
         ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
         if (ctl.epoch if ctl else None) != epoch:

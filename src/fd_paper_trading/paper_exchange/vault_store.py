@@ -69,7 +69,7 @@ class Index(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     schema_version: Literal[1] = 1
     profiles: tuple[Profile, ...] = Field(default=(), max_length=100)
-    cleanup: tuple[Profile, ...] = Field(default=(), max_length=100)
+    cleanup: tuple[Profile, ...] = Field(default=(), max_length=200)
 
     def check(self, mode: Mode):
         names, accounts = set(), set()

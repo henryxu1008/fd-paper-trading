@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -19,6 +20,7 @@ from .venue_client import VenueError
 
 UNCERTAIN = ("submitting", "unknown", "cancel_pending")
 MAX_AGE = 120
+DENIED = ("auth", "permissions", "restricted")
 
 
 class Control(ExchangeBase):
@@ -95,6 +97,33 @@ def revoke(db, ctl):
     ctl.permit, ctl.epoch = None, uuid4()
     ctl.keys_version, ctl.keys_checked_at = None, None
     audit(db, ctl, "revoke")
+
+
+async def invalidate_access(db, a):
+    """Called with the owner locked. A delayed failure cannot revoke a replacement key."""
+    ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
+    if not ctl or not (ctl.permit or ctl.keys_checked_at):
+        return
+    try:
+        current = target(a.owner, a.id)
+    except VenueError:
+        return
+    if current == a:
+        revoke(db, ctl)
+        audit(db, a, "keys_failed")
+
+
+@asynccontextmanager
+async def guard_identity(db, a):
+    """For remote checks outside a transaction. Transport failures do not imply revocation."""
+    try:
+        yield
+    except VenueError as error:
+        if error.code in DENIED:
+            await access.locked_user(db, a.owner)
+            await invalidate_access(db, a)
+            await db.commit()
+        raise
 
 
 async def disarm(db, a):
@@ -207,7 +236,7 @@ async def check_keys(db, state, a, session_id):
         raise VenueError("conflict")
     if not failure and not 0 <= access.now() - started <= MAX_AGE:
         failure = VenueError("stale")
-    if failure and ctl.permit and failure.code in ("auth", "permissions", "restricted"):
+    if failure and ctl.permit and failure.code in DENIED:
         revoke(db, ctl)
     ctl.keys_version = None if failure else permit(state, a)
     ctl.keys_checked_at = None if failure else started

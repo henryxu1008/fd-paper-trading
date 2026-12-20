@@ -1,0 +1,73 @@
+import { endpoint as demoPath, type Order, type Venue } from "./connectionOrders";
+import { endpoint as livePath, labels } from "./venueModel";
+import { statusLabel } from "./TradeReport";
+import { connectionText } from "./locales/connections";
+import { orderText } from "./locales/orderCenter";
+import type { EventKind, Product, Side } from "./types";
+import type { Translate } from "./language";
+
+export const path = "/exchange/order-center";
+export const environments = ["paper", "demo", "live"] as const;
+export const sources = ["manual", "copy", "strategy", "trader", "bot", "plan", "rehearsal", "imported"] as const;
+export const views = ["all", "open", "closed", "attention"] as const;
+type Environment = typeof environments[number];
+type Status = keyof typeof statusLabel | Order["status"];
+type Reason = "unbound" | "unverified" | "order_mismatch" | "fill_mismatch" | "liquidated" |
+  "submitting" | "unknown" | "cancel_pending" | "rejected";
+export interface CenterOrder {
+  origin: Environment | "imported"; environment: Environment; reference: string;
+  venue: Venue | null; site: string | null; account: string | null; current_account: string | null;
+  product: Product | "swap"; symbol: string; side: Side | null; source: typeof sources[number];
+  status: Status; active: boolean; quantity: string | null; filled: string | null; price: string | null;
+  client_id: string | null; venue_order_id: string | null; busy: boolean; updated_at: number;
+  attention: Reason | null; recoverable: boolean;
+}
+export interface Page {
+  items: CenterOrder[]; owner_id: string; accounts: string[]; before: string | null;
+}
+type Receipt = {
+  at: number; event_id?: string; status?: Status; filled?: string | null; kind?: EventKind;
+  operation: "ledger" | "fill" | "sync" | "gap" | "place_intent" | "cancel_intent" | "fetch" | "place" | "cancel" | "unverified";
+  quantity?: string | null; price?: string | null; fee?: string | null; fee_asset?: string | null;
+  levels?: { price: string; quantity: string }[];
+};
+export interface Detail {
+  owner_id: string; order: CenterOrder; events: Receipt[]; attributed: string | null;
+  fees: { asset: string; amount: string }[];
+}
+
+export const rowKey = (row: CenterOrder) => row.origin + "/" + row.reference;
+export const status = (value: Status, t: Translate) => Object.hasOwn(statusLabel, value)
+  ? t(...statusLabel[value as keyof typeof statusLabel]) : connectionText(t)(value as Order["status"]);
+export const explanation = (value: Reason, t: Translate) => {
+  switch (value) {
+    case "submitting": case "unknown": return orderText(t)("unverified");
+    case "cancel_pending": return connectionText(t)("cancelHint");
+    case "rejected": return connectionText(t)("rejected");
+    default: return orderText(t)(value);
+  }
+};
+
+export function accountName(row: CenterOrder, t: Translate) {
+  if (row.environment === "paper") return orderText(t)("paper");
+  return [row.venue ? labels[row.venue] : orderText(t)("orphan"), row.site?.toUpperCase(), row.account]
+    .filter(Boolean).join(" · ");
+}
+
+export function originalPage(row: CenterOrder) {
+  if (row.origin === "paper") return "/orders?symbol=" + encodeURIComponent(row.symbol);
+  if (row.origin === "demo") return row.venue && "/connections?venue=" + row.venue;
+  return row.current_account && "/venues?tab=orders&account=" + encodeURIComponent(row.current_account);
+}
+
+// Recovery is a lookup on a previously recorded order. There is no generic
+// order API, user-selected target or fallback to another execution environment.
+export function lookup(row: CenterOrder) {
+  if (!row.recoverable || !row.active || !/^[0-9a-f-]{36}$/.test(row.reference)) return null;
+  const suffix = "/orders/" + row.reference + "/refresh";
+  if (row.origin === "demo" && row.environment === "demo" && row.venue && Object.hasOwn(labels, row.venue))
+    return demoPath + "/" + row.venue + suffix;
+  if (row.origin === "live" && row.environment === "live" && row.current_account && /^[a-z][a-z0-9_-]{0,31}$/.test(row.current_account))
+    return livePath + "/" + row.current_account + suffix;
+  return null;
+}

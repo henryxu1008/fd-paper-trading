@@ -80,9 +80,14 @@ async def refresh(public_quotes: bool):
         profiles = store.load(expected).profiles
         started, previous = monotonic(), _snapshot
         results = await asyncio.to_thread(_read, expected, profiles)
-        if _mode() != expected or store.load(expected).profiles != profiles or monotonic() - started >= MAX_AGE:
+        if _mode() != expected or store.load(expected).profiles != profiles:
             raise VaultError("configuration")
-        if previous and previous[0] == expected and started - previous[1] < MAX_AGE:
+        finished = monotonic()
+        if finished - started >= MAX_AGE:
+            raise VaultError("configuration")
+        # The old lease must still be valid *after* the OS unlock completes.
+        # Crossing a gap cannot restore an earlier review or execution grant.
+        if previous and previous[0] == expected and finished - previous[1] < MAX_AGE:
             for p, session in results.items():
                 old = previous[2].get(p)
                 if old and old.status == "ready" and old.values == session.values:

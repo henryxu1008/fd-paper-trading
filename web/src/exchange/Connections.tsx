@@ -26,7 +26,7 @@ function Setup({ owner, connection, site = "global" }: { owner: string; connecti
   const prefix = "FD_SANDBOX_" + connection.venue.toUpperCase() + "_";
   return <div className="panel venue-setup">
     <h2>{w("setup")}</h2>
-    <p>{w("help")}</p>
+    {connection.credential?.source !== "system" && <p>{w("help")}</p>}
     {connection.venue === "okx" && <>
       <p>{w("okxHelp")}</p>
       <details className="okx-credentials">
@@ -101,7 +101,8 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
     queryFn: async ({ signal }) => (await api.get<Snapshot>(endpoint, { signal, timeout: 10000 })).data,
   });
   const [params] = useSearchParams();
-  const [selected, setSelected] = useState<Connection["venue"] | undefined>(params.get("venue") === "okx" ? "okx" : undefined);
+  const [selected, setSelected] = useState<Connection["venue"] | undefined>(
+    (["okx", "binance"] as const).find(venue => venue === params.get("venue")));
   const [intent, setIntent] = useState<Intent>();
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState("");
@@ -174,6 +175,7 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
     <div className="page-top">
       <h1>{w("title")}</h1>
       <div className="wallet-links">
+        <Link className="outline" to="/order-center?environment=demo">{t("统一订单", "Unified orders")}</Link>
         <Link className="outline" to="/orders">{w("local")}<IconArrowRight size={15} /></Link>
         <button className="outline" disabled={query.isFetching || checking} onClick={reload}><IconRefresh size={16} />{w("reload")}</button>
       </div>

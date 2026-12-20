@@ -13,7 +13,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from ..api.errors import APIError
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User
-from . import access, vault_runtime as vault
+from . import access, order_history, vault_runtime as vault
 from .demo_records import DemoRun, latest
 from .venue_adapter import Adapter, Site
 from .venue_profile import credentials
@@ -261,6 +261,8 @@ class SandboxOrders:
         row.busy_until = access.now() + 30
         if operation != "fetch":
             row.updated_at = access.now()
+            order_history.record(self.db, row, client.adapter, operation + "_intent")
+        before = order_history.state_of(row)
         await self.db.commit()
         failure = None
         reply = None
@@ -304,6 +306,10 @@ class SandboxOrders:
         if run and not error and (reply or row.status == "rejected"):
             await self.db.refresh(run, with_for_update=True)
             run.observe(operation, row)
+        await order_history.reconcile(
+            self.db, row, client.adapter, operation, before,
+            failed=bool(error or not reply and row.status != "rejected"),
+        )
         # An ambiguous cancel remains pending. Neither a timeout nor a missing
         # venue order is evidence of a successful cancellation.
         await self.db.commit()

@@ -62,9 +62,10 @@ def merge_receipt(row, reply, quantity: str) -> None:
     previous = Decimal(row.filled or "0")
     filled = Decimal(reply.filled) if reply.filled is not None else previous
     size = Decimal(quantity)
-    if (reply.status not in (*TERMINAL, "open", "partial", "cancel_pending")
+    if (row.status in TERMINAL and (row.status != reply.status or filled != previous)
+            or reply.status not in (*TERMINAL, "open", "partial", "cancel_pending")
             or not filled.is_finite() or not previous <= filled <= size
-            or reply.status == "filled" and filled != size
+            or (reply.status == "filled") != (filled == size)
             or reply.status == "partial" and not 0 < filled < size
             or reply.status in ("open", "rejected") and filled):
         raise ValueError("Invalid cumulative fill")

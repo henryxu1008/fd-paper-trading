@@ -11,10 +11,11 @@ from fd_paper_trading.paper_exchange import vault_cli, vault_runtime as runtime,
 from fd_paper_trading.paper_exchange.runtime import Runtime
 from fd_paper_trading.paper_exchange.vault_admin import publish
 from fd_paper_trading.paper_exchange.vault_store import Profile, VaultError
+from fd_paper_trading.paper_exchange.venue_client import VenueError
 from fd_paper_trading.paper_exchange.venue_config import accounts
 from test_exchange_connections import OKX, call, intent, remote
 from test_exchange_venue_accounts import configure
-from test_exchange_venue_execution import PASSWORD, PATH, YES, account, desk, page, post, rehearse, ticket
+from test_exchange_venue_execution import PASSWORD, PATH, YES, account, armed, desk, page, post, rehearse, ticket
 from test_paper_exchange import user, venue, wallet
 
 
@@ -134,6 +135,27 @@ async def test_fail_closed_on_lease_loss_expiry_and_policy_edits(memory, monkeyp
     path.write_text('{"profiles":[],"profiles":[]}')
     with pytest.raises(VaultError, match="configuration"):
         store.load("public")
+
+
+async def test_slow_unlock_crossing_a_lease_cannot_restore_an_execution_grant(memory, monkeypatch):
+    monkeypatch.setenv("FD_EXCHANGE_VAULT", "public")
+    p, = publish("public", external(), inputs=pair()).profiles
+    now = [0]
+    monkeypatch.setattr(runtime, "monotonic", lambda: now[0])
+    await runtime.refresh(True)
+    old, = accounts(p.owner)
+    now[0] = 15
+    read = runtime._read
+
+    def slow(*args):
+        now[0] = runtime.MAX_AGE + 1
+        assert not accounts(p.owner)[0].has_reader
+        return read(*args)
+
+    monkeypatch.setattr(runtime, "_read", slow)
+    assert await runtime.refresh(True) == (1, 0)
+    renewed, = accounts(p.owner)
+    assert renewed.has_reader and renewed.key_id() != old.key_id()
 
 
 def test_only_valid_scoped_distinct_credentials_are_published(memory):
@@ -267,3 +289,33 @@ async def test_demo_uses_own_site_and_rechecks_generation_after_preflight(venue,
     assert not (await call(v))["connections"][1]["configured"]
     await runtime.refresh(False)
     await call(v, OKX, intent(review_id=info["connections"][1]["review_id"]), status=409)
+
+
+@pytest.mark.parametrize("stage", ["sync", "identity", "place", "fetch"])
+async def test_rejected_remote_identity_disarms_without_submitting_again(armed, stage):
+    v = armed
+    body = ticket()
+    if stage == "sync":
+        v.client_stub.read.side_effect = VenueError("auth")
+        await post(v, "sync", expected=403)
+    elif stage == "fetch":
+        await post(v, "orders", body)
+        v.client_stub.fetch.side_effect = VenueError("auth")
+        await post(v, "orders/" + body["request_id"] + "/refresh", expected=409)
+    else:
+        getattr(v.client_stub, stage).side_effect = VenueError("permissions")
+        await post(v, "orders", body, 403)
+    row = await desk(v)
+    assert not row["armed"] and not row["keys_checked_at"]
+    assert any(e["action"] == "keys_failed" for e in row["audit"])
+    assert v.client_stub.place.await_count == int(stage in ("fetch", "place"))
+    v.client_stub.cancel.assert_not_called()
+
+
+async def test_network_timeout_does_not_claim_credential_revocation(armed):
+    v = armed
+    v.client_stub.read.side_effect = VenueError("unavailable")
+    await post(v, "sync", expected=503)
+    row = await desk(v)
+    assert row["armed"] and not row["writable"] and not row["matched"]
+    assert not any(e["action"] == "revoke" for e in row["audit"])

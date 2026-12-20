@@ -16,7 +16,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select, text
 
 from fd_paper_trading.api.app import create_app
-from fd_paper_trading.paper_exchange import venue_accounts, venue_control, venue_orders
+from fd_paper_trading.paper_exchange import order_history, venue_accounts, venue_control, venue_orders
 from fd_paper_trading.paper_exchange.access import Recovery
 from fd_paper_trading.paper_exchange.authenticator import Authenticator
 from fd_paper_trading.paper_exchange.demo_records import DemoRun
@@ -77,10 +77,12 @@ def seed_external(session, uid, instance, now):
                   fee_asset="USDT", at=now, quantity="0.0004", price="20000", status="filled"),
     )
     session.add_all([control, plan, snapshot, event, *orders])
+    for order in orders:
+        order_history.record(session, order, account.adapter, "fetch", account.id)
     return account, control, plan, snapshot, event, orders
 
 
-async def check_external(url, seeded):
+async def check_external(url, seeded, *, legacy=False):
     account, original, plan, snapshot, event, orders = seeded
     key = account.owner, account.binding
     db = create_database(url)
@@ -109,9 +111,27 @@ async def check_external(url, seeded):
             for order in orders:
                 record = await session.get(venue_control.VenueOrder, (account.owner, order.request_id))
                 assert record.public() == order.public()
+                change = await session.scalar(select(order_history.OrderChange).where(
+                    order_history.OrderChange.owner == account.owner,
+                    order_history.OrderChange.origin == "live",
+                    order_history.OrderChange.reference == str(order.request_id),
+                ))
+                if legacy:
+                    assert change is None
+                else:
+                    assert (change.status, change.filled, change.account) == (order.status, order.filled, account.id)
                 assert await venue_orders.duplicate(session, account, order.request_id, order.fields, plan.id)
     finally:
         await db.engine.dispose()
+
+
+async def upgrade_legacy(url):
+    app = create_app(database_url=url, paper_only=True, paper_exchange=True)
+    try:
+        await init_db(app.state.db)
+    finally:
+        await app.state.exchange_lab.close()
+        await app.state.db.engine.dispose()
 
 
 async def seed(url, factor_key):
@@ -218,6 +238,14 @@ def drill(directory):
         assert sandbox.sql("SELECT count(*) FROM exchange_demo_rehearsals WHERE NOT invalidated", saved) == "2"
         asyncio.run(check_external(url, external))
         assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
+        # V4.8 archives have orders but no transition log. Startup adds the
+        # empty journal without synthesizing past confirmations or grants.
+        previous = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",
+                           "--no-owner", "--no-privileges", "--exclude-table=exchange_venue_order_changes*", DATABASE)
+        sandbox.activate(previous)
+        assert sandbox.sql("SELECT to_regclass('exchange_venue_order_changes') IS NULL") == "t"
+        asyncio.run(upgrade_legacy(url))
+        asyncio.run(check_external(url, external, legacy=True))
         # V4.4 snapshots have controls without the new verification fields.
         sandbox.sql("ALTER TABLE exchange_venue_controls DROP COLUMN keys_version, DROP COLUMN keys_checked_at")
         prior = _docker("exec", sandbox.container, "pg_dump", "-U", "postgres", "-Fc",

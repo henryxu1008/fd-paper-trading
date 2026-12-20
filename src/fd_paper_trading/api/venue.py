@@ -20,7 +20,7 @@ from ..persistence.base import ExchangeBase
 from .routes import (
     exchange_accounting, exchange_admin, exchange_assistant, exchange_bots, exchange_community,
     exchange_connections, exchange_developer, exchange_discipline, exchange_journal,
-    exchange_research, exchange_review, exchange_security, exchange_social,
+    exchange_order_center, exchange_research, exchange_review, exchange_security, exchange_social,
     exchange_strategies, exchange_support, exchange_venues, exchange_webhooks, paper_exchange,
 )
 
@@ -59,7 +59,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
         paper_exchange, exchange_social, exchange_accounting, exchange_review, exchange_security,
         exchange_admin, exchange_support, exchange_strategies, exchange_research, exchange_bots,
         exchange_community, exchange_assistant, exchange_developer, exchange_webhooks,
-        exchange_journal, exchange_discipline, exchange_connections, exchange_venues,
+        exchange_journal, exchange_discipline, exchange_connections, exchange_venues, exchange_order_center,
     ):
         app.include_router(module.router, prefix="/api/v1")
 

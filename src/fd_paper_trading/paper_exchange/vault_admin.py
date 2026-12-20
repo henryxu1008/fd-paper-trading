@@ -109,7 +109,9 @@ def publish(mode: Mode, profile: Profile | None = None, *, previous=None, inputs
         if path.parent.is_symlink() or os.name == "posix" and path.parent.stat().st_mode & 0o077:
             raise VaultError("configuration")
         with FileLock(str(path) + ".lock", timeout=5):
-            index = _clean(mode, store.load(mode))
+            index = store.load(mode)
+            if not profile or inputs is not None:
+                index = _clean(mode, index)  # Revocation must precede any potentially blocking native prompt.
             return _publish(mode, index, profile, previous, inputs) if profile else index
     except VaultError:
         raise

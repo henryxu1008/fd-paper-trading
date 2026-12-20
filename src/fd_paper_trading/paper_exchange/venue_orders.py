@@ -4,12 +4,13 @@ from uuid import UUID, uuid5
 
 from sqlalchemy import func, select
 
-from . import access
+from . import access, order_history
 from .execution import TERMINAL, merge_receipt
 from .venue_client import VenueError
 from .venue_inventory import inventory
 from .venue_control import (
-    Control, Plan, VenueOrder, armed, audit, execution_enabled, permit, ready, require_fresh_stream, scoped, target, verify,
+    DENIED, Control, Plan, VenueOrder, armed, audit, execution_enabled, guard_identity, invalidate_access,
+    permit, ready, require_fresh_stream, scoped, target, verify,
 )
 
 
@@ -121,8 +122,9 @@ async def submit(db, state, a, rid, fields, *, session_id=None, plan_id=None, se
     require(armed(state, a, ctl), "disabled")
     epoch = ctl.epoch
     await db.commit()
-    client = await verify(a, True)
-    rules = await client.preflight(fields)
+    async with guard_identity(db, a):
+        client = await verify(a, True)
+        rules = await client.preflight(fields)
     await relock(db, state, a, session_id)
     if await duplicate(db, a, rid, fields, plan_id):
         return
@@ -162,7 +164,8 @@ async def manage(db, state, a, rid: UUID, *, cancel=False, session_id=None):
     require(not cancel or order.venue_order_id and order.status in ("open", "partial"), "unconfirmed")
     require(not cancel or execution_enabled(state), "disabled")
     await db.commit()
-    client = await verify(a, cancel)
+    async with guard_identity(db, a):
+        client = await verify(a, cancel)
     await relock(db, state, a, session_id, managing=True)
     await db.refresh(order, with_for_update=True)
     if order.status in TERMINAL:
@@ -184,6 +187,9 @@ async def transmit(db, state, a, order, client, operation):
     order.revision = (order.revision or 0) + 1
     revision = order.revision
     audit(db, a, operation, order.request_id)
+    if operation != "fetch":
+        order_history.record(db, order, a.adapter, operation + "_intent", a.id)
+    before = order_history.state_of(order)
     await db.commit()
     error = None
     reply = None
@@ -201,6 +207,11 @@ async def transmit(db, state, a, order, client, operation):
                      else await client.fetch(*args, expected={**order.fields, "created_at": order.created_at}))
     except VenueError as exc:
         error = exc
+        if exc.code in DENIED:
+            # Preserve owner-before-order lock order. Store the denial even
+            # when the lookup below must report an ambiguous order outcome.
+            await access.locked_user(db, a.owner)
+            await invalidate_access(db, a)
     await db.refresh(order, with_for_update=True)
     if order.revision != revision:
         raise VenueError("conflict")
@@ -211,13 +222,17 @@ async def transmit(db, state, a, order, client, operation):
         except (ArithmeticError, ValueError):
             error = VenueError("unconfirmed")
     if error and operation == "place":
-        definite = not sent or error.code in ("auth", "permissions", "rejected", "restricted")
+        definite = not sent or error.code in (*DENIED, "rejected")
         order.status = "rejected" if definite else "unknown"
     elif error and operation == "fetch" and order.status != "cancel_pending":
         # A failed lookup must not leave a stale open order eligible for new risk.
         order.status = "unknown"
     if order.status in ("submitting", "unknown"):
         error = VenueError("unconfirmed")
+    await order_history.reconcile(
+        db, order, a.adapter, operation, before, account=a.id,
+        failed=bool(error and order.status != "rejected"),
+    )
     audit(db, a, order.status, order.request_id)
     await db.commit()
     if error:

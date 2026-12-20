@@ -11,7 +11,7 @@ from .execution import TERMINAL
 from .venue_adapter import Adapter
 from .venue_client_transport import VenueError, require
 from .venue_config import configured_accounts
-from .venue_control import VenueOrder, scoped
+from .venue_control import VenueOrder, guard_identity, scoped
 from .venue_orders import manage
 from .venue_socket import Observation
 
@@ -52,8 +52,9 @@ class Source:
             client = target
         else:
             require(state.public_quotes, "disabled")
-            client = target.client(write=False)
-            require(await client.identity(write=False) == target.uid, "auth")
+            async with state.db.session_factory() as db, guard_identity(db, target):
+                client = target.client(write=False)
+                require(await client.identity(write=False) == target.uid, "auth")
         self.resolve()
         require(state.exchange_runtime.leader, "disabled")
         return client

@@ -89,6 +89,8 @@ class Runtime:
         if self._connection is not connection or self.scheduler is None:
             return
         self._connection = None
+        if "credentials" in self.cycles:
+            vault.clear()
         log.error("Scheduler lost its database lock. Stopping work until reconnected.")
         for task in self._leased:
             task.cancel()

@@ -34,9 +34,9 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
       : result.state.data?.managed ? 5000
       : result.state.data?.accounts.some(a => a.armed || a.writable || a.keys_checked_at) ? 15000 : false,
   });
-  const [selected, setSelected] = useState<string>();
   const [params] = useSearchParams();
-  const [tab, setTab] = useState<typeof tabs[number]>(params.get("tab") === "checks" ? "checks" : "overview");
+  const [selected, setSelected] = useState(params.get("account") ?? undefined);
+  const [tab, setTab] = useState<typeof tabs[number]>(tabs.find(key => key === params.get("tab")) ?? "overview");
   const [modal, setModal] = useState<Modal>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -95,6 +95,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     <div className="page-top">
       <h1>{w("title")}</h1>
       <div className="wallet-links">
+        <Link className="outline" to="/order-center?environment=live">{t("统一订单", "Unified orders")}</Link>
         <Link className="outline" to="/connections">{t("交易所模拟盘", "Exchange test trading")}</Link>
         <button className="outline" disabled={busy || query.isFetching} onClick={() => { clear(); void query.refetch(); }}>
           <IconRefresh size={16} />{t("刷新", "Refresh")}
