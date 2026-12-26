@@ -10,8 +10,8 @@ from ..persistence.base import is_local_paper_database
 from .work_store import LEADER, MIGRATE, WORKERS
 
 BASE = "venue_51"
-HEAD = "venue_55_risk_quant"
-REVISIONS = (BASE, "venue_54", "venue_55", HEAD)
+HEAD = "venue_552_archive"
+REVISIONS = (BASE, "venue_54", "venue_55", "venue_55_risk_quant", HEAD)
 # Alembic installs module proxies while a command is running. Avoid
 # overlapping commands on independent venues in the same event loop.
 _commands = asyncio.Lock()

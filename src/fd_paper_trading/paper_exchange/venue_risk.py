@@ -142,10 +142,7 @@ async def _marks(db, uid, bindings, book, state=None):
     ).execution_options(populate_existing=True))}
     for binding, a in bindings.items():
         snapshot = venue_accounts.snapshot_view(a, rows.get(binding))
-        if not fresh(snapshot):
-            book.reasons.add("stale")
-        if snapshot and "balances" in snapshot:
-            book.mark(binding, snapshot)
+        book.mark(binding, snapshot, current=fresh(snapshot))
         if state and a.private_stream:
             from .venue_streams import live_status
             if live_status(state, a)["phase"] != "live":
@@ -234,7 +231,7 @@ async def observe(db, account, *, failed):
                 ctx.prec = 110
                 book = Portfolio(ZERO, len(bindings), Limits.model_validate(policy.limits), Decimal(policy.peak))
                 await _marks(db, account.owner, bindings, book)
-                if not book.reasons:
+                if book.equity_ready:
                     policy.peak = money(max(book.peak, book.equity))
                     if book.drawdown >= Decimal(book.limits.max_drawdown_pct):
                         _trip(db, policy, account, "drawdown")

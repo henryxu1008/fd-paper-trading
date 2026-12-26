@@ -68,6 +68,8 @@ export type RiskCaps = {
   max_gross: string; max_pending: string; max_orders: number; max_daily: string; max_auto: string; max_drawdown_pct: string;
 };
 export type PortfolioRisk = {
+  effective_limits?: Pick<RiskCaps, "max_daily" | "max_auto" | "max_pending">;
+  equity_ready?: boolean;
   limits: RiskCaps | null; reasons: string[]; circuit: string | null; review_id: string; since: number | null;
   failures: number; accounts: number; equity: string; peak: string; drawdown_pct: string; daily: string;
   spot: string; swaps: string; pending: string; orders: number; gross: string; capacity: string;
@@ -92,6 +94,10 @@ export type Confirm = (action: Action) => void;
 export const accountName = (a: Account) =>
   [labels[a.venue], a.adapter?.rest_host, a.id].filter(Boolean).join(" · ");
 export const active = (a: Account) => a.writable && a.armed && !a.halted;
+export function reducibleQuantity(a: Account, { symbol, margin_mode, side }: Pick<Request, "symbol" | "margin_mode" | "side">) {
+  const opposite = side === "BUY" ? "SHORT" : "LONG";
+  return a.positions.find(p => p.symbol === symbol && p.margin_mode === margin_mode && p.side === opposite)?.quantity ?? "0";
+}
 export const challenge = (action: Action) => ["arm", "submit", "amend", "authorize", "resume"].includes(action.kind);
 export function command(action: Action) {
   switch (action.kind) {

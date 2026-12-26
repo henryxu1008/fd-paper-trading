@@ -47,7 +47,7 @@ async def secondary(v, action, body=None):
     return await v.client.post(PATH + "/second/" + action, headers=v.auth, json=payload)
 
 
-async def two(v, configure, monkeypatch, **values):
+async def two(v, configure, monkeypatch, *, arm_second=True, **values):
     client = AsyncMock()
     client.identity.return_value = "987654321"
     client.read.return_value = snapshot(balances=[balance("USDT", "500", "1")],
@@ -63,7 +63,8 @@ async def two(v, configure, monkeypatch, **values):
                     read_env="FD_FIXTURE_OTHER", write_env="FD_FIXTURE_OTHER_WRITE", allow_auto=True))
     assert (await secondary(v, "sync")).status_code == 200
     await prepare(v, **values)
-    assert (await secondary(v, "arm", YES)).status_code == 200
+    if arm_second:
+        assert (await secondary(v, "arm", YES)).status_code == 200
     return client
 
 
@@ -140,6 +141,84 @@ async def test_gross_drawdown_persists_recovery_and_explicit_reset_revokes_grant
     assert not (await page(v))["risk"]["circuit"]
     assert not (await desk(v))["armed"]
     await post(v, "orders", ticket(), 403)
+
+
+async def test_margin_block_preserves_peak_and_latches_drawdown_until_owner_review(account):
+    v = account
+    data = v.client_stub.read.return_value
+    data["positions"] = [dict(snapshot()["positions"][0], margin_mode="cross", notional="50", mark_price="50000")]
+    btc = balance("BTC", "0.01", "50000")
+    data["balances"].append(btc)
+    await prepare(v)
+    data["positions"][0]["margin_ratio"] = "1.1"
+    btc["price"] = "70000"
+    await post(v, "sync")
+    risk = (await page(v))["risk"]
+    assert risk["equity_ready"] and risk["reasons"] == ["margin"] and Decimal(risk["peak"]) == 1700
+    btc["price"] = "50000"
+    await post(v, "sync")
+    risk = (await page(v))["risk"]
+    assert {"margin", "drawdown", "circuit"} <= set(risk["reasons"])
+    assert risk["circuit"] == "drawdown" and Decimal(risk["equity"]) == 1500
+    await settings(v, status=409)
+    data["positions"][0]["margin_ratio"] = "1.5"
+    btc["price"] = "70000"
+    await post(v, "sync")
+    risk = (await page(v))["risk"]
+    assert risk["reasons"] == ["circuit"] and risk["circuit"] == "drawdown"
+    assert Decimal(risk["manual_room"]) == 0
+    await post(v, "orders", ticket(), 409)
+    v.client_stub.place.assert_not_awaited()
+    await settings(v)
+    assert not (await page(v))["risk"]["circuit"]
+    assert not (await desk(v))["armed"]
+
+
+@pytest.mark.parametrize("issue", ["stale", "unpriced"])
+async def test_incomplete_portfolio_valuation_cannot_move_peak_or_latch_drawdown(account, configure, monkeypatch, issue):
+    v = account
+    btc = balance("BTC", "0.01", "50000")
+    v.client_stub.read.return_value["balances"].append(btc)
+    other = await two(v, configure, monkeypatch)
+    assert Decimal((await page(v))["risk"]["peak"]) == 2000
+    if issue == "stale":
+        later = access.now() + 121
+        monkeypatch.setattr(access, "now", lambda: later)
+    else:
+        other.read.return_value["balances"][0]["price"] = None
+        assert (await secondary(v, "sync")).status_code == 200
+    for price in ("120000", "20000", "50000"):
+        btc["price"] = price
+        await post(v, "sync")
+        risk = (await page(v))["risk"]
+        assert not risk["equity_ready"] and issue in risk["reasons"] and "drawdown" not in risk["reasons"]
+        assert not risk["circuit"] and Decimal(risk["peak"]) == 2000 and Decimal(risk["manual_room"]) == 0
+    other.read.return_value["balances"][0]["price"] = "1"
+    assert (await secondary(v, "sync")).status_code == 200
+    risk = (await page(v))["risk"]
+    assert risk["equity_ready"] and not risk["reasons"] and Decimal(risk["peak"]) == 2000
+
+
+async def test_effective_limits_follow_account_capacity_without_overwriting_policy(account, configure):
+    v = account
+    risk = (await page(v))["risk"]
+    assert risk["limits"] is None
+    assert risk["effective_limits"] == dict(max_daily="150", max_auto="150", max_pending="150")
+    await prepare(v, max_pending="125")
+    await post(v, "orders", ticket())
+    for cap, expected in [("50", ("50", "50")), ("200", ("150", "100"))]:
+        configure(entry(v.uid, id="desk", max_order="50", max_daily=cap, max_leverage=3,
+                        write_env="FD_FIXTURE_WRITER", allow_auto=True, allow_swap=True))
+        risk = (await page(v))["risk"]
+        assert risk["limits"] == limits(max_pending="125") and Decimal(risk["daily"]) == 50
+        assert risk["effective_limits"] == dict(max_daily=expected[0], max_auto=expected[1], max_pending="125")
+        if cap == "50":
+            assert Decimal(risk["manual_room"]) == 0
+            await post(v, "arm", YES)
+            await post(v, "orders", ticket(), 409)
+            v.client_stub.place.assert_awaited_once()
+        else:
+            assert Decimal(risk["manual_room"]) == 75
 
 
 async def test_repeated_sync_fault_latches_but_reduce_only_is_still_allowed(account):

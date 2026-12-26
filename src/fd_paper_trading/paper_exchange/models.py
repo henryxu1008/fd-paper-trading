@@ -167,6 +167,11 @@ class Publication(ExchangeBase):
     started_at: Mapped[int] = mapped_column(BigInteger)
 
 
+# Keep the predicate literal in prepared archive queries, too. PostgreSQL
+# cannot infer partial-index eligibility from a generic parameterized status.
+ARCHIVED_STRATEGY = text("status = 'STOPPED' AND spec->>'origin' = 'strategy' AND spec ? 'params'")
+
+
 class CopyPlan(ExchangeBase):
     """One funded, long-only spot sleeve. Never borrows cash or manual inventory."""
 
@@ -174,6 +179,8 @@ class CopyPlan(ExchangeBase):
     __table_args__ = (
         Index("uq_exchange_copy_active", "user_id", "leader", unique=True,
               postgresql_where=text("status <> 'STOPPED'")),
+        Index("ix_exchange_strategy_archive", "user_id", "started_at", "id",
+              postgresql_where=ARCHIVED_STRATEGY),
         CheckConstraint("status IN ('RUNNING','PAUSED','SELLING','EXITING','STOPPED')"),
         CheckConstraint("budget > 0 AND cash >= 0 AND quantity >= 0 AND cost_basis >= 0"),
         CheckConstraint("quantity > 0 OR cost_basis = 0"),

@@ -49,21 +49,35 @@ class Portfolio:
     reasons: set[str] = field(default_factory=set)
     contracts: dict = field(default_factory=dict)
     symbols: dict = field(default_factory=lambda: defaultdict(Decimal))
+    _valued_accounts: int = field(default=0, init=False)
 
     @property
     def gross(self):
         return self.spot + self.swaps + self.pending
 
     @property
+    def equity_ready(self):
+        # Equity comes from reconciled balances. Margin and order restrictions
+        # can block new trades without invalidating a balance valuation.
+        return self.accounts > 0 and self._valued_accounts == self.accounts
+
+    @property
     def drawdown(self):
         # The same Decimal peak-to-trough routine as the backtester.
         return max_drawdown([self.peak, self.equity]) * 100 if self.peak else ZERO
 
-    def mark(self, binding, snapshot):
+    def mark(self, binding, snapshot, *, current):
+        if not snapshot or "balances" not in snapshot:
+            self.reasons.add("stale")
+            return
+        if not current:
+            self.reasons.add("stale")
         total, missing = valuation(snapshot["balances"])
         self.equity += total
         if missing:
             self.reasons.add("unpriced")
+        elif current:
+            self._valued_accounts += 1
         for row in snapshot["balances"]:
             if row["asset"] != "USDT":
                 value = Decimal(row["total"]) * Decimal(row["price"] or "0")
@@ -107,6 +121,10 @@ class Portfolio:
         return min(self.capacity, Decimal(self.limits.max_daily)) if self.limits else self.capacity
 
     @property
+    def auto_cap(self):
+        return min(self.daily_cap, Decimal(self.limits.max_auto)) if self.limits else self.daily_cap
+
+    @property
     def pending_cap(self):
         return Decimal(self.limits.max_pending) if self.limits else self.capacity
 
@@ -115,10 +133,8 @@ class Portfolio:
         with localcontext() as ctx:
             ctx.prec = 110
             cap = self.limits
-            daily = self.daily_cap
-            auto = min(daily, Decimal(cap.max_auto)) if cap else daily
             failures = set(self.reasons)
-            if cap and self.drawdown >= Decimal(cap.max_drawdown_pct):
+            if cap and self.equity_ready and self.drawdown >= Decimal(cap.max_drawdown_pct):
                 failures.add("drawdown")
             if cap and self.gross + new > Decimal(cap.max_gross):
                 failures.add("gross")
@@ -129,9 +145,9 @@ class Portfolio:
             # Automatic orders consume their own grant. Manual ones may only
             # spend unallocated room. Check both the spend and the promises.
             reserved = self.allocated + allocation
-            if self.daily + max(new, reserved + (ZERO if automatic else new)) > daily:
+            if self.daily + max(new, reserved + (ZERO if automatic else new)) > self.daily_cap:
                 failures.add("daily")
-            if self.auto + max(new if automatic else ZERO, reserved) > auto:
+            if self.auto + max(new if automatic else ZERO, reserved) > self.auto_cap:
                 failures.add("auto")
             return sorted(failures)
 
@@ -148,6 +164,8 @@ class Portfolio:
             reasons = self.breach()
             room = ZERO if slots_full or reasons else max(ZERO, min(available))
             return dict(accounts=self.accounts, orders=self.orders, reasons=reasons, manual_room=money(room),
-                        limits=self.limits.model_dump() if self.limits else None,
+                        equity_ready=self.equity_ready, limits=self.limits.model_dump() if self.limits else None,
+                        effective_limits=dict(max_daily=money(self.daily_cap), max_auto=money(self.auto_cap),
+                                              max_pending=money(self.pending_cap)),
                         symbols={asset: money(n) for asset, n in sorted(self.symbols.items()) if n},
                         **{k: money(v) for k, v in values.items()})

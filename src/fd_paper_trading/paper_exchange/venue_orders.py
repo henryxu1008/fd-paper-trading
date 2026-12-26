@@ -2,7 +2,7 @@
 from decimal import Decimal, InvalidOperation, ROUND_UP, localcontext
 from uuid import UUID, uuid5
 
-from sqlalchemy import func
+from sqlalchemy import String, cast, func, select
 
 from . import access, order_history, recovery_gate, venue_accounts, venue_amend, venue_linked, venue_native, venue_risk
 from .execution import TERMINAL, merge_receipt
@@ -91,6 +91,31 @@ async def reserve(db, state, a, fields, snapshot, plan):
             await inventory(db, a, snapshot, plan.symbol, selling=plan.id, quantity=amount(fields["quantity"]))
         plan.used += value
     return value
+
+
+async def release_unsent(db, a, plan_id, *, request_id=None):
+    """Settle once under the owner lock, including pre-upgrade receipts on explicit resume."""
+    plan = await db.scalar(scoped(Plan, a).where(Plan.id == plan_id).with_for_update())
+    require(plan, "conflict")
+    change = order_history.OrderChange
+    # A rejection alone may have come from the exchange. Only a durable
+    # local refusal of the placement proves the budget was never spent.
+    proof = select(change.id).where(
+        change.owner == a.owner, change.origin == "live",
+        change.reference == cast(VenueOrder.request_id, String),
+        change.operation == "not_sent", change.status == "rejected", change.venue_order_id.is_(None),
+    ).exists()
+    query = scoped(VenueOrder, a).where(
+        VenueOrder.plan_id == plan_id, VenueOrder.status == "rejected", VenueOrder.venue_order_id.is_(None),
+        VenueOrder.routing["budget_released"].astext.is_(None), proof,
+    )
+    if request_id is not None:
+        query = query.where(VenueOrder.request_id == request_id)
+    for order in await db.scalars(query.with_for_update()):
+        require(Decimal(order.filled or "0") == 0 and 0 < order.notional <= plan.used, "conflict")
+        plan.used -= order.notional
+        order.routing = {**(order.routing or {}), "budget_released": True}
+        audit(db, a, "plan_release", order.request_id)
 
 
 async def relock(db, state, a, session_id, *, managing=False):
@@ -216,7 +241,7 @@ async def _dispatch_check(db, state, a, order, epoch, session_id):
             from .strategy_decisions import approved_definition, release
             from .venue_plans import _source
 
-            source = await _source(db, a.owner, plan.source_id)
+            source = await _source(db, a.owner, plan.source_id, selling=order.fields["side"] == "SELL")
             require(plan.source_release and release(source) == plan.source_release and await approved_definition(db, source)
                     and str(plan.source_release) == (order.routing or {}).get("source_release"), "disabled")
     if not order.fields["reduce_only"]:
@@ -339,6 +364,8 @@ async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=N
                          and (row.status in TERMINAL or operation == "fetch" and row.status in ("open", "partial")))
             await recovery_gate.receipt(db, a, row, confirmed=confirmed,
                                         changed=previous != order_history.state_of(row))
+    if error and not sent and operation == "place" and order.plan_id:
+        await release_unsent(db, a, order.plan_id, request_id=order.request_id)
     if any(row.status == "unknown" for row in rows):
         await venue_risk.unresolved(db, a)
     await db.commit()

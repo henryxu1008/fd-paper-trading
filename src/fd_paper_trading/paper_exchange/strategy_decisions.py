@@ -135,18 +135,42 @@ def finish(decision, frame, *, facts=None, fee=None, reason=None, pending=False)
 
 async def continue_exit(db, plan, frame, entry):
     decision = await db.get(Decision, (plan.id, release(plan), plan.last_bar))
-    if decision and not decision.shadow:  # Older plans can be mid-exit at migration.
-        decision.sequence = decision.sequence or entry.sequence
-        finish(decision, frame, facts=entry.detail, fee=entry.fee, pending=bool(plan.quantity))
+    # A plan restored mid-exit may lack a matching open sell. Never net a
+    # sale against a buy just because the release and cursor coincide.
+    if not decision or decision.shadow or decision.result.get("outcome") not in ("NO_DEPTH", "partial"):
+        return
+    if decision.result.get("side") not in (None, "SELL") or Decimal(decision.result["signal"]) >= ZERO:
+        return
+    decision.sequence = decision.sequence or entry.sequence
+    finish(decision, frame, facts=entry.detail, fee=entry.fee, pending=bool(plan.quantity))
 
 
 def balances(plan):
     return {k: number(getattr(plan, k)) for k in FUNDS}
 
 
+def after_close(frame, end):
+    # A fresh book can predate the candle close, even when it was published
+    # locally after the close. Both timestamps must clear the same boundary.
+    return frame.at >= end and frame.quote.ts_event >= end
+
+
+def end_shadow(plan):
+    if plan.spec and "shadow" in plan.spec:
+        plan.spec = {k: v for k, v in plan.spec.items() if k != "shadow"}
+
+
 async def advance_shadow(exchange, wallet, source, end, frame, *, starting=False):
     shadow = source.spec.get("shadow")
-    if not shadow or frame.at < shadow.get("next_at", 0):
+    if not shadow:
+        return
+    # An outstanding sell belongs to its original decision, even if a new
+    # candle has closed while waiting for depth.
+    if not after_close(frame, shadow["last_bar"] if shadow.get("selling") else end):
+        if starting:
+            raise APIError("feed_stale", "Waiting for depth after the candle close", 409)
+        return
+    if frame.at < shadow.get("next_at", 0):
         return
     prior = None
     if shadow.get("selling"):

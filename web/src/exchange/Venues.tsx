@@ -10,7 +10,7 @@ import { useExchange } from "./data";
 import { Loading } from "./ui";
 import { useT } from "./language";
 import { liveText } from "./locales/venues";
-import { accountName, active, command, endpoint, venueError, type Account, type Action, type Overview } from "./venueModel";
+import { accountName, active, command, endpoint, reducibleQuantity, venueError, type Account, type Action, type Overview } from "./venueModel";
 import { VenueConfirm } from "./VenueConfirm";
 import { VenueRisk, RiskNotice } from "./VenueRisk";
 import { automationText } from "./locales/automation";
@@ -103,8 +103,11 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     }
   }
 
-  const modalVersion = (action: Action, a: Account) =>
-    version(a) + (action.kind === "authorize" || action.kind === "resume" ? JSON.stringify(state.sources) : "");
+  const modalVersion = (action: Action, a: Account) => {
+    // Two position updates may share the same second-resolution sync timestamp.
+    if (action.kind === "submit" && action.order.reduce_only) return version(a) + reducibleQuantity(a, action.order);
+    return version(a) + (action.kind === "authorize" || action.kind === "resume" ? JSON.stringify(state.sources) : "");
+  };
   const locked = busy || stale;
   const shared = { disabled: locked, confirm };
   return <section className="wallet live-page">

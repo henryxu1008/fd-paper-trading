@@ -1,5 +1,6 @@
 """Explicit signal grants for public-quote sources. Grants are scoped to the current activation."""
 import asyncio
+from collections import defaultdict
 from decimal import ROUND_DOWN
 from uuid import uuid4, uuid5
 
@@ -13,8 +14,8 @@ from .venue_adapter import DEFAULT_SPOT
 from .venue_client import VenueError
 from .venue_config import configured_accounts
 from .venue_inventory import inventory
-from .venue_control import Control, Plan, VenueOrder, armed, audit, ready, scoped
-from .venue_orders import amount, drain, manage, require, submit
+from .venue_control import MAX_AGE, Control, Plan, VenueOrder, armed, audit, fresh, ready, scoped
+from .venue_orders import amount, drain, manage, release_unsent, require, submit
 
 
 def kind(source):
@@ -30,11 +31,16 @@ async def sources(db, owner):
             for row in rows]
 
 
-async def _source(db, owner, sid):
+async def _source(db, owner, sid, *, selling=False):
     row = await db.scalar(select(CopyPlan).options(lazyload("*")).where(
         CopyPlan.user_id == owner, CopyPlan.id == sid,
     ).execution_options(populate_existing=True))
-    require(row and row.status == "RUNNING" and row.symbol in DEFAULT_SPOT, "disabled")
+    require(row and row.symbol in DEFAULT_SPOT, "disabled")
+    # New grants always require RUNNING. Only an existing strategy grant
+    # can follow a signal while its paper position is still being sold.
+    require(row.status == "RUNNING" or (
+        selling and row.status == "SELLING" and row.reason == "SIGNAL" and strategies.origin(row) == "strategy"
+    ), "disabled")
     return row
 
 
@@ -64,6 +70,8 @@ async def authorize(db, state, a, request_id, source_id, budget, *, resume=False
         plan = Plan(id=request_id, owner=a.owner, binding=a.binding, source_id=source.id,
                     kind=kind(source), symbol=source.symbol, budget=budget, inventory_floor=baseline)
     require(plan.symbol == source.symbol and plan.kind == kind(source), "conflict")
+    if resume:
+        await release_unsent(db, a, plan.id)
     remaining = budget - (plan.used or 0)
     require(remaining > 0, "limit")
     await venue_risk.admit(db, state, a, allocation=remaining, ignore_plan=plan.id)
@@ -115,17 +123,27 @@ async def _next(db, plan):
     ).order_by(Entry.sequence).limit(1))
 
 
+async def _granted_entry(db, plan):
+    # A sell crossover may wait for bids without producing a ledger entry.
+    # Preserve its grant and cursor. When depth returns follow each real
+    # COPY_SELL leg, never allow a queued buy during this exit.
+    entry = await _next(db, plan)
+    selling = entry is None or (entry.kind == "COPY_SELL" and entry.detail.get("reason") == "SIGNAL")
+    source = await _source(db, plan.owner, plan.source_id, selling=selling)
+    require(plan.symbol == source.symbol and plan.kind == kind(source), "conflict")
+    require(release(source) == plan.source_release, "conflict")
+    if entry and plan.source_release:
+        require(entry.detail.get("strategy_release") == str(plan.source_release)
+                and await approved_definition(db, source), "conflict")
+    return entry
+
+
 async def active_signal(db, a, ctl, pid, sequence, fields):
     plan = await db.get(Plan, pid, populate_existing=True)
     require(plan and a.allow_auto and plan.owner == a.owner and plan.binding == a.binding
             and plan.epoch == ctl.epoch and plan.status == "active", "disabled")
-    source = await _source(db, a.owner, plan.source_id)
-    require(plan.symbol == source.symbol and plan.kind == kind(source), "conflict")
-    entry = await _next(db, plan)
+    entry = await _granted_entry(db, plan)
     require(entry and entry.sequence == sequence, "conflict")
-    require(release(source) == plan.source_release and await approved_definition(db, source), "conflict")
-    if plan.source_release:
-        require(entry.detail.get("strategy_release") == str(plan.source_release), "conflict")
     snapshot = await venue_accounts.latest(db, a)
     spec = _spot(snapshot, plan.symbol)
     require(_fields(entry, plan, spec) == fields, "conflict")
@@ -149,35 +167,34 @@ async def _process(db, state, a, pid, grant_id):
             or not armed(state, a, ctl) or plan.epoch != ctl.epoch):
         return
     require(user and user.is_active and a.allow_auto and state.exchange_runtime.leader, "disabled")
-    source = await _source(db, a.owner, plan.source_id)
-    require(release(source) == plan.source_release, "conflict")
-    entry = await _next(db, plan)
+    entry = await _granted_entry(db, plan)
     if not entry:
         return
-    if plan.source_release:
-        require(entry.detail.get("strategy_release") == str(plan.source_release)
-                and await approved_definition(db, source), "conflict")
     if entry.kind == "COPY_SELL":
         # Fetch actual fills and available funds before admitting an automated sale.
         await venue_accounts.sync(db, a)
     snapshot = await ready(db, state, a)
     fields = _fields(entry, plan, _spot(snapshot, plan.symbol))
     await submit(db, state, a, uuid5(pid, str(entry.sequence)), fields, plan_id=pid, sequence=entry.sequence)
+    # An immediate fill invalidates the balance of this member. Let the next
+    # sweep reconcile it before admitting another grant against the same funds.
+    return not fresh(await venue_accounts.latest(db, a))
 
 
-async def _cycle(db, state, a):
+async def _maintain(db, state, a):
+    """Always process outstanding orders and emergency stops before any portfolio reads."""
     user = await access.locked_user(db, a.owner)
     ctl = await db.get(Control, (a.owner, a.binding))
     # A restored halt or exit must never replay an automatic cancellation.
     if not user or not ctl or await recovery_gate.held(db, a):
-        return 0
+        return 0, ()
     if ctl.halted or state.settings.live_kill_switch:
         if not ctl.halted:
             from .venue_control import set_control
             await set_control(db, state, a, False)
-        return await drain(db, state, a)
+        return await drain(db, state, a), ()
     if not user.is_active:
-        return 0
+        return 0, ()
     plans = (await db.execute(scoped(Plan, a).with_only_columns(
         Plan.id, Plan.status, Plan.epoch, Plan.grant_id,
     ))).all()
@@ -194,21 +211,43 @@ async def _cycle(db, state, a):
             await db.rollback()
     ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
     if not armed(state, a, ctl) or not a.allow_auto:
-        return failures
-    active = [p for p in plans if p.status == "active" and p.epoch == ctl.epoch]
-    if active and a.private_stream:
+        return failures, ()
+    return failures, [p for p in plans if p.status == "active" and p.epoch == ctl.epoch]
+
+
+async def _refresh_member(db, state, a):
+    """Keep every trading balance in the owner's risk calculation current."""
+    if not a.has_reader or await recovery_gate.held(db, a):
+        return False
+    if a.private_stream:
+        # The stream worker owns both refreshes and receipt reconciliation.
         from .venue_streams import live_status
 
         if live_status(state, a)["phase"] != "live":
-            return failures
-    elif active:
+            return False
+    snapshot = await venue_accounts.latest(db, a)
+    if snapshot and "syncing" in snapshot.get("changes", ()):
+        return False
+    if a.private_stream:
+        return fresh(snapshot)
+    age = access.now() - ((snapshot or {}).get("synced_at") or 0)
+    changes = (snapshot or {}).get("changes", ())
+    if not snapshot or age >= MAX_AGE // 2 or "sync_failed" in changes or "resync_fill" in changes:
+        await venue_accounts.sync(db, a)
         snapshot = await venue_accounts.latest(db, a)
-        if not snapshot or access.now() - (snapshot.get("synced_at") or 0) >= 60:
-            await venue_accounts.sync(db, a)
+    # Catch-up can commit a valid prefix without reaching the latest balance.
+    # A real discrepancy still goes through the plan's normal blocking checks.
+    return bool(snapshot and snapshot.get("changes") != ["incomplete"])
+
+
+async def _dispatch(db, state, a, active):
+    failures = 0
     for selected in active:
         try:
-            await _process(db, state, a, selected.id, selected.grant_id)
+            refresh = await _process(db, state, a, selected.id, selected.grant_id)
             await db.commit()
+            if refresh:
+                return failures, True
         except VenueError:
             await db.rollback()
             await access.locked_user(db, a.owner)
@@ -220,27 +259,62 @@ async def _cycle(db, state, a):
                 audit(db, a, "plan_blocked", selected.id)
             await db.commit()
             failures += 1
-    return failures
+    return failures, False
 
 
 async def sweep(state):
     factory = state.db.session_factory
     try:
-        configured = {(a.owner, a.binding): a for a in configured_accounts() if a.has_reader}
+        configured = configured_accounts()
     except VenueError:
         return 0, 1
-    if not configured:
+    readers = {(a.owner, a.binding): a for a in configured if a.has_reader}
+    if not readers:
         return 0, 0
+    portfolios = defaultdict(list)
+    for a in configured:
+        portfolios[a.owner].append(a)
+    controlled = defaultdict(list)
     async with factory() as db:
         pairs = await db.execute(select(Control.owner, Control.binding).where(
-            Control.binding.in_([binding for _, binding in configured]),
+            Control.binding.in_([binding for _, binding in readers]),
         ))
-        accounts = [configured[pair] for pair in pairs if pair in configured]
+        for pair in pairs:
+            if pair in readers:
+                controlled[pair.owner].append(readers[pair])
     slots = asyncio.Semaphore(4)
 
-    async def run(account):
+    async def run(fn, account, *args):
         async with slots, factory() as db:
-            return await _cycle(db, state, account)
+            return await fn(db, state, account, *args)
 
-    results = await asyncio.gather(*(run(a) for a in accounts), return_exceptions=True)
-    return len(accounts), sum(1 if isinstance(result, BaseException) else result for result in results)
+    async def cycle(owner, accounts):
+        # The admission scope is the whole owner, not just bindings with a
+        # Control row. Finish sibling refreshes before preparing any signal.
+        results = await asyncio.gather(*(run(_maintain, a) for a in accounts), return_exceptions=True)
+        failures, active = 0, []
+        for a, result in zip(accounts, results, strict=True):
+            if isinstance(result, BaseException):
+                failures += 1
+                continue
+            count, plans = result
+            failures += count
+            if plans:
+                active.append((a, plans))
+        if not active:
+            return failures
+        members = venue_risk.members(portfolios[owner])
+        checks = await asyncio.gather(*(run(_refresh_member, a) for a in members.values()), return_exceptions=True)
+        if not all(ok is True for ok in checks):
+            return failures + sum(isinstance(ok, BaseException) for ok in checks)
+        # Serialize one owner's placements to avoid racing another member's
+        # sale sync or durable intent. Other owners continue independently.
+        for a, plans in active:
+            count, refresh = await run(_dispatch, a, plans)
+            failures += count
+            if refresh:
+                break
+        return failures
+
+    results = await asyncio.gather(*(cycle(uid, group) for uid, group in controlled.items()), return_exceptions=True)
+    return sum(map(len, controlled.values())), sum(1 if isinstance(r, BaseException) else r for r in results)

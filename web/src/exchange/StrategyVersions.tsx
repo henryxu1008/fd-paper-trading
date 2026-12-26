@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { IconRefresh, IconPlus } from "@tabler/icons-react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { useExchange } from "./data";
@@ -11,9 +12,9 @@ import { connectionText } from "./locales/connections";
 import { Loading } from "./ui";
 import { amount, signed, utc } from "./format";
 import { copyReason, localError, useT } from "./language";
-import { strategySummary } from "./strategyLabels";
+import { strategySummary, templateName } from "./strategyLabels";
 import { automationText } from "./locales/automation";
-import type { Portfolio, StrategySpec } from "./types";
+import type { CopyPlan, Portfolio, StrategySpec, Template } from "./types";
 import "./strategyVersions.css";
 
 type Version = StrategySpec & { version: number; digest: string; released: boolean; created_at: number };
@@ -132,9 +133,53 @@ function Signal({ row, url }: { row: Observation; url: string }) {
   </article>;
 }
 
-export function StrategyVersions({ id, user, editor }: {
-  id: string; user: Portfolio["user"]; editor: (options: CandidateEditor) => ReactNode;
-}) {
+type ArchivePage = {
+  items: { id: string; symbol: string; template: Template; version: number; started_at: number }[];
+  before: string | null;
+};
+type VersionProps = { user: Portfolio["user"]; editor: (options: CandidateEditor) => ReactNode };
+
+export function StrategyVersions({ plans, user, editor }: VersionProps & { plans: CopyPlan[] }) {
+  const t = useT(), w = automationText(t);
+  const [params, setParams] = useSearchParams();
+  const activeIds = plans.map(p => p.id);
+  const archive = useInfiniteQuery({
+    queryKey: ["exchange", "strategyArchive", user.id, activeIds],
+    initialPageParam: null as string | null,
+    queryFn: async ({ signal, pageParam }) => (await api.get<ArchivePage>("/exchange/strategies/archive",
+      { signal, params: { before: pageParam ?? undefined } })).data,
+    getNextPageParam: page => page.before,
+    retry: false, gcTime: 0,
+  });
+  const stopped = archive.data?.pages.flatMap(page => page.items).filter(p => !activeIds.includes(p.id)) ?? [];
+  const selected = params.get("plan") || activeIds[0] || stopped[0]?.id;
+  const choose = (plan: string) => setParams({ tab: "versions", plan });
+  const archived = stopped.some(p => p.id === selected);
+  return <>
+    {selected && <div className="strategy-picker">
+      <label htmlFor="strategy-plan">{w("choose")}</label>
+      <select id="strategy-plan" value={selected} onChange={e => choose(e.target.value)}>
+        {!archived && !activeIds.includes(selected) && <option value={selected}>{selected.slice(0, 8)}</option>}
+        {plans.map(p => <option key={p.id} value={p.id}>{p.symbol} · {p.template && templateName(p.template, t)} · {p.id.slice(0, 8)}</option>)}
+        {!!stopped.length && <optgroup label={w("archive")}>
+          {stopped.map(p => <option key={p.id} value={p.id}>
+            {p.symbol} · {templateName(p.template, t)} · v{p.version} · {p.id.slice(0, 8)} · {utc(p.started_at, true)} UTC
+          </option>)}
+        </optgroup>}
+      </select>
+      {!archived && !!stopped.length && <button className="outline" onClick={() => choose(stopped[0].id)}>{w("archive")}</button>}
+      {archive.hasNextPage && <button className="outline" disabled={archive.isFetching}
+        onClick={() => void archive.fetchNextPage()}>{w("olderPlans")}</button>}
+    </div>}
+    {archive.isError || archive.isPaused ? <Loading retry={() => void archive.refetch()} />
+      : archive.isPending && !selected && <Loading />}
+    {selected ? <StrategyHistory key={selected} id={selected} user={user} editor={editor} />
+      : archive.isSuccess && <div className="empty panel"><p>{w("createFirst")}</p>
+        <button className="primary" onClick={() => setParams({})}>{t("策略回测", "Backtest")}</button></div>}
+  </>;
+}
+
+function StrategyHistory({ id, user, editor }: VersionProps & { id: string }) {
   const t = useT(), w = automationText(t);
   const { unavailable, walletFailed, refresh } = useExchange();
   const url = "/exchange/strategies/" + encodeURIComponent(id);
@@ -157,6 +202,8 @@ export function StrategyVersions({ id, user, editor }: {
     {query.error && <p role="alert" className="down">{localError(query.error, t)}</p>}
     <Loading retry={query.isError || query.isPaused ? () => void query.refetch() : undefined} />
   </>;
+  const archived = data.status === "STOPPED";
+  const trial = archived ? null : data.shadow;
   const locked = busy || unavailable || walletFailed || query.isError || query.isPaused ||
     !["RUNNING", "PAUSED"].includes(data.status);
   const open = (operation: Operation, target: Version) => {
@@ -195,27 +242,27 @@ export function StrategyVersions({ id, user, editor }: {
         <div>
           <button className="outline" disabled={busy || query.isFetching} onClick={() => void query.refetch()}>
             <IconRefresh size={16} />{t("刷新", "Refresh")}</button>
-          <button className="primary" disabled={locked} onClick={() => setEditing(editing ? undefined : data.review_id)}>
-            <IconPlus size={16} />{editing ? w("cancel") : w("edit")}</button>
+          {!archived && <button className="primary" disabled={locked} onClick={() => setEditing(editing ? undefined : data.review_id)}>
+            <IconPlus size={16} />{editing ? w("cancel") : w("edit")}</button>}
         </div>
       </header>
-      <p>{w("activeShadow")}</p>
-      {data.published && <p className="gold">{w("published")}</p>}
-      {data.shadow && <p className="gold">{w("trial")} · v{data.shadow.version} · {amount(data.shadow.cash)} USDT
-        {" · "}{amount(data.shadow.quantity)} {current.symbol.replace(/USDT$/, "")} · {utc(data.shadow.last_bar, true)} UTC</p>}
-      {data.shadow?.selling && <p className="gold" role="status">{w("pendingExit")}</p>}
-      {data.shadow?.missed_at && <p className="gold" role="alert">{w("missed")} · {utc(data.shadow.missed_at, true)} UTC</p>}
+      <p>{w(archived ? "readOnly" : "activeShadow")}</p>
+      {!archived && data.published && <p className="gold">{w("published")}</p>}
+      {trial && <p className="gold">{w("trial")} · v{trial.version} · {amount(trial.cash)} USDT
+        {" · "}{amount(trial.quantity)} {current.symbol.replace(/USDT$/, "")} · {utc(trial.last_bar, true)} UTC</p>}
+      {trial?.selling && <p className="gold" role="status">{w("pendingExit")}</p>}
+      {trial?.missed_at && <p className="gold" role="alert">{w("missed")} · {utc(trial.missed_at, true)} UTC</p>}
       {notice && <p className="up" role="status">{notice}</p>}
       {(error || query.isError) && <p className="down" role="alert">{error || localError(query.error, t)}</p>}
       {[...data.versions].reverse().map(v => {
-        const active = data.current === v.version, shadow = data.shadow?.version === v.version;
+        const active = data.current === v.version, shadow = trial?.version === v.version;
         const operation = v.released ? "rollback" : "promote";
         return <article key={v.version} className="strategy-release">
-          <span className={active ? "up" : shadow ? "gold" : ""}>
-            {w(active ? "current" : shadow ? "trial" : v.released ? "previous" : "candidate")}</span>
+          <span className={active && !archived ? "up" : shadow ? "gold" : ""}>
+            {w(active ? (archived ? "lastVersion" : "current") : shadow ? "trial" : v.released ? "previous" : "candidate")}</span>
           <Summary version={v} />
-          {!active && <div>
-            <button className="outline" disabled={locked || (!shadow && (!!data.shadow || data.status !== "RUNNING"))}
+          {!archived && !active && <div>
+            <button className="outline" disabled={locked || (!shadow && (!!trial || data.status !== "RUNNING"))}
               onClick={() => open(shadow ? "stop" : "shadow", v)}>{w(shadow ? "stop" : "shadow")}</button>
             <button className="outline" disabled={locked || data.published}
               onClick={() => open(operation, v)}>{w(operation)}</button>
@@ -226,7 +273,7 @@ export function StrategyVersions({ id, user, editor }: {
         {data.changes.map((x, i) => <p key={i}>{utc(x.at, true)} UTC · {w(x.kind)} · v{x.version}</p>)}
       </details>}
     </section>
-    {editing && <>
+    {!archived && editing && <>
       <p className="gold">{editing !== data.review_id ? w("versionConflict") : w("useTest")}</p>
       {editor({ base: current, disabled: locked || editing !== data.review_id,
         save: draft => void send("versions", { template: draft.template, params: draft.params }, editing) })}
@@ -234,14 +281,14 @@ export function StrategyVersions({ id, user, editor }: {
     <section className="panel">
       <header><h2>{w("timeline")}</h2><span>4h · UTC</span></header>
       <p>{w("methodology")}</p>
-      {!data.observations.length && <p>{w("waiting")}</p>}
+      {!data.observations.length && <p>{w(archived ? "noSignals" : "waiting")}</p>}
       {data.observations.map(row => <Signal key={row.release + row.bar_end} row={row} url={url} />)}
       <header>
         {before && <button className="outline" onClick={() => setBefore(undefined)}>{w("latest")}</button>}
         {data.before && <button className="outline" onClick={() => setBefore(data.before!)}>{w("older")}</button>}
       </header>
     </section>
-    {review && <ConfirmRelease review={review} email={user.email} close={() => setReview(undefined)}
+    {!archived && review && <ConfirmRelease review={review} email={user.email} close={() => setReview(undefined)}
       disabled={locked || data.review_id !== review.review_id} submit={password => {
         const fields = { operation: review.operation, version: review.target.version };
         if (review.operation === "promote" || review.operation === "rollback") {
