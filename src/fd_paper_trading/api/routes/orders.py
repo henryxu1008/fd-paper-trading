@@ -84,7 +84,7 @@ async def place_order(
             400,
         )
     try:
-        order = await exec_service.place_order(
+        order, created = await exec_service.submit_order(
             session,
             account,
             payload.symbol,
@@ -97,12 +97,18 @@ async def place_order(
             execution_mode=payload.execution_mode,
         )
     except OrderRejected as exc:
-        status_code = 429 if exc.code == "rate_limited" else 400
+        status_code = {"rate_limited": 429, "idempotency_conflict": 409}.get(exc.code, 400)
         raise APIError(exc.code, exc.message, status_code) from exc
     await session.commit()
+    if not created:
+        # The lookup already loaded the fills. A retry has no new market
+        # observation that would justify evaluating other orders again.
+        return order
     # Re-fetch so fills are eager-loaded for the response (fills were added via
     # FK after the order was created, so the in-memory collection is not populated).
-    order = await OrderRepository(session).get_for_user(order.id, user.id)
+    order_id = order.id
+    session.expire(order)
+    order = await OrderRepository(session).get_for_user(order_id, user.id)
     assert order is not None
     # A new quote just arrived for this symbol: evaluate this account's resting
     # stops against it (design: 触发评估挂在"新报价到达"时点). Runs after commit
@@ -169,7 +175,7 @@ async def modify_order(
     if account is None:
         raise APIError("not_found", "Account not found", 404)
     try:
-        new_order = await exec_service.replace_order(
+        new_order, created = await exec_service.submit_replacement(
             session,
             account,
             order,
@@ -181,22 +187,25 @@ async def modify_order(
     except OrderRejected as exc:
         if exc.code == "rate_limited":
             status_code = 429
-        elif exc.code == "not_modifiable":
+        elif exc.code in ("not_modifiable", "idempotency_conflict"):
             status_code = 409
         else:
             status_code = 400
         raise APIError(exc.code, exc.message, status_code) from exc
     new_id = new_order.id
     await session.commit()
+    if not created:
+        return new_order
+    # Serialize the persisted precision and timestamps on the first response
+    # as well as on retries (this session uses expire_on_commit=False).
+    session.expire(new_order)
     old = await OrderRepository(session).get_for_user(order_id, user.id)
     refreshed = await OrderRepository(session).get_for_user(new_id, user.id)
     if old is not None:
         await _broadcast_order(request, user.id, old)
     assert refreshed is not None
     await _broadcast_order(request, user.id, refreshed)
-    out = OrderOut.model_validate(refreshed)
-    out.replaces_order_id = order_id
-    return out
+    return refreshed
 
 
 @router.get("/orders/{order_id}", response_model=OrderOut)

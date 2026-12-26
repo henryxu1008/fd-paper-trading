@@ -95,6 +95,11 @@ async def init_db(database: Database) -> None:
                 await migrate(conn, database.exchange_source)
                 return
         await conn.run_sync(Base.metadata.create_all)
+        if LocalExerciseBase.metadata in database.local_schemas and ExchangeBase.metadata not in database.local_schemas:
+            # Classic local paper has no Alembic marker. create_all skips existing tables.
+            from .order_lineage import install_unversioned
+
+            await conn.run_sync(install_unversioned)
         for schema in database.local_schemas:
             await conn.run_sync(schema.create_all)
         if ExchangeBase.metadata in database.local_schemas:

@@ -246,6 +246,8 @@ class Order(Base):
         ForeignKey("strategy_runs.id", ondelete="SET NULL"), nullable=True, index=True
     )
     client_order_id: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    # An order can be replaced only once. NULL denotes an ordinary or legacy submission.
+    replaces_order_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, unique=True, index=True)
     #: "paper" (default) | "paper_live" | "live". Snapshotted per order.
     execution_mode: Mapped[str | None] = mapped_column(String(20), nullable=True)
 

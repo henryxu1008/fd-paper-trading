@@ -3,6 +3,7 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -50,8 +51,7 @@ class OrderOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     triggered_at: datetime | None = None
-    #: Set only on a PATCH /orders/{id} response: the id of the order this one
-    #: replaced. Response-only (not persisted); absent everywhere else.
+    #: Original order of a persisted cancel-and-replace. Legacy rows have no link.
     replaces_order_id: uuid.UUID | None = None
     fills: list[FillOut] = []
 
@@ -91,14 +91,19 @@ class BarOut(BaseModel):
     volume: Decimal
 
 
+# A request ID is bound to the persisted terms. Reject values that would
+# round on insert and make the exact same request conflict on retry.
+OrderAmount = Annotated[Decimal, Field(gt=0, max_digits=20, decimal_places=8)]
+
+
 class OrderCreate(BaseModel):
     account_id: uuid.UUID
     symbol: str = Field(min_length=1, max_length=40)
     side: str
     order_type: str
-    quantity: Decimal = Field(gt=0)
-    limit_price: Decimal | None = Field(default=None, gt=0)
-    stop_price: Decimal | None = Field(default=None, gt=0)
+    quantity: OrderAmount
+    limit_price: OrderAmount | None = None
+    stop_price: OrderAmount | None = None
     client_order_id: str | None = Field(default=None, max_length=80)
     #: "paper" (default) or "live". Live requires the account gate and, today,
     #: rejects with live_runtime_unavailable because the runtime is not installed.
@@ -145,9 +150,9 @@ class OrderCreate(BaseModel):
 class OrderModify(BaseModel):
     """Partial amend of a resting order; unset fields keep the original value."""
 
-    quantity: Decimal | None = Field(default=None, gt=0)
-    limit_price: Decimal | None = Field(default=None, gt=0)
-    stop_price: Decimal | None = Field(default=None, gt=0)
+    quantity: OrderAmount | None = None
+    limit_price: OrderAmount | None = None
+    stop_price: OrderAmount | None = None
     client_order_id: str | None = Field(default=None, max_length=80)
     #: "paper" (default) or "live". Live requires the account gate and, today,
     #: rejects with live_runtime_unavailable because the runtime is not installed.
