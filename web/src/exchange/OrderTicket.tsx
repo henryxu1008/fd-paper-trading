@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { IconClockPause, IconInfoCircle } from "@tabler/icons-react";
 import Decimal from "decimal.js";
 import { ContractControls, percent } from "./ContractRisk";
 import { ProtectionFields, protectionError } from "./Protection";
 import { SpotControls, SpotHint } from "./SpotControls";
 import { executionError, instructions, standard } from "./spotExecution";
+import { directions, ticketSide } from "./routes";
 import { useExchange } from "./data";
 import { amount, fmt, period } from "./format";
 import { useT, productLabel } from "./language";
@@ -27,13 +28,15 @@ interface TicketProps {
   setLimit: (v?: string) => void;
 }
 
-function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, points, blocked }: TicketProps & {
+function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, points, positive, blocked }: TicketProps & {
   wallet: Portfolio;
   points: boolean;
+  positive: boolean;
 }) {
   const t = useT();
   const { run, stale, unavailable, busy, checking, placed } = useExchange();
-  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { search, hash } = useLocation();
   const [input, setQty] = useState("");
   const [byCash, setByCash] = useState(false);
   const [trigger, setTrigger] = useState<string>();
@@ -57,7 +60,6 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
   const spot = product === "spot";
   const futures = product === "futures";
   const options = product === "options";
-  const positive = params.get("side") !== (spot ? "sell" : options ? "put" : "short");
   const spotExit = spot && !positive && protect;
   useEffect(() => {
     if (spot && limit !== undefined) setProtect(false);
@@ -126,17 +128,10 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
       t("可用练习金不足。", "Insufficient practice funds.") : riskError;
   const visibleError = attempt ? invalid : contractError;
   const choose = (up: boolean) => {
-    const next = new URLSearchParams(params);
-    next.set("side", spot ? up ? "buy" : "sell" : options ? up ? "call" : "put" : up ? "long" : "short");
-    setParams(next, { replace: true });
-    setProtect(false);
-    setRisk({});
-    setTrigger(undefined);
-    setBracket(false);
-    setByCash(false);
-    setDraft(standard);
-    setAttempt(false);
-    setQty("");
+    if (up === positive) return;
+    const next = new URLSearchParams(search);
+    next.set("side", directions[product][up ? 0 : 1]);
+    navigate({ search: next.toString(), hash }, { replace: true });
   };
 
   useEffect(() => {
@@ -302,11 +297,12 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
 export default function OrderTicket(props: TicketProps) {
   const { product, market } = props;
   const t = useT();
-  const { pathname, search } = useLocation();
+  const { pathname, search, hash } = useLocation();
+  const side = ticketSide(product, search);
   const { signedIn, portfolio, refresh, walletFailed } = useExchange();
   const [points, setPoints] = useState(false);
   const options = product === "options";
-  const state = { from: pathname + search };
+  const state = { from: pathname + search + hash };
   return <section className="order-ticket panel" id="order" tabIndex={-1}>
     {!market.open && <div className="closed-banner"><IconClockPause size={17} />
       {market.source ? t("无有效报价，暂停撮合，可撤单。", "No current quote. Fills paused. Cancellation available.")
@@ -322,7 +318,8 @@ export default function OrderTicket(props: TicketProps) {
       <p>{t("登录后即可进行模拟交易", "Log in to practice trading")}</p>
       <Link className="primary" state={state} to="/login">{t("登录", "Log in")}</Link>
       <Link className="gold" state={state} to="/register">{t("没有账户？立即注册", "New here? Sign up")}</Link>
-    </div> : portfolio ? <OrderForm key={portfolio.user.id + product + market.symbol} {...props} wallet={portfolio} points={points} />
+    </div> : portfolio ? <OrderForm key={[portfolio.user.id, product, market.symbol, side, hash].join(":")}
+      {...props} wallet={portfolio} points={points} positive={side === directions[product][0]} />
       : <Loading retry={walletFailed ? refresh : undefined} />}
   </section>;
 }

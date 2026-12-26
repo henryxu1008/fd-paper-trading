@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAuth } from "../store/auth";
 import { ExchangeProvider } from "./data";
 import { quotes, wallet } from "./fixtures.testdata";
+import { MobileDock } from "./Navigation";
 import Terminal from "./Terminal";
 import { Wallet } from "./Wallet";
 import Leaders from "./Leaders";
@@ -31,12 +32,22 @@ let limits: DisciplineState;
 let market: Snapshot;
 let cache: QueryClient;
 
-function app(product: Product = "spot", initial?: string) {
+function HistoryControls() {
+  const navigate = useNavigate();
+  return <>
+    <button onClick={() => navigate(-1)}>Back</button>
+    <button onClick={() => navigate(1)}>Forward</button>
+    <MobileDock />
+  </>;
+}
+
+function app(product: Product = "spot", initial?: string, previous?: string) {
   const path = product === "spot" ? "trade" : product;
   return render(<QueryClientProvider client={cache}>
-    <MemoryRouter initialEntries={[initial || `/${path}/BTCUSDT`]}
+    <MemoryRouter initialEntries={previous && initial ? [previous, initial] : [initial || `/${path}/BTCUSDT`]}
       future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <ExchangeProvider>
+        {previous && <HistoryControls />}
         <Routes>
           <Route path={`/${path}/:symbol`} element={<Terminal product={product} />} />
           <Route path="/wallet" element={<Wallet />} />
@@ -83,6 +94,74 @@ describe("local trading experience", () => {
       expect(afterLogin(url)).toBe(url);
     for (const url of ["//outside.invalid", "https://outside.invalid/wallet", "/login", "/trade/..", "/wallet/../login", 1, null])
       expect(afterLogin(url)).toBe("/trade/BTCUSDT");
+  });
+
+  it.each([
+    ["futures", "short", "开空", "开多"], ["options", "put", "看跌", "看涨"], ["spot", "sell", "卖出", "买入"],
+  ] as const)("keeps the %s side at the dock and discards drafts on history changes", async (product, side, down, up) => {
+    const path = "/" + (product === "spot" ? "trade" : product) + "/BTCUSDT";
+    const deep = path + "?tf=1h&side=" + side + "#order";
+    app(product, deep, path);
+    await screen.findByRole("button", { name: down });
+    const quantity = () => screen.getByRole("textbox", { name: "数量 BTC" });
+    enter("数量 BTC", "0.001");
+    if (product === "futures") {
+      click("条件单");
+      enter("触发价格 USDT", "49000");
+    }
+    click("Back");
+    await waitFor(() => expect(button(up)).toHaveAttribute("aria-pressed", "true"));
+    expect(quantity()).toHaveValue("");
+    expect(screen.queryByRole("textbox", { name: "触发价格 USDT" })).toBeNull();
+    if (product !== "options") click("限价单");
+    enter("数量 BTC", "0.002");
+    click("Forward");
+    await waitFor(() => expect(button(down)).toHaveAttribute("aria-pressed", "true"));
+    expect(quantity()).toHaveValue("");
+    if (product !== "options") expect(button("市价单")).toHaveAttribute("aria-pressed", "true");
+    enter("数量 BTC", "0.001");
+    const dock = within(screen.getByRole("navigation", { name: "快捷导航" })).getByRole("link", { name: "交易" });
+    expect(dock).toHaveAttribute("href", deep);
+    fireEvent.click(dock);
+    expect(button(down)).toHaveAttribute("aria-pressed", "true");
+    expect(quantity()).toHaveValue("0.001");
+    expect(mock.post).not.toHaveBeenCalled();
+    if (product !== "spot") {
+      click("模拟" + down + " BTC");
+      await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+      expect(mock.post.mock.calls[0][1]).toMatchObject({ product, side: side.toUpperCase(), quantity: "0.001" });
+    }
+  });
+
+  it("clears a swipe preview when history changes direction", async () => {
+    const key = "fd-practice:" + account.user.id + ":swipe";
+    const proto = HTMLDialogElement.prototype;
+    const original = proto.showModal;
+    proto.showModal = function () { this.open = true; };
+    localStorage.setItem(key, "1");
+    try {
+      app("futures", "/futures/BTCUSDT?side=short", "/futures/BTCUSDT?side=long");
+      await screen.findByRole("button", { name: "开空" });
+      enter("数量 BTC", "0.001");
+      click("预览模拟订单");
+      expect(await screen.findByRole("dialog")).toBeVisible();
+      click("Back");
+      await waitFor(() => expect(button("开多")).toHaveAttribute("aria-pressed", "true"));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("");
+      expect(mock.post).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(key);
+      proto.showModal = original;
+    }
+  });
+
+  it("distinguishes an executable public book from verified depth time", async () => {
+    market = { ...quotes, source: "public", markets: [{ ...quotes.markets[0],
+      source: "binance_spot", depth_event_at: null }] };
+    app();
+    expect(await screen.findByText(/盘口时间未核实/)).toBeVisible();
+    expect(button("模拟买入 BTC")).toBeEnabled();
   });
 
   it("disables both directions of a futures opening during a break", async () => {

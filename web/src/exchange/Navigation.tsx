@@ -22,13 +22,13 @@ export function Bell() {
 
 export function MobileDock() {
   const t = useT();
-  const { pathname } = useLocation();
+  const { pathname, search, hash } = useLocation();
   const trading = /^\/(trade|futures|options)\//.test(pathname);
   if (["/login", "/register", "/recover"].includes(pathname)) return null;
   return <nav className="mobile-dock" aria-label={t("快捷导航", "Quick navigation")}>
     <NavLink to="/"><IconHome />{t("首页", "Home")}</NavLink>
     <NavLink to="/markets"><IconTrendingUp />{t("行情", "Markets")}</NavLink>
-    <NavLink to={trading ? pathname : "/trade/BTCUSDT"}><IconChartCandle />{t("交易", "Trade")}</NavLink>
+    <NavLink to={trading ? { pathname, search, hash } : "/trade/BTCUSDT"}><IconChartCandle />{t("交易", "Trade")}</NavLink>
     <NavLink to="/messages"><IconBell />{t("消息", "Inbox")}<Badge /></NavLink>
     <NavLink to="/wallet"><IconWallet />{t("钱包", "Wallet")}</NavLink>
   </nav>;

@@ -32,6 +32,15 @@ export const pages = {
 };
 export const products: Record<Product, string> = { spot: "/trade", futures: "/futures", options: "/options" };
 
+export const directions = {
+  spot: ["buy", "sell"], futures: ["long", "short"], options: ["call", "put"],
+} as const;
+
+export function ticketSide(product: Product, search: string) {
+  const [up, down] = directions[product];
+  return new URLSearchParams(search).get("side")?.toLowerCase() === down ? down : up;
+}
+
 // The login return allowlist comes from the same route map as the router. Never redirect
 // to another origin or the sign-in form, even if the stored router state is malformed.
 export function afterLogin(from: unknown) {

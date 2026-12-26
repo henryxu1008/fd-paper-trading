@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { registerForExchange } from "./exchangeRegistration";
 
 // WebKit and desktop Chromium don't both expose a constructible Touch.
 async function swipe(rail: Locator, dx: number, dy = 0, cancel = false) {
@@ -17,17 +18,13 @@ async function swipe(rail: Locator, dx: number, dy = 0, cancel = false) {
   }, { dx, dy, cancel });
 }
 
-test("swipes preview only and reconnecting requires a new confirmation", async ({ page, context }, info) => {
+test("swipes require fresh confirmation and the dock preserves the chosen direction", async ({ page, context }, info) => {
   const orders: unknown[] = [];
   const endpoint = "/api/v1/exchange/orders";
   page.on("request", request => {
     if (request.method() === "POST" && request.url().endsWith(endpoint)) orders.push(request.postDataJSON());
   });
-  await page.goto("/register");
-  await page.getByLabel("邮箱", { exact: true }).fill("device-" + crypto.randomUUID() + "@example.invalid");
-  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
-  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await registerForExchange(page, "/register", crypto.randomUUID());
   await page.goto("/mobile");
   const setting = page.getByRole("checkbox", { name: "启用滑动和订单预览" });
   await expect(setting).not.toBeChecked();
@@ -77,4 +74,31 @@ test("swipes preview only and reconnecting requires a new confirmation", async (
   expect((await result).ok()).toBeTruthy();
   await expect(dialog).toHaveCount(0);
   expect(orders).toEqual([expect.objectContaining({ symbol: "BTCUSDT", quantity: "0.01", request_id: expect.any(String) })]);
+
+  if (info.project.use.isMobile) {
+    const trade = page.getByRole("navigation", { name: "快捷导航" }).getByRole("link", { name: "交易" });
+    for (const [product, side, down, up] of [
+      ["futures", "short", "开空", "开多"], ["options", "put", "看跌", "看涨"],
+    ]) {
+      const url = "/" + product + "/BTCUSDT?tf=1h&side=" + side + "#order";
+      await page.goto(url);
+      const chosen = ticket.getByRole("button", { name: down, exact: true });
+      await expect(chosen).toHaveAttribute("aria-pressed", "true");
+      await size.fill("0.001");
+      // Close the mobile keyboard. The dock is hidden while a field has focus.
+      await size.blur();
+      await expect(trade).toHaveAttribute("href", url);
+      await trade.click();
+      await expect(page).toHaveURL(url);
+      await expect(chosen).toHaveAttribute("aria-pressed", "true");
+      await expect(size).toHaveValue("0.001");
+      await ticket.getByRole("button", { name: up, exact: true }).click();
+      await expect(size).toHaveValue("");
+      await preview.click();
+      await expect(size).toHaveAttribute("aria-invalid", "true");
+      await expect(ticket.getByRole("alert")).toContainText("请输入正数");
+      await expect(dialog).toHaveCount(0);
+    }
+    expect(orders).toHaveLength(1);
+  }
 });
