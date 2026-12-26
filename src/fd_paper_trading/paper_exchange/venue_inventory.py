@@ -10,7 +10,7 @@ from .venue_client import VenueError
 from .venue_control import Plan, VenueOrder, scoped
 
 
-async def inventory(db, account, snapshot, symbol, *, selling=None, quantity=0):
+async def inventory(db, account, snapshot, symbol, *, selling=None, quantity=0, exclude=None):
     """Return the unallocated baseline for new plans, or validate a proposed sale."""
     asset = symbol.removesuffix("USDT")
     balance = next((b for b in snapshot["balances"] if b["asset"] == asset), None)
@@ -24,6 +24,9 @@ async def inventory(db, account, snapshot, symbol, *, selling=None, quantity=0):
     orders = scoped(VenueOrder, account).where(
         VenueOrder.plan_id.in_([p.id for p in plans]), VenueOrder.status != "rejected",
     )
+    if exclude is not None:
+        # Only the current, as yet untransmitted intent has no remote identity.
+        orders = orders.where(VenueOrder.request_id != exclude)
     by_order = defaultdict(list)
     data = VenueEvent.data
     for fill in await db.scalars(select(data).where(

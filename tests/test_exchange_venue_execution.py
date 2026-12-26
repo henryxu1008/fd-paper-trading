@@ -326,14 +326,14 @@ async def test_swap_position_guard_and_reduce_only_during_failed_sync(armed):
     assert v.client_stub.place.await_args.args[1]["reduce_only"] is True
 
 
-async def signal(v, source, *, side="BUY", age=0):
+async def signal(v, source, *, side="BUY", age=0, sample_age=None):
     async with v.state.db.session_factory() as db:
         w = await db.get(Wallet, v.uid)
         w.sequence += 1
         db.add(Entry(user_id=v.uid, sequence=w.sequence, kind="COPY_" + side, amount=0,
                      balance=w.available, occurred_at=access.now() - age,
                      detail=dict(symbol="BTCUSDT", copy_id=str(source), strategy_release=str(source),
-                                 source="public", sample=access.now() - age,
+                                 source="public", sample=access.now() - (age if sample_age is None else sample_age),
                                  price="50000", quantity="0.001")))
         await db.commit()
 

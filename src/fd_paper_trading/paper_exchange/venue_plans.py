@@ -1,47 +1,28 @@
 """Explicit signal grants for public-quote sources. Grants are scoped to the current activation."""
 import asyncio
 from collections import defaultdict
-from decimal import ROUND_DOWN
 from uuid import uuid4, uuid5
 
 from sqlalchemy import select
-from sqlalchemy.orm import lazyload
 
-from . import access, recovery_gate, strategies, venue_accounts, venue_linked, venue_risk
-from .models import CopyPlan, Entry, Wallet
+from . import access, recovery_gate, venue_accounts, venue_linked, venue_risk, venue_signals
+from .models import CopyPlan, Wallet
 from .strategy_decisions import approved_definition, release
 from .venue_adapter import DEFAULT_SPOT
-from .venue_client import VenueError
+from .venue_client_transport import VenueError, require
 from .venue_config import configured_accounts
 from .venue_inventory import inventory
 from .venue_control import MAX_AGE, Control, Plan, VenueOrder, armed, audit, fresh, ready, scoped
-from .venue_orders import amount, drain, manage, release_unsent, require, submit
-
-
-def kind(source):
-    return {"trader": "copy", "strategy": "strategy", "bot": "bot", "copy": "copy"}[strategies.origin(source)]
+from .venue_orders import drain, manage, release_unsent, submit
 
 
 async def sources(db, owner):
     rows = await db.scalars(select(CopyPlan).where(
         CopyPlan.user_id == owner, CopyPlan.status == "RUNNING", CopyPlan.symbol.in_(DEFAULT_SPOT),
     ))
-    return [{"id": row.id, "kind": kind(row), "name": row.leader, "symbol": row.symbol,
+    return [{"id": row.id, "kind": venue_signals.kind(row), "name": row.leader, "symbol": row.symbol,
              "source_release": release(row), "version": row.spec.get("version", 1) if release(row) else None}
             for row in rows]
-
-
-async def _source(db, owner, sid, *, selling=False):
-    row = await db.scalar(select(CopyPlan).options(lazyload("*")).where(
-        CopyPlan.user_id == owner, CopyPlan.id == sid,
-    ).execution_options(populate_existing=True))
-    require(row and row.symbol in DEFAULT_SPOT, "disabled")
-    # New grants always require RUNNING. Only an existing strategy grant
-    # can follow a signal while its paper position is still being sold.
-    require(row.status == "RUNNING" or (
-        selling and row.status == "SELLING" and row.reason == "SIGNAL" and strategies.origin(row) == "strategy"
-    ), "disabled")
-    return row
 
 
 async def authorize(db, state, a, request_id, source_id, budget, *, resume=False, source_release=None):
@@ -63,13 +44,13 @@ async def authorize(db, state, a, request_id, source_id, budget, *, resume=False
         )), "conflict")
     # Lock the local writer only for the watermark, never during a network call.
     sequence = await db.scalar(select(Wallet.sequence).where(Wallet.user_id == a.owner).with_for_update())
-    source = await _source(db, a.owner, source_id)
+    source = await venue_signals.source_for_grant(db, a.owner, source_id)
     require(source_release == release(source) and await approved_definition(db, source, initialize=True), "conflict")
     if not plan:
         baseline = await inventory(db, a, snapshot, source.symbol)
         plan = Plan(id=request_id, owner=a.owner, binding=a.binding, source_id=source.id,
-                    kind=kind(source), symbol=source.symbol, budget=budget, inventory_floor=baseline)
-    require(plan.symbol == source.symbol and plan.kind == kind(source), "conflict")
+                    kind=venue_signals.kind(source), symbol=source.symbol, budget=budget, inventory_floor=baseline)
+    require(plan.symbol == source.symbol and plan.kind == venue_signals.kind(source), "conflict")
     if resume:
         await release_unsent(db, a, plan.id)
     remaining = budget - (plan.used or 0)
@@ -96,69 +77,6 @@ async def change(db, state, a, plan_id, action, session_id, *, source_release=No
         raise VenueError("unconfirmed")
 
 
-def _fields(entry, plan, spec):
-    data = entry.detail
-    now = access.now()
-    require(data.get("source") == "public" and data.get("symbol") == plan.symbol
-            and 0 <= now - entry.occurred_at <= 60 and type(data.get("sample")) is int
-            and 0 <= now - data["sample"] <= 60, "stale")
-    buy = entry.kind == "COPY_BUY"
-    # Round size down, and price toward the safer side of the requested limit.
-    tick, step = amount(spec["tick"]), amount(spec["step"])
-    price = amount(data["price"])
-    units = (price / tick).to_integral_value(rounding=ROUND_DOWN)
-    if not buy and units * tick < price:
-        units += 1
-    size = (amount(data["quantity"]) // step) * step
-    require(size > 0, "limit")
-    return dict(product="spot", symbol=plan.symbol, price=format(units * tick, "f"),
-                quantity=format(size, "f"), side="BUY" if buy else "SELL", reduce_only=False,
-                leverage="1", margin_mode="cash", position_mode="net")
-
-
-async def _next(db, plan):
-    return await db.scalar(select(Entry).where(
-        Entry.user_id == plan.owner, Entry.sequence > plan.cursor,
-        Entry.kind.in_(("COPY_BUY", "COPY_SELL")), Entry.detail["copy_id"].astext == str(plan.source_id),
-    ).order_by(Entry.sequence).limit(1))
-
-
-async def _granted_entry(db, plan):
-    # A sell crossover may wait for bids without producing a ledger entry.
-    # Preserve its grant and cursor. When depth returns follow each real
-    # COPY_SELL leg, never allow a queued buy during this exit.
-    entry = await _next(db, plan)
-    selling = entry is None or (entry.kind == "COPY_SELL" and entry.detail.get("reason") == "SIGNAL")
-    source = await _source(db, plan.owner, plan.source_id, selling=selling)
-    require(plan.symbol == source.symbol and plan.kind == kind(source), "conflict")
-    require(release(source) == plan.source_release, "conflict")
-    if entry and plan.source_release:
-        require(entry.detail.get("strategy_release") == str(plan.source_release)
-                and await approved_definition(db, source), "conflict")
-    return entry
-
-
-async def active_signal(db, a, ctl, pid, sequence, fields):
-    plan = await db.get(Plan, pid, populate_existing=True)
-    require(plan and a.allow_auto and plan.owner == a.owner and plan.binding == a.binding
-            and plan.epoch == ctl.epoch and plan.status == "active", "disabled")
-    entry = await _granted_entry(db, plan)
-    require(entry and entry.sequence == sequence, "conflict")
-    snapshot = await venue_accounts.latest(db, a)
-    spec = _spot(snapshot, plan.symbol)
-    require(_fields(entry, plan, spec) == fields, "conflict")
-    # The cursor commits atomically with the order reservation.
-    plan.cursor = sequence
-    return plan
-
-
-def _spot(snapshot, symbol):
-    for spec in snapshot["instruments"]:
-        if spec["product"] == "spot" and spec["symbol"] == symbol:
-            return spec
-    raise VenueError("unsupported")
-
-
 async def _process(db, state, a, pid, grant_id):
     user = await access.locked_user(db, a.owner)
     ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
@@ -167,14 +85,14 @@ async def _process(db, state, a, pid, grant_id):
             or not armed(state, a, ctl) or plan.epoch != ctl.epoch):
         return
     require(user and user.is_active and a.allow_auto and state.exchange_runtime.leader, "disabled")
-    entry = await _granted_entry(db, plan)
+    entry = await venue_signals.granted_entry(db, plan)
     if not entry:
         return
     if entry.kind == "COPY_SELL":
         # Fetch actual fills and available funds before admitting an automated sale.
         await venue_accounts.sync(db, a)
     snapshot = await ready(db, state, a)
-    fields = _fields(entry, plan, _spot(snapshot, plan.symbol))
+    fields = venue_signals.fields(entry, plan, snapshot)
     await submit(db, state, a, uuid5(pid, str(entry.sequence)), fields, plan_id=pid, sequence=entry.sequence)
     # An immediate fill invalidates the balance of this member. Let the next
     # sweep reconcile it before admitting another grant against the same funds.

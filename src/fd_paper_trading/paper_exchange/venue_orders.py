@@ -1,82 +1,18 @@
 """Explicitly authorized real orders. No fallback to simulated fills or to another venue."""
-from decimal import Decimal, InvalidOperation, ROUND_UP, localcontext
+from decimal import Decimal, localcontext
 from uuid import UUID, uuid5
 
 from sqlalchemy import String, cast, func, select
 
-from . import access, order_history, recovery_gate, venue_accounts, venue_amend, venue_linked, venue_native, venue_risk
+from . import access, order_history, recovery_gate, venue_accounts, venue_amend, venue_linked, venue_native, venue_risk, venue_signals
 from .execution import TERMINAL, merge_receipt
-from .venue_client_transport import GrantExpired, VenueError
+from .venue_client_transport import GrantExpired, VenueError, require
 from .venue_inventory import inventory
+from .venue_terms import amount, instrument, same_terms, valuation
 from .venue_control import (
     DENIED, Control, Plan, VenueOrder, armed, audit, execution_enabled, guard_identity, invalidate_access,
     fresh, operator, permit, ready, require_fresh_stream, scoped, target, verify,
 )
-
-
-def require(value, code="invalid"):
-    if not value:
-        raise VenueError(code)
-
-
-def amount(value):
-    try:
-        n = Decimal(str(value))
-    except (ValueError, InvalidOperation):
-        raise VenueError("invalid") from None
-    require(n.is_finite() and n > 0 and -18 <= n.adjusted() <= 18)
-    return n
-
-
-def instrument(snapshot, fields):
-    for item in snapshot.get("instruments", []):
-        if all(item.get(k) == fields[k] for k in ("symbol", "product", "margin_mode", "position_mode")):
-            require(amount(fields["leverage"]) == amount(item["leverage"]), "stale")
-            return item
-    raise VenueError("unsupported")
-
-
-def same_terms(current, rules):
-    require(rules and rules["symbol"] == current["symbol"], "conflict")
-    for field in ("tick", "step", "minimum", "min_notional", "contract_size"):
-        default = "1" if field == "contract_size" else "0"
-        require(Decimal(current.get(field) or default) == Decimal(rules.get(field, default)), "conflict")
-
-
-def valuation(a, fields, snapshot):
-    """Size contracts in native units. Never switch account margin or position mode."""
-    require(a.adapter.supports(fields["product"], fields["symbol"]), "unsupported")
-    spec = instrument(snapshot, fields)
-    qty, price = amount(fields["quantity"]), amount(fields["price"])
-    require(fields["position_mode"] == "net", "unsupported")
-    require(qty >= amount(spec["minimum"]) and qty % amount(spec["step"]) == 0)
-    require(price % amount(spec["tick"]) == 0)
-    size = qty * amount(spec["contract_size"])
-    require(size * price >= Decimal(spec.get("min_notional") or "0"), "limit")
-    reducing = fields["reduce_only"]
-    if fields["product"] == "swap":
-        require(a.allow_swap and a.venue == "okx" and fields["margin_mode"] in ("isolated", "cross"), "disabled")
-        positions = [p for p in snapshot["positions"] if p["symbol"] == fields["symbol"]
-                     and p["margin_mode"] == fields["margin_mode"]]
-        if reducing:
-            # The venue's reduce-only instruction remains mandatory, including
-            # when the last known position has changed since the snapshot.
-            side = "LONG" if fields["side"] == "SELL" else "SHORT"
-            require(any(p["side"] == side and qty <= amount(p["quantity"]) for p in positions), "limit")
-        else:
-            require(amount(fields["leverage"]) <= a.max_leverage, "limit")
-            for p in snapshot["positions"]:
-                require(p.get("margin_ratio") and amount(p["margin_ratio"]) > Decimal("1.2"), "limit")
-    else:
-        require(not reducing and fields["margin_mode"] == "cash" and amount(fields["leverage"]) == 1)
-    if "native" in fields:
-        price = venue_native.validate(fields, spec)
-    if not reducing:
-        mark = amount(spec["mark_price"])
-        require(abs(price - mark) <= mark * Decimal("0.05"), "limit")
-    value = (size * price).quantize(Decimal("0.00000001"), rounding=ROUND_UP)
-    require(value <= a.max_order, "limit")
-    return value
 
 
 async def reserve(db, state, a, fields, snapshot, plan):
@@ -176,8 +112,7 @@ async def submit(db, state, a, rid, fields, *, session_id=None, plan_id=None, se
             venue_native.feature(rules, fields["native"]["kind"])
     plan = None
     if plan_id:
-        from .venue_plans import active_signal
-        plan = await active_signal(db, a, ctl, plan_id, sequence, fields)
+        plan = await venue_signals.reserve_signal(db, a, ctl, plan_id, sequence, fields, snapshot)
     else:
         require(session_id is not None, "permissions")
     value = await reserve(db, state, a, fields, snapshot, plan)
@@ -233,25 +168,23 @@ async def _dispatch_check(db, state, a, order, epoch, session_id):
     await relock(db, state, a, session_id)
     ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
     require(armed(state, a, ctl) and ctl.epoch == epoch, "disabled")
-    if order.plan_id:
-        plan = await db.get(Plan, order.plan_id, populate_existing=True)
-        require(plan and plan.status == "active" and plan.epoch == epoch
-                and str(plan.grant_id) == (order.routing or {}).get("grant_id"), "disabled")
-        if plan.kind == "strategy":
-            from .strategy_decisions import approved_definition, release
-            from .venue_plans import _source
-
-            source = await _source(db, a.owner, plan.source_id, selling=order.fields["side"] == "SELL")
-            require(plan.source_release and release(source) == plan.source_release and await approved_definition(db, source)
-                    and str(plan.source_release) == (order.routing or {}).get("source_release"), "disabled")
+    signal = None
+    # Automatic grants are for spot signals. They cannot take the manual
+    # reduce-only path, which intentionally omits new-risk admission.
+    require(not order.plan_id or not order.fields["reduce_only"], "conflict")
     if not order.fields["reduce_only"]:
-        require(fresh(await venue_accounts.latest(db, a)), "stale")
+        snapshot = await venue_accounts.latest(db, a)
+        require(fresh(snapshot), "stale")
+        if order.plan_id:
+            signal = await venue_signals.dispatch_signal(db, a, ctl, order, snapshot)
         own = {order.request_id}
         if (order.routing or {}).get("peer"):
             own.add(UUID(order.routing["peer"]))
         admission = await venue_risk.admit(db, state, a, dispatch=own)
     await db.commit()
     require(operator(state) and order.busy_until > access.now(), "disabled")
+    if signal is not None:
+        venue_signals.check_age(signal)
     if not order.fields["reduce_only"]:
         # An amendment retains the original order's daily charge.
         admission.verify(state, created_at=None if venue_amend.pending(order) else order.created_at)
