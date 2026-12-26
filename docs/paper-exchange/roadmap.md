@@ -63,7 +63,7 @@
 | 10 | V5.5.4 | 合成盘休市期间允许的减仓共享收盘深度，重新开市并产生新盘口后才补充 | [休市撮合](../../tests/unit/test_exchange_feeds.py) |
 | 11 | V5.5.4 | [恢复核验](./operations-resilience.md#恢复后的交易限制)展示已移除的绑定。仅证据齐全的只读记录允许本人复核归档 | [隔离恢复](../../tests/test_exchange_recovery_gate.py)、[账户页](../../web/src/exchange/Venues.test.tsx) |
 | 12 | V5.5.4 | 连续推进的历史补账保持限制并显示进度，真实故障仍计入连续失败 | [组合风控](../../tests/test_exchange_portfolio_risk.py) |
-| 13–15 | V5.5.4 | 撤余量后保留子仓强平提示，详情变动后重验当前账户列表，委托和成交价使用报价币 | [订单汇总](../../tests/test_exchange_order_center.py)、[订单界面](../../web/src/exchange/OrderCenter.test.tsx) |
+| 13–15 | V5.5.4 | 撤余量后保留子仓强平提示，详情变动后重验当前账户列表，委托和成交价使用报价币 | [订单汇总](../../tests/test_exchange_order_center.py)、[订单界面](../../web/src/exchange/OrderCenter.test.tsx)、[浏览器回执](../../web/e2e/order-receipts.flow.ts) |
 
 ## V3.5 至 V4.5 交付计划
 

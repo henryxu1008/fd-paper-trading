@@ -183,11 +183,10 @@ async def _dispatch_check(db, state, a, order, epoch, session_id):
         admission = await venue_risk.admit(db, state, a, dispatch=own)
     await db.commit()
     require(operator(state) and order.busy_until > access.now(), "disabled")
-    if signal is not None:
-        venue_signals.check_age(signal)
     if not order.fields["reduce_only"]:
         # An amendment retains the original order's daily charge.
         admission.verify(state, created_at=None if venue_amend.pending(order) else order.created_at)
+    return signal
 
 
 async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=None, session_id=None):
@@ -217,12 +216,18 @@ async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=N
     try:
         # Rotation or expiry during the durable intent commit invalidates the
         # reviewed credential set. A local refusal is not an ambiguous send.
+        signal = None
         if operation in ("place", "amend"):
-            await _dispatch_check(db, state, a, order, epoch, session_id)
+            signal = await _dispatch_check(db, state, a, order, epoch, session_id)
         if operation == "cancel":
             require(execution_enabled(state), "disabled")
         require(permit(state, target(a.owner, a.id)) == permit(state, a), "conflict")
         require(not runtime.retired and runtime.lease == lease and (not runtime.scheduler or runtime.leader), "disabled")
+        # Reading the final configuration can cross a clock boundary too.
+        # No further lookup or await may intervene before invoking place().
+        if operation == "place" and order.plan_id:
+            require(signal is not None, "conflict")
+            venue_signals.check_age(signal)
         sent = True
         if operation == "place":
             reply = await client.place(order.client_id, order.fields)

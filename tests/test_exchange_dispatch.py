@@ -139,3 +139,30 @@ async def test_signal_lifetime_at_last_commit(armed, monkeypatch, age, sample_ag
         assert counts == (1, 1)
         v.client_stub.place.assert_not_awaited()
         await assert_refused(v)
+
+
+async def test_signal_can_expire_during_final_configuration_read(armed, monkeypatch):
+    v = armed
+    now = access.now()
+    monkeypatch.setattr(access, "now", lambda: now)
+    source, _ = await authorize_plan(v, "bot")
+    await signal(v, source, age=60, sample_age=59)
+    check, target = venue_orders._dispatch_check, venue_orders.target
+    delayed = False
+
+    def reload(*args):
+        nonlocal now, delayed
+        now += 1
+        delayed = True
+        return target(*args)
+
+    async def after_commit(*args, **kwargs):
+        original = await check(*args, **kwargs)
+        monkeypatch.setattr(venue_orders, "target", reload)
+        return original
+
+    monkeypatch.setattr(venue_orders, "_dispatch_check", after_commit)
+    assert await venue_plans.sweep(v.state) == (1, 1)
+    assert delayed
+    v.client_stub.place.assert_not_awaited()
+    await assert_refused(v)
