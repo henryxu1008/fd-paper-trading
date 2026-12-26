@@ -41,7 +41,7 @@ def migrated_db(tmp_path_factory) -> sqlite3.Connection:
     db = tmp_path_factory.mktemp("mig") / "schema.db"
     env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db}"}
     proc = subprocess.run(
-        [str(REPO / ".venv/bin/python"), "-m", "alembic", "upgrade", "head"],
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
         cwd=str(REPO), env=env, capture_output=True, text=True,
     )
     assert proc.returncode == 0, f"alembic upgrade head 失败：\n{proc.stderr[-2000:]}"

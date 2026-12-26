@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select, text
 
 from fd_paper_trading.paper_exchange import (
-    access, migrate, strategy_attribution, strategy_decisions, strategy_versions, venue_plans,
+    access, copying, migrate, strategy_attribution, strategy_decisions, strategy_versions, venue_plans,
 )
 from fd_paper_trading.paper_exchange.leaders import STEP
 from fd_paper_trading.paper_exchange.models import CopyPlan, Entry, Wallet
@@ -407,7 +407,7 @@ async def test_candidate_rejects_invalid_code_published_switch_and_stale_paralle
         assert len(records) == 3 and all("current_password" not in str(r.command) for r in records)
 
 
-async def grant_source(v, monkeypatch, *, cross=False):
+async def grant_source(v, monkeypatch, *, cross=False, copy=False):
     # Same deterministic local candles, with the production source label for
     # exercising the grant check. The exchange transport is an AsyncMock.
     class FixtureTape(SyntheticTape):
@@ -433,28 +433,51 @@ async def grant_source(v, monkeypatch, *, cross=False):
 
         monkeypatch.setattr(tape, "frame", fixed)
         spec = dict(SPOT, step="0.0005", minimum="0.0005")
-        result = await command(v, "/strategies", symbol="BTCUSDT", budget="500", quoted_at=v.clock.now,
-                               template="sma_cross", params=dict(fast=1, slow=2, quantity=0.001))
-        path = "/strategies/" + result["id"]
+        if copy:
+            example = copying.example
+
+            async def trades(tape, leader, end):
+                if leader != "atlas":
+                    return await example(tape, leader, end)
+                buy = end == start_bar + STEP
+                return dict(template="sma_cross", position="0.02" if buy else "0", delta="0.02" if buy else "-0.02")
+
+            monkeypatch.setattr(copying, "example", trades)
+            result = await command(v, "/copies", leader="atlas", budget="500", mirror=False, quoted_at=v.clock.now)
+            path = "/copies/" + result["id"]
+        else:
+            result = await command(v, "/strategies", symbol="BTCUSDT", budget="500", quoted_at=v.clock.now,
+                                   template="sma_cross", params=dict(fast=1, slow=2, quantity=0.001))
+            path = "/strategies/" + result["id"]
     else:
         spec = dict(SPOT, mark_price=str(tape.frame("BTCUSDT", now).quote.ask))
         path = await start(v)
     v.client_stub.read.return_value["instruments"] = [spec]
     v.client_stub.preflight.side_effect = lambda _: spec
-    await candidate(v, path)
+    if not copy:
+        await candidate(v, path)
     await rehearse(v)
     await post(v, "sync")
     await post(v, "arm", YES)
     [source] = (await page(v))["sources"]
     grant = dict(YES, source_id=source["id"], request_id=str(uuid4()), budget="150")
-    await post(v, "plans", grant, 409)
-    await post(v, "plans", dict(grant, source_release=source["source_release"]))
+    if not copy:
+        await post(v, "plans", grant, 409)
+        grant["source_release"] = source["source_release"]
+    await post(v, "plans", grant)
     return path, grant["request_id"], source["source_release"], now - now % tape.tick
 
 
-async def test_existing_grant_waits_for_bids_and_follows_each_partial_strategy_sale(account, monkeypatch):
+@pytest.mark.parametrize("copy,manual_stop", [(True, False), (False, False), (True, True)],
+                         ids=["copy", "strategy", "copy-stopped"])
+async def test_existing_grant_waits_for_bids_and_follows_each_partial_sale(account, monkeypatch, copy, manual_stop):
     v = account
-    path, _, _, now = await grant_source(v, monkeypatch, cross=True)
+    path, _, _, now = await grant_source(v, monkeypatch, cross=True, copy=copy)
+
+    async def source_status():
+        async with v.state.db.session_factory() as db:
+            return (await db.get(CopyPlan, UUID(path.split("/")[-1]))).status
+
     paper = v.state.exchange_sweeper.sweep
     v.clock.now = now
     await paper()
@@ -478,16 +501,29 @@ async def test_existing_grant_waits_for_bids_and_follows_each_partial_strategy_s
     # Real worker order: paper may be SELLING without having emitted a
     # ledger entry. The existing grant must survive the quiet interval.
     await paper()
-    assert (await history(v, path))["status"] == "SELLING"
+    assert await source_status() == "SELLING"
     assert await venue_plans.sweep(v.state) == (1, 0)
     assert (await desk(v))["plans"][0]["status"] == "active"
     assert v.client_stub.place.await_count == 1
+
+    if manual_stop:
+        await command(v, path, operation="stop")
+        assert await source_status() == "EXITING"
+        assert await venue_plans.sweep(v.state) == (1, 1)
+        assert (await desk(v))["plans"][0]["status"] == "paused"
+        bids.append(dict(price="50000", quantity="0.001"))
+        v.clock.now += tape.tick
+        await paper()
+        assert await source_status() == "STOPPED"
+        assert await venue_plans.sweep(v.state) == (1, 0)
+        v.client_stub.place.assert_awaited_once()
+        return
 
     bids.append(dict(price="50000", quantity="0.0005"))
     for order, status in (("43", "SELLING"), ("44", "RUNNING")):
         v.clock.now += tape.tick
         await paper()
-        assert (await history(v, path))["status"] == status
+        assert await source_status() == status
         v.client_stub.place.return_value = Snapshot("open", order, "0")
         assert await venue_plans.sweep(v.state) == (1, 0)
         v.client_stub.fetch.return_value = Snapshot("open", order, "0")
@@ -497,10 +533,10 @@ async def test_existing_grant_waits_for_bids_and_follows_each_partial_strategy_s
     ]
 
 
-@pytest.mark.parametrize("operation", ["pause", "stop", "selling"])
-async def test_queued_buy_requires_running_source_even_with_a_valid_grant(account, monkeypatch, operation):
+@pytest.mark.parametrize("operation,copy", [("pause", False), ("stop", False), ("selling", False), ("selling", True)])
+async def test_queued_buy_requires_running_source_even_with_a_valid_grant(account, monkeypatch, operation, copy):
     v = account
-    path, pid, release, now = await grant_source(v, monkeypatch, cross=operation == "selling")
+    path, pid, release, now = await grant_source(v, monkeypatch, cross=operation == "selling", copy=copy)
     v.clock.now = now
     await v.state.exchange_sweeper.sweep()
     sid = path.split("/")[-1]
@@ -518,7 +554,8 @@ async def test_queued_buy_requires_running_source_even_with_a_valid_grant(accoun
         with monkeypatch.context() as m:
             m.setattr(tape, "frame", no_bids)
             await v.state.exchange_sweeper.sweep()
-        assert (await history(v, path))["status"] == "SELLING"
+        async with v.state.db.session_factory() as db:
+            assert (await db.get(CopyPlan, UUID(sid))).status == "SELLING"
     else:
         await command(v, "/copies/" + sid, operation=operation)
     assert await venue_plans.sweep(v.state) == (1, 1)
@@ -526,7 +563,7 @@ async def test_queued_buy_requires_running_source_even_with_a_valid_grant(accoun
     v.client_stub.preflight.assert_not_awaited()
     v.client_stub.place.assert_not_awaited()
     await post(v, f"plans/{pid}/resume", dict(YES, source_release=release), 403)
-    if operation == "selling":
+    if operation == "selling" and not copy:
         v.clock.now += tape.tick
         assert (await v.state.exchange_sweeper.sweep())[1] == 0
         sell, buy = (await history(v, path))["observations"]

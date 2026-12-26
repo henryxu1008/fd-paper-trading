@@ -221,6 +221,65 @@ async def test_effective_limits_follow_account_capacity_without_overwriting_poli
             assert Decimal(risk["manual_room"]) == 75
 
 
+async def test_verified_history_progress_is_not_a_fault_or_a_fresh_balance(account, monkeypatch):
+    v = account
+    now, day = access.now(), 86400
+    monkeypatch.setattr(access, "now", lambda: now)
+    await prepare(v)
+    async with v.state.db.session_factory.begin() as db:
+        await db.execute(text("UPDATE exchange_venue_snapshots SET cursor=:start WHERE user_id=:uid"),
+                         dict(uid=v.uid, start=now - 24 * day))
+    v.client_stub.read.side_effect = VenueError("unavailable")
+    await post(v, "sync", expected=503)
+    assert (await page(v))["risk"]["failures"] == 1
+    starts = []
+
+    def read(since, **kwargs):
+        starts.append(since)
+        data = dict(v.client_stub.read.return_value)
+        if since + 7 * day < now:
+            data.update(history_through=since + 7 * day - 1, complete=False,
+                        balances=[balance("USDT", "100", "1")])
+        return data
+
+    v.client_stub.read.side_effect = read
+    for i in range(4):
+        await post(v, "sync")
+        state = await page(v)
+        risk, row = state["risk"], state["accounts"][0]
+        assert risk["failures"] == 0 and not risk["circuit"]
+        assert Decimal(risk["peak"]) == 1000
+        if i < 3:
+            assert row["catching_up"] and row["changes"] == ["incomplete"]
+            assert not row["matched"] and not row["writable"] and not risk["equity_ready"]
+            await post(v, "orders", ticket(), 409)
+    assert starts == [now - 24 * day - 60 + i * (7 * day - 61) for i in range(4)]
+    assert not row.get("catching_up") and row["matched"] and row["writable"]
+    await post(v, "orders", ticket())
+    v.client_stub.place.assert_awaited_once()
+
+
+@pytest.mark.parametrize("stalled", [True, False])
+async def test_incomplete_without_proven_progress_still_trips_the_breaker(account, stalled):
+    v = account
+    await prepare(v)
+
+    def read(since, **kwargs):
+        data = dict(v.client_stub.read.return_value, complete=False)
+        if stalled:
+            data["history_through"] = since + 60  # merely repeats the overlap
+        return data
+
+    v.client_stub.read.side_effect = read
+    for i in range(3):
+        await post(v, "sync", expected=503 if stalled else 200)
+        state = await page(v)
+        assert not state["accounts"][0].get("catching_up")
+        assert state["risk"]["failures"] == i + 1
+    assert state["risk"]["circuit"] == "sync_faults"
+    v.client_stub.place.assert_not_awaited()
+
+
 async def test_repeated_sync_fault_latches_but_reduce_only_is_still_allowed(account):
     v = account
     v.client_stub.read.return_value["positions"] = [

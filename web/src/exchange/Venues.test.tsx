@@ -220,6 +220,53 @@ it("requires a positive owner review and binds the restore to the displayed snap
     expect.anything());
 });
 
+it("shows the rebind path and archives only the reviewed detached reader without a current account", async () => {
+  state.accounts = [];
+  const reader = { recovery_id: "782ac140", started_at: 1800000000, synced_at: 1799980000, alias: "previous",
+    venue: "okx" as const, site: "global", pending: 0, missing_orders: 0, snapshot_revision: 8, can_archive: true };
+  state.detached = [reader, { ...reader, recovery_id: "blocked", alias: null, can_archive: false,
+    pending: 3, missing_orders: 2 }];
+  await show();
+  expect(screen.getByText(/OKX · global · previous/)).toBeVisible();
+  expect(screen.getByText(/重新绑定同一 UID/)).toBeVisible();
+  expect(screen.getByText("3", { selector: "dd" })).toBeVisible();
+  expect(screen.getByText("2", { selector: "dd" })).toBeVisible();
+  click("归档只读记录");
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByRole("button", { name: /核对后确认/ })).toBeDisabled();
+  fireEvent.click(dialog.getByRole("checkbox"));
+  await confirm();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(endpoint + "/recovery/archive", {
+    current_password: code, recovery_id: reader.recovery_id, snapshot_revision: 8, reviewed: true,
+  }, expect.anything());
+  expect(JSON.stringify(cache.getQueryCache().getAll().map(q => q.state))).not.toContain(code);
+});
+
+it("invalidates a historical review if a new restore changes the evidence", async () => {
+  const reader = { recovery_id: "older", started_at: 1800000000, synced_at: 1799980000, alias: "previous",
+    venue: "okx" as const, site: "global", pending: 0, missing_orders: 0, snapshot_revision: 8, can_archive: true };
+  state.detached = [reader];
+  await show();
+  click("归档只读记录");
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.click(dialog.getByRole("checkbox"));
+  cache.setQueryData(["exchange", "portfolio", "venues", wallet.user.id],
+    { ...state, detached: [{ ...reader, recovery_id: "newer" }] });
+  await waitFor(() => expect(dialog.getByRole("button", { name: /核对后确认/ })).toBeDisabled());
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("shows verified history progress separately from a failed sync", async () => {
+  account.catching_up = true;
+  account.matched = account.writable = account.complete = false;
+  account.changes = ["incomplete"];
+  await show();
+  expect(screen.getAllByText(/历史补账中/).length).toBeGreaterThan(0);
+  expect(screen.queryByText("数据不完整")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 it("makes no mutations by default and keeps the release checks visible without an account", async () => {
   state.accounts = [];
   await show();

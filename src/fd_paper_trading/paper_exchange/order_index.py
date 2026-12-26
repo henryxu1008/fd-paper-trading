@@ -17,7 +17,7 @@ from .venue_control import Plan, VenueOrder
 
 def _rows(origin, reference, at, product, symbol, side, source, status, active, *, binding=None,
           price=None, quantity=None, filled=None, client=None, remote=None, busy=None, venue=None,
-          imported=None, conflict=False, ambiguous=False):
+          imported=None, conflict=False, ambiguous=False, liquidated=False):
     def text(value):
         return cast(value, String)
 
@@ -29,6 +29,7 @@ def _rows(origin, reference, at, product, symbol, side, source, status, active, 
         text(client).label("client_id"), text(remote).label("venue_order_id"), text(venue).label("venue"),
         cast(busy, BigInteger).label("busy_until"), text(imported).label("imported"),
         cast(conflict, Boolean).label("conflict"), cast(ambiguous, Boolean).label("ambiguous"),
+        cast(liquidated, Boolean).label("liquidated"),
     )
 
 
@@ -38,6 +39,10 @@ def _paper(exchange):
         func.coalesce(Trade.product, Entry.detail["product"].astext).label("product"),
         func.coalesce(Trade.side, Entry.detail["side"].astext).label("side"),
         case((Trade.id.is_not(None), "manual"), else_=func.coalesce(Entry.detail["origin"].astext, "copy")).label("source"),
+        # Remainder cancellation, open child lots and liquidation are
+        # independent facts. Preserve even a partially filled forced exit.
+        or_(Trade.status == "LIQUIDATED", Trade.plan["exit"].astext == "LIQUIDATED",
+            Entry.kind == "LIQUIDATED", Entry.detail["reason"].astext == "LIQUIDATED").label("liquidated"),
         Entry.occurred_at, symbol=None, product=None, source=None,
     ).cte()
     c = links.c
@@ -45,6 +50,7 @@ def _paper(exchange):
         "paper", c.order_id, func.max(c.occurred_at), func.max(c.product), func.max(c.symbol),
         func.max(c.side), func.max(c.source), review.order_status(links),
         func.coalesce(func.bool_or(c.status.in_(("PENDING", "ACTIVE"))), False),
+        liquidated=func.coalesce(func.bool_or(c.liquidated), False),
     ).group_by(c.order_id)
 
 
@@ -218,7 +224,8 @@ def index(exchange, accounts):
     ready = func.coalesce(a.ready, False)
     discrepancy = _fill_difference(f, r, live)
     reason = case(
-        (r.status.in_(("unknown", "cancel_pending", "submitting", "rejected", "LIQUIDATED")), func.lower(r.status)),
+        (r.liquidated, "liquidated"),
+        (r.status.in_(("unknown", "cancel_pending", "submitting", "rejected")), func.lower(r.status)),
         (c.operation == "unverified", "unverified"),
         (r.conflict, "order_mismatch"),
         (discrepancy, "fill_mismatch"),

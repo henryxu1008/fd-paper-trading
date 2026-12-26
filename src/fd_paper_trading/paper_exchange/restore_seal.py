@@ -41,6 +41,16 @@ BEGIN
         ON CONFLICT (owner,binding) DO UPDATE SET pending=EXCLUDED.pending;
     END IF;
     IF to_regclass('exchange_venue_snapshots') IS NOT NULL THEN
+        -- Preserve whether this was a reconciled statement *before* sealing.
+        -- A second restore must not turn an incomplete snapshot into a clean one.
+        UPDATE exchange_venue_snapshots SET busy_until=NULL,
+          data=data || jsonb_build_object(
+              'restore_clean', busy_until IS NULL AND data->>'ledger'='true' AND (
+                  (data->>'complete'='true' AND data->>'matched'='true' AND data->'changes'='[]'::jsonb)
+                  OR (data->>'restore_clean'='true' AND data->'changes'=jsonb_build_array('restore_required'))
+              ),
+              'complete',false,'matched',false,'changes',jsonb_build_array('restore_required')
+          );
         INSERT INTO exchange_work.recovery
         SELECT user_id,binding,gen_random_uuid(),extract(epoch FROM now())::bigint,ARRAY[]::uuid[],revision
         FROM exchange_venue_snapshots

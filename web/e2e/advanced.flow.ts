@@ -48,7 +48,13 @@ test("spot execution policies, timed releases and cancelling the parent order", 
   await expect(ticket.locator(".estimate")).toContainText("0.002 BTC");
   await checkWidth();
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("advanced.png"), fullPage: true });
+  // Observe the exchange acceptance separately from the subsequent wallet refresh.
+  const accepted = page.waitForResponse(r => r.request().method() === "POST"
+    && new URL(r.url()).pathname === "/api/v1/exchange/orders");
   await buy.click();
+  const receipt = await accepted;
+  expect(receipt.ok()).toBeTruthy();
+  expect((await receipt.json()).execution.plan).toMatchObject({ twap_slices: 5, released_slices: 1 });
   await expect(activity.locator("tbody")).toContainText("1/5");
   await expect(activity.locator("tbody")).toContainText("下次释放");
 

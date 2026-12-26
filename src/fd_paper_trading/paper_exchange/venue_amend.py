@@ -12,6 +12,7 @@ from .execution import TERMINAL, merge_receipt
 from .venue_client_transport import require
 from .venue_control import Control, VenueOrder, armed, guard_identity, ready, require_fresh_stream, verify
 from .venue_native_wire import LimitReport
+from .venue_terms import amount, instrument, same_terms, valuation
 
 
 class Amendment(ExchangeBase):
@@ -42,8 +43,6 @@ def candidate(order, params):
 
 
 def _check(order, account, revision, params, snapshot):
-    from .venue_orders import amount, instrument, valuation
-
     require(order.terms_version == revision and not pending(order), "conflict")
     require(order.busy_until <= access.now(), "busy")
     require(order.status in ("open", "partial") and order.venue_order_id, "unconfirmed")
@@ -69,7 +68,7 @@ def _check(order, account, revision, params, snapshot):
 
 
 async def submit(db, state, account, target, request_id, revision, params, session_id):
-    from .venue_orders import relock, same_terms, transmit
+    from .venue_orders import relock, transmit
 
     require(session_id, "permissions")
     epoch = None

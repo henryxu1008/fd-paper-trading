@@ -18,7 +18,7 @@ export interface CenterOrder extends NativeLinks {
   native?: Instruction | null;
   origin: Environment | "imported"; environment: Environment; reference: string;
   venue: Venue | null; site: string | null; account: string | null; current_account: string | null;
-  product: Product | "swap"; symbol: string; side: Side | null; source: typeof sources[number];
+  product: Product | "swap"; symbol: string; quote: string; side: Side | null; source: typeof sources[number];
   status: Status; active: boolean; quantity: string | null; filled: string | null; price: string | null;
   client_id: string | null; venue_order_id: string | null; busy: boolean; updated_at: number;
   attention: Reason | null; recoverable: boolean;
@@ -41,6 +41,12 @@ export interface Detail {
   opening_unitemized?: string | null;
   fees: { asset: string; amount: string }[];
 }
+
+export const orderLists = (owner: string) => ["exchange", "portfolio", "order-center", owner] as const;
+export const orderDetails = (owner: string) => ["exchange", "portfolio", "order-detail", owner] as const;
+const listFields = ["status", "active", "busy", "attention", "filled", "quantity", "price", "updated_at",
+  "current_account", "recoverable", "venue_order_id"] as const;
+export const sameSummary = (a: CenterOrder, b: CenterOrder) => listFields.every(k => a[k] === b[k]);
 
 export const rowKey = (row: CenterOrder) => row.origin + "/" + row.reference;
 export const status = (value: Status, t: Translate) => Object.hasOwn(statusLabel, value)

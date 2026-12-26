@@ -48,6 +48,23 @@
 
 详见[风控与策略说明](./risk-strategy-versions.md)和[自动计划](./venues.md#v42-自动计划)。以上验收使用隔离数据库、离线行情及模拟回报。交易所联调继续暂停。
 
+## V5.5.3 与 V5.5.4 全局评审修复
+
+本轮按 [V5.5.2 基线](https://github.com/henryxu1008/fd-paper-trading/commit/a54cca31fa26a7556c23dbf05d7a1c474b44294e) 的评审编号跟踪。回归使用临时数据库、本机行情、模拟回报和浏览器测试。交易所联调继续暂停。
+
+| 编号 | 版本 | 验收场景 | 主要回归 |
+| --- | --- | --- | --- |
+| 01–03 | V5.5.3 | [自动委托](./venues.md#v42-自动计划)落库后发生转出、暂停、停止、重新授权或时效变化，发送前重新核对原信号与库存，拒发只返还一次预算 | [发送前状态变化](../../tests/test_exchange_dispatch.py) |
+| 04 | V5.5.3 | [同刻全仓资金费](./risk.md#模拟资金费)不受插入顺序、编号或多空排列影响，结算前后的风险与保护退出顺序确定 | [全仓回放](../../tests/test_exchange_risk.py) |
+| 05 | V5.5.3 | 同页底栏保留方向和锚点。方向变化、前进后退、切换账户或品种后重新输入并确认 | [下单草稿](../../web/src/exchange/Terminal.test.tsx)、[移动浏览器](../../web/e2e/mobile.flow.ts) |
+| 06 | V5.5.3 | [通用模拟改单](./accounts-orders.md#通用模拟订单的请求号)绑定原单和有效参数。冲突保留挂单，重试不重复成交或推送 | [改单和事务回滚](../../tests/test_order_modify.py)、[旧库升级](../../tests/test_exchange_services.py) |
+| 07 | V5.5.4 | 普通跟单和个人策略等待深度并按原授权分批退出，停止和积压买入不放行 | [来源与授权](../../tests/test_exchange_strategy_versions.py) |
+| 08–09 | V5.5.4 | [定投](./bots.md#定额定投)和收盘策略等待可核实的[盘口时间](./feeds.md)，拒用收盘前、跨秒迟到或时间未知的样本，录制和回放一致 | [定投边界](../../tests/test_exchange_bots.py)、[时间证据](../../tests/unit/test_exchange_feeds.py) |
+| 10 | V5.5.4 | 合成盘休市期间允许的减仓共享收盘深度，重新开市并产生新盘口后才补充 | [休市撮合](../../tests/unit/test_exchange_feeds.py) |
+| 11 | V5.5.4 | [恢复核验](./operations-resilience.md#恢复后的交易限制)展示已移除的绑定。仅证据齐全的只读记录允许本人复核归档 | [隔离恢复](../../tests/test_exchange_recovery_gate.py)、[账户页](../../web/src/exchange/Venues.test.tsx) |
+| 12 | V5.5.4 | 连续推进的历史补账保持限制并显示进度，真实故障仍计入连续失败 | [组合风控](../../tests/test_exchange_portfolio_risk.py) |
+| 13–15 | V5.5.4 | 撤余量后保留子仓强平提示，详情变动后重验当前账户列表，委托和成交价使用报价币 | [订单汇总](../../tests/test_exchange_order_center.py)、[订单界面](../../web/src/exchange/OrderCenter.test.tsx)、[浏览器回执](../../web/e2e/order-receipts.flow.ts) |
+
 ## V3.5 至 V4.5 交付计划
 
 [V3.5 和 V3.6](https://github.com/henryxu1008/fd-paper-trading/pull/18)、[V3.7 和 V3.8](https://github.com/henryxu1008/fd-paper-trading/pull/19)、[V3.9 至 V4.4](https://github.com/henryxu1008/fd-paper-trading/pull/20) 已交付。V4.5 按注册站点在 OKX Demo 验证订单闭环，支持 Global、US / AU 和 EEA 模拟盘。系统复用第三方交易所，资金与撮合由交易所管理。当前实现范围、自动化覆盖与待验收项见[外部账户指南](./venues.md)。P0 是后续版本依赖的基础，P1 是核心扩展。

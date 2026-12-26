@@ -6,6 +6,7 @@ from sqlalchemy import String, and_, cast, func, or_, select, tuple_
 
 from ..api.errors import APIError
 from . import access, connections, order_index, review
+from .catalogue import PAIRS
 from .matching import FILLS
 from .order_history import OrderChange
 from .venue_accounts import VenueEvent
@@ -37,6 +38,9 @@ def _directory(owner):
 
 def _summary(row, local):
     result = {key: row[key] for key in PUBLIC}
+    # External adapters accept only USDT instruments. Paper prices retain
+    # the native quotation currency even though fees settle in practice USDT.
+    result["quote"] = PAIRS[row.symbol].quote if row.origin == "paper" else "USDT"
     if local:
         result.update(price=local["limit_price"] or local["price"], filled=local["filled"], quantity=local["quantity"])
     result["busy"] = bool(row.busy_until and row.busy_until > access.now())

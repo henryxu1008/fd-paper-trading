@@ -12,6 +12,7 @@ import { ChartGroup } from "./ChartPane";
 import { WatchGroups, useWatchGroup } from "./WatchGroups";
 import { TerminalTools, Comparison, useDesk } from "./Desk";
 import TradingChart from "./TradingChart";
+import { ticketSide } from "./routes";
 import OrderTicket from "./OrderTicket";
 import { useDiscipline } from "./disciplineState";
 import { Activity } from "./Wallet";
@@ -147,7 +148,7 @@ function Workspace(props: Props) {
   const group = useMemo(() => new ChartGroup(), [detail.timeframe, market.symbol]);
   const options = product === "options";
   const [limit, setLimit] = useState<string>();
-  const intent = product === "spot" ? (new URLSearchParams(search).get("side") ?? "buy") + hash : product;
+  const side = ticketSide(product, search);
   useLayoutEffect(() => {
     setLimit(undefined);
     if (hash === "#order") {
@@ -155,12 +156,12 @@ function Workspace(props: Props) {
       const frame = requestAnimationFrame(() => document.getElementById("order")?.scrollIntoView({ block: "nearest" }));
       return () => cancelAnimationFrame(frame);
     }
-  }, [intent, hash, signedIn]);
+  }, [product, market.symbol, side, hash, signedIn, portfolio?.user.id]);
   const tabs: { id: Tab; text: string }[] = [
     { id: "order", text: t("交易", "Trade") }, { id: "chart", text: t("图表", "Chart") },
     { id: "book", text: t("盘口", "Book") }, { id: "markets", text: t("市场", "Markets") },
   ];
-  const ticket = <OrderTicket key={intent} product={product} snapshot={snapshot} market={market} limit={limit} setLimit={setLimit}
+  const ticket = <OrderTicket key={product} product={product} snapshot={snapshot} market={market} limit={limit} setLimit={setLimit}
     blocked={discipline.isError ? undefined : discipline.data?.blocked[0]} />;
   const sideTicket = options || signedIn;
   const pickPrice = (price: string) => {
@@ -185,6 +186,8 @@ function Workspace(props: Props) {
         {market.source === "binance_spot" && <p className="feed-note" role="status">
           Binance Spot · {market.transport === "secondary" ? t("备用线路", "Backup feed") : t("主线路", "Primary feed")}
           {" · "}{utc(market.observed_at, true)} UTC
+          {market.open && !market.depth_event_at && <b> · {t("盘口时间未核实，收盘策略等待新盘口",
+            "Depth time unverified. Closed-bar strategies are waiting for a new book.")}</b>}
           {!market.open && <b className="down"> · {t("报价过期，暂停撮合", "Stale quote, matching paused")}</b>}
         </p>}
         {market.source === "yahoo_reference" && <p className="feed-note">{market.reference} · {t("延迟参考价，模拟盘口", "Delayed reference, simulated depth")} · {utc(market.observed_at, true)} UTC</p>}

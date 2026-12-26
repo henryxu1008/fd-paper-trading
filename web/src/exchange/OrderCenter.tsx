@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconAdjustmentsHorizontal, IconAlertTriangle, IconChevronLeft, IconChevronRight, IconRefresh, IconSearch } from "@tabler/icons-react";
@@ -11,7 +11,7 @@ import { connectionText } from "./locales/connections";
 import { labels } from "./venueModel";
 import { utc } from "./format";
 import { Loading } from "./ui";
-import { accountName, environments, path, rowKey, sources, status, views, type Page, type CenterOrder } from "./orderCenterModel";
+import { accountName, environments, orderDetails, orderLists, path, rowKey, sources, status, views, type Page, type CenterOrder } from "./orderCenterModel";
 import { OrderTimeline } from "./OrderTimeline";
 import "./order-center.css";
 
@@ -32,6 +32,7 @@ function OrderRow({ row, current, select }: { row: CenterOrder; current: boolean
     <span className="oc-state">
       <b className={row.attention ? "gold" : ""}>{row.attention && <IconAlertTriangle size={14} aria-label={w("attention")} />}
         {status(row.status, t)}</b>
+      {row.attention === "liquidated" && row.status !== "LIQUIDATED" && <small>{w("liquidated")}</small>}
       <time>{utc(row.updated_at, true)}</time>
     </span>
     <IconChevronRight size={17} aria-hidden />
@@ -62,12 +63,17 @@ function Center({ owner }: { owner: string }) {
   const cache = useQueryClient();
   const { walletFailed } = useExchange();
   const query = useQuery({
-    queryKey: ["exchange", "portfolio", "order-center", owner, filters, pages.at(-1)], gcTime: 0, retry: false,
+    queryKey: [...orderLists(owner), filters, pages.at(-1)], gcTime: 0, retry: false,
     queryFn: async ({ signal }) => (await api.get<Page>(path, { signal, params: { ...filters, before: pages.at(-1) } })).data,
   });
   const data = query.data?.owner_id === owner ? query.data : undefined;
   const rows = data?.items ?? [];
-  const item = rows.find(x => rowKey(x) === selected) ?? pinned ?? rows[0];
+  const focusKey = selected || (pinned && rowKey(pinned));
+  const item = rows.find(x => rowKey(x) === focusKey) ?? pinned ?? rows[0];
+  const pin = useCallback((row: CenterOrder, focus = true) => {
+    setPinned(row);
+    if (focus) setSelected(rowKey(row));
+  }, []);
   const resetPage = (next: string[]) => { setPages(next); setSelected(""); setPinned(undefined); };
   const change = (next: Filters) => { setFilters(next); resetPage([]); };
   function choose(key: keyof Filters, value: string) {
@@ -79,7 +85,7 @@ function Center({ owner }: { owner: string }) {
   }
   const reload = () => {
     void query.refetch();
-    void cache.invalidateQueries({ queryKey: ["exchange", "portfolio", "order-detail", owner] });
+    void cache.invalidateQueries({ queryKey: orderDetails(owner) });
   };
   const stale = query.isError || query.isPaused || walletFailed || !!query.data && !data;
   useLayoutEffect(() => {
@@ -165,7 +171,7 @@ function Center({ owner }: { owner: string }) {
         </div>}
       </section>
       {item && <OrderTimeline key={rowKey(item)} owner={owner} item={item} stale={stale} back={() => select("")}
-        pin={row => { setPinned(row); setSelected(rowKey(row)); }} />}
+        pin={pin} />}
     </div>}
   </section>;
 }

@@ -3,7 +3,9 @@
 import heapq
 from collections.abc import Callable
 from decimal import Decimal
+from enum import IntEnum
 from itertools import count
+from typing import NamedTuple
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -26,6 +28,20 @@ from .rules import (
 from .tape import SYNTHETIC, Frame, Tape, session_open
 
 MAX_ACTIVE = 100
+
+
+class ReplayPhase(IntEnum):
+    POOL_FUNDING = 0
+    ORDER = 1
+
+
+class ReplayEvent(NamedTuple):
+    at: int
+    phase: ReplayPhase
+    priority: tuple
+    trade: Trade
+    frame: Frame
+    reason: str
 
 
 def resolve_pair(symbol: str) -> Pair:
@@ -498,7 +514,7 @@ class Exchange:
                 event = synthetic_event(t, now)
                 if event:
                     ts, reason = event
-                    heapq.heappush(queue, (ts, priority(t, ts, reason), t, self.tape.frame(t.symbol, ts), reason))
+                    enqueue(t, self.tape.frame(t.symbol, ts), reason)
                 elif is_cross(t) or now - t.checked_at >= 60 or (t.plan or {}).get("trail_pct"):
                     t.checked_at = now
             else:
@@ -506,31 +522,52 @@ class Exchange:
                     if frame.at > t.checked_at:
                         reason = check(t, frame)
                         if reason:
-                            heapq.heappush(queue, (frame.at, priority(t, frame.at, reason), t, frame, reason))
+                            enqueue(t, frame, reason)
                             return
                 t.checked_at = max(t.checked_at, self.frames[t.symbol].at)
 
-        def priority(t, ts, reason):
-            return (*advanced.priority(t, ts, reason), next(serial))
+        def enqueue(t, frame, reason):
+            # advance() checks the pre-settlement pool first. Keep all due
+            # cross funding contiguous, ahead of same-tick fills and stops.
+            phase = ReplayPhase.POOL_FUNDING if reason == "FUNDING" and is_cross(t) else ReplayPhase.ORDER
+            priority = (*advanced.priority(t, frame.at, reason), next(serial))
+            heapq.heappush(queue, ReplayEvent(frame.at, phase, priority, t, frame, reason))
+
+        def fund_pool(ts):
+            # No intermediate solvency checks. Keep each lot's journal entry
+            # and requeue protections behind the post-settlement risk check.
+            while queue and queue[0].at == ts and queue[0].phase == ReplayPhase.POOL_FUNDING:
+                event = heapq.heappop(queue)
+                lot, sample = event.trade, event.frame
+                lot.checked_at = ts
+                self._fund(wallet, lot, sample)
+                followup = check(lot, sample)
+                if followup:
+                    enqueue(lot, sample, followup)
+                else:
+                    schedule(lot)
 
         for trade in trades:
             schedule(trade)
         while True:
             if self.monitor:
-                breach = self.monitor.advance(wallet.available, trades, queue[0][0] if queue else now)
+                breach = self.monitor.advance(wallet.available, trades, queue[0].at if queue else now)
                 if breach is not None:
                     lots = await self._liquidate_pool(wallet, *breach)
-                    queue = [event for event in queue if not is_cross(event[2])]
+                    queue = [event for event in queue if not is_cross(event.trade)]
                     heapq.heapify(queue)
                     for t in lots:
                         schedule(t)
                     continue
             if not queue:
                 break
-            ts, _, trade, frame, reason = heapq.heappop(queue)
-            trade.checked_at = ts
-            await self._event(wallet, trade, frame, reason)
-            schedule(trade)
+            if queue[0].phase == ReplayPhase.POOL_FUNDING:
+                fund_pool(queue[0].at)
+                continue
+            event = heapq.heappop(queue)
+            event.trade.checked_at = event.at
+            await self._event(wallet, event.trade, event.frame, event.reason)
+            schedule(event.trade)
             for child in self.children:
                 trades.append(child)
                 schedule(child)

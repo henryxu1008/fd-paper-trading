@@ -12,7 +12,7 @@ from .leaders import STEP
 from .models import CopyPlan
 from .rules import number
 from .strategies import SYMBOLS
-from .tape import Frame
+from .tape import Frame, after_close
 
 if TYPE_CHECKING:
     from .copying import Copier
@@ -74,7 +74,7 @@ def resume(plan: CopyPlan, frame: Frame, now: int) -> None:
 def advance(copier: "Copier", plan: CopyPlan, frame: Frame) -> None:
     spec = plan.spec
     if spec["bot"] == "dca":
-        if plan.last_bar >= copier.end or frame.at < copier.end:
+        if plan.last_bar >= copier.end or not after_close(frame, copier.end):
             return
         plan.last_bar = copier.end
         if DcaEvaluator.due(copier.end // STEP, spec["interval_bars"]):

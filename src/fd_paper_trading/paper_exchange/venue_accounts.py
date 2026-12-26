@@ -433,8 +433,9 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
         if "restore_required" in row.data.get("changes", ()) or row.data.get("restoring"):
             failures.append("restore_required")
         row.data = {**row.data, "matched": False, "complete": False, "changes": failures}
+        row.data.pop("catching_up", None)
         from .venue_risk import observe
-        await observe(db, account, failed=True)
+        await observe(db, account, outcome="fault")
         await db.commit()
         raise VenueError(error)
 
@@ -454,18 +455,25 @@ async def sync(db: AsyncSession, account: Account, *, expected=()) -> None:
         data["complete"] = False
     await venue_statement.reconcile(db, account, row, data, accepted, movements, observed, changes,
                                     observed_from=requested, cash_through=cash_through)
-    if through is not None and set(changes) <= {"incomplete", "restore_required"}:
+    progress = through is not None and set(changes) <= {"incomplete", "restore_required"}
+    if progress:
         # An explicitly complete prefix of a longer catch-up advances only
         # that interval. The trading gate stays closed until caught up.
         row.cursor = through
+        data["catching_up"] = True
     elif not changes:
         # Base the next overlap on request start, not response completion.
         row.cursor = started
+    # Keep a non-secret label for a later restore even when this alias is
+    # removed. Replacing a write configuration with a reader cannot erase it.
+    previous = row.data.get("restore_profile", {})
+    data["restore_profile"] = dict(alias=account.id, venue=account.venue, site=account.site.value,
+                                   trading=account.trade_requested or bool(previous.get("trading")))
     row.data = {**data, "matched": not changes, "changes": changes}
     row.synced_at = started
     row.read_key = account.key_id()
     from .venue_risk import observe
-    await observe(db, account, failed=bool(changes))
+    await observe(db, account, outcome="progress" if progress else "fault" if changes else "current")
     await db.commit()
 
 
@@ -485,9 +493,13 @@ def snapshot_view(account, row) -> dict | None:
     if row is None:
         return None
     snapshot = dict(synced_at=row.synced_at, **row.data)
+    snapshot.pop("restore_profile", None)
+    snapshot.pop("restore_clean", None)
     if row.busy_until:
+        snapshot.pop("catching_up", None)
         snapshot.update(matched=False, complete=False, changes=["syncing" if row.busy_until > access.now() else "sync_failed"])
     elif row.read_key and row.read_key != account.key_id():
+        snapshot.pop("catching_up", None)
         snapshot.update(matched=False, complete=False, changes=["configuration_changed"])
     if snapshot.get("matched") and not snapshot.get("ledger"):
         snapshot.update(matched=False, changes=["statement_required"])

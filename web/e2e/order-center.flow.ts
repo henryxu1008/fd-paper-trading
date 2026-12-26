@@ -45,6 +45,7 @@ test("local wizard, real paper lifecycle and isolated original-order verificatio
   const data: Page = await responses.get(base)!.json();
   const paper = data.items[0];
   expect(paper.environment).toBe("paper");
+  expect(paper.quote).toBe("USDT");
   const rid = crypto.randomUUID();
   const original = "/api/v1/exchange/venues/qa-only/orders/" + rid + "/refresh";
   const row: CenterOrder = { ...paper, reference: rid, source: "manual", origin: "live", environment: "live",

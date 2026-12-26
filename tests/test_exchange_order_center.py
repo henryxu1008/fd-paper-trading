@@ -2,6 +2,7 @@
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import text
 
 from fd_paper_trading.api.routes.exchange_order_center import Filters
@@ -12,6 +13,7 @@ from fd_paper_trading.paper_exchange.service import Exchange
 from fd_paper_trading.paper_exchange.venue_client import VenueError
 from test_exchange_connections import BINANCE, VERIFY, call, configure as enable, intent, remote
 from test_exchange_developer import api, auth, payload
+from test_exchange_risk import Samples, future
 from test_exchange_security import api_token
 from test_exchange_venue_accounts import configure, entry, event
 from test_exchange_venue_execution import account, armed, desk, post, sync_fills, ticket
@@ -56,6 +58,47 @@ async def test_session_owner_and_local_order_lifecycle(venue):
     assert (await v.client.post(PATH + path, headers=v.auth, json={})).status_code == 405
 
 
+@pytest.mark.parametrize("multiple", [False, True])
+async def test_cancelled_residual_keeps_child_liquidation_in_attention(venue, multiple):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000, depth=1)
+    child = await submit(v, future(quantity="3" if multiple else "2", margin_mode="isolated", limit_price="1001"))
+    parent = child["execution"]["parent_id"]
+    if multiple:
+        tape.publish(1, 950, depth=1)
+        await tape.settle()
+    await command(v, f"/orders/{parent}/cancel")
+    assert not (await read(v, view="attention", q=parent))["items"]
+    # Only the higher entry breaches in the two-child case.
+    tape.publish(2, 880 if multiple else 800)
+    await tape.settle()
+    detail = await read(v, "/paper/" + parent)
+    [summary] = (await read(v, q=parent))["items"]
+    assert (await read(v, view="attention", q=parent))["items"] == [summary]
+    assert summary == detail["order"] and summary["status"] == "CANCELLED"
+    assert summary["active"] == multiple and summary["attention"] == "liquidated"
+    assert (await read(v, view="open" if multiple else "closed", limit=1))["items"] == [summary]
+    assert [e["kind"] for e in detail["events"]] == [
+        "HOLD", "OPEN", *(["OPEN"] if multiple else []), "CANCEL", "LIQUIDATED",
+    ]
+
+
+@pytest.mark.parametrize("symbol,quote,mark", [("USDJPY", "JPY", 149), ("XAUUSD", "USD", 2500), ("BTCUSDT", "USDT", 1000)])
+async def test_local_prices_use_pair_currency_and_fees_remain_in_usdt(venue, symbol, quote, mark):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, mark, symbol)
+    await submit(v, order(symbol=symbol, quantity="2", limit_price=str(mark + 1)))
+    [item] = (await read(v))["items"]
+    detail = await read(v, "/paper/" + item["reference"])
+    assert item["quote"] == quote and detail["order"] == item
+    assert Decimal(item["price"]) == mark + 1
+    [fill] = detail["events"]
+    assert Decimal(fill["price"]) == Decimal(fill["levels"][0]["price"]) == mark + 1
+    assert fill["fee_asset"] == detail["fees"][0]["asset"] == "USDT"
+
+
 async def test_disconnection_partial_cancel_race_single_order_and_no_cross_environment_lookup(venue, remote, monkeypatch):
     v = venue
     owner = (await call(v))["owner_id"]
@@ -68,6 +111,7 @@ async def test_disconnection_partial_cancel_race_single_order_and_no_cross_envir
     assert (await call(v, BINANCE, body)) == placed
     path = BINANCE + "/" + rid
     info, = (await read(v, view="attention"))["items"]
+    assert info["quote"] == "USDT"
     assert info["recoverable"] and info["attention"] == "unknown" and info["venue"] == "binance"
     await read(v, "/live/" + rid, 404)
     for _ in range(2):

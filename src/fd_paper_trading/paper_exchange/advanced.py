@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from ..api.errors import APIError
 from .catalogue import DAY, PAIRS, QUANTITY_STEP, TICK
-from .matching import walk
+from .matching import depth_usage, walk
 from .models import Trade, Wallet
 from .rules import ZERO, number
 from .tape import Frame
@@ -36,10 +36,10 @@ def _ahead(orders, trade, frame, wallet):
         # One simulated external queue per price. Internal FIFO is enforced separately.
         return peer.plan["queue_ahead"]
     side = "bid" if trade.side == "BUY" else "ask"
-    used = (wallet.liquidity or {}).get(f"{trade.symbol}:{side}", {})
+    _, sizes = depth_usage(wallet, frame, side == "ask")
     for level in frame.book[side + "s"]:
         if Decimal(level["price"]) == trade.limit_price:
-            consumed = used["sizes"].get(level["price"], "0") if used.get("at") == frame.at else "0"
+            consumed = sizes.get(level["price"], "0")
             return number(max(ZERO, Decimal(str(level["quantity"])) - Decimal(consumed)))
     return "0"
 

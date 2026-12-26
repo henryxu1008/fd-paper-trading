@@ -64,6 +64,72 @@ async def test_published_batch_survives_producer_shutdown_and_drains_before_migr
         assert await migrate.rehearse(conn, state.db.exchange_source) == migrate.HEAD
 
 
+@pytest.mark.parametrize("versioned", [True, False])
+async def test_local_order_lineage_upgrades_without_guessing_history(venue, versioned):
+    from fd_paper_trading.persistence.order_lineage import install_unversioned
+
+    db = venue.app.state.db
+    original, replacement = uuid4(), uuid4()
+    async with db.engine.connect() as conn:
+        # Shadow the shared production-shaped table only on this connection.
+        # Closing it rolls the version marker and fixture back together.
+        await conn.execute(text("CREATE TEMP TABLE orders (id uuid PRIMARY KEY, client_order_id text) ON COMMIT DROP"))
+        await conn.execute(text("INSERT INTO orders VALUES (:id, 'old')"), {"id": original})
+        if versioned:
+            await migrate.migrate(conn, db.exchange_source, "venue_552_archive")
+            await migrate.migrate(conn, db.exchange_source)
+        else:
+            await conn.run_sync(install_unversioned)
+        legacy = (await conn.execute(text("SELECT id, client_order_id, replaces_order_id FROM orders"))).one()
+        assert tuple(legacy) == (original, "old", None)
+        await conn.execute(text("INSERT INTO orders VALUES (:id, 'new', :old)"), {"id": replacement, "old": original})
+        if versioned:
+            await migrate.migrate(conn, db.exchange_source, "venue_552_archive")
+            await migrate.migrate(conn, db.exchange_source)
+            assert await migrate.migrate(conn, db.exchange_source) == migrate.HEAD
+        else:
+            await conn.run_sync(install_unversioned)
+        assert await conn.scalar(text("SELECT replaces_order_id FROM orders WHERE client_order_id='new'")) == original
+        assert await conn.scalar(text("""
+            SELECT indisunique FROM pg_index WHERE indrelid='orders'::regclass
+            AND indexrelid='ix_orders_replaces_order_id'::regclass
+        """))
+
+
+async def test_shared_order_api_serializes_duplicate_and_competing_replacements(venue):
+    """The exchange deployment also serves the general simulated orders API."""
+    v = venue
+    account = await v.client.post("/api/v1/accounts", headers=v.auth, json={"name": "local"})
+    assert account.status_code == 201, account.text
+    aid = account.json()["id"]
+    orders = "/api/v1/orders"
+    originals = []
+    for key in ("one", "two"):
+        response = await v.client.post(orders, headers=v.auth, json=dict(
+            account_id=aid, symbol="AAPL", side="BUY", order_type="LIMIT",
+            quantity="1", limit_price="1", client_order_id=key,
+        ))
+        assert response.status_code == 202 and response.json()["status"] == "OPEN"
+        originals.append(response.json()["id"])
+
+    async def amend(oid, key):
+        return await v.client.patch(orders + "/" + oid, headers=v.auth,
+                                    json={"limit_price": "2", "client_order_id": key})
+
+    competing = await asyncio.gather(*(amend(oid, "shared") for oid in originals))
+    assert sorted(r.status_code for r in competing) == [200, 409]
+    winner, = (r.json() for r in competing if r.status_code == 200)
+    loser, = (oid for oid, r in zip(originals, competing) if r.status_code == 409)
+    unchanged = await v.client.get(orders + "/" + loser, headers=v.auth)
+    assert unchanged.json()["status"] == "OPEN"
+    same = await asyncio.gather(amend(loser, "retry"), amend(loser, "retry"))
+    assert all(r.status_code == 200 for r in same)
+    assert same[0].json() == same[1].json() and same[0].json()["replaces_order_id"] == loser
+    book = await v.client.get(f"/api/v1/accounts/{aid}/orders", headers=v.auth)
+    assert len(book.json()) == 4
+    assert {r["id"] for r in book.json() if r["status"] == "OPEN"} == {winner["id"], same[0].json()["id"]}
+
+
 async def test_concurrent_boot_venue_revisions_rollback_and_guards(venue):
     state = venue.app.state
     db = state.db

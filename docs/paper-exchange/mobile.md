@@ -39,6 +39,7 @@ adb reverse --remove tcp:39081
 - **网页边界** [AndroidX WebKit](https://developer.android.com/reference/androidx/webkit/WebViewCompat#addWebMessageListener(android.webkit.WebView,java.lang.String,java.util.Set,androidx.webkit.WebViewCompat.WebMessageListener)) 将单向消息入口 `fdPaperDevice` 限定在当前实例的精确来源。仅接受顶层网页的字符串 `notify`。网页不能借此启动系统授权、操作生物锁、调用下单或读取设备数据。系统 WebView 版本过旧时，请先更新 WebView。Android 网络策略只为 `127.0.0.1` 例外允许明文 HTTP。WebView 拒绝跨来源导航、文件及内容提供器访问，页面的外站链接不会在应用中打开。
 - **本地状态** 不保存网页密码或恢复 WebView 页面快照，关闭系统自动备份和设备迁移备份。使用 [FLAG_SECURE](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE) 限制界面截屏和非安全显示。手机系统回收应用或重新创建页面后可能需重新登录。
 - **断网** 主页面无法载入时显示目标端口和「重新连接」，修复电脑服务或重新执行转发后手动重试。重连只会打开当前实例首页，不会重新发送交易请求。已打开页面的行情断流和订单回执由网页现有状态处理。回执不确定时先检查订单中心与资金流水。
+- **交易草稿** 从底栏再次进入当前交易页时保留方向、查询参数及锚点。切换方向、产品、交易对、账户或锚点会清空订单草稿及滑动预览。浏览器前进、后退采用相同规则。
 
 ## 验收
 

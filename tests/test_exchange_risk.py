@@ -6,8 +6,10 @@ from dataclasses import replace
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+import pytest
+
 from fd_paper_trading.marketdata.provider import Quote
-from fd_paper_trading.paper_exchange import risk
+from fd_paper_trading.paper_exchange import risk, service
 from fd_paper_trading.paper_exchange.market import first_crossing
 from fd_paper_trading.paper_exchange.rules import FUNDING_RATE
 from fd_paper_trading.paper_exchange.service import Exchange
@@ -143,6 +145,62 @@ async def test_cross_loss_can_exceed_lot_cash_and_cannot_be_transferred_or_spent
     final = await wallet(v)
     assert not final["active"] and final["risk"]["cross_ratio"] is None
     assert Decimal(final["pnl"]) == sum(Decimal(e["realized_pnl"]) for e in final["history"]["entries"][:2])
+
+
+@pytest.mark.parametrize("reverse_ids", [False, True])
+@pytest.mark.parametrize("short_first", [False, True])
+async def test_same_time_cross_funding_nets_before_liquidation(venue, monkeypatch, short_first, reverse_ids):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000)
+    tape.publish(0, 1000, "ETHUSDT")
+    orders = [future(), future(symbol="ETHUSDT", side="SHORT")]
+    if short_first:
+        orders.reverse()
+    ids = iter(sorted([uuid4(), uuid4()], reverse=reverse_ids))
+    monkeypatch.setattr(service, "uuid4", lambda: next(ids))
+    for item in orders:
+        await submit(v, item)
+    state = await wallet(v)
+    assert Decimal(state["available"]) == 5984
+    due = state["active"][0]["plan"]["next_funding"] - NOW
+    # Before funding the shared buffer is 0.96. The 1.0208 debit alone
+    # would breach, but both legs are due and the offsetting credit is 2.
+    tape.publish(due, Decimal("510.40"))
+    tape.publish(due, 1000, "ETHUSDT")
+    await tape.settle()
+    await tape.settle()
+    final = await wallet(v)
+    assert len(final["active"]) == 2
+    metrics = final["risk"]
+    assert Decimal(metrics["cross_equity"]) - Decimal(metrics["cross_maintenance"]) == Decimal("1.9392")
+    funding = [e for e in final["history"]["entries"] if e["kind"] == "FUNDING"]
+    assert sorted(Decimal(e["funding"]) for e in funding) == [Decimal("-1.0208"), 2]
+
+
+@pytest.mark.parametrize("stage", ["before", "after", "protection"])
+async def test_cross_funding_precedence_against_liquidation_and_protection(venue, stage):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 1000)
+    tape.publish(0, 1000, "ETHUSDT")
+    await submit(v, future(**({"stop_loss": "950"} if stage == "protection" else {})))
+    await submit(v, future(symbol="ETHUSDT", side="SHORT"))
+    due = (await wallet(v))["active"][0]["plan"]["next_funding"] - NOW
+    tape.publish(due, Decimal({"before": "510.30", "after": "510.40", "protection": "900"}[stage]))
+    tape.publish(due, 1000, "ETHUSDT")
+    if stage == "after":
+        # Negative ETH funding turns the short credit into another debit.
+        tape.data["ETHUSDT"][-1].book["asks"][0]["quantity"] = 3000
+    await tape.settle()
+    state = await wallet(v)
+    kinds = [e["kind"] for e in reversed(state["history"]["entries"]) if e["time"] == NOW + due]
+    if stage == "protection":
+        assert kinds == ["FUNDING", "FUNDING", "STOP_LOSS"]
+        assert [t["side"] for t in state["active"]] == ["SHORT"]
+    else:
+        assert not state["active"]
+        assert kinds == (["FUNDING"] * (2 if stage == "after" else 0) + ["LIQUIDATED", "LIQUIDATED"])
 
 
 async def test_cross_liquidation_replays_first_breach_and_waits_for_depth(venue):

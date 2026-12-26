@@ -33,10 +33,14 @@ class SetRisk(AccountReview):
     limits: Limits | None = None
 
 
-class RecoveryReview(AccountReview):
+class ArchiveReview(Confirm):
     recovery_id: UUID
     snapshot_revision: int = Field(strict=True, ge=0, le=2**63 - 1)
     reviewed: StrictBool
+
+
+class RecoveryReview(ArchiveReview, AccountReview):
+    pass
 
 
 class Consent(AccountReview):
@@ -161,6 +165,7 @@ async def overview(request: Request, db: DB, owner: Owner) -> dict:
         configured = venue_accounts.accounts(owner.id)
         page = await venue_accounts.overview(db, owner.id, configured)
         rows = page["accounts"]
+        page["detached"] = [record.public for record in await recovery_gate.detached_reviews(db, owner.id, configured)]
         shared = dict(public_quotes=state.public_quotes, operator=control.operator(state),
                       device=False, backup=False)
         evidence, now = acceptance.read(), access.now()
@@ -199,6 +204,7 @@ async def release_report(request: Request, db: DB, owner: Owner) -> dict:
     proof = await control.demo_result(db, owner.id)
     return dict(
         version="5.5", acceptance=page["acceptance"], checked_at=page["checked_at"], public_quotes=page["public_quotes"],
+        detached_pending=len(page["detached"]),
         checks=page["checks"], accounts=[
             dict(venue=row["venue"], site=row["adapter"]["site"], checks=row["checks"], keys_checked_at=row["keys_checked_at"],
                  stream=row["stream"], synced_at=row["synced_at"], armed=row["armed"], halted=row["halted"],
@@ -208,6 +214,14 @@ async def release_report(request: Request, db: DB, owner: Owner) -> dict:
         okx_demo={k: proof[k] for k in ("site", "result", "started_at", "observed_at", "cancel_at", "finished_at", "expires_at")}
         if proof else None,
     )
+
+
+@router.post("/recovery/archive", dependencies=[Depends(_limit_orders)])
+async def archive_restore(payload: ArchiveReview, request: Request, db: DB, owner: Owner) -> dict:
+    await access.confirm(request, owner, payload.current_password)
+    with boundary():
+        await recovery_gate.archive(db, owner.id, payload)
+    return {"ok": True}
 
 
 @router.post("/{name}/recovery", dependencies=[Depends(_limit_orders)])

@@ -16,6 +16,7 @@ import uuid
 from collections import OrderedDict
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import NamedTuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,6 +57,13 @@ from .positions import apply_average_fill
 # stale: only some providers stamp it, and rejecting on "unknown" would reject
 # every simulated/derived quote.
 MAX_QUOTE_AGE_SECONDS = 4 * 24 * 60 * 60
+
+
+class OrderSubmission(NamedTuple):
+    """Whether this transaction produced a new order and should publish it."""
+
+    order: Order
+    created: bool
 
 
 class OrderRejected(Exception):
@@ -153,20 +161,55 @@ class PaperExecutionService:
         trade_date=None,
         execution_mode: str = "paper",
     ) -> Order:
+        result = await self.submit_order(
+            session, account, symbol, side, order_type, quantity, limit_price, client_order_id,
+            strategy_run_id=strategy_run_id, stop_price=stop_price, trade_date=trade_date, execution_mode=execution_mode,
+        )
+        return result.order
+
+    async def submit_order(
+        self, session: AsyncSession, account: Account, symbol: str, side: str, order_type: str,
+        quantity: Decimal, limit_price: Decimal | None = None, client_order_id: str | None = None,
+        *, strategy_run_id: uuid.UUID | None = None, stop_price: Decimal | None = None,
+        trade_date=None, execution_mode: str = "paper",
+    ) -> OrderSubmission:
         if execution_mode not in PAPER_EXECUTION_MODES:
             raise OrderRejected("paper_only", "The simulator only accepts paper orders")
-        # Idempotency: a replay of a submission already accepted under this key
-        # returns the order that key produced. Nothing is re-fetched, re-priced
-        # or re-applied, so a retry cannot move cash twice.
-        if client_order_id is not None:
-            existing = await OrderRepository(session).get_by_client_order_id(
-                account.id, client_order_id
-            )
-            if existing is not None:
-                if not existing.is_paper or (existing.execution_mode or "paper") != execution_mode:
-                    raise OrderRejected("execution_mode_conflict", "Client order ID belongs to a different execution mode")
-                return existing
+        candidate = Order(
+            account_id=account.id, user_id=account.user_id, symbol=symbol, side=side,
+            order_type=order_type, quantity=quantity, limit_price=limit_price, stop_price=stop_price,
+            client_order_id=client_order_id, strategy_run_id=strategy_run_id, execution_mode=execution_mode,
+        )
+        existing = await self._accepted(session, candidate)
+        if existing is not None:
+            return OrderSubmission(existing, created=False)
+        placed = await self._execute(session, account, candidate, trade_date)
+        return OrderSubmission(placed, created=True)
 
+    @staticmethod
+    async def _accepted(session: AsyncSession, candidate: Order) -> Order | None:
+        """Resolve retries under the account lock before any ledger changes."""
+        if candidate.client_order_id is None:
+            return None
+        existing = await OrderRepository(session).get_by_client_order_id(
+            candidate.account_id, candidate.client_order_id
+        )
+        if existing is None:
+            return None
+        if not existing.is_paper or (existing.execution_mode or "paper") != candidate.execution_mode:
+            raise OrderRejected("execution_mode_conflict", "Client order ID belongs to a different execution mode")
+        # The same key cannot cross from POST to PATCH or amend a different
+        # original, even when both happen to have identical effective prices.
+        fields = ("user_id", "replaces_order_id", "strategy_run_id", "symbol", "side",
+                  "order_type", "quantity", "limit_price", "stop_price")
+        if any(getattr(existing, key) != getattr(candidate, key) for key in fields):
+            raise OrderRejected("idempotency_conflict", "Client order ID belongs to another order request")
+        return existing
+
+    async def _execute(self, session: AsyncSession, account: Account, order: Order, trade_date=None) -> Order:
+        symbol, side, order_type = order.symbol, order.side, order.order_type
+        quantity, limit_price, stop_price = order.quantity, order.limit_price, order.stop_price
+        execution_mode = order.execution_mode
         if self.rate_limiter is not None and not self.rate_limiter.allow(account.id):
             raise OrderRejected("rate_limited", "Order rate limit exceeded")
 
@@ -231,24 +274,12 @@ class PaperExecutionService:
         )
 
         instrument_id = instrument.symbol_id  # e.g. "AAPL.SIM"
-        order = Order(
-            account_id=account.id,
-            user_id=account.user_id,
-            client_order_id=client_order_id,
-            execution_mode=execution_mode,
-            strategy_run_id=strategy_run_id,
-            instrument_id=instrument_id,
-            symbol=symbol,
-            asset_class=instrument.asset_class.value,
-            quote_currency=instrument.quote_currency,
-            settlement_rule=instrument.settlement_rule.value,
-            side=side,
-            order_type=order_type,
-            quantity=quantity,
-            limit_price=limit_price,
-            stop_price=stop_price,
-            status=OrderStatus.PENDING,
-        )
+        order.instrument_id = instrument_id
+        order.asset_class = instrument.asset_class.value
+        order.quote_currency = instrument.quote_currency
+        order.settlement_rule = instrument.settlement_rule.value
+        order.quantity = quantity
+        order.status = OrderStatus.PENDING
         # The PENDING row and the fill are one atomic unit: a rejection inside
         # _apply_fill (T+1 / oversell) must not leave a never-filled order
         # behind, because PENDING counts toward the open-order and daily caps
@@ -666,6 +697,17 @@ class PaperExecutionService:
         stop_price: Decimal | None = None,
         client_order_id: str | None = None,
     ) -> Order:
+        result = await self.submit_replacement(
+            session, account, order, quantity=quantity, limit_price=limit_price,
+            stop_price=stop_price, client_order_id=client_order_id,
+        )
+        return result.order
+
+    async def submit_replacement(
+        self, session: AsyncSession, account: Account, order: Order, *,
+        quantity: Decimal | None = None, limit_price: Decimal | None = None,
+        stop_price: Decimal | None = None, client_order_id: str | None = None,
+    ) -> OrderSubmission:
         """Amend a resting order by cancelling it and placing a replacement.
 
         SIM v1 has no native amend, so "modify" is cancel + re-place on the same
@@ -682,25 +724,32 @@ class PaperExecutionService:
         )
         if not order.is_paper:
             raise OrderRejected("paper_only", "Modify non-paper orders at their venue")
+        if order.account_id != account.id or order.user_id != account.user_id:
+            raise OrderRejected("not_modifiable", "The order does not belong to this account")
+        candidate = Order(
+            account_id=account.id, user_id=order.user_id, replaces_order_id=order.id,
+            client_order_id=client_order_id, execution_mode=order.execution_mode or "paper",
+            strategy_run_id=order.strategy_run_id, symbol=order.symbol, side=order.side,
+            order_type=order.order_type, quantity=quantity if quantity is not None else order.quantity,
+            limit_price=limit_price if limit_price is not None else order.limit_price,
+            stop_price=stop_price if stop_price is not None else order.stop_price,
+        )
+        existing = await self._accepted(session, candidate)
+        if existing is not None:
+            return OrderSubmission(existing, created=False)
         if order.status != OrderStatus.OPEN:
             raise OrderRejected(
                 "not_modifiable",
                 f"Only OPEN (resting, unfilled) orders can be modified; status is {order.status}",
             )
-        await self.cancel_order(session, order)
-        return await self.place_order(
-            session,
-            account,
-            order.symbol,
-            order.side,
-            order.order_type,
-            quantity if quantity is not None else order.quantity,
-            limit_price=limit_price if limit_price is not None else order.limit_price,
-            client_order_id=client_order_id,
-            strategy_run_id=order.strategy_run_id,
-            stop_price=stop_price if stop_price is not None else order.stop_price,
-            execution_mode=order.execution_mode or "paper",
-        )
+        # Preserve the original even if a service caller catches a rejection
+        # and commits other work in the outer transaction.
+        async with session.begin_nested():
+            await self.cancel_order(session, order)
+            replacement = await self._execute(session, account, candidate)
+            if replacement.status == OrderStatus.REJECTED:
+                raise OrderRejected("not_modifiable", "The replacement was rejected")
+            return OrderSubmission(replacement, created=True)
 
     async def _apply_fill(
         self,
