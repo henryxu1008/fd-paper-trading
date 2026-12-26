@@ -13,7 +13,7 @@ from .leaders import EXAMPLES, STEP, example
 from .matching import buy_size, fill_facts, settle_spot, template_buy, walk
 from .models import CopyPlan, Wallet
 from .rules import ZERO, cash, number
-from .tape import Frame
+from .tape import Frame, after_close
 
 if TYPE_CHECKING:
     from .service import Exchange
@@ -173,7 +173,7 @@ class Copier:
         if any(p.leader == leader for p in plans):
             raise APIError("already_copying", "An active plan already exists", 409)
         frame = self.exchange.frame(symbol, self.now).require()
-        if intent["mirror"] and position > 0 and not decisions.after_close(frame, self.end):
+        if intent["mirror"] and position > 0 and not after_close(frame, self.end):
             raise APIError("feed_stale", "Waiting for depth after the candle close", 409)
         p = CopyPlan(id=uuid4(), user_id=self.wallet.user_id, symbol=symbol, leader=leader, spec=spec,
                      status="RUNNING", publication=None, budget=budget, cash=budget, fixed=fixed, stop_pct=stop,
@@ -276,7 +276,7 @@ class Copier:
         if shadow and p.status in ("RUNNING", "SELLING"):
             await decisions.advance_shadow(self.exchange, self.wallet, p, self.end, frame)
         if p.status in ("EXITING", "SELLING"):
-            if p.status == "SELLING" and not decisions.after_close(frame, p.last_bar):
+            if p.status == "SELLING" and not after_close(frame, p.last_bar):
                 return
             if p.quantity:
                 signal_exit = p.status == "SELLING" and strategies.origin(p) == "strategy"
@@ -289,7 +289,7 @@ class Copier:
         if p.status == "RUNNING" and strategies.origin(p) == "bot":
             bots.advance(self, p, frame)
             return
-        if p.status != "RUNNING" or p.last_bar >= self.end or not decisions.after_close(frame, self.end):
+        if p.status != "RUNNING" or p.last_bar >= self.end or not after_close(frame, self.end):
             return
         observation = None
         if source:

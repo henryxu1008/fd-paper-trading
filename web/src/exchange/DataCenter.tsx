@@ -154,6 +154,12 @@ function Metrics({ m, live, stale }: { m: Market; live: boolean; stale: boolean 
       {session?.close && session.open && <div><dt>{t("收市", "Closes")}</dt><dd>{utc(session.close, true)}</dd></div>}
       {session?.next_open && <div><dt>{t("下次开市", "Next open")}</dt><dd>{utc(session.next_open, true)}</dd></div>}
       <div><dt>{t("报价时间", "Observed")} · UTC</dt><dd>{m.observed_at ? utc(m.observed_at, true) : "—"}</dd></div>
+      {m.source === "binance_spot" && <>
+        <div><dt>{t("盘口事件", "Depth event")} · UTC</dt><dd>{m.depth_event_at
+          ? utc(m.depth_event_at, true) : t("未核实", "Unverified")}</dd></div>
+        <div><dt>{t("接收盘口", "Depth received")} · UTC</dt><dd>{m.depth_received_at ? utc(m.depth_received_at, true) : "—"}</dd></div>
+        <div><dt>{t("本机发布", "Published")} · UTC</dt><dd>{m.sample ? utc(m.sample, true) : "—"}</dd></div>
+      </>}
     </dl>
     <p>{live && m.category === "crypto"
       ? t("指数取 Binance 标记价与 OKX 参考价的均值，仅供比较。偏差超过 3% 时暂停成交。", "The index averages the Binance mark and OKX reference for comparison. Spreads above 3% pause fills.")

@@ -8,7 +8,7 @@ from ..marketdata.provider import Quote
 from .catalogue import PAIRS, QUANTITY_STEP, Pair
 from .models import CopyPlan, Holding, Wallet
 from .rules import ZERO, cash, number, spot_amount
-from .tape import Frame
+from .tape import SYNTHETIC, Frame
 
 ENGINE = SimFillEngine()
 PRICE_STEP = Decimal("0.000000000001")
@@ -21,11 +21,21 @@ FILLS = {
 }
 
 
+def depth_usage(wallet: Wallet, frame: Frame, buy: bool):
+    """Read one side's consumed levels for matching and simulated queue priority."""
+    symbol = frame.quote.instrument_id
+    key = symbol + (":ask" if buy else ":bid")
+    usage = (wallet.liquidity or {}).get(key, {})
+    at = usage.get("at")
+    if at is not None and frame.source == SYNTHETIC.name and not PAIRS[symbol].is_open(at):
+        # Normalize legacy weekend cursors written with publication time.
+        at = PAIRS[symbol].last_tick(at)
+    return key, dict(usage["sizes"]) if at == frame.depth_at else {}
+
+
 def quote_depth(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: Decimal | None = None):
     """Stage a depth change. Rejecting a fill never requires reversing consumption."""
-    key = frame.quote.instrument_id + (":ask" if buy else ":bid")
-    usage = (wallet.liquidity or {}).get(key, {})
-    consumed = {**usage["sizes"]} if usage.get("at") == frame.at else {}
+    key, consumed = depth_usage(wallet, frame, buy)
     fills = []
     amount = cost = ZERO
     for level in frame.book["asks" if buy else "bids"]:
@@ -47,7 +57,7 @@ def quote_depth(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: D
             break
     if not amount:
         return FillResult("OPEN", [], ZERO, None), wallet.liquidity
-    liquidity = {**(wallet.liquidity or {}), key: {"at": frame.at, "sizes": consumed}}
+    liquidity = {**(wallet.liquidity or {}), key: {"at": frame.depth_at, "sizes": consumed}}
     avg = (cost / amount).quantize(PRICE_STEP)
     return FillResult("FILLED" if amount == size else "PARTIALLY_FILLED", fills, amount, avg), liquidity
 

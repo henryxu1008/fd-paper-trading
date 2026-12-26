@@ -14,7 +14,13 @@
 | `comparison_price`、`comparison_at` | 独立读取的 [OKX 现货](https://www.okx.com/docs-v5/en/#rest-api-market-data-get-tickers)同币对最新价和源时间。正常每 10 秒请求一次全市场快照，丢弃错误币种、衍生品、倒序、未来和超过 30 秒的数据。 |
 | `deviation_pct` | 两个报价都有效时按 `(OKX / 标记价 − 1) × 100` 计算。 |
 | `index_price`、`index_source` | 主源可交易且两家报价偏差不超过 3% 时，显示等权平均的模拟指数，来源为 `binance_okx`。指数仅供观察，合约和期权沿用模拟标记价。 |
-| `age_seconds`、`quality` | 主源行情年龄及状态。币对采用深度接收时间、行情接收时间和校时后事件时间中最早的一项。其他品种按参考分钟时间计算。 |
+| `age_seconds`、`quality` | 主源行情年龄及状态。币对采用深度接收时间、行情接收时间和校时后的行情快照时间中最早的一项。其他品种按参考分钟时间计算。 |
+| `observed_at`、`sample` | 行情快照的事件时间与本机发布时刻。两者都不能代替深度事件时间。 |
+| `depth_received_at`、`depth_event_at`、`depth_clock` | 盘口本地接收时间、可核实的深度事件时间及其来源。页面按秒显示，原始盘口记录保留毫秒。 |
+
+[Binance 部分深度](https://github.com/binance/binance-spot-api-docs/blob/master/web-socket-streams.md#partial-book-depth-streams)的常规消息不带事件时间。若快照本身带有合法的 `E`，记录来源 `depth20`。否则仅使用同一连接、同一交易对、最终更新号 `u` 与快照 `lastUpdateId` 完全相同的[增量深度事件](https://github.com/binance/binance-spot-api-docs/blob/master/web-socket-streams.md#diff-depth-stream)提供时间，记录来源 `depth`。事件须在校时后的接收时刻及之前四秒内。价格和数量始终来自完整的档位快照。
+
+配对失败或旧录制缺少时间证据时，事件时间留空，界面提示收盘策略等待。普通行情展示和模拟撮合仍受原有新鲜度和质量规则约束。严格配对可能减少可执行信号，实测覆盖率需待恢复联调再验证。
 
 币对撮合只读取已提交的 Binance 盘口。OKX 断流时，指数和偏差随参考价失效而隐藏。主源断线立即停用旧连接的盘口，即使 OKX 有报价也无法成交。币对买一或卖一与最新快照差距超过 3%、快照价格超出高低范围、有效跨源偏差超过 3% 时，暂停该品种的撮合并保留最近合格的估值。异常样本无法进入成交回放。新合格样本提交后恢复。
 

@@ -1,6 +1,7 @@
 """Funded bots use the shared wallet, matching engine and settlement worker."""
 
 import asyncio
+from dataclasses import replace
 from decimal import Decimal
 from uuid import uuid4
 
@@ -199,6 +200,31 @@ async def test_grid_gap_buy_partial_sell_pause_and_restart_conserve_wallet(venue
     assert Decimal(final["available"]) == 10000 + Decimal(flat["realized_pnl"])
     assert not final["copies"] and not final["holdings"]
     assert (await report(v, "/review", source="bot"))["summary"]["fills"] == 5
+
+
+async def test_dca_does_not_consume_a_due_period_until_both_clocks_reach_the_close(venue, monkeypatch):
+    v = venue
+    book = v.app.state.exchange_tape = TestBook()
+    await command(v, "/bots", symbol="BTCUSDT", quoted_at=NOW, budget="100", fixed="40",
+                  bot="dca", interval_bars=1)
+    end = v.clock.now = (NOW // STEP + 1) * STEP
+    frame = book.frame
+
+    def delayed(symbol, now):
+        f = frame(symbol, now)
+        return replace(f, at=published, quote=replace(f.quote, ts_event=event))
+
+    monkeypatch.setattr(book, "frame", delayed)
+    sweep = v.app.state.exchange_sweeper.sweep
+    for published, event in ((end - 1, end), (end, end - 1), (end + 1, 0), (end + 1, end - 1)):
+        v.clock.now = max(end, published)
+        assert (await sweep())[1] == 0
+        [plan] = (await wallet(v))["copies"]
+        assert plan["fills"] == 0 and plan["next_at"] == end
+    for event in (end, end + 1):
+        assert (await sweep())[1] == 0
+        [plan] = (await wallet(v))["copies"]
+        assert plan["fills"] == 1 and plan["next_at"] == end + STEP
 
 
 async def test_fixed_dca_skips_missed_closes_and_respects_protection_while_paused(venue):

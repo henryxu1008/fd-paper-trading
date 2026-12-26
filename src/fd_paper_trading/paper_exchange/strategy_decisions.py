@@ -19,6 +19,7 @@ from .matching import PRICE_STEP, fill_facts, settle_spot, template_buy, walk
 from .models import CopyPlan, Wallet
 from .quant_models import Decision, Version
 from .rules import ZERO, number
+from .tape import after_close
 
 ENGINE = "template-4h-v1"
 FUNDS = ("cash", "quantity", "avg_price", "cost_basis", "realized_pnl", "fees")
@@ -147,12 +148,6 @@ async def continue_exit(db, plan, frame, entry):
 
 def balances(plan):
     return {k: number(getattr(plan, k)) for k in FUNDS}
-
-
-def after_close(frame, end):
-    # A fresh book can predate the candle close, even when it was published
-    # locally after the close. Both timestamps must clear the same boundary.
-    return frame.at >= end and frame.quote.ts_event >= end
 
 
 def end_shadow(plan):

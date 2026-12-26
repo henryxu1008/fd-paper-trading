@@ -29,9 +29,13 @@ def executable(symbol: str, data: dict, now: int) -> bool:
 
 def unpack(symbol: str, at: int, data: dict, tradable: bool) -> Frame:
     book = data["book"]
-    quote = Quote(symbol, Decimal(book["bids"][0]["price"]), Decimal(book["asks"][0]["price"]),
-                  data["observed_at"])
-    return Frame(at, Decimal(data["price"]), quote, book, data["source"], tradable)
+    # Legacy crypto rows only recorded a clock-adjusted receipt. They can
+    # still replay manual fills, but cannot authorize a closed-bar decision.
+    event = (data.get("depth_event_ms") or 0) // 1000 if symbol in CRYPTO else data["observed_at"]
+    received = data.get("depth_received_ms")
+    quote = Quote(symbol, Decimal(book["bids"][0]["price"]), Decimal(book["asks"][0]["price"]), event)
+    return Frame(at, Decimal(data["price"]), quote, book, data["source"], tradable,
+                 received // 1000 if received is not None else None, data.get("depth_clock"))
 
 
 class RecordedTape:
@@ -83,8 +87,7 @@ class RecordedTape:
         if self.stream_task and self.stream_task.done():
             if not self.stream_task.cancelled():
                 log.error("Collector stopped", exc_info=self.stream_task.exception())
-            self.data.books.clear()
-            self.data.tickers.clear()
+            self.data.disconnect()
             self.ready.clear()
             self.revision += 1
             self.stream_task = asyncio.create_task(self.data.stream(), name="exchange-stream")
@@ -180,7 +183,9 @@ class RecordedTape:
                 info.update(index_price=number(((frame.mark + comparison) / 2).normalize()),
                             index_source="binance_okx")
         change = frame.mark - Decimal(row["open_price"])
-        return dict(info, source=frame.source, observed_at=frame.quote.ts_event, sample=ts, transport=row.get("transport"),
+        return dict(info, source=frame.source, observed_at=row["observed_at"], sample=ts, transport=row.get("transport"),
+                    depth_event_at=frame.quote.ts_event or None, depth_received_at=frame.depth_received_at,
+                    depth_clock=frame.depth_clock,
                     price=number(frame.mark), bid=number(frame.quote.bid), ask=number(frame.quote.ask),
                     open=frame.tradable, high=row["high"], low=row["low"], volume=row["volume"],
                     change=number(change), change_pct=round(float(100 * change / Decimal(row["open_price"])), 3))
@@ -199,7 +204,7 @@ class RecordedTape:
                     # Keep the unfinished candle on exactly the sampled mark. The REST
                     # seed can lag the stream across an interval boundary.
                     step = TIMEFRAMES[timeframe]
-                    end = frame.quote.ts_event // step * step
+                    end = self.latest[symbol][1]["observed_at"] // step * step
                     bars = [b for b in bars if b["time"] <= end]
                     mark = number(frame.mark)
                     if not bars or bars[-1]["time"] < end:

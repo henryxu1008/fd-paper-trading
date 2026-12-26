@@ -188,7 +188,8 @@ async def replay(
     window = limit * tape.tick if tape.name == "local_synthetic" else 900
     frames = await tape.replay(session, pair.symbol, max(0, end - window), end)
     return {"symbol": symbol, "source": tape.name, "samples": [
-        {"time": f.at, "price": number(f.mark), "bid": number(f.quote.bid), "ask": number(f.quote.ask)}
+        {"time": f.at, "price": number(f.mark), "bid": number(f.quote.bid), "ask": number(f.quote.ask),
+         "depth_event_at": f.quote.ts_event or None, "depth_received_at": f.depth_received_at, "depth_clock": f.depth_clock}
         for f in frames[-limit:]
     ]}
 

@@ -165,6 +165,7 @@ class PublicData:
     def __init__(self, reference_provider: ReferenceProvider | None = None):
         self.tickers = {}
         self.books = {}
+        self.depth_events = defaultdict(lambda: deque(maxlen=8))
         self.trades = defaultdict(lambda: deque(maxlen=30))
         self.last_trade_at = {}
         self.references = {}
@@ -195,19 +196,43 @@ class PublicData:
             response.raise_for_status()
         return response
 
+    def disconnect(self):
+        self.connection += 1
+        self.tickers.clear()
+        self.books.clear()
+        self.depth_events.clear()
+
     def accept(self, message: dict, now: float) -> None:
         stream, data = message["stream"], message["data"]
         symbol, channel = stream.split("@")
         symbol = symbol.upper()
         if symbol not in CRYPTO or data.get("s", symbol) != symbol:
             raise ValueError("Unexpected symbol")
+        if channel == "depth":
+            # Use diff messages only as time evidence, never as price levels.
+            # A ticker or an adjacent update ID cannot date a partial book.
+            event, first, final = data.get("E"), data.get("U"), data.get("u")
+            if (data.get("e") == "depthUpdate" and data.get("s") == symbol
+                    and all(type(n) is int and n > 0 for n in (event, first, final))
+                    and first <= final and 0 <= now - self.offset - event / 1000 <= 4):
+                events = self.depth_events[symbol]
+                if not events or final > events[-1][0]:
+                    events.append((final, event))
+            return
         if channel == "depth20":
-            serial = int(data["lastUpdateId"])
-            last = self.books.get(symbol)
-            if last and serial <= last[0]:
-                return
             try:
-                self.books[symbol] = serial, now, parse_book(data)
+                # Never coerce a fractional ID to the integer of a different book.
+                serial = data.get("lastUpdateId")
+                if type(serial) is not int or serial <= 0:
+                    raise ValueError("Invalid depth update ID")
+                last = self.books.get(symbol)
+                if last and serial <= last[0]:
+                    return
+                event = data.get("E")
+                if event is not None and (type(event) is not int or event <= 0
+                                          or not 0 <= now - self.offset - event / 1000 <= 4):
+                    raise ValueError("Invalid depth event time")
+                self.books[symbol] = serial, now, parse_book(data), event
             except (ValueError, InvalidOperation, TypeError, KeyError):
                 self.books.pop(symbol, None)
                 self.anomalies.add(symbol)
@@ -250,7 +275,7 @@ class PublicData:
             self.last_trade_at[symbol] = trade_at
 
     def observations(self, now: int):
-        for symbol, (serial, received, book) in list(self.books.items()):
+        for symbol, (serial, received, book, event) in list(self.books.items()):
             ticker = self.tickers.get(symbol)
             if not ticker or now - received > 4 or now - ticker[1] > 5:
                 continue
@@ -266,10 +291,17 @@ class PublicData:
             trade_at = self.last_trade_at.get(symbol)
             newer = trade_at is not None and ticker[0] <= trade_at < now + 1 - self.offset
             last_price = self.trades[symbol][0]["price"] if newer else ticker[2]["price"]
+            clock = "depth20" if event is not None else None
+            if event is None:
+                event = next((ms for update, ms in self.depth_events[symbol] if update == serial
+                              and 0 <= received - self.offset - ms / 1000 <= 4), None)
+                if event is not None:
+                    clock = "depth"
             yield symbol, {**ticker[2], "last_price": last_price,
                            "book": book, "source": "binance_spot", "connection": self.connection,
                            "transport": "secondary" if self.backup else "primary",
-                           "observed_at": int(received - self.offset), "serial": serial,
+                           "observed_at": int(ticker[0]), "serial": serial,
+                           "depth_event_ms": event, "depth_clock": clock, "depth_received_ms": int(received * 1000),
                            "received_at": int(min(received, ticker[1]))}
         for symbol, (summary, _) in list(self.references.items()):
             yield symbol, {**summary, "serial": summary["observed_at"]}
@@ -301,7 +333,7 @@ class PublicData:
                 continue
 
     async def stream(self):
-        channels = ["ticker", "depth20", "aggTrade", *("kline_" + tf for tf in TIMEFRAMES)]
+        channels = ["ticker", "depth20", "depth", "aggTrade", *("kline_" + tf for tf in TIMEFRAMES)]
         streams = "/".join(f"{s.lower()}@{ch}" for s in CRYPTO for ch in channels)
         delay = 1
         while True:
@@ -319,9 +351,7 @@ class PublicData:
                         delay = 1
             except (httpx.HTTPError, OSError, TimeoutError, WebSocketException, KeyError, TypeError,
                     ValueError, InvalidOperation, OverflowError) as error:
-                self.connection += 1
-                self.tickers.clear()
-                self.books.clear()
+                self.disconnect()
                 if transport_failure(error):
                     self.backup = not self.backup
                 log.warning("Public feed interrupted (%s), retry in %ds", type(error).__name__, delay)

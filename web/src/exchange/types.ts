@@ -20,6 +20,9 @@ export interface Market {
   source?: "binance_spot" | "yahoo_reference" | "waiting" | "unavailable";
   reference?: string;
   sample?: number;
+  depth_event_at?: number | null;
+  depth_received_at?: number | null;
+  depth_clock?: "depth" | "depth20" | null;
   symbol: string;
   base: string;
   quote: string;

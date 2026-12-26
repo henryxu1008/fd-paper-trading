@@ -726,6 +726,7 @@ async def test_recorded_book_staleness_cancel_and_gap_protection(venue):
     samples = (await v.client.get(BASE + "/replay?symbol=BTCUSDT")).json()["samples"]
     assert [s["time"] - NOW for s in samples] == [0, 15, 25, 30]
     assert Decimal(samples[2]["ask"]) == 86
+    assert samples[2]["depth_event_at"] is None and samples[2]["depth_received_at"] == NOW + 25
     await publish(NOW + 40, 101)
     await publish(NOW + 50, 99)
     await v.app.state.exchange_sweeper.sweep()
@@ -926,6 +927,9 @@ async def test_public_copy_waits_for_closed_bars_and_settles_once_across_feed_ga
         v.clock.now = ts
         tape.data.accept({"stream": "ltcusdt@ticker", "data": {
             "E": ts * 1000, "c": "40", "o": "40", "h": "41", "l": "39", "v": "100",
+        }}, ts)
+        tape.data.accept({"stream": "ltcusdt@depth", "data": {
+            "e": "depthUpdate", "s": symbol, "U": ts, "u": ts, "E": ts * 1000,
         }}, ts)
         tape.data.accept({"stream": "ltcusdt@depth20", "data": {
             "lastUpdateId": ts, "asks": [["41", "10"]], "bids": [["39", "1"]],

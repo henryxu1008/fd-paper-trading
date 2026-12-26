@@ -12,7 +12,7 @@ from fd_paper_trading.paper_exchange import market, public_data
 from fd_paper_trading.paper_exchange.catalogue import PAIRS
 from fd_paper_trading.paper_exchange.recording import RecordedTape, executable
 from fd_paper_trading.paper_exchange.sessions import has_trading_day, public_session
-from fd_paper_trading.paper_exchange.tape import SYNTHETIC, session_open
+from fd_paper_trading.paper_exchange.tape import SYNTHETIC, after_close, session_open
 
 
 def epoch(value):
@@ -33,8 +33,105 @@ def publish(data, now, price=100, bid=99, ask=101, age=0):
         "E": (now - age) * 1000, "c": price, "o": 99, "h": 105, "l": 95, "v": 1,
     }}, now)
     data.accept({"stream": "btcusdt@depth20", "data": {
-        "lastUpdateId": now, "bids": [[bid, 2]], "asks": [[ask, 1]],
+        "lastUpdateId": int(now), "bids": [[bid, 2]], "asks": [[ask, 1]],
     }}, now)
+
+
+@pytest.mark.parametrize("mode", ["missing", "late", "diff_old", "wrong_id", "reconnect", "direct", "diff", "diff_after"])
+async def test_depth_time_evidence_survives_recording_and_replay(mode):
+    tape, session = RecordedTape(), db()
+    feed = tape.data
+    feed.offset = 1.5
+    ms = NOW * 1000
+    diff = {"stream": "btcusdt@depth", "data": {
+        "e": "depthUpdate", "s": BTC.symbol, "U": 40, "u": 41 if mode == "wrong_id" else 42,
+        "E": ms - 1 if mode == "diff_old" else ms,
+    }}
+    if mode in {"diff", "diff_old", "wrong_id", "reconnect"}:
+        feed.accept(diff, NOW + 1.51)
+    if mode == "reconnect":
+        feed.disconnect()
+    feed.accept({"stream": "btcusdt@ticker", "data": {
+        "E": ms - 1000, "c": "100", "o": "100", "h": "102", "l": "98", "v": 1,
+    }}, NOW + 1.52)
+    book = {"lastUpdateId": 42, "bids": [[99, 1]], "asks": [[101, 1]]}
+    if mode in ("direct", "late"):
+        book["E"] = ms if mode == "direct" else ms - 1
+    feed.accept({"stream": "btcusdt@depth20", "data": book}, NOW + 1.55)
+    if mode == "diff_after":
+        feed.accept(diff, NOW + 1.56)
+    assert await tape.record(session, NOW + 2) == 1
+    stored = session.add.call_args.args[0]
+    summary = tape._summary(BTC, NOW + 2)
+    assert stored.data["depth_received_ms"] == ms + 1550
+    assert summary["observed_at"] == NOW - 1 and summary["sample"] == NOW + 2
+    assert summary["depth_received_at"] == NOW + 1
+    confirmed = mode in ("direct", "diff", "diff_after")
+    expected = NOW if confirmed else NOW - 1 if mode in ("late", "diff_old") else None
+    assert summary["depth_event_at"] == expected
+    assert summary["depth_clock"] == ("depth20" if "E" in book else "depth" if expected else None)
+    session.scalars.return_value = [stored]
+    [replayed] = await tape.replay(session, BTC.symbol, NOW, NOW + 2)
+    assert replayed == tape.frame(BTC.symbol, NOW + 2)
+    assert replayed.tradable and replayed.quote.ts_event == (expected or 0)
+    assert after_close(replayed, NOW) == confirmed
+    # Legacy rows have a receipt-based observed_at, never a verified event.
+    stored.data.pop("depth_event_ms")
+    stored.data.pop("depth_clock")
+    stored.data["observed_at"] = NOW + 1
+    [legacy] = await tape.replay(session, BTC.symbol, NOW, NOW + 2)
+    assert not after_close(legacy, NOW)
+
+
+@pytest.mark.parametrize("bad", [None, 0, -1, True, "42", 42.5])
+def test_partial_depth_never_coerces_a_different_update_id(bad):
+    feed = public_data.PublicData()
+    feed.accept({"stream": "btcusdt@depth", "data": {
+        "e": "depthUpdate", "s": BTC.symbol, "U": 40, "u": 42, "E": NOW * 1000,
+    }}, NOW)
+    with pytest.raises(ValueError, match="update ID"):
+        feed.accept({"stream": "btcusdt@depth20", "data": {
+            "lastUpdateId": bad, "bids": [[99, 1]], "asks": [[101, 1]],
+        }}, NOW)
+    assert BTC.symbol in feed.anomalies and BTC.symbol not in feed.books
+
+
+@pytest.mark.parametrize("bad", [-1, 5000, "invalid", True])
+def test_invalid_depth_clock_cannot_promote_a_book(bad):
+    feed = public_data.PublicData()
+    publish(feed, NOW)
+    event = NOW * 1000 - bad if type(bad) is int else bad
+    with pytest.raises(ValueError, match="event time"):
+        feed.accept({"stream": "btcusdt@depth20", "data": {
+            "lastUpdateId": NOW + 1, "E": event, "bids": [[99, 1]], "asks": [[101, 1]],
+        }}, NOW)
+    assert BTC.symbol in feed.anomalies and not list(feed.observations(NOW))
+
+
+@pytest.mark.parametrize("buy", [True, False])
+def test_synthetic_weekend_can_only_consume_the_last_depth_once(buy):
+    from fd_paper_trading.paper_exchange.matching import walk
+    from fd_paper_trading.paper_exchange.models import Wallet
+
+    symbol = "XAUUSD"
+    friday = epoch("2026-12-18T23:59:58")
+    frames = [SYNTHETIC.frame(symbol, friday + delay) for delay in (0, 2, 4, 86400)]
+    level = frames[0].book["asks" if buy else "bids"][0]
+    price, size = Decimal(level["price"]), Decimal(str(level["quantity"]))
+    assert len({f.at for f in frames}) == 4 and {f.depth_at for f in frames} == {friday}
+    wallet = Wallet()
+    half = size // Decimal("0.000002") * Decimal("0.000001")
+    assert walk(wallet, frames[0], buy, half, price).filled_quantity == half
+    assert walk(wallet, frames[1], buy, size, price).filled_quantity == size - half
+    assert not walk(wallet, frames[2], buy, size, price).filled_quantity
+    # The old format used a Saturday publication as its cursor.
+    key = symbol + (":ask" if buy else ":bid")
+    wallet.liquidity[key]["at"] = friday + 4
+    assert not walk(wallet, frames[3], buy, size, price).filled_quantity
+    monday = SYNTHETIC.frame(symbol, epoch("2026-12-21T00:00:00"))
+    assert monday.depth_at == monday.at > friday
+    assert walk(wallet, monday, buy, size).filled_quantity > 0
+    assert wallet.liquidity[key]["at"] == monday.at
 
 
 def test_calendars_early_close_holiday_dst_and_weekend_reopening():

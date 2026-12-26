@@ -18,15 +18,28 @@ from .catalogue import PAIRS, TICK, Pair
 class Frame:
     at: int                       # local publication time
     mark: Decimal
-    quote: Quote                  # observed_at is the time at the source
+    quote: Quote                  # ts_event is the depth event time, 0 when unknown
     book: dict
     source: str
     tradable: bool = True
+    depth_received_at: int | None = None
+    depth_clock: str | None = None
+
+    @property
+    def depth_at(self) -> int:
+        # Synthetic frames continue to publish the last trading tick over
+        # a break. Public publications already deduplicate depth serials.
+        return self.quote.ts_event if self.source == SyntheticTape.name else self.at
 
     def require(self) -> "Frame":
         if not self.tradable:
             raise APIError("feed_stale", "No fresh executable depth. Cancellation remains available.", 409)
         return self
+
+
+def after_close(frame: Frame, end: int) -> bool:
+    """A late arrival cannot prove its depth was produced after the close."""
+    return frame.at >= end and frame.quote.ts_event > 0 and frame.quote.ts_event >= end
 
 
 class Tape(Protocol):
