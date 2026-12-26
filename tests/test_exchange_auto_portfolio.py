@@ -122,6 +122,24 @@ async def limited_plan(v):
     return source, "plans/" + pid + "/resume", dict(YES, source_release=str(source))
 
 
+@pytest.mark.parametrize("age", [60, 61])
+async def test_signal_lifetime_is_checked_even_after_a_fresh_portfolio_sync(account, monkeypatch, age):
+    v = account
+    now = access.now()
+    monkeypatch.setattr(access, "now", lambda: now)
+    await limited_plan(v)
+    now += age
+    assert await venue_plans.sweep(v.state) == (1, 0 if age == 60 else 1)
+    assert v.client_stub.read.await_count == 2
+    plan = (await desk(v))["plans"][0]
+    if age == 60:
+        v.client_stub.place.assert_awaited_once()
+        assert plan["status"] == "active" and Decimal(plan["used"]) == 50
+    else:
+        v.client_stub.place.assert_not_awaited()
+        assert plan["status"] == "paused" and Decimal(plan["used"]) == 0
+
+
 @pytest.mark.parametrize("cause", ["rollover", "expired"])
 async def test_pre_send_refusal_releases_exactly_one_reservation(account, monkeypatch, cause):
     v = account
