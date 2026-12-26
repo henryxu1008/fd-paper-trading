@@ -180,10 +180,6 @@ class Instance:
                     IF to_regclass('exchange_venue_plans') IS NOT NULL THEN
                         UPDATE exchange_venue_plans SET status = 'paused' WHERE status = 'active';
                     END IF;
-                    IF to_regclass('exchange_venue_snapshots') IS NOT NULL THEN
-                        UPDATE exchange_venue_snapshots SET busy_until = NULL,
-                          data = data || '{"complete":false,"matched":false,"changes":["restore_required"]}'::jsonb;
-                    END IF;
                 END $cleanup$;
                 DELETE FROM exchange_sessions;
                 DELETE FROM exchange_recovery;

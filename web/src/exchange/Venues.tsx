@@ -11,6 +11,7 @@ import { Loading } from "./ui";
 import { useT } from "./language";
 import { liveText } from "./locales/venues";
 import { accountName, active, command, endpoint, reducibleQuantity, venueError, type Account, type Action, type Overview } from "./venueModel";
+import { DetachedRecovery } from "./DetachedRecovery";
 import { VenueConfirm } from "./VenueConfirm";
 import { VenueRisk, RiskNotice } from "./VenueRisk";
 import { automationText } from "./locales/automation";
@@ -35,6 +36,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     queryFn: async ({ signal }) => (await api.get<Overview>(endpoint, { signal, timeout: 15000 })).data,
     refetchInterval: result => result.state.data?.accounts.some(a => a.stream) ? 3000
       : result.state.data?.managed ? 5000
+      : result.state.data?.detached?.length ? 15000
       : result.state.data?.accounts.some(a => a.armed || a.writable || a.keys_checked_at || a.recovery) ? 15000 : false,
   });
   const [params, setParams] = useSearchParams();
@@ -74,8 +76,13 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
   // query cache. After sending, get the authoritative state even on failure.
   async function send(path: string, data: object, requestId?: string) {
     const stop = path === "halt";
-    if (!current || (stop ? inflight.current.has(path) : inflight.current.size > 0)) return;
-    const scope = path === "risk" ? automationText(t)("portfolio") : accountName(current);
+    if (stop ? inflight.current.has(path) : inflight.current.size > 0) return;
+    const archive = path === "recovery/archive";
+    const route = archive ? "/" + path : !current ? undefined
+      : path === "risk" ? "/risk" : "/" + encodeURIComponent(current.id) + "/" + path;
+    if (!route) return;
+    const scope = path === "risk" ? automationText(t)("portfolio")
+      : archive || !current ? w("detachedArchive") : accountName(current);
     inflight.current.add(path);
     setModal(undefined);
     if (stop) setHalting(true);
@@ -83,7 +90,6 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     clear();
     const token = useAuth.getState().token;
     try {
-      const route = path === "risk" ? "/risk" : "/" + encodeURIComponent(current.id) + "/" + path;
       const result = await api.post<{ ok: boolean }>(endpoint + route, data,
         { timeout: path === "sync" ? 110000 : 60000 });
       if (token !== useAuth.getState().token) return;
@@ -123,6 +129,11 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
     </div>
     <div className="live-banner"><IconAlertTriangle size={19} /><strong>{w("risk")}</strong><span>{w("warning")}</span></div>
     {stale && <p role="alert" className="down">{w("venue_stale")}</p>}
+    {error && <p role="alert" className="down">{error}</p>}
+    {busy && <p role="status">{t("处理中…", "Working…")}</p>}
+    {!busy && notice && <p role="status">{notice}</p>}
+    {!!state.detached?.length && <DetachedRecovery reviews={state.detached} email={user.email} disabled={locked}
+      archive={payload => void send("recovery/archive", payload)} />}
     <CredentialPanel key={current?.id} owner={user.id} managed={state.managed} publicQuotes={state.public_quotes}
       credential={current?.credential} />
     {state.accounts.length === 0 ? <>
@@ -144,7 +155,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
             {a.synced_at !== null && new Decimal(state.total_usdt).gt(0) &&
               <small>{w("share")} · {new Decimal(a.total_usdt).div(state.total_usdt).times(100).toFixed(2)}%</small>}
             <small className={a.matched && !a.unpriced.length ? "" : "gold"}>
-              {w(!a.synced_at ? "absent" : a.unpriced.length ? "missing" : a.matched ? "matched" : "unmatched")}
+              {w(a.catching_up ? "catchupShort" : !a.synced_at ? "absent" : a.unpriced.length ? "missing" : a.matched ? "matched" : "unmatched")}
             </small>
           </button>)}</div>
         {!current && <p role="alert" className="down">{w("unavailableAccount")}</p>}
@@ -189,9 +200,6 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
       </section>
       {state.risk && tab !== "risk" && state.risk.accounts > 0 && !!state.risk.reasons.length &&
         <RiskNotice risk={state.risk} view={() => setParams({ account: current.id, tab: "risk" })} />}
-      {error && <p role="alert" className="down">{error}</p>}
-      {busy && <p role="status">{t("处理中…", "Working…")}</p>}
-      {!busy && notice && <p role="status">{notice}</p>}
       <div className="live-tabs">{tabs.map(key =>
         <button key={key} aria-pressed={tab === key} disabled={busy}
           onClick={() => setParams({ account: current.id, tab: key }, { replace: true })}>

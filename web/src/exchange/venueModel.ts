@@ -35,6 +35,11 @@ type Entry = {
   side: string | null; quantity: string | null; price: string | null; fee: string | null;
   fee_asset: string | null; status: string | null; at: number;
 };
+export type DetachedReview = {
+  recovery_id: string; started_at: number; synced_at: number | null; snapshot_revision: number;
+  alias: string | null; venue: Venue | null; site: string | null;
+  pending: number; missing_orders: number; can_archive: boolean;
+};
 export type RestoreReview = {
   recovery_id: string; started_at: number; snapshot_revision: number; pending: number;
   orders_verified: boolean; funds_verified: boolean; can_confirm: boolean; missing_orders?: number;
@@ -46,6 +51,7 @@ export type Acceptance = {
 };
 export interface Account {
   recovery?: RestoreReview;
+  catching_up?: boolean;
   credential?: Credential;
   adapter?: Adapter; stream?: StreamStatus | null;
   review_id: string;
@@ -76,6 +82,7 @@ export type PortfolioRisk = {
   auto: string; allocated: string; manual_room: string; symbols: Record<string, string>;
 };
 export interface Overview {
+  detached?: DetachedReview[];
   risk?: PortfolioRisk;
   acceptance?: Acceptance;
   managed?: boolean;

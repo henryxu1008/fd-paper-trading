@@ -29,13 +29,14 @@ export function VenueOverview({ account: a }: { account: Account }) {
   const [scope, setScope] = useState<typeof scopes[number]>("history");
   const events = a.events.filter(e => scope === "history" ? e.kind === "order" :
     scope === "fills" ? e.kind === "fill" : e.kind === "liquidation" || e.kind === "funding");
+  const changes = a.changes.filter(c => !a.catching_up || c !== "incomplete");
   const danger = (ratio: string | null) => a.venue === "okx" && (ratio === null || new Decimal(ratio).lte("1.2"));
   return <>
     <section className="panel live-change">
       <div className="live-line"><h2>{w("differences")}</h2>
-        <b className={a.matched ? "up" : "gold"}>{w(!a.synced_at ? "absent" : !a.complete ? "incomplete" : a.matched ? "matched" : "unmatched")}</b>
+        <b className={a.matched ? "up" : "gold"}>{w(a.catching_up ? "catchup" : !a.synced_at ? "absent" : !a.complete ? "incomplete" : a.matched ? "matched" : "unmatched")}</b>
       </div>
-      {a.changes.length > 0 && <ul>{a.changes.map((c, i) => <li key={i}>{liveLabel(c, t)}</li>)}</ul>}
+      {changes.length > 0 && <ul>{changes.map((c, i) => <li key={i}>{liveLabel(c, t)}</li>)}</ul>}
       {a.unpriced.length > 0 && <p className="gold">{w("unpriced")} · {a.unpriced.join(", ")}</p>}
     </section>
     <section className="panel"><h2>{w("balance")}</h2>
@@ -113,7 +114,7 @@ export function VenueChecks({ checks, account, acceptance, checkKeys, disabled }
   }
   const audit = (action: string) => {
     const code = action.replace(/^plan_(?!blocked$)/, "");
-    if (code === "restore_review") return w("restore_review");
+    if (code === "restore_review" || code === "restore_archive") return w(code);
     if (code === "fetch") return w("checkOrder");
     if (code === "revoke") return w("revoke");
     if (code === "place") return w("submit");

@@ -7,6 +7,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_UP, localcontext
+from typing import Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, or_, select, text
@@ -213,18 +214,19 @@ def _trip(db, policy, account, reason):
         audit(db, account, "risk_" + reason, policy.revision)
 
 
-async def observe(db, account, *, failed):
-    """Update the high-water mark with the same commit as reconciled funds."""
+async def observe(db, account, *, outcome: Literal["fault", "progress", "current"]):
+    """A verified history prefix breaks the fault streak, but cannot value the portfolio."""
     policy = await db.get(PortfolioPolicy, account.owner, populate_existing=True)
     if not policy or account.binding not in policy.members:
         return
     counts = dict(policy.failures)
-    if failed:
+    if outcome == "fault":
         n = counts[account.binding] = min(FAULTS, counts.get(account.binding, 0) + 1)
         if n >= FAULTS:
             _trip(db, policy, account, "sync_faults")
     else:
         counts.pop(account.binding, None)
+    if outcome == "current":
         bindings = members(venue_accounts.accounts(account.owner))
         if sorted(bindings) == policy.members:
             with localcontext() as ctx:
