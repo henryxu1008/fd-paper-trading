@@ -20,7 +20,7 @@ beforeEach(() => {
   row = {
     reference: "65881748-dbd8-4212-9d7a-2d921acf53f0", origin: "demo", environment: "demo",
     venue: "binance", site: "global", account: null, current_account: null,
-    source: "manual", product: "spot", symbol: "BTCUSDT", side: "BUY", quantity: "1", price: "50000",
+    source: "manual", product: "spot", symbol: "BTCUSDT", quote: "USDT", side: "BUY", quantity: "1", price: "50000",
     client_id: "example-client", venue_order_id: null, filled: "0", active: true, status: "unknown",
     busy: false, updated_at: 1800000000, attention: "unknown", recoverable: true,
   };
@@ -28,7 +28,7 @@ beforeEach(() => {
   response = { owner_id: wallet.user.id, order: row, events: [], fees: [], attributed: null };
   api.get.mockImplementation(async url => ({ data: structuredClone(url === path ? list : response) }));
 });
-afterEach(() => { cleanup(); cache.clear(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); cache.clear(); vi.useRealTimers(); vi.resetAllMocks(); });
 
 function show() {
   render(<QueryClientProvider client={cache}><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
@@ -125,3 +125,79 @@ it("resets the page cursor on filter changes, uses exact ID search and never que
   expect(screen.getByRole("combobox", { name: "执行环境" })).toHaveValue("live");
   expect(api.post).not.toHaveBeenCalled();
 });
+
+it.each([false, true])("reconciles a busy receipt once on page two, attention filter %s", async filtered => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const other = ["exchange", "portfolio", "order-center", "other", {}];
+  cache.setQueryData(other, { owner_id: "other" });
+  row.busy = true;
+  list.before = "1800000000.demo." + row.reference;
+  show();
+  await screen.findByText("正在核验中");
+  if (filtered) {
+    fireEvent.click(screen.getByRole("button", { name: "需要核对" }));
+    await screen.findByText("正在核验中");
+  }
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  await screen.findByText("正在核验中");
+  const reads = () => api.get.mock.calls.filter(([url]) => url === path);
+  const initial = reads().length;
+  const selected = screen.getByRole("button", { name: /BTCUSDT/ });
+  fireEvent.click(selected);
+  expect(selected).toHaveTextContent("0 / 1");
+  Object.assign(row, { busy: false, status: "filled", filled: "1", active: false, recoverable: false, attention: null });
+  if (filtered) list.items = [];
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  const receipt = screen.getByRole("complementary");
+  await within(receipt).findByText("全部成交");
+  expect(within(receipt).getByText("1 / 1")).toBeVisible();
+  if (filtered) {
+    expect(await screen.findByText("没有符合条件的订单")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /BTCUSDT/ })).toBeNull();
+  } else {
+    await waitFor(() => expect(selected).toHaveTextContent("全部成交"));
+    expect(selected).toHaveTextContent("1 / 1");
+    expect(selected).toHaveAttribute("aria-pressed", "true");
+  }
+  expect(receipt).toBeVisible();
+  expect(screen.getByRole("button", { name: "上一页" })).toBeEnabled();
+  expect(reads().at(-1)?.[1].params).toMatchObject({ before: list.before, ...(filtered ? { view: "attention" } : {}) });
+  expect(reads()).toHaveLength(initial + 1);
+  expect(cache.getQueryState(other)?.isInvalidated).toBe(false);
+  const count = api.get.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  expect(api.get).toHaveBeenCalledTimes(count);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("refreshes a stale list on the first detail even if only the cumulative fill changed", async () => {
+  response.order = { ...row, filled: "0.4" };
+  const initial = structuredClone(list);
+  list.items = [response.order];
+  api.get.mockResolvedValueOnce({ data: initial });
+  show();
+  const selected = await screen.findByRole("button", { name: /BTCUSDT/ });
+  await waitFor(() => expect(selected).toHaveTextContent("0.4 / 1"));
+  expect(selected).toHaveAttribute("aria-pressed", "true");
+  expect(api.get).toHaveBeenCalledTimes(3);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it.each([["USDJPY", "JPY"], ["XAUUSD", "USD"], ["BTCUSDT", "USDT"]])(
+  "renders %s order and execution prices in %s and fees in the charged asset", async (symbol, quote) => {
+    Object.assign(row, { origin: "paper", environment: "paper", venue: null, site: null, price: "150", symbol, quote,
+      status: "CANCELLED", attention: "liquidated", active: false, recoverable: false });
+    response.events = [{ operation: "ledger", at: row.updated_at, quantity: "1", price: "149.5",
+      fee: "0.01", fee_asset: "USDT", levels: [{ quantity: "0.5", price: "149" }, { quantity: "0.5", price: "150" }] }];
+    show();
+    const detail = within(await screen.findByRole("complementary"));
+    expect(await detail.findByText("150 " + quote)).toBeVisible();
+    expect(detail.getByText("1 × 149.5 " + quote)).toBeVisible();
+    fireEvent.click(detail.getByText(/逐笔成交/));
+    expect(detail.getByText("0.5 × 149 " + quote)).toBeVisible();
+    expect(detail.getByText("0.5 × 150 " + quote)).toBeVisible();
+    expect(detail.getByText(/0\.01 USDT/)).toBeVisible();
+    expect(detail.getByText("已触发强平")).toBeVisible();
+    expect(screen.getByRole("button", { name: new RegExp(symbol) })).toHaveTextContent("已触发强平");
+  },
+);

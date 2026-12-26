@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IconArrowLeft, IconArrowUpRight, IconRefresh } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -12,7 +12,7 @@ import { eventLabel, productLabel, sideLabel, useT } from "./language";
 import { connectionText } from "./locales/connections";
 import { orderText } from "./locales/orderCenter";
 import { Loading } from "./ui";
-import { accountName, explanation, lookup, originalPage, path, rowKey, status, type CenterOrder, type Detail } from "./orderCenterModel";
+import { accountName, explanation, lookup, orderDetails, orderLists, originalPage, path, rowKey, sameSummary, status, type CenterOrder, type Detail } from "./orderCenterModel";
 
 function Timeline({ info }: { info: Detail }) {
   const t = useT(), w = orderText(t);
@@ -21,7 +21,7 @@ function Timeline({ info }: { info: Detail }) {
       <h3>{w("amendments")}</h3>
       <ol className="oc-events">{info.amendments.map(a => <li key={a.request_id}>
         <div><b>{w(a.status)}</b><time>{utc(a.at, true)} UTC</time></div>
-        <span>{a.previous.quantity} × {a.previous.price} → {a.proposed.quantity} × {a.proposed.price} USDT</span>
+        <span>{a.previous.quantity} × {a.previous.price} → {a.proposed.quantity} × {a.proposed.price} {info.order.quote}</span>
         <small>{a.request_id}</small>
       </li>)}</ol>
     </>}
@@ -31,37 +31,51 @@ function Timeline({ info }: { info: Detail }) {
       <div><b>{e.operation === "ledger" ? (e.kind && t(...eventLabel[e.kind])) : w(e.operation)}</b>
         <time>{utc(e.at, true)}</time></div>
       {e.status && <span>{status(e.status, t)}{e.filled != null && " · " + w("cumulative") + " " + e.filled}</span>}
-      {e.quantity != null && <span>{e.quantity}{e.price != null && " × " + e.price + " USDT"}</span>}
+      {e.quantity != null && <span>{e.quantity}{e.price != null && " × " + e.price + " " + info.order.quote}</span>}
       {e.fee != null && <span> · {w("fees")} {e.fee} {e.fee_asset}</span>}
       {e.event_id && <small>#{e.event_id}</small>}
       {!!e.levels?.length && e.levels.length > 1 && <details>
         <summary>{w("fill")} · {e.levels.length}</summary>
-        {e.levels.map((l, index) => <p key={index}>{l.quantity} × {l.price} USDT</p>)}
+        {e.levels.map((l, index) => <p key={index}>{l.quantity} × {l.price} {info.order.quote}</p>)}
       </details>}
     </li>)}</ol>
   </>;
 }
 
 export function OrderTimeline({ owner, item, stale, back, pin }: {
-  owner: string; item: CenterOrder; stale: boolean; back: () => void; pin: (row: CenterOrder) => void;
+  owner: string; item: CenterOrder; stale: boolean; back: () => void; pin: (row: CenterOrder, focus?: boolean) => void;
 }) {
   const t = useT(), w = orderText(t), label = connectionText(t);
   const key = rowKey(item);
   const cache = useQueryClient();
-  const detailKey = ["exchange", "portfolio", "order-detail", owner, key];
+  const detailKey = [...orderDetails(owner), key];
+  const matches = (detail?: Detail): detail is Detail =>
+    detail?.owner_id === owner && rowKey(detail.order) === key && detail.order.environment === item.environment;
   const query = useQuery({
     queryKey: detailKey, retry: false, gcTime: 0,
     queryFn: async ({ signal }) => (await api.get<Detail>(path + "/" + key, { signal })).data,
-    refetchInterval: result => result.state.data?.order.busy ? 5000 : false,
+    refetchInterval: result => matches(result.state.data) && result.state.data.order.busy ? 5000 : false,
   });
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string }>();
   const sending = useRef(false);
   const info = query.data;
-  const valid = info?.owner_id === owner && rowKey(info.order) === key && info.order.environment === item.environment;
+  const valid = matches(info);
   const disabled = stale || query.isError || query.isPaused;
   const row = valid ? info.order : item;
   const original = originalPage(row), target = lookup(row);
+  // A receipt can leave a filtered page. Keep it in view while the server
+  // recomputes membership and the cursor. Polling must not open a mobile pane.
+  const observed = useRef<CenterOrder>();
+  useEffect(() => {
+    if (!valid || query.isError || !info || observed.current === info.order) return;
+    const previous = observed.current;
+    observed.current = info.order;
+    if (sending.current || sameSummary(item, info.order) || (previous && sameSummary(previous, info.order))) return;
+    pin(info.order, false);
+    void cache.invalidateQueries({ queryKey: orderLists(owner) });
+  }, [cache, info, item, owner, pin, query.isError, valid]);
+
   async function recover() {
     if (sending.current || !valid || !target || disabled || row.busy) return;
     sending.current = true;
@@ -80,7 +94,7 @@ export function OrderTimeline({ owner, item, stale, back, pin }: {
     } finally {
       if (token === useAuth.getState().token) await Promise.all([
         cache.invalidateQueries({ queryKey: detailKey, exact: true }),
-        cache.invalidateQueries({ queryKey: ["exchange", "portfolio", "order-center", owner] }),
+        cache.invalidateQueries({ queryKey: orderLists(owner) }),
       ]);
       setPending(false);
       sending.current = false;
@@ -107,7 +121,7 @@ export function OrderTimeline({ owner, item, stale, back, pin }: {
           <><dt>{w("renamed")}</dt><dd>{row.current_account}</dd></>}
         <dt>{t("成交 / 委托量", "Filled / Ordered")}</dt>
         <dd>{row.filled ?? "—"} / {row.quantity ?? "—"} {row.product === "swap" ? w("contracts") : ""}</dd>
-        {row.price != null && <><dt>{t("价格", "Price")}</dt><dd>{row.price} USDT</dd></>}
+        {row.price != null && <><dt>{t("价格", "Price")}</dt><dd>{row.price} {row.quote}</dd></>}
         {info.attributed != null && <><dt>{w("linked")}</dt><dd>{info.attributed}</dd></>}
         {info.opening_unitemized && <><dt>{w("openingUnitemized")}</dt><dd>{info.opening_unitemized}</dd></>}
         {!!info.fees.length && <><dt>{w("fees")}</dt>
