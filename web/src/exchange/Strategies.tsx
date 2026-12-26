@@ -220,7 +220,6 @@ function Center({ wallet }: { wallet: Portfolio }) {
   const plans = wallet.copies?.filter(p => p.origin === "strategy") ?? [];
   const publicPlans = plans.filter(p => p.publication_id && p.status === "RUNNING");
   const versions = params.get("tab") === "versions";
-  const selected = params.get("plan") || plans[0]?.id;
   const catalog = useStrategyCatalog(wallet.user.id, !mine);
   const w = automationText(t);
   return <section className="demo-leaders strategy-center">
@@ -238,20 +237,11 @@ function Center({ wallet }: { wallet: Portfolio }) {
       <button aria-pressed={mine} onClick={() => setParams({ tab: "mine" })}>{t("我的策略", "My strategies")} ({plans.length})</button>
       <button aria-pressed={versions} onClick={() => setParams({ tab: "versions" })}>{w("versions")}</button>
     </div>
-    {versions ? <>
-      {!!plans.length && <label className="strategy-picker">{w("choose")}
-        <select value={selected} onChange={e => setParams({ tab: "versions", plan: e.target.value })}>
-          {selected && !plans.some(p => p.id === selected) && <option value={selected}>{selected.slice(0, 8)}</option>}
-          {plans.map(p => <option key={p.id} value={p.id}>{p.symbol} · {p.template && templateName(p.template, t)} · {p.id.slice(0, 8)}</option>)}
-        </select>
-      </label>}
-      {selected ? <StrategyVersions key={selected} id={selected} user={wallet.user}
-        editor={options => catalog.data && snapshot ?
-          <Builder key={selected} catalog={catalog.data} markets={snapshot.markets} wallet={wallet} candidate={options} /> :
-          <Loading retry={catalog.isError || marketFailed ? () => { void catalog.refetch(); refresh(); } : undefined} />} />
-        : <div className="empty panel"><p>{w("createFirst")}</p>
-          <button className="primary" onClick={() => setParams({})}>{t("策略回测", "Backtest")}</button></div>}
-    </> : mine ? <>
+    {versions ? <StrategyVersions plans={plans} user={wallet.user}
+      editor={options => catalog.data && snapshot ?
+        <Builder catalog={catalog.data} markets={snapshot.markets} wallet={wallet} candidate={options} /> :
+        <Loading retry={catalog.isError || marketFailed ? () => { void catalog.refetch(); refresh(); } : undefined} />} />
+    : mine ? <>
       <p className="strategy-hint">{t("启动后，策略随本机服务运行。运行中的策略可用公开别名入驻社区，供其他用户跟单。",
         "Strategies run with the local service. Publish a running strategy under an alias so other users can copy it.")}</p>
       {publicPlans.length > 0 && <div className="strategy-links strategy-hint">

@@ -78,7 +78,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-it.each(["/strategies?tab=mine", "/copy-trading?tab=traders"])("protects %s before loading user data", async path => {
+it.each(["/strategies?tab=mine", "/strategies?tab=versions", "/copy-trading?tab=traders"])("protects %s before loading user data", async path => {
   useAuth.getState().logout();
   renderPage(path);
   expect(await screen.findByText(path)).toBeVisible();
@@ -89,6 +89,45 @@ it.each(["/strategies?tab=mine", "/copy-trading?tab=traders"])("protects %s befo
 function change(label: RegExp, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
+
+it.each([true, false])("pages and replays archived strategies read-only (active plans: %s)", async active => {
+  plans = active ? [plan] : [];
+  const base = "/exchange/strategies/";
+  const archive = { symbol: btc.symbol, template: plan.template, version: 1, started_at: wallet.time };
+  const observation = { version: 1, bar_end: wallet.time, release: "prior-release", shadow: false,
+    digest: "prior-digest", outcome: "filled", signal: "0.001", close: "50000", backtest_qty: "0.001",
+    quantity: "0.001", quantity_gap: "0", price: "50000", slippage_bps: "0", fee: "0.05", live: [] };
+  const fallback = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (path: string, options?: { params?: { before?: string } }) => {
+    if (path === base + "archive") return { data: options?.params?.before === "stopped1"
+      ? { items: [{ ...archive, id: "stopped2" }], before: null }
+      : { items: [{ ...archive, id: "stopped1" }], before: "stopped1" } };
+    if (!path.endsWith("/versions")) return fallback(path, options);
+    const id = path.split("/").at(-2);
+    return { data: { plan_id: id, current: 1, review_id: "review", status: id === plan.id ? "RUNNING" : "STOPPED",
+      versions: [1, 2].map(version => ({ ...plan, version, created_at: wallet.time, released: version === 1 })),
+      published: false, shadow: null, changes: [], before: null, observations: id === "stopped2" ? [observation] : [] } };
+  });
+  api.post.mockResolvedValue({ data: { matched: true, bars: 20, digest: observation.digest, signal: observation.signal } });
+  renderPage("/strategies?tab=versions");
+  if (active) {
+    expect(await screen.findByRole("button", { name: "新建版本" })).toBeEnabled();
+    fireEvent.click(await screen.findByRole("button", { name: "已结束策略" }));
+  }
+  expect(await screen.findByText("没有可复算的历史信号。")).toBeVisible();
+  expect(screen.getByLabelText("选择个人策略")).toHaveValue("stopped1");
+  expect(screen.getByText("结束时版本")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /新建版本|影子运行|升级模拟策略|回退模拟策略/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "加载更多已结束策略" }));
+  await screen.findByRole("option", { name: /stopped2/ });
+  expect(api.get).toHaveBeenCalledWith(base + "archive", expect.objectContaining({ params: { before: "stopped1" } }));
+  expect(screen.queryByRole("button", { name: "加载更多已结束策略" })).toBeNull();
+  change(/选择个人策略/, "stopped2");
+  fireEvent.click(await screen.findByRole("button", { name: "复算信号" }));
+  expect(await screen.findByText(/复算一致/)).toBeVisible();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(base + "stopped2/replay", { release: observation.release, bar_end: wallet.time });
+});
 
 it("distinguishes demo, personal and community activity in alerts", () => {
   expect(messageTitle("COPY_SELL", translate.zh)).toBe("跟单卖出");

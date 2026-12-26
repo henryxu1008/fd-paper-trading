@@ -79,6 +79,22 @@ function tripped(): NonNullable<Overview["risk"]> {
     auto: "20", allocated: "30", manual_room: "0", gross: "100", symbols: { BTC: "100" } };
 }
 
+it.each([true, false])("shows effective caps beside saved limits (server caps present: %s)", async useServer => {
+  state.risk = { ...tripped(), auto: "50", capacity: "50", equity_ready: false,
+    effective_limits: useServer ? { max_daily: "50", max_auto: "50", max_pending: "400" } : undefined };
+  await show("/venues?tab=risk");
+  for (const name of ["今日累计委托", "自动计划今日已用"]) {
+    expect(screen.getByRole("progressbar", { name })).toHaveAttribute("value", "100");
+  }
+  expect(screen.getAllByText("50 / 50")).toHaveLength(2);
+  expect(screen.getByText("配置上限 · 400 USDT")).toBeVisible();
+  expect(screen.getByText("配置上限 · 250 USDT")).toBeVisible();
+  expect(screen.getByText("0 / 400")).toBeVisible();
+  expect(screen.queryByRole("progressbar", { name: "当前回撤" })).toBeNull();
+  expect(screen.getByText("当前回撤", { selector: "dt" }).parentElement).toHaveTextContent("—");
+  expect(button("复核并解除熔断")).toBeDisabled();
+});
+
 it("pins a portfolio reset to the reviewed set of synchronized accounts", async () => {
   state.risk = tripped();
   await show("/venues?tab=risk");
@@ -361,6 +377,63 @@ it("only reduces opposite net positions when stale and never offers hedge instru
   expect(api.post).toHaveBeenCalledWith(path + "orders", expect.objectContaining({
     ...request, side: "SELL", reduce_only: true, product: "swap", margin_mode: "isolated", leverage: "2",
   }), expect.anything());
+});
+
+it.each([true, false])("keeps a forced reduction through risk recovery (initially restricted: %s)", async initially => {
+  account.writable = !initially;
+  const refresh = (writable: boolean, quantity: string) => cache.setQueryData(
+    ["exchange", "portfolio", "venues", wallet.user.id], { ...state,
+      accounts: [{ ...account, writable, positions: [{ ...account.positions[0], quantity }] }],
+      risk: { ...tripped(), circuit: null, reasons: writable ? [] : ["stale"], manual_room: writable ? "250" : "0" },
+    });
+  await show("/venues?tab=orders");
+  type("合约或现货", "swap-BTCUSDT-isolated");
+  type("限价 (USDT)", "50000");
+  type("数量 (张)", "2");
+  type("方向", "SELL");
+  if (!initially) {
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    refresh(false, "2");
+  }
+  await waitFor(() => expect(screen.getByRole("checkbox")).toBeDisabled());
+  expect(screen.getByRole("checkbox")).toBeChecked();
+  refresh(true, "1");
+  await waitFor(() => expect(screen.getByRole("checkbox")).toBeEnabled());
+  expect(screen.getByRole("checkbox")).toBeChecked();
+  expect(button("核对实盘委托")).toBeDisabled();
+  if (initially) {
+    fireEvent.click(screen.getByRole("checkbox", { name: "只减仓" }));
+    expect(button("核对实盘委托")).toBeEnabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "只减仓" }));
+    expect(button("核对实盘委托")).toBeDisabled();
+  }
+  type("数量 (张)", "1");
+  click("核对实盘委托");
+  await confirm(request.confirmation);
+  expect(api.post).toHaveBeenCalledWith(path + "orders", expect.objectContaining({
+    ...request, side: "SELL", reduce_only: true, product: "swap", quantity: "1",
+  }), expect.anything());
+});
+
+it("withdraws a reduction confirmation when the position changes within the same sync second", async () => {
+  await show("/venues?tab=orders");
+  type("合约或现货", "swap-BTCUSDT-isolated");
+  type("限价 (USDT)", "50000");
+  type("数量 (张)", "2");
+  type("方向", "SELL");
+  fireEvent.click(screen.getByRole("checkbox", { name: "只减仓" }));
+  click("核对实盘委托");
+  type("当前密码", code);
+  type(/手动输入/, request.confirmation);
+  expect(button("核对后确认 · 提交真实委托")).toBeEnabled();
+  cache.setQueryData(["exchange", "portfolio", "venues", wallet.user.id], {
+    ...state, accounts: [{ ...account, positions: [{ ...account.positions[0], quantity: "1" }] }],
+  });
+  const dialog = screen.getByRole("dialog");
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("账户状态已变化");
+  expect(button("核对后确认 · 提交真实委托")).toBeDisabled();
+  fireEvent.submit(dialog.querySelector("form")!);
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 it("invalidates a pending order confirmation if the account changes", async () => {

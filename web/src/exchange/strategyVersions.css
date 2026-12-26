@@ -3,7 +3,11 @@
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--sub); font-size: 14px;
   margin: 0 0 16px;
 }
-.strategy-picker select { color: var(--text); min-height: 44px; max-width: 100%; min-width: 0; padding-inline: 10px; }
+.strategy-picker select {
+  color: var(--text); min-height: 44px; max-width: 100%; min-width: 0; padding-inline: 10px;
+  /* WebKit counts long native option labels in page overflow even when the control fits. */
+  contain: paint; text-overflow: ellipsis;
+}
 .strategy-versions, .strategy-versions > .panel {
   display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr);
   min-width: 0; overflow-wrap: anywhere; font-size: 14px; font-variant-numeric: tabular-nums;

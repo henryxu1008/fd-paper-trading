@@ -80,6 +80,7 @@ class Copier:
     def finish(self, p: CopyPlan):
         proceeds, p.cash = p.cash, ZERO
         p.status = "STOPPED"
+        decisions.end_shadow(p)
         return self.record(p, "COPY_STOP", proceeds, plan_pnl=number(proceeds - p.budget))
 
     def fill(self, p: CopyPlan, frame: Frame, buy: bool, target=ZERO, *, limit=None):
@@ -172,6 +173,8 @@ class Copier:
         if any(p.leader == leader for p in plans):
             raise APIError("already_copying", "An active plan already exists", 409)
         frame = self.exchange.frame(symbol, self.now).require()
+        if intent["mirror"] and position > 0 and not decisions.after_close(frame, self.end):
+            raise APIError("feed_stale", "Waiting for depth after the candle close", 409)
         p = CopyPlan(id=uuid4(), user_id=self.wallet.user_id, symbol=symbol, leader=leader, spec=spec,
                      status="RUNNING", publication=None, budget=budget, cash=budget, fixed=fixed, stop_pct=stop,
                      take_pct=take, quantity=ZERO, avg_price=ZERO, cost_basis=ZERO,
@@ -227,6 +230,7 @@ class Copier:
         if plan.publication:
             await self._withdraw(plan)
         plan.status, plan.reason = "EXITING", "MANUAL"
+        decisions.end_shadow(plan)
         if not plan.quantity:
             return self.finish(plan)
         entry = self.record(plan, "COPY_EXIT")
@@ -265,12 +269,15 @@ class Copier:
             elif p.take_pct and pnl * 100 >= p.take_pct * p.budget:
                 p.status, p.reason = "EXITING", "TAKE_PROFIT"
             if p.status == "EXITING":
+                decisions.end_shadow(p)
                 if p.publication:
                     await self._withdraw(p)
                 self.record(p, "COPY_EXIT")
         if shadow and p.status in ("RUNNING", "SELLING"):
             await decisions.advance_shadow(self.exchange, self.wallet, p, self.end, frame)
         if p.status in ("EXITING", "SELLING"):
+            if p.status == "SELLING" and not decisions.after_close(frame, p.last_bar):
+                return
             if p.quantity:
                 signal_exit = p.status == "SELLING" and strategies.origin(p) == "strategy"
                 entry = self.fill(p, frame, False)
@@ -282,7 +289,7 @@ class Copier:
         if p.status == "RUNNING" and strategies.origin(p) == "bot":
             bots.advance(self, p, frame)
             return
-        if p.status != "RUNNING" or p.last_bar >= self.end:
+        if p.status != "RUNNING" or p.last_bar >= self.end or not decisions.after_close(frame, self.end):
             return
         observation = None
         if source:

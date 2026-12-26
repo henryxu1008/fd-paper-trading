@@ -24,5 +24,14 @@ export async function registerForExchange(page: Page, path: "/venues" | "/connec
     expect(responses.get(route)?.status(), route).toBe(status);
   }
   await expect(page).toHaveURL(url => url.pathname === (path === "/register" ? "/trade/BTCUSDT" : path));
+  if (path === "/register") {
+    // The terminal starts a second request after loading the wallet. Do not
+    // tear down the document while WebKit is receiving the account rules.
+    const rules = "/api/v1/exchange/discipline";
+    await expect.poll(() => responses.has(rules), { timeout: 12_000, message: rules }).toBe(true);
+    const response = responses.get(rules)!;
+    expect(response.status(), rules).toBe(200);
+    expect(await response.finished(), rules).toBeNull();
+  }
   return responses;
 }

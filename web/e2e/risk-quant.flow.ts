@@ -59,6 +59,19 @@ test("backtest an edit, shadow and replay a closed bar, then promote and roll ba
   await page.reload();
   await expect(page.locator(".strategy-release").filter({ hasText: "当前模拟版本" })).toContainText("v1");
   await expect(shadow).toHaveCount(1);
+  await click("我的策略 (1)");
+  await click("结束策略");
+  await click("确认结束策略");
+  await expect(page.locator(".copy-row")).toHaveCount(0, { timeout: 12000 });
+  await click("策略版本");
+  await expect(page.getByLabel("选择个人策略")).toBeVisible();
+  await expect(page.locator(".strategy-release").filter({ hasText: "结束时版本" })).toContainText("v1");
+  await page.reload();
+  await expect(page.locator(".strategy-versions")).toContainText("策略已结束");
+  await expect(page.getByRole("button", { name: /新建版本|影子运行|升级模拟策略|回退模拟策略/ })).toHaveCount(0);
+  await shadow.getByRole("button", { name: "复算信号" }).click();
+  await expect(shadow).toContainText("复算一致");
+  await width();
   expect(exchange).toEqual([]);
   expect(errors).toEqual([]);
 });
@@ -105,6 +118,15 @@ test("review a portfolio policy separately from the selected account using a bro
   await dialog.getByLabel("当前密码").fill(password);
   await confirm.click();
   await expect(page.locator(".portfolio-risk")).toContainText("15.75%");
+  account.max_daily = "160";
+  Object.assign(fixture.risk!, { capacity: "160", manual_room: "0",
+    effective_limits: { max_daily: "160", max_auto: "160", max_pending: "500" } });
+  await click("刷新");
+  const usage = page.locator(".risk-usage");
+  await expect(usage.filter({ hasText: "今日累计委托" })).toContainText("160 / 160");
+  await expect(usage.filter({ hasText: "今日累计委托" })).toContainText("配置上限 · 900 USDT");
+  await expect(usage.filter({ hasText: "自动计划今日已用" })).toContainText("30 / 160");
+  await expect(usage.filter({ hasText: "自动计划今日已用" })).toContainText("配置上限 · 400 USDT");
   expect(commands).toEqual(["/risk"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("portfolio.png"), fullPage: true });

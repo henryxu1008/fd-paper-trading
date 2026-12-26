@@ -1,11 +1,8 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { registerForExchange } from "./exchangeRegistration";
 
 async function register(page: Page) {
-  await page.goto("/register");
-  await page.getByLabel("邮箱", { exact: true }).fill("strategy-" + crypto.randomUUID() + "@example.invalid");
-  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
-  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await registerForExchange(page, "/register", crypto.randomUUID());
   await expect(page.locator("#order")).toBeVisible();
 }
 
@@ -26,7 +23,12 @@ test("backtest a private strategy, share its signals and unwind another user's c
   await page.getByLabel(/买入间隔/).fill("6");
   await page.getByLabel(/每次买入/).fill("0.0005");
   await page.getByLabel(/策略预算/).fill("3000");
-  await page.getByRole("button", { name: "运行回测" }).click();
+  const [backtest] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/exchange/strategies/backtest"
+      && r.request().method() === "POST", { timeout: 12_000 }),
+    page.getByRole("button", { name: "运行回测" }).click(),
+  ]);
+  expect(backtest.status()).toBe(200);
   await expect(start).toBeEnabled();
   await expect(page.locator(".strategy-result")).toContainText("定期买入");
   await expect(page.locator(".strategy-equity canvas").first()).toBeVisible();

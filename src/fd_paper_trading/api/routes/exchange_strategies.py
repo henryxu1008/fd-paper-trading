@@ -130,6 +130,11 @@ class Sample(BaseModel):
     bar_end: StrictInt = Field(ge=0, le=9999999999)
 
 
+@router.get("/strategies/archive")
+async def archived_strategies(owner: Owner, exchange: Venue, before: UUID | None = None) -> dict:
+    return await versions.archive(exchange, before)
+
+
 @router.get("/strategies/{plan_id}/versions")
 async def version_history(plan_id: UUID, owner: Owner, exchange: Venue,
                           before: int | None = Query(None, ge=1, le=9999999999)) -> dict:

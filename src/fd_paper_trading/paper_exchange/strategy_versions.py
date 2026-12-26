@@ -1,17 +1,18 @@
 """Version changes use the same owner -> wallet lock order as live grants and the sweeper."""
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 
 from ..api.errors import APIError
 from . import strategies, strategy_decisions as decisions
 from .execution import TERMINAL
 from .leaders import STEP, completed_bars
-from .models import CopyPlan, Wallet
+from .models import ARCHIVED_STRATEGY, CopyPlan, Wallet
 from .quant_models import Decision, Version, VersionAction
 from .venue_control import Plan, VenueOrder, audit
 
 MAX_VERSIONS = 50
+ARCHIVE_PAGE = 25
 
 
 def check(ok, detail="Review the current strategy version again"):
@@ -28,6 +29,25 @@ async def _plan(exchange, pid):
     return row
 
 
+async def archive(exchange, before: UUID | None = None):
+    """List only the owner's stopped templates, independently of active wallet holdings."""
+    p = CopyPlan
+    scope = (p.user_id == exchange.user_id, ARCHIVED_STRATEGY)
+    query = select(p.id, p.symbol, p.started_at, p.spec["template"].astext.label("template"),
+                   p.spec["version"].as_integer().label("version")).where(*scope)
+    if before is not None:
+        stamp = await exchange.session.scalar(select(p.started_at).where(*scope, p.id == before))
+        if stamp is None:
+            raise APIError("not_found", "Unknown archived strategy", 404)
+        query = query.where(tuple_(p.started_at, p.id) < (stamp, before))
+    rows = (await exchange.session.execute(query.order_by(
+        p.started_at.desc(), p.id.desc(),
+    ).limit(ARCHIVE_PAGE + 1))).all()
+    return dict(items=[dict(id=r.id, symbol=r.symbol, template=r.template, version=r.version or 1,
+                            started_at=r.started_at) for r in rows[:ARCHIVE_PAGE]],
+                before=rows[ARCHIVE_PAGE - 1].id if len(rows) > ARCHIVE_PAGE else None)
+
+
 async def _versions(db, plan):
     rows = list(await db.scalars(select(Version).where(Version.plan_id == plan.id).order_by(Version.number)))
     if not rows:
@@ -38,8 +58,13 @@ async def _versions(db, plan):
     return rows
 
 
+def _active_shadow(plan):
+    # Older stopped plans may still contain the last trial balances.
+    return None if plan.status in ("EXITING", "STOPPED") else plan.spec.get("shadow")
+
+
 def _review(plan, versions):
-    shadow = plan.spec.get("shadow")
+    shadow = _active_shadow(plan)
     return decisions.fingerprint([str(plan.id), str(decisions.release(plan)), plan.status,
                                   plan.publication.id if plan.publication else None,
                                   shadow["program"]["release"] if shadow else None,
@@ -117,7 +142,7 @@ async def change(exchange, pid, operation, payload):
         target = next((v for v in versions if v.number == number), None)
         check(target and target.digest == decisions.fingerprint(target.definition)
               and target.definition["engine"] == decisions.ENGINE)
-        shadow = plan.spec.get("shadow")
+        shadow = _active_shadow(plan)
         if operation == "shadow":
             check(not shadow and number != current and plan.status == "RUNNING")
             program = dict(template=target.definition["template"], params=target.definition["params"],
@@ -127,7 +152,7 @@ async def change(exchange, pid, operation, payload):
             await decisions.advance_shadow(exchange, wallet, plan, end, frame, starting=True)
         elif operation == "stop":
             check(shadow and shadow["program"]["version"] == number)
-            plan.spec = {k: v for k, v in plan.spec.items() if k != "shadow"}
+            decisions.end_shadow(plan)
         elif operation in ("promote", "rollback"):
             await _release(db, plan, target, operation, end)
         else:
@@ -146,7 +171,7 @@ async def history(exchange, pid, before=None):
     plan = await _plan(exchange, pid)
     versions = await _versions(db, plan)
     released = await _released(db, pid)
-    shadow = plan.spec.get("shadow")
+    shadow = _active_shadow(plan)
     live = []
     for v in versions:
         live.append(dict(version=v.number, digest=v.digest, created_at=v.created_at, released=v.number in released,

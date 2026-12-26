@@ -100,6 +100,7 @@
   min-width: 0; font-variant-numeric: tabular-nums;
 }
 .risk-usage dd { font-weight: 650; font-size: 17px; overflow-wrap: anywhere; margin: 0; }
+.risk-usage small { overflow-wrap: anywhere; }
 .risk-usage progress { width: 100%; height: 6px; accent-color: var(--gold); }
 .risk-usage dd.down + progress { accent-color: var(--red); }
 .risk-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }

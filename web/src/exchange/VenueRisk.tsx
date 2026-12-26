@@ -62,16 +62,27 @@ function LimitsForm({ risk, email, disabled, send, reset, close }: Props & { res
   </Dialog>;
 }
 
-function Usage({ label, value, limit, suffix = "" }: {
-  label: string; value: string | number; limit?: string | number; suffix?: string;
+function effectiveLimits({ effective_limits, limits, capacity }: PortfolioRisk) {
+  if (effective_limits) return effective_limits;
+  // Older portfolio responses predate the server's effective limits.
+  const daily = Decimal.min(capacity, limits?.max_daily ?? capacity);
+  return { max_daily: daily.toString(), max_auto: Decimal.min(daily, limits?.max_auto ?? capacity).toString(),
+    max_pending: limits?.max_pending ?? capacity };
+}
+
+function Usage({ label, value, limit, configured, suffix = "" }: {
+  label: string; value: string | number | null; limit?: string | number; configured?: string; suffix?: string;
 }) {
-  const ratio = limit && new Decimal(limit).gt(0) ? new Decimal(value).div(limit).times(100) : null;
+  const w = automationText(useT());
+  const ratio = value != null && limit && new Decimal(limit).gt(0) ? new Decimal(value).div(limit).times(100) : null;
   return <div className="risk-usage">
     <dt>{label}</dt>
     <dd className={ratio?.gte(100) ? "down" : ""}>
-      {suffix === "%" ? fmt(value, 2) : amount(value)}{limit != null && " / " + amount(limit)}{suffix}
+      {value == null ? "—" : suffix === "%" ? fmt(value, 2) : amount(value)}{limit != null && " / " + amount(limit)}{suffix}
     </dd>
     {ratio && <progress aria-label={label} value={Math.min(100, ratio.toNumber())} max={100} />}
+    {configured && limit != null && !new Decimal(configured).eq(limit) &&
+      <small className="gold">{w("configuredCap")} · {amount(configured)} USDT</small>}
   </div>;
 }
 
@@ -80,9 +91,11 @@ export function VenueRisk(props: Props) {
   const t = useT(), w = automationText(t);
   const [editing, setEditing] = useState(false);
   const limits: RiskCaps | null = risk.limits;
+  const effective = effectiveLimits(risk);
+  const equityReady = risk.equity_ready !== false;
   const reset = !!risk.circuit && !risk.reasons.includes("membership");
   const available = new Decimal(risk.manual_room).gt(0);
-  const canReview = risk.accounts > 0 && new Decimal(risk.equity).gt(0) &&
+  const canReview = equityReady && risk.accounts > 0 && new Decimal(risk.equity).gt(0) &&
     !risk.reasons.some(r => ["uncertain", "stale", "unpriced", "margin", "recovery"].includes(r));
   return <section className="panel portfolio-risk">
     <div className="live-line">
@@ -96,16 +109,16 @@ export function VenueRisk(props: Props) {
     {!limits && risk.accounts > 0 && <p className="gold">{w("noPolicy")}</p>}
     <dl className="risk-summary">
       <Usage label={w("gross")} value={risk.gross} limit={limits?.max_gross} />
-      <Usage label={w("pending")} value={risk.pending} limit={limits?.max_pending ?? risk.capacity} />
+      <Usage label={w("pending")} value={risk.pending} limit={effective.max_pending} configured={limits?.max_pending} />
       <Usage label={w("order_count")} value={risk.orders} limit={limits?.max_orders} />
-      <Usage label={w("daily")} value={risk.daily} limit={limits?.max_daily ?? risk.capacity} />
-      <Usage label={w("auto")} value={risk.auto} limit={limits?.max_auto ?? risk.capacity} />
-      {limits ? <Usage label={w("drawdown")} value={risk.drawdown_pct} limit={limits.max_drawdown_pct} suffix="%" />
+      <Usage label={w("daily")} value={risk.daily} limit={effective.max_daily} configured={limits?.max_daily} />
+      <Usage label={w("auto")} value={risk.auto} limit={effective.max_auto} configured={limits?.max_auto} />
+      {limits ? <Usage label={w("drawdown")} value={equityReady ? risk.drawdown_pct : null} limit={limits.max_drawdown_pct} suffix="%" />
         : <Usage label={w("room")} value={risk.manual_room} />}
     </dl>
     {limits && <p><strong>{w("room")} · {amount(risk.manual_room)} USDT</strong> · {w("roomHint")}</p>}
     <dl className="live-checks">
-      <div><dt>{w("equity")}</dt><dd>{amount(risk.equity)}</dd></div>
+      <div><dt>{w("equity")}</dt><dd>{equityReady ? amount(risk.equity) : "—"}</dd></div>
       <div><dt>{w("equityPeak")}</dt><dd>{limits ? amount(risk.peak) : "—"}</dd></div>
       <div><dt>{w("spot")}</dt><dd>{amount(risk.spot)}</dd></div>
       <div><dt>{w("swaps")}</dt><dd>{amount(risk.swaps)}</dd></div>

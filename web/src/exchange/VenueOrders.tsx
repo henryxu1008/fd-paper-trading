@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Decimal from "decimal.js";
 import { Table } from "./Wallet";
 import { sideLabel, useT } from "./language";
@@ -6,7 +6,7 @@ import { liveText } from "./locales/venues";
 import { automationText } from "./locales/automation";
 import { connectionText } from "./locales/connections";
 import { awaiting, orderValue, asset, resting } from "./connectionOrders";
-import { active, type Account, type Instrument, type Confirm, type LiveOrder, type Source } from "./venueModel";
+import { active, reducibleQuantity, type Account, type Instrument, type Confirm, type LiveOrder, type Source } from "./venueModel";
 import { AmendForm, canAmend, initialDraft, instruction, NativeFields, NativeSummary, reservation } from "./VenueNative";
 import { time } from "./VenueOverview";
 
@@ -17,10 +17,13 @@ function Ticket({ account: a, instrument: i, disabled, confirm, room }: Props & 
   const t = useT(), w = liveText(t);
   const [price, setPrice] = useState(""), [quantity, setQuantity] = useState("");
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
-  const [reduce, setReduce] = useState(false);
   const { symbol, product, leverage, margin_mode, position_mode, contract_size } = i;
   const swap = product === "swap";
-  const reduce_only = swap && (reduce || !active(a));
+  const forcedReduce = swap && !active(a);
+  const [reduce, setReduce] = useState(forcedReduce);
+  // A poll may tighten a draft, but only the trader may allow opening a position again.
+  useEffect(() => { if (forcedReduce) setReduce(true); }, [forcedReduce]);
+  const reduce_only = swap && (reduce || forcedReduce);
   const unit = swap ? w("contracts") : asset(symbol);
   const restricted = swap && a.positions.some(p => !p.margin_ratio || new Decimal(p.margin_ratio).lte("1.2"));
   const [draft, setDraft] = useState(initialDraft);
@@ -30,8 +33,7 @@ function Ticket({ account: a, instrument: i, disabled, confirm, room }: Props & 
   const valid = value !== null && new Decimal(price).mod(i.tick).isZero() &&
     new Decimal(quantity).mod(i.step).isZero() && new Decimal(quantity).gte(i.minimum) &&
     (!i.min_notional || new Decimal(plainValue!).gte(i.min_notional)) && new Decimal(value).lte(a.max_order) &&
-    (reduce_only ? a.positions.some(p => p.symbol === symbol && p.margin_mode === margin_mode &&
-      p.side === (side === "BUY" ? "SHORT" : "LONG") && new Decimal(p.quantity).gte(quantity)) :
+    (reduce_only ? new Decimal(reducibleQuantity(a, { symbol, margin_mode, side })).gte(quantity) :
       active(a) && !restricted && (room == null || new Decimal(value).lte(room)) && !!i.mark_price &&
         new Decimal(price).minus(i.mark_price).abs().lte(new Decimal(i.mark_price).times("0.05"))
         && (!swap || new Decimal(leverage).lte(a.max_leverage)));
