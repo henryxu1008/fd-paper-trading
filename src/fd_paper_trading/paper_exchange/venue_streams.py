@@ -4,8 +4,11 @@ import random
 from time import monotonic
 
 from . import access
-from .venue_client_transport import VenueError, require
+from .venue_errors import VenueError, require
 from .venue_refresh import Source, sources
+from .venue_subscription import Subscription, live_status, sandbox_status
+
+__all__ = ["Stream", "Streams", "live_status", "sandbox_status"]
 
 # One invalidation bit per account, independent of message rate. A quiet
 # connection still needs a fresh REST snapshot and a periodic missing-order check.
@@ -135,7 +138,7 @@ class Streams:
     async def reconcile(self):
         runtime = self.runtime
         try:
-            wanted = await sources(runtime.state)
+            wanted = {source.subscription: source for source in await sources(runtime.state)}
         except Exception:
             # An unreadable or invalid configuration revokes existing sockets.
             await self.stop()
@@ -144,8 +147,8 @@ class Streams:
         if not runtime.leader or not runtime.scheduler:
             await self.stop()
             return 0, 0
-        for key in wanted - self.workers.keys():
-            worker = Stream(runtime.state, key, self.slots)
+        for key in wanted.keys() - self.workers.keys():
+            worker = Stream(runtime.state, wanted[key], self.slots)
             worker.task = asyncio.create_task(worker.run())
             runtime._leased.add(worker.task)
             worker.task.add_done_callback(runtime._leased.discard)
@@ -153,23 +156,12 @@ class Streams:
         failures = sum(w.status()["phase"] in ("delayed", "retrying") for w in self.workers.values())
         return len(wanted), failures
 
-    def status(self, key):
+    def status(self, key: Subscription):
+        # Older callers pass a reconciliation source. Dataclass equality
+        # distinguishes it from the subscription used to key workers.
+        if isinstance(key, Source):
+            key = key.subscription
         worker = self.workers.get(key)
         if worker and self.runtime.leader and not worker.task.done():
             return worker.status()
         return {"phase": "stopped"}
-
-
-def _status(state, source):
-    streams = getattr(getattr(state, "exchange_runtime", None), "streams", None)
-    return streams.status(source) if streams else {"phase": "stopped"}
-
-
-def live_status(state, account):
-    return _status(state, Source.live(account)) if account.private_stream else None
-
-
-def sandbox_status(state, owner, conn):
-    if conn and conn.private_stream:
-        return _status(state, Source.sandbox(owner, conn))
-    return None

@@ -5,6 +5,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.orm import Bundle
 
 from ..errors import APIError
 from . import assets, copying
@@ -32,18 +33,34 @@ async def read_wallet(exchange: AccountContext) -> Wallet | None:
     )
 
 
-async def snapshot(exchange: AccountContext, wallet: Wallet, now: int) -> Snapshot:
+def _trades(owner: UUID):
+    return select(Trade).where(Trade.user_id == owner, Trade.status.in_(ACTIVE))
+
+
+def _holdings(owner: UUID):
+    return select(Holding).where(Holding.user_id == owner, Holding.quantity > 0)
+
+
+def contents(owner: UUID):
+    """Probe the same predicates as the detail reads, without loading empty collections."""
+    return Bundle("contents",
+                  _trades(owner).exists().label("trades"),
+                  _holdings(owner).exists().label("holdings"),
+                  copying.active_query(owner).exists().label("plans"),
+                  assets.balance_query(owner).exists().label("currencies"))
+
+
+async def snapshot(exchange: AccountContext, wallet: Wallet, now: int, *, present=None) -> Snapshot:
     """Call with the wallet locked. Capture all marks together after the last await."""
-    trades = list(await exchange.session.scalars(
-        select(Trade).where(Trade.user_id == exchange.user_id, Trade.status.in_(ACTIVE))
-        .order_by(Trade.created_at, Trade.id)
-    ))
-    holdings = list(await exchange.session.scalars(
-        select(Holding).where(Holding.user_id == exchange.user_id, Holding.quantity > 0)
-        .order_by(Holding.symbol)
-    ))
-    plans = await copying.active(exchange)
-    currencies = await assets.balances(exchange)
+    trades, holdings, plans, currencies = [], [], [], []
+    if present is None or present.trades:
+        trades = list(await exchange.session.scalars(_trades(exchange.user_id).order_by(Trade.created_at, Trade.id)))
+    if present is None or present.holdings:
+        holdings = list(await exchange.session.scalars(_holdings(exchange.user_id).order_by(Holding.symbol)))
+    if present is None or present.plans:
+        plans = await copying.active(exchange)
+    if present is None or present.currencies:
+        currencies = await assets.balances(exchange)
     symbols = {row.symbol for rows in (trades, holdings, plans) for row in rows}
     frames = {symbol: exchange.frame(symbol, now) for symbol in sorted(symbols)}
     return Snapshot(wallet, trades, holdings, plans, currencies, frames)

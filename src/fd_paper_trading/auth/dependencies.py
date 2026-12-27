@@ -77,11 +77,12 @@ async def user_from_jwt(session: AsyncSession, token: str, connection: HTTPConne
     except (TokenError, ValueError, KeyError, TypeError, AttributeError):
         return None
     if sid is not None:
-        from ..paper_exchange.access import valid
+        from ..paper_exchange.access import session_user
 
-        if not await valid(session, instance, user_id, sid, touch=True):
-            return None
-        connection.state.exchange_session_id = sid
+        user = await session_user(session, instance, user_id, sid)
+        if user is not None:
+            connection.state.exchange_session_id = sid
+        return user
     return await UserRepository(session).get_by_id(user_id)
 
 

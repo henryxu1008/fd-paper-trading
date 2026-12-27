@@ -5,12 +5,15 @@ import time
 from copy import deepcopy
 from decimal import Decimal
 
+from . import venue_native
 from .order_wire import ProtocolError, Snapshot, _AMOUNT, _instrument, send_order
 from .venue_adapter import Adapter, okx_id
-from .venue_client_transport import GrantExpired, Transport, VenueError, require
-from .venue_markets import accepts, current_rules
-from . import venue_native
+from .venue_client_read import leverage, read_account
+from .venue_client_transport import Transport
+from .venue_errors import GrantExpired, VenueError, require
+from .venue_markets import current_rules
 from .venue_native_wire import amend_limit, native_order, read_limit, LimitReport, NativeReport
+from .venue_rules import accepts
 
 
 def _permissions(row: dict, write: bool) -> None:
@@ -80,8 +83,6 @@ class VenueClient:
         await listen(self._wire.adapter, self._wire._apis, str(self._account["uid"]), notify)
 
     async def read(self, since: int, *, history_symbols: tuple[str, ...] = ()) -> dict:
-        from .venue_client_read import read_account
-
         self._grant(False)
         return await read_account(self._wire, self._account, since, history_symbols=history_symbols,
                                   balance_window=self._balance_window)
@@ -110,8 +111,6 @@ class VenueClient:
                 require(self._account.get("acctLv") in ("1", "2") and
                         self._account.get("enableSpotBorrow") is False, "unsupported")
         else:
-            from .venue_client_read import leverage
-
             mode = fields.get("margin_mode")
             require(self._account.get("acctLv") == "2" and self._account.get("posMode") == "net_mode"
                     and mode in ("cross", "isolated"), "unsupported")

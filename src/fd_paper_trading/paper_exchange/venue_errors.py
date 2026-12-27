@@ -1,6 +1,9 @@
 """Typed exchange failures shared by account reads and transport adapters."""
 
 
+DENIED = ("auth", "permissions", "restricted")
+
+
 class VenueError(Exception):
     def __init__(self, code: str, *, risks=()):
         self.code = code

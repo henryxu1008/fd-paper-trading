@@ -18,7 +18,7 @@ from yarl import URL
 
 from .order_wire import _AMOUNT, _BINANCE_STATES, _OKX_STATES
 from .venue_adapter import Adapter, okx_id
-from .venue_client_transport import VenueError, require
+from .venue_errors import VenueError, require
 
 
 class _SigningContext:

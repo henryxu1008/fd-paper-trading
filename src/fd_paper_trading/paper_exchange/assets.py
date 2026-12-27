@@ -24,10 +24,12 @@ CRYPTO = {p.base: p for p in PAIRS.values() if p.category == "crypto"}
 CASH_EVENTS = ("GRANT", "DEPOSIT", "WITHDRAW", "TRANSFER_IN", "TRANSFER_OUT", "CONVERT", "RESET")
 
 
+def balance_query(owner):
+    return select(Balance).where(Balance.user_id == owner, Balance.amount > 0)
+
+
 async def balances(exchange: AccountContext) -> list[dict]:
-    rows = await exchange.session.scalars(
-        select(Balance).where(Balance.user_id == exchange.user_id, Balance.amount > 0).order_by(Balance.asset)
-    )
+    rows = await exchange.session.scalars(balance_query(exchange.user_id).order_by(Balance.asset))
     return [{"asset": r.asset, "amount": number(r.amount), "value": number(cash(r.amount / RATES[r.asset]))}
             for r in rows]
 

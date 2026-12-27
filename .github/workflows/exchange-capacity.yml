@@ -1,0 +1,42 @@
+name: Exchange capacity
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  exchange-soak:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.body, '[exchange-soak]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    concurrency:
+      group: exchange-soak-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - name: Prepare locked dependencies and disposable PostgreSQL image
+        run: |
+          uv python install 3.12
+          uv sync --locked
+          docker pull postgres:17.2-alpine
+      - name: Exercise 500 loopback streams and 100 concurrent placements for 30 minutes
+        run: |
+          # Each client and the local server hold their own file descriptors.
+          if [ "$(ulimit -Sn)" -lt 4096 ]; then ulimit -Sn 4096; fi
+          uv run --locked python scripts/exchange_capacity.py --profile soak --report "$RUNNER_TEMP/exchange-soak.json"
+      - name: Preserve aggregate measurements
+        uses: actions/upload-artifact@v4
+        with:
+          name: exchange-soak-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/exchange-soak.json
+          if-no-files-found: error
+          retention-days: 30

@@ -7,8 +7,9 @@ from decimal import Decimal, localcontext
 
 from .order_wire import _BINANCE_STATES, _OKX_STATES
 from .venue_adapter import MAX_SPOT, SWAPS, okx_id, valid_spot_symbol
-from .venue_markets import read_markets, spot_rules, swap_rules
-from .venue_client_transport import VenueError, require
+from .venue_markets import read_markets
+from .venue_rules import spot_rules, swap_rules
+from .venue_errors import VenueError, require
 from .venue_cash import read_movements
 
 _ASSET = re.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")

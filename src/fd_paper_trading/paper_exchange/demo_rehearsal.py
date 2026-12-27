@@ -6,8 +6,8 @@ from sqlalchemy import delete, select
 
 from ..errors import APIError
 from . import access, connections, demo_probe, vault_runtime as vault
-from .demo_records import DemoRun, latest
-from .execution import TERMINAL
+from .demo_records import DemoRun, latest, result as rehearsal_result
+from .order_receipts import TERMINAL
 from .sandbox import SandboxError
 
 BLOCKERS = {"auth", "restricted", "clock", "spec", "stale", "limit", "permissions", "mode", "funds", "site"}
@@ -70,19 +70,13 @@ async def _settle(orders, request_id):
             await orders.lookup(str(request_id))
 
 
-async def _result(db, uid, request_id):
-    run = await db.get(DemoRun, (uid, request_id), populate_existing=True)
-    order = await db.get(connections.SandboxOrder, (uid, request_id), populate_existing=True)
-    return run.public(order)
-
-
 async def execute(db, uid, sid, request_id, *, resume):
     """Caller has verified the password and holds the owner lock."""
     run = await db.get(DemoRun, (uid, request_id))
     if not run:
         raise conflict()
     if run.started_at is not None and (not resume or run.finished_at is not None):
-        return await _result(db, uid, request_id)
+        return await rehearsal_result(db, uid, request_id)
     orders = connections.SandboxOrders(db, uid, "okx")
     if not resume:
         if (not run.proposal or run.invalidated or run.session_id != sid
@@ -94,7 +88,7 @@ async def execute(db, uid, sid, request_id, *, resume):
             raise conflict()
         placed = await orders.rehearse(run)
         if placed["status"] in TERMINAL:
-            return await _result(db, uid, request_id)
+            return await rehearsal_result(db, uid, request_id)
     elif not run.started_at:
         raise conflict()
     try:
@@ -104,7 +98,7 @@ async def execute(db, uid, sid, request_id, *, resume):
             raise
         # Keep the original ID available to the browser and the recovery worker.
         await db.rollback()
-    return await _result(db, uid, request_id)
+    return await rehearsal_result(db, uid, request_id)
 
 
 async def recover(state):
@@ -134,7 +128,7 @@ async def _recover_owner(state, uid: UUID):
             return 1, 1
         try:
             await _settle(connections.SandboxOrders(db, uid, "okx"), request_id)
-            result = await _result(db, uid, request_id)
+            result = await rehearsal_result(db, uid, request_id)
             return 1, int(result["result"] == "pending")
         except APIError:
             return 1, 1

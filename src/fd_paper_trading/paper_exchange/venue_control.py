@@ -1,132 +1,23 @@
-"""Explicit production permissions and order records, separate from all practice balances."""
+"""Verify execution authority at activation and after every unlocked preflight."""
 import hashlib
 import json
 import os
 from contextlib import asynccontextmanager
-from decimal import Decimal
-from uuid import UUID, uuid4
+from uuid import uuid4
 
-from sqlalchemy import BigInteger, ForeignKey, Index, Numeric, String, select, text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import select
 
-from ..persistence.base import ExchangeBase
-from ..persistence.models import JSONB, User
-from . import acceptance, access, recovery_hold, venue_accounts
-from .connections import SandboxOrder
-from .demo_records import latest as demo_result
-from .execution import TERMINAL
-from .venue_client import VenueError
+from . import acceptance, access, recovery_hold
+from .demo_records import SandboxOrder, latest as demo_result
+from .order_receipts import TERMINAL
+from .venue_config import accounts
+from .venue_errors import DENIED, VenueError, require
+from .venue_models import Control, Plan, VenueAudit, VenueOrder, audit, risk_codes, scoped
+from .venue_snapshots import latest
+from .venue_subscription import live_status
 
 UNCERTAIN = ("submitting", "unknown", "cancel_pending")
 MAX_AGE = 120
-DENIED = ("auth", "permissions", "restricted")
-
-
-class Control(ExchangeBase):
-    __tablename__ = "exchange_venue_controls"
-    owner: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
-    binding: Mapped[str] = mapped_column(String(64), primary_key=True)
-    permit: Mapped[str | None] = mapped_column(String(64))
-    keys_version: Mapped[str | None] = mapped_column(String(64))
-    keys_checked_at: Mapped[int | None] = mapped_column(BigInteger)
-    epoch: Mapped[UUID] = mapped_column(default=uuid4)
-    halted: Mapped[bool] = mapped_column(default=False)
-
-
-class VenueAudit(ExchangeBase):
-    __tablename__ = "exchange_venue_audit"
-    __table_args__ = (Index("ix_venue_audit_owner", "owner", "binding", "id"),)
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    owner: Mapped[UUID] = mapped_column(ForeignKey(User.id))
-    binding: Mapped[str] = mapped_column(String(64))
-    action: Mapped[str] = mapped_column(String(60))
-    at: Mapped[int] = mapped_column(BigInteger, default=access.now)
-    request_id: Mapped[UUID | None]
-    diagnosis: Mapped[dict | None] = mapped_column(JSONB)
-
-
-class VenueOrder(ExchangeBase):
-    __tablename__ = "exchange_venue_orders"
-    __table_args__ = (Index("ix_venue_order_day", "owner", "binding", "created_at"),)
-    owner: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
-    request_id: Mapped[UUID] = mapped_column(primary_key=True)
-    binding: Mapped[str] = mapped_column(String(64))
-    plan_id: Mapped[UUID | None] = mapped_column(index=True)
-    client_id: Mapped[str] = mapped_column(String(32), unique=True)
-    venue_order_id: Mapped[str | None] = mapped_column(String(64))
-    fields: Mapped[dict] = mapped_column(JSONB)
-    routing: Mapped[dict | None] = mapped_column(JSONB)
-    notional: Mapped[Decimal] = mapped_column(Numeric(38, 8))
-    status: Mapped[str] = mapped_column(String(16))
-    filled: Mapped[str | None] = mapped_column(String(48))
-    created_at: Mapped[int] = mapped_column(BigInteger)
-    busy_until: Mapped[int] = mapped_column(BigInteger, default=0)
-    # Every worker lease needs a new fence. A no-op read must not expire
-    # the terms being reviewed in a user's confirmation dialog.
-    revision: Mapped[int] = mapped_column(BigInteger, default=0)
-    review_revision: Mapped[int | None] = mapped_column(BigInteger)
-
-    @property
-    def terms_version(self):
-        return self.revision if self.review_revision is None else self.review_revision
-
-    def links(self):
-        return {key: value for key, value in (self.routing or {}).items()
-                if key in ("group_id", "member", "peer", "pending", "amended")}
-
-    def public(self):
-        return {**self.fields, **self.links(), "revision": self.terms_version,
-                "reserved_notional": format(self.notional, ".8f"),
-                "request_id": self.request_id, "client_id": self.client_id,
-                "venue_order_id": self.venue_order_id, "plan_id": self.plan_id, "filled": self.filled,
-                "status": self.status, "created_at": self.created_at}
-
-
-class Plan(ExchangeBase):
-    __tablename__ = "exchange_venue_plans"
-    __table_args__ = (
-        Index("uq_venue_plan_active", "owner", "binding", "source_id",
-              unique=True, postgresql_where=text("status <> 'exited'")),
-    )
-    id: Mapped[UUID] = mapped_column(primary_key=True)
-    owner: Mapped[UUID] = mapped_column(ForeignKey(User.id))
-    binding: Mapped[str] = mapped_column(String(64))
-    source_id: Mapped[UUID]
-    epoch: Mapped[UUID]
-    kind: Mapped[str] = mapped_column(String(12))
-    symbol: Mapped[str] = mapped_column(String(12))
-    status: Mapped[str] = mapped_column(String(12))
-    budget: Mapped[Decimal] = mapped_column(Numeric(18, 8))
-    inventory_floor: Mapped[Decimal | None] = mapped_column(Numeric(52, 24))
-    source_release: Mapped[UUID | None]
-    grant_id: Mapped[UUID] = mapped_column(server_default=text("gen_random_uuid()"))
-    used: Mapped[Decimal] = mapped_column(Numeric(18, 8), default=0)
-    cursor: Mapped[int] = mapped_column(BigInteger)
-
-
-_REFUSALS = frozenset((
-    "stale", "disabled", "limit", "conflict", "unavailable", "auth", "permissions", "restricted",
-    "unsupported", "risk", "unconfirmed", "rejected",
-))
-_RISKS = frozenset((
-    "daily", "gross", "drawdown", "pending", "auto", "order_count", "membership", "uncertain",
-    "stale", "no_accounts", "circuit", "recovery", "unpriced", "margin",
-))
-
-
-def risk_codes(error):
-    return sorted(_RISKS.intersection(error.risks)) if error.code in ("limit", "risk") else []
-
-
-def audit(db, account, action, request_id=None, *, refusal=None):
-    # Store only local categorical evidence with the transaction that blocked
-    # execution. Never persist an exception message, upstream payload or key.
-    diagnosis = None
-    if refusal:
-        diagnosis = dict(reason=refusal.code if refusal.code in _REFUSALS else "no_evidence",
-                         risks=risk_codes(refusal))
-    db.add(VenueAudit(owner=account.owner, binding=account.binding, action=action, request_id=request_id,
-                      at=access.now(), diagnosis=diagnosis))
 
 
 def revoke(db, ctl):
@@ -178,14 +69,10 @@ async def revoke_authorizations(db, uid):
 
 
 def target(uid, name):
-    for a in venue_accounts.accounts(uid):
+    for a in accounts(uid):
         if a.id == name:
             return a
     raise VenueError("not_found")
-
-
-def scoped(model, a):
-    return select(model).where(model.owner == a.owner, model.binding == a.binding)
 
 
 def execution_enabled(state):
@@ -246,10 +133,25 @@ def checked_at(state, a, ctl):
     return None
 
 
+async def relock(db, state, a, session_id, *, managing=False):
+    # A remote permission lookup may have taken seconds. Recheck revocation,
+    # configuration, account activation and the caller after reacquiring the lock.
+    user = await access.locked_user(db, a.owner)
+    require(user, "disabled")
+    if not user.is_active:
+        # A frozen login must not prevent a previously requested emergency
+        # stop. Only the elected worker can finish that specific operation.
+        ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
+        require(managing and session_id is None and ctl and ctl.halted, "disabled")
+    if session_id is not None:
+        require(await access.valid(db, state.exchange_instance, a.owner, session_id), "disabled")
+    else:
+        require(state.exchange_runtime.leader, "disabled")
+    require(permit(state, target(a.owner, a.id)) == permit(state, a), "conflict")
+
+
 async def check_keys(db, state, a, session_id):
     """Verify configured UIDs and scopes via GET only. Never grant execution."""
-    from .venue_orders import relock
-
     if not state.public_quotes or not a.has_reader or (a.trade_requested and not a.has_key_pair):
         raise VenueError("disabled")
     ctl = await db.get(Control, (a.owner, a.binding))
@@ -287,8 +189,6 @@ async def check_keys(db, state, a, session_id):
 
 def require_fresh_stream(state, a):
     if a.private_stream:
-        from .venue_streams import live_status
-
         if live_status(state, a)["phase"] != "live":
             raise VenueError("stale")
 
@@ -298,7 +198,7 @@ async def ready(db, state, a, *, reduce=False):
         raise VenueError("unconfirmed")
     if not a.can_write or not operator(state) or not state.public_quotes:
         raise VenueError("disabled")
-    snapshot = await venue_accounts.latest(db, a)
+    snapshot = await latest(db, a)
     if not reduce:
         if not await rehearsed(db, a):
             raise VenueError("unconfirmed")

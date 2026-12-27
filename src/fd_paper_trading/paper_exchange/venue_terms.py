@@ -2,7 +2,7 @@
 from decimal import Decimal, InvalidOperation, ROUND_UP
 
 from . import venue_native
-from .venue_client_transport import VenueError, require
+from .venue_errors import VenueError, require
 
 
 def amount(value):

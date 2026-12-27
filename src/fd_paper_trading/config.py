@@ -22,6 +22,15 @@ class Settings(BaseSettings):
     db_pool_size: int = 10
     db_max_overflow: int = 20
 
+    def for_paper_exchange(self) -> "Settings":
+        # Keep the same connection ceiling, but reuse connections (and asyncpg
+        # prepared statements) between bursts. SQLAlchemy opens them lazily.
+        # An operator setting either knob retains the original pair semantics.
+        if self.model_fields_set.intersection({"db_pool_size", "db_max_overflow"}):
+            return self
+        return self.model_copy(update={"db_pool_size": self.db_pool_size + self.db_max_overflow,
+                                       "db_max_overflow": 0})
+
     # ---- Order execution / rate limiting ----
     # Per-account order rate limit (token bucket). 0 disables the limiter.
     order_rate_per_second: float = 0

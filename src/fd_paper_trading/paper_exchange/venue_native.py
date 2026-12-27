@@ -1,39 +1,12 @@
 """Native spot capabilities and price geometry shared by admission and preflight."""
 from decimal import Decimal, localcontext
-from typing import Literal
 from uuid import UUID, uuid5
 
-from .venue_adapter import Site
-from .venue_client_transport import require
-
-Feature = Literal["take_profit", "stop_loss", "trigger", "oco", "amend_quantity", "amend_price"]
+from .venue_errors import require
+from .venue_rules import Feature, accepts, capabilities
 
 # Binance lists start at zero. The negative sentinel identifies an unlinked order.
 LIST_ID_PATTERN = r"^(?:0|[1-9][0-9]{0,31})$"
-
-
-def capabilities(adapter, instrument):
-    if not adapter or adapter.demo or adapter.site != Site.GLOBAL:
-        return []
-    if adapter.venue == "okx":
-        # The caller separately checks the account supports cash trading
-        # without automatic borrowing. No attached or market-price orders.
-        return ["take_profit", "stop_loss", "trigger", "oco", "amend_quantity", "amend_price"]
-    if adapter.venue != "binance":
-        return []
-    types = instrument["orderTypes"]
-    result = []
-    if "TAKE_PROFIT_LIMIT" in types:
-        result.append("take_profit")
-    if "STOP_LOSS_LIMIT" in types:
-        result.append("stop_loss")
-    if len(result) == 2:
-        result.append("trigger")
-        if instrument.get("ocoAllowed") is True:
-            result.append("oco")
-    if instrument.get("amendAllowed") is True:
-        result.append("amend_quantity")
-    return result
 
 
 def feature(spec, name):
@@ -55,8 +28,6 @@ def trigger_type(fields):
 
 def validate(fields, spec):
     """Validate both OCO legs independently, reserving only the highest possible limit."""
-    from .venue_markets import accepts
-
     with localcontext() as ctx:
         ctx.prec = 80
         native, side = fields["native"], fields["side"]

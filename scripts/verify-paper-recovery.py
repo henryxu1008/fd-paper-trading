@@ -24,6 +24,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select, text
 
 from fd_paper_trading.api.app import create_app
+from fd_paper_trading.paper_exchange import venue_bindings
 from fd_paper_trading.paper_exchange import order_history, venue_accounts, venue_book, venue_config, venue_control, venue_orders, venue_statement
 from fd_paper_trading.paper_exchange.access import Recovery
 from fd_paper_trading.paper_exchange.authenticator import Authenticator
@@ -45,7 +46,7 @@ def _fixture_account(uid):
         "FD_DRILL_READ_KEY": "fixture-read", "FD_DRILL_READ_SECRET": "fixture-read-only",
         "FD_DRILL_WRITE_KEY": "fixture-write", "FD_DRILL_WRITE_SECRET": "fixture-write-only",
     }
-    with patch.object(venue_config, "os", SimpleNamespace(getenv=fixture.get)):
+    with patch.object(venue_bindings, "os", SimpleNamespace(getenv=fixture.get)):
         return venue_config.Account(
             owner=uid, id="drill", venue="binance", uid="4242", read_env="FD_DRILL_READ",
             write_env="FD_DRILL_WRITE", max_order="100", max_daily="300", allow_auto=True, private_stream=True,

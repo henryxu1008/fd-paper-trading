@@ -5,11 +5,11 @@ from sqlalchemy import select, tuple_
 
 from ..errors import APIError
 from . import plan_diagnostics, strategies, strategy_decisions as decisions
-from .execution import TERMINAL
+from .order_receipts import TERMINAL
 from .leaders import STEP, completed_bars
 from .models import ARCHIVED_STRATEGY, CopyPlan, Wallet
 from .quant_models import Decision, Version, VersionAction
-from .venue_control import Plan, VenueOrder, audit
+from .venue_models import Plan, VenueOrder, audit
 
 MAX_VERSIONS = 50
 ARCHIVE_PAGE = 25

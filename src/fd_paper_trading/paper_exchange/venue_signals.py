@@ -8,8 +8,8 @@ from . import access, strategies
 from .models import CopyPlan, Entry, Wallet
 from .strategy_decisions import approved_definition, release
 from .venue_adapter import DEFAULT_SPOT
-from .venue_client_transport import VenueError, require
-from .venue_control import Plan
+from .venue_errors import VenueError, require
+from .venue_models import Plan
 from .venue_inventory import inventory
 from .venue_terms import amount
 

@@ -1,0 +1,93 @@
+{
+  "active": 100,
+  "duration_seconds": 30.027,
+  "environment": {
+    "max_overflow": 0,
+    "pool_size": 30,
+    "postgres": "postgres:17.2-alpine",
+    "python": "3.12.14",
+    "system": "Windows"
+  },
+  "http": {
+    "errors": 0,
+    "latency": {
+      "cancel": {
+        "count": 100,
+        "p50_ms": 419.37,
+        "p95_ms": 1400.72,
+        "p99_ms": 1592.2
+      },
+      "lookup": {
+        "count": 200,
+        "p50_ms": 529.7,
+        "p95_ms": 1577.39,
+        "p99_ms": 1980.61
+      },
+      "place": {
+        "count": 200,
+        "p50_ms": 858.96,
+        "p95_ms": 1600.28,
+        "p99_ms": 2056.12
+      },
+      "portfolio": {
+        "count": 200,
+        "p50_ms": 390.91,
+        "p95_ms": 1224.19,
+        "p99_ms": 1669.98
+      },
+      "replay": {
+        "count": 200,
+        "p50_ms": 746.19,
+        "p95_ms": 1753.52,
+        "p99_ms": 2123.5
+      }
+    },
+    "peak_clients": 100,
+    "peak_server_order_requests": 100,
+    "requests": 900,
+    "requests_per_second": 29.97
+  },
+  "late_rounds": 0,
+  "ledger": {
+    "command_effects": 300,
+    "differences": 0,
+    "duplicates": 0,
+    "wallets": 1000
+  },
+  "market": {
+    "frames": 14759,
+    "max_gap_ms": 1179.82,
+    "max_stall_ms": 2183.24,
+    "min_frames": 29,
+    "min_updates": 15,
+    "subscriptions": 500
+  },
+  "process_cpu_seconds": 9.8,
+  "profile": "burst",
+  "revision": null,
+  "sql": {
+    "max_ms": 218.09,
+    "mean_ms": 28.04,
+    "new_connections": 0,
+    "peak_connections": 30,
+    "slow_100ms": 108,
+    "slow_by_table": {
+      "exchange_entries": 5,
+      "exchange_holdings": 7,
+      "exchange_messages": 8,
+      "exchange_sessions": 4,
+      "exchange_trades": 29,
+      "exchange_wallets": 6,
+      "users": 49
+    },
+    "statements": 5850
+  },
+  "status": "passed",
+  "target": {
+    "active": 100,
+    "enrolled": 1000,
+    "period_seconds": 15,
+    "rounds": 2,
+    "streams": 500
+  }
+}

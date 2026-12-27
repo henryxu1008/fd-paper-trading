@@ -5,14 +5,13 @@ access to clients, signing, order submission or the paper matching engine.
 """
 from sqlalchemy import BigInteger, Boolean, Numeric, String, and_, case, cast, column, func, literal, or_, select, union_all, values
 
-from . import review
-from .connections import SandboxOrder
-from .demo_records import DemoRun
-from .execution import TERMINAL
+from .demo_records import DemoRun, SandboxOrder
+from .ledger_projection import order_links, order_status
 from .models import Entry, Trade
 from .order_history import OrderChange, imported_ref
-from .venue_accounts import VenueEvent
-from .venue_control import Plan, VenueOrder
+from .order_receipts import TERMINAL
+from .venue_models import Plan, VenueOrder
+from .venue_snapshots import VenueEvent
 
 
 def _rows(origin, reference, at, product, symbol, side, source, status, active, *, binding=None,
@@ -34,7 +33,7 @@ def _rows(origin, reference, at, product, symbol, side, source, status, active, 
 
 
 def _paper(exchange):
-    links = review.order_links(
+    links = order_links(
         exchange, func.coalesce(Trade.symbol, Entry.detail["symbol"].astext).label("symbol"),
         func.coalesce(Trade.product, Entry.detail["product"].astext).label("product"),
         func.coalesce(Trade.side, Entry.detail["side"].astext).label("side"),
@@ -48,7 +47,7 @@ def _paper(exchange):
     c = links.c
     return _rows(
         "paper", c.order_id, func.max(c.occurred_at), func.max(c.product), func.max(c.symbol),
-        func.max(c.side), func.max(c.source), review.order_status(links),
+        func.max(c.side), func.max(c.source), order_status(links),
         func.coalesce(func.bool_or(c.status.in_(("PENDING", "ACTIVE"))), False),
         liquidated=func.coalesce(func.bool_or(c.liquidated), False),
     ).group_by(c.order_id)

@@ -3,16 +3,15 @@
 import csv
 import io
 from decimal import Decimal, localcontext
-from uuid import UUID
 
-from sqlalchemy import Numeric, String, case, cast, func, literal, or_, select
+from sqlalchemy import Numeric, case, cast, func, select
 
 from ..errors import APIError
 from ..strategy.run_stats import max_drawdown
 from .catalogue import DAY, GRANT
 from .ledger_facts import COPY_FILLS, FILLS, ORDER_FILLS, PRICE_STEP
+from .ledger_projection import entry_record, ledger_events, order_links, order_status
 from .models import Entry, Trade, Wallet
-from .portfolio import entry_record
 from .rules import ZERO, number
 from .account_context import AccountContext
 
@@ -22,71 +21,6 @@ ORDER_COLUMNS = (
     "status", "quantity", "filled", "remaining", "limit_price", "price", "fee", "realized_pnl", "template", "alias",
 )
 DAY_COLUMNS = ("time", "fills", "closed", "wins", "losses", "fees", "realized_pnl", "cumulative_pnl")
-
-
-def ledger_events(exchange: AccountContext, *columns, symbol, product, source):
-    # A copy plan is a cash sleeve. Only individual buy/sell executions represent orders.
-    manual = Trade.id.is_not(None)
-    copy = Entry.kind.in_(COPY_FILLS)
-    origin = func.coalesce(Entry.detail["origin"].astext, "copy")
-    sources = {"manual": manual, None: or_(manual, copy),
-               **{kind: copy & (origin == kind) for kind in ("copy", "strategy", "trader", "bot")}}
-    query = (
-        select(*columns).select_from(Entry)
-        .outerjoin(Trade, (Trade.id == Entry.trade_id) & (Trade.user_id == Entry.user_id))
-        .where(Entry.user_id == exchange.user_id, sources[source])
-    )
-    if symbol:
-        query = query.where(func.coalesce(Trade.symbol, Entry.detail["symbol"].astext) == symbol)
-    if product:
-        query = query.where(func.coalesce(Trade.product, Entry.detail["product"].astext) == product)
-    return query
-
-
-def order_links(exchange, *columns, order_id=None, order_ids=None, **filters):
-    # A partial GTC fill creates a child trade. The parent owns the residual and
-    # the cancel endpoint. Group BEFORE paging so even late closes stay together.
-    parent = Trade.plan["parent_id"].astext
-    key = func.coalesce(parent, cast(Trade.id, String), literal("copy-") + cast(Entry.sequence, String))
-    links = ledger_events(
-        exchange, Entry.sequence, key.label("order_id"), Trade.status,
-        ((Trade.plan["time_in_force"].astext == "IOC")
-         & (cast(Entry.detail["remaining"].astext, Numeric) > 0)).label("ioc_partial"),
-        case((parent.is_(None), func.coalesce(Trade.created_at, Entry.occurred_at))).label("created_at"),
-        case((parent.is_(None), Trade.status)).label("root"), *columns, **filters,
-    )
-    if order_ids is not None:
-        links = links.where(key.in_(order_ids))
-    if order_id is not None:
-        # A position or earlier receipt may identify a child fill. Resolve it
-        # within the same owner and snapshot before selecting the full timeline.
-        if order_id.startswith("copy-"):
-            if not order_id.isascii() or not order_id[5:].isdecimal():
-                raise APIError("not_found", "Order not found", 404)
-        else:
-            try:
-                trade_id = UUID(order_id)
-            except ValueError:
-                raise APIError("not_found", "Order not found", 404) from None
-            order_id = (
-                select(func.coalesce(parent, cast(Trade.id, String)))
-                .where(Trade.user_id == exchange.user_id, Trade.id == trade_id)
-                .correlate(None).scalar_subquery()
-            )
-        links = links.where(key == order_id)
-    return links
-
-
-def order_status(links):
-    root = func.max(links.c.root)
-    return case(
-        (func.bool_or(links.c.ioc_partial), "PARTIAL"),
-        ((root == "PENDING") & func.bool_or(links.c.root.is_(None)), "PARTIAL"),
-        (root.in_(("PENDING", "CANCELLED")), root),
-        (func.bool_or(links.c.status == "ACTIVE"), "ACTIVE"),
-        (func.bool_or(links.c.status == "LIQUIDATED"), "LIQUIDATED"),
-        else_=func.coalesce(root, "FILLED"),
-    )
 
 
 def _order_query(exchange, limit, *, start, end, before, status, **filters):

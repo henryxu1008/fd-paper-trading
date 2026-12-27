@@ -1,7 +1,7 @@
 """Bot decisions and durable cursors. Cash and depth are owned by Copier."""
 
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 import numpy as np
 
@@ -10,13 +10,20 @@ from ..strategy.templates import DcaEvaluator
 from .account_context import AccountContext
 from .catalogue import PAIRS, QUANTITY_STEP, SPOT_FEE
 from .leaders import STEP
-from .models import CopyPlan
+from .models import CopyPlan, Entry
 from .rules import number
 from .strategies import SYMBOLS
 from .tape import Frame, close_wait
 
-if TYPE_CHECKING:
-    from .copying import Copier
+
+class BotActions(Protocol):
+    """Capabilities a bot can ask the wallet owner to execute."""
+
+    end: int
+
+    def note(self, p: CopyPlan, status: str, reason: str, **facts) -> None: ...
+    def record(self, p: CopyPlan, kind: str) -> Entry: ...
+    def fill(self, p: CopyPlan, frame: Frame, buy: bool, target: Decimal = ..., *, limit=None) -> None: ...
 
 
 def setup(intent: dict, exchange: AccountContext, now: int) -> dict:
@@ -71,7 +78,7 @@ def resume(plan: CopyPlan, frame: Frame, now: int) -> None:
     plan.spec = {**plan.spec, "armed": [ask > Decimal(x) for x in plan.spec["levels"][:-1]]}
 
 
-def advance(copier: "Copier", plan: CopyPlan, frame: Frame) -> None:
+def advance(copier: BotActions, plan: CopyPlan, frame: Frame) -> None:
     spec = plan.spec
     if spec["bot"] == "dca":
         if plan.last_bar >= copier.end:

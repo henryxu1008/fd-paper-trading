@@ -10,11 +10,12 @@ from pydantic import Field, StrictBool
 from ...paper_exchange import access, vault_runtime, venue_accounts, venue_control as control, venue_orders, venue_plans
 from ...paper_exchange import acceptance, recovery_gate, venue_amend, venue_risk, venue_statement
 from ...paper_exchange.portfolio_risk import Limits
-from ...paper_exchange.execution import TERMINAL
+from ...paper_exchange.order_history import visible_orders
+from ...paper_exchange.order_receipts import TERMINAL
 from ...paper_exchange.venue_adapter import Symbol
-from ...paper_exchange.venue_client import VenueError
-from ...paper_exchange.venue_streams import live_status
-from ...paper_exchange.venue_control import Control, Plan, VenueAudit, VenueOrder, scoped
+from ...paper_exchange.venue_errors import VenueError
+from ...paper_exchange.venue_subscription import live_status
+from ...paper_exchange.venue_models import Control, Plan, VenueAudit, VenueOrder, scoped
 from ..errors import APIError
 from .exchange_connections import Amount, Confirm, Empty
 from .exchange_security import DB, Owner, private
@@ -136,9 +137,8 @@ async def account_status(db, state, a, row, shared, rehearsed):
     ctl = await db.get(Control, (a.owner, a.binding))
     recovery = await recovery_gate.status(db, a)
     armed = not recovery and control.armed(state, a, ctl)
-    query = scoped(VenueOrder, a).order_by(VenueOrder.created_at.desc())
-    active = list(await db.scalars(query.where(VenueOrder.status.not_in(TERMINAL))))
-    recent = await db.scalars(query.where(VenueOrder.status.in_(TERMINAL)).limit(30))
+    orders = list(await db.scalars(visible_orders(VenueOrder, scoped(VenueOrder, a))))
+    active = [order for order in orders if order.status not in TERMINAL]
     settled = not any(o.status in control.UNCERTAIN for o in active) and not (ctl and ctl.halted and active)
     stream = live_status(state, a)
     streaming = not stream or stream["phase"] == "live"
@@ -165,7 +165,7 @@ async def account_status(db, state, a, row, shared, rehearsed):
     row.update(review_id=control.review_id(state, a, ctl), stream=stream,
                checks=checklist(checks), keys_checked_at=verified,
                armed=armed, halted=bool(ctl and ctl.halted), rehearsed=rehearsed, writable=writable, plans=plans,
-               orders=[o.public() for o in (*active, *recent)], audit=[dict(at=r.at, action=r.action) for r in logs])
+               orders=[o.public() for o in orders], audit=[dict(at=r.at, action=r.action) for r in logs])
 
 
 @router.get("")
@@ -291,7 +291,7 @@ async def arm(name: Name, payload: Consent, request: Request, db: DB, owner: Own
         await db.commit()
         async with control.guard_identity(db, a):
             await control.verify(a, True)
-        await venue_orders.relock(db, state, a, request.state.exchange_session_id)
+        await control.relock(db, state, a, request.state.exchange_session_id)
         await control.set_control(db, state, a, True, reviewed=payload.review_id)
     return {"ok": True}
 
