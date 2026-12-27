@@ -58,3 +58,46 @@ forbidden_modules = [
     "httpx", "aiohttp", "pybotters",
 ]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Research calculations do not load persistence, remote compute or trade execution"
+type = "forbidden"
+source_modules = [
+    "fd_paper_trading.paper_exchange.research",
+    "fd_paper_trading.paper_exchange.research_replay",
+    "fd_paper_trading.paper_exchange.research_validation",
+    "fd_paper_trading.paper_exchange.strategy_parameters",
+    "fd_paper_trading.strategy.grid",
+]
+forbidden_modules = [
+    "fd_paper_trading.persistence", "fd_paper_trading.api",
+    "fd_paper_trading.paper_exchange.service",
+    "fd_paper_trading.paper_exchange.strategies",
+    "fd_paper_trading.paper_exchange.matching",
+    "fd_paper_trading.paper_exchange.venue_client",
+    "sqlalchemy", "fastapi", "httpx", "aiohttp", "pybotters",
+]
+
+[[tool.importlinter.contracts]]
+name = "Assistant answers cannot import trading commands or exchange transports directly"
+type = "forbidden"
+source_modules = [
+    "fd_paper_trading.api.routes.exchange_assistant",
+    "fd_paper_trading.paper_exchange.assistant",
+    "fd_paper_trading.paper_exchange.assistant_draft",
+    "fd_paper_trading.paper_exchange.assistant_records",
+]
+forbidden_modules = [
+    "fd_paper_trading.paper_exchange.service",
+    "fd_paper_trading.paper_exchange.matching",
+    "fd_paper_trading.paper_exchange.strategies",
+    "fd_paper_trading.paper_exchange.venue_orders",
+    "fd_paper_trading.paper_exchange.venue_client",
+    "fd_paper_trading.paper_exchange.venue_client_transport",
+    "fd_paper_trading.paper_exchange.venue_http",
+    "fd_paper_trading.paper_exchange.order_wire",
+    "fd_paper_trading.paper_exchange.sandbox",
+    "fd_paper_trading.paper_exchange.venue_plans",
+    "httpx", "aiohttp", "pybotters",
+]
+allow_indirect_imports = true

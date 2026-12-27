@@ -16,7 +16,7 @@ from zipfile import ZipFile
 import httpx
 
 BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
-ADJACENT = "c77481809328879e9ec90728039b226a527ca7fc"
+ADJACENT = "ca2f2d459b12ce3b28840cefac8064df05b8a20d"  # V6.1
 ADJACENT_SCHEMA = "venue_58_history"
 VENUE = "local_synthetic"
 TICK = 1797840082

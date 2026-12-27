@@ -390,7 +390,7 @@ if __name__ == "__main__":
     parser.add_argument("--report", type=Path, help="Create an aggregate offline rehearsal JSON file")
     parser.add_argument("--previous-release", action="store_true", help="Smoke the pinned V5.1 Git revision")
     parser.add_argument("--adjacent-release", action="store_true",
-                        help="Upgrade from V5.9, roll back and upgrade again")
+                        help="Upgrade from the pinned adjacent release, roll back and upgrade again")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         results = drill(Path(tmp), args.previous_release, args.adjacent_release)
