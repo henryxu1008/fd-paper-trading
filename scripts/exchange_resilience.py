@@ -27,6 +27,7 @@ RELEASE_INPUTS = (
     ":(glob)src/fd_paper_trading/**/*.py", ":(glob)src/fd_paper_trading/**/*.json",
     "scripts/verify-paper-recovery.py", "scripts/exchange_resilience.py", "scripts/exchange_adjacent.py",
     "scripts/check-exchange-load.py", "scripts/exchange_release.py", "scripts/exchange-budgets.toml",
+    "scripts/exchange_capacity.py", "scripts/capacity_workload.py",
     "pyproject.toml", "uv.lock", ".python-version",
 )
 
@@ -65,7 +66,7 @@ def checkout_revision():
 
 
 @asynccontextmanager
-async def application(url, *, lifespan=False, factor=None):
+async def paper_app(url, *, lifespan=False, factor=None):
     from fd_paper_trading.api.app import create_app
     from fd_paper_trading.persistence.base import init_db
 
@@ -75,18 +76,24 @@ async def application(url, *, lifespan=False, factor=None):
     state.exchange_factor_key = factor
     try:
         await init_db(state.db)
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            if lifespan:
-                async with app.router.lifespan_context(app):
-                    yield state, client
-            else:
-                yield state, client
+        if lifespan:
+            async with app.router.lifespan_context(app):
+                yield app
+        else:
+            yield app
     finally:
         if not lifespan:
             await state.exchange_runtime.stop()
             await state.exchange_lab.close()
             state.telemetry.provider.shutdown()
         await state.db.engine.dispose()
+
+
+@asynccontextmanager
+async def application(url, *, lifespan=False, factor=None):
+    async with paper_app(url, lifespan=lifespan, factor=factor) as app:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            yield app.state, client
 
 
 async def login(client, user):

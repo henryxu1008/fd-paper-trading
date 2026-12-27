@@ -119,6 +119,8 @@ jobs:
           uv run --locked python scripts/verify-paper-recovery.py --previous-release --adjacent-release --report "$RUNNER_TEMP/exchange-drill.json"
       - name: Check ledger evidence and performance budgets
         run: uv run --locked python scripts/check-exchange-load.py --drill "$RUNNER_TEMP/exchange-drill.json" --report "$RUNNER_TEMP/exchange-release.json"
+      - name: Verify concurrent orders, subscriptions and per-wallet reconciliation
+        run: uv run --locked python scripts/exchange_capacity.py --profile smoke --report "$RUNNER_TEMP/exchange-capacity.json"
       - name: Preserve aggregate offline measurements
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -127,6 +129,7 @@ jobs:
           path: |
             ${{ runner.temp }}/exchange-drill.json
             ${{ runner.temp }}/exchange-release.json
+            ${{ runner.temp }}/exchange-capacity.json
           if-no-files-found: error
           retention-days: 14
       # Keep the optional framework out of the base suite and verify its sandbox node separately.
