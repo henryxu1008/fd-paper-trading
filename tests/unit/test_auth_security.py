@@ -6,6 +6,7 @@ Passes ``settings`` explicitly to exercise the injected path (no global cache).
 import uuid
 
 import pytest
+from jose.utils import base64url_decode, base64url_encode
 
 from fd_paper_trading.auth.security import (
     TokenError,
@@ -42,9 +43,17 @@ def test_jwt_round_trip():
 
 def test_jwt_tampered_token_rejected():
     settings = _settings(jwt_secret="test-secret")
-    token = create_access_token(uuid.uuid4(), settings=settings)
+    user_id = uuid.uuid4()
+    token = create_access_token(user_id, settings=settings)
+    assert decode_access_token(token, settings=settings)["sub"] == str(user_id)
+
+    # Replacing a fixed suffix can leave the decoded signature unchanged.
+    signed, signature = token.rsplit(".", 1)
+    invalid = bytearray(base64url_decode(signature.encode("ascii")))
+    invalid[0] ^= 1
+    tampered = f"{signed}.{base64url_encode(bytes(invalid)).decode('ascii')}"
     with pytest.raises(TokenError):
-        decode_access_token(token[:-2] + "XX", settings=settings)
+        decode_access_token(tampered, settings=settings)
 
 
 def test_jwt_wrong_secret_rejected():
