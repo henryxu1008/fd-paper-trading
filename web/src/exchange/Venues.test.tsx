@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter } from "react-router-dom";
 import { wallet } from "./fixtures.testdata";
 import { endpoint, venueError, type Account, type Overview, type Plan } from "./venueModel";
 import { translate } from "./language";
@@ -57,6 +57,7 @@ afterEach(() => {
 async function show(route = "/venues") {
   render(<QueryClientProvider client={cache}><MemoryRouter initialEntries={[route]}
     future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <Link to="/venues?account=primary&tab=orders&instrument=swap-BTCUSDT-isolated">Swap ticket</Link>
     <Venues />
   </MemoryRouter></QueryClientProvider>);
   await screen.findByText("真实资金");
@@ -538,6 +539,16 @@ it("withdraws a reduction confirmation when the position changes within the same
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("账户状态已变化");
   expect(button("核对后确认 · 提交真实委托")).toBeDisabled();
   fireEvent.submit(dialog.querySelector("form")!);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("discards confirmation when the linked instrument changes on the same account", async () => {
+  await show();
+  ticket();
+  click("核对实盘委托");
+  type(/手动输入/, request.confirmation);
+  fireEvent.click(screen.getByText("Swap ticket"));
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
 

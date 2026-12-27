@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 
@@ -208,11 +210,26 @@ def test_candidate_cleanliness_is_scoped_and_portable(gate, candidate, monkeypat
         gate.checkout_revision()
 
 
-def test_formal_drill_checks_sources_before_starting_docker(candidate, monkeypatch):
-    _, app, _ = candidate
+@pytest.fixture
+def recovery(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
     spec = importlib.util.spec_from_file_location("recovery_probe", SCRIPTS / "verify-paper-recovery.py")
     recovery = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(recovery)
+    return recovery
+
+
+def test_drill_preserves_empty_git_environment_entries(recovery):
+    # Rebuilding os.environ can silently delete empty values from the OS
+    # even when Python's mapping still shows them on Windows.
+    with patch("os.putenv") as put, patch("os.unsetenv") as unset:
+        assert recovery._fixture_account(uuid4()).can_write
+    put.assert_not_called()
+    unset.assert_not_called()
+
+
+def test_formal_drill_checks_sources_before_starting_docker(candidate, monkeypatch, recovery):
+    _, app, _ = candidate
     app.write_bytes(b"changed = True\n")
     monkeypatch.setattr(recovery, "pin_local_docker", lambda: pytest.fail("dirty checkout started a drill"))
     with pytest.raises(RuntimeError, match="uncommitted_release_inputs"):

@@ -24,7 +24,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select, text
 
 from fd_paper_trading.api.app import create_app
-from fd_paper_trading.paper_exchange import order_history, venue_accounts, venue_book, venue_control, venue_orders, venue_statement
+from fd_paper_trading.paper_exchange import order_history, venue_accounts, venue_book, venue_config, venue_control, venue_orders, venue_statement
 from fd_paper_trading.paper_exchange.access import Recovery
 from fd_paper_trading.paper_exchange.authenticator import Authenticator
 from fd_paper_trading.paper_exchange.demo_records import DemoRun
@@ -38,18 +38,23 @@ from fd_paper_trading.persistence.models import ApiToken
 VENUE = "local_synthetic"
 
 
-def seed_external(session, uid, instance, now):
-    """Offline records only. No operator configuration, network client or actual grants."""
-    # Use the validated account schema so the drill follows changes to the
-    # execution policy. No daemon or connection is created from this fixture.
-    with patch.dict("os.environ", {
+def _fixture_account(uid):
+    # Never rewrite the process environment. Restoring empty variables via
+    # putenv on Windows can remove Git's empty config entries for child processes.
+    fixture = {
         "FD_DRILL_READ_KEY": "fixture-read", "FD_DRILL_READ_SECRET": "fixture-read-only",
         "FD_DRILL_WRITE_KEY": "fixture-write", "FD_DRILL_WRITE_SECRET": "fixture-write-only",
-    }):
-        account = venue_accounts.Account(
+    }
+    with patch.object(venue_config, "os", SimpleNamespace(getenv=fixture.get)):
+        return venue_config.Account(
             owner=uid, id="drill", venue="binance", uid="4242", read_env="FD_DRILL_READ",
             write_env="FD_DRILL_WRITE", max_order="100", max_daily="300", allow_auto=True, private_stream=True,
         )
+
+
+def seed_external(session, uid, instance, now):
+    """Offline records only. No operator configuration, network client or actual grants."""
+    account = _fixture_account(uid)
     assert account.can_write
     scope = dict(owner=uid, binding=account.binding)
     state = SimpleNamespace(exchange_instance=instance)

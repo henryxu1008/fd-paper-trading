@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconArrowRight, IconPlugConnected, IconRefresh } from "@tabler/icons-react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -110,6 +110,8 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
   const connections = state?.connections ?? [];
   const current = selected !== null ? connections.find(c => c.venue === selected) : connections.find(c => c.enabled && c.configured)
     ?? connections.find(c => c.configured) ?? connections[0];
+  // History navigation can change the ticket without clicking the venue switch.
+  useLayoutEffect(() => setIntent(undefined), [current?.venue, requested]);
   const stale = query.isError || query.isPaused;
   const clear = () => { setNotice(""); setError(""); };
   const reload = () => { clear(); void query.refetch(); };

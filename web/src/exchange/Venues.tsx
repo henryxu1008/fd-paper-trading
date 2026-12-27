@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Decimal from "decimal.js";
 import { IconAlertTriangle, IconRefresh, IconPlayerStop } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
@@ -50,10 +50,10 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
   // Pin the first choice. A stale deep link or a background directory change
   // must never switch the trade form to another account.
   const current = selected === undefined ? state?.accounts[0] : state?.accounts.find(a => a.id === selected);
+  useLayoutEffect(() => setModal(undefined), [current?.id, tab, requested]);
   useEffect(() => {
     if (state?.owner_id !== user.id) return;
     if (selected === undefined && current) setInitial(current.id);
-    if (!current) setModal(undefined);
   }, [state, user.id, selected, current]);
   if (!state || state.owner_id !== user.id) return <>
     {query.error && <p className="down" role="alert">{venueError(query.error, t)}</p>}
