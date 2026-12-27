@@ -11,6 +11,7 @@ import { utc } from "./format";
 import { eventLabel, productLabel, sideLabel, useT } from "./language";
 import { connectionText } from "./locales/connections";
 import { orderText } from "./locales/orderCenter";
+import { words } from "./assistantText";
 import { Loading } from "./ui";
 import { EvidenceTime, ExecutionDiagnostics, SourceOrder } from "./ExecutionDiagnostics";
 import { diagnosticText } from "./locales/diagnostics";
@@ -165,6 +166,9 @@ export function OrderTimeline({ owner, item, stale, back, pin }: {
       {row.origin === "imported" ? <p>{w("originalOnly")}</p> : target ? <p>{w("readOnly")}</p>
         : row.active && row.origin !== "paper" && row.attention !== "unbound" && <p className="gold">{w("unbound")}</p>}
       <div className="wallet-links">
+        {row.origin === "paper" && !disabled && <Link className="outline" to="/assistant"
+          state={{ analysis: { owner, kind: "order", reference: row.reference } }}>
+          {words(t)("explainOrder")}<IconArrowUpRight size={16} /></Link>}
         {target && <button className="primary" disabled={pending || row.busy || disabled || query.isFetching} onClick={() => void recover()}>
           <IconRefresh size={16} />{w(row.busy || pending ? "busy" : "refresh")}</button>}
         {original && <Link className="outline" to={original}>{w("link")}<IconArrowUpRight size={16} /></Link>}

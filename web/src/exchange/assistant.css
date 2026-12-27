@@ -72,6 +72,24 @@
 .ai-refs h3 { font-size: 13px; margin-bottom: 10px; }
 .ai-refs a { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 12px; padding-block: 5px; color: var(--gold); }
 .ai-refs time, .ai-answer footer { color: var(--sub); }
+.ai-answer blockquote small { display: block; margin-top: 6px; }
+.ai-selected, .ai-source, .ai-records h3 {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px;
+}
+.ai-selected { background: var(--raised); border-radius: 8px; margin-bottom: 12px; padding: 6px 10px; }
+.ai-selected button { padding: 6px; }
+.ai-records { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 16px; }
+.ai-records ol { padding: 0; list-style: none; margin: 8px 0 0; }
+.ai-records li { padding: 16px 0; font-size: 14px; line-height: 1.55; }
+.ai-records li + li { border-top: 1px solid var(--line); }
+.ai-records li:last-child { padding-bottom: 0; }
+.ai-records dl { margin: 12px 0; gap: 12px; }
+.ai-records p, .ai-records details { margin-top: 5px; }
+.ai-records summary { cursor: pointer; color: var(--sub); }
+.ai-source { flex-wrap: wrap; }
+.ai-source a { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.ai-source small, .ai-selected span { min-width: 0; }
+.ai-source code, .ai-selected code { white-space: normal; overflow-wrap: anywhere; }
 .ai-answer footer { margin-top: 16px; font-size: 13px; gap: 18px; }
 @media (max-width: 900px) {
   .ai-layout { grid-template-columns: minmax(0, 1fr); }

@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { quotes, wallet } from "./fixtures.testdata";
 import Assistant from "./Assistant";
-import type { Answer } from "./AssistantAnswer";
+import type { Answer } from "./assistantEvidence";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../api/client", () => ({ api }));
@@ -14,13 +14,16 @@ vi.mock("./data", () => ({
 }));
 let cache: QueryClient;
 const answer: Answer = {
+  owner_id: owner,
   at: quotes.time, intent: "market", engine: "local", source: "local_synthetic", symbol: "BTCUSDT",
   findings: ["down"], facts: [{ key: "change_pct", value: "-2.5", unit: "%" }], draft: null,
   citations: [{ source: "market", at: quotes.time, start: null, provider: "local_synthetic" }],
 };
 
-function Page() {
-  return <QueryClientProvider client={cache}><MemoryRouter><Assistant /></MemoryRouter></QueryClientProvider>;
+function Page({ state }: { state?: unknown }) {
+  return <QueryClientProvider client={cache}>
+    <MemoryRouter initialEntries={[{ pathname: "/assistant", state }]}><Assistant /></MemoryRouter>
+  </QueryClientProvider>;
 }
 function ask(text: string) {
   fireEvent.change(screen.getByLabelText("你的问题"), { target: { value: text } });
@@ -84,4 +87,88 @@ it("only fills a template example and preserves the question for a manual retry"
   expect(await screen.findByRole("alert")).toHaveTextContent("请求过于频繁");
   expect(screen.getByLabelText("你的问题")).toHaveValue(text);
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+const id = "7f6b20af-caf2-4b5c-8f12-4e40520dd13c";
+const paperOrder: Answer = {
+  ...answer, intent: "anomalies", findings: ["flagged", "truncated"],
+  citations: [{ source: "orders", at: quotes.time, start: null, provider: null }],
+  facts: [{ key: "sampled", value: "8", unit: "" }, { key: "flagged", value: "1", unit: "" }],
+  records: [{ kind: "order", reference: "copy-37", at: quotes.time, symbol: "ETHUSDT", reason: "adverse",
+    status: "FILLED", product: "spot", side: "BUY", benchmark: "signal_close",
+    facts: [{ key: "price", value: "4210", unit: "USDT" }, { key: "slippage_bps", value: "10.5", unit: "bp" }] }],
+};
+
+it("links both the citation and evidence to the returned parent when a fill was selected", async () => {
+  render(<Page state={{ analysis: { owner, kind: "order", reference: id } }} />);
+  api.post.mockResolvedValueOnce({ data: paperOrder });
+  ask("分析订单异常");
+  await screen.findByText("10.5 bp");
+  expect(screen.getAllByRole("link").map(link => link.getAttribute("href"))
+    .filter(href => href?.startsWith("/order-center"))).toEqual(Array(2).fill("/order-center?environment=paper&q=copy-37"));
+});
+
+it("keeps the selected paper order on retry without sending a question on navigation", async () => {
+  render(<Page state={{ analysis: { owner, kind: "order", reference: "copy-37" } }} />);
+  expect(screen.getByLabelText("你的问题")).toHaveValue("查询订单");
+  expect(api.post).not.toHaveBeenCalled();
+  api.post.mockResolvedValue({ data: paperOrder });
+  ask("分析订单异常");
+  await screen.findByText("10.5 bp");
+  expect(screen.getByText("成交均价")).toBeVisible();
+  expect(screen.getByText(/不利滑点达到 10 基点/)).toBeVisible();
+  expect(screen.getByRole("link", { name: "查看订单" })).toHaveAttribute("href", "/order-center?environment=paper&q=copy-37");
+  fireEvent.click(screen.getByRole("button", { name: "重新分析" }));
+  await screen.findByText("10.5 bp");
+  expect(api.post.mock.calls.map(([url, payload]) => [url, payload.order_id]))
+    .toEqual([["/exchange/assistant", "copy-37"], ["/exchange/assistant", "copy-37"]]);
+  fireEvent.click(screen.getByRole("button", { name: "修改问题" }));
+  fireEvent.click(screen.getByRole("button", { name: "取消指定记录" }));
+  expect(screen.getByLabelText("你的问题")).toHaveValue("");
+  ask("分析持仓");
+  expect(api.post.mock.calls[2][1]).not.toHaveProperty("order_id");
+  await screen.findByRole("article");
+});
+
+it("only explains recorded strategy decisions and links back to the exact version history", async () => {
+  render(<Page state={{ analysis: { owner, kind: "strategy", reference: id } }} />);
+  api.post.mockResolvedValueOnce({ data: {
+    ...answer, intent: "explain", findings: ["no_evidence"], facts: [],
+    records: [{ kind: "strategy", symbol: "BTCUSDT", template: "sma_cross", params: { fast: 5, slow: 30 },
+      status: "RUNNING", version: 4, reason: "no_evidence", at: quotes.time, reference: id, facts: [] }],
+  } });
+  fireEvent.click(screen.getByRole("button", { name: "提问" }));
+  await screen.findByText(/快线上穿慢线/);
+  expect(screen.getByText(/均线交叉 · 5\/30 · v4/)).toBeVisible();
+  expect(screen.getByText(/当前版本没有可核对/)).toBeVisible();
+  expect(screen.getByRole("link", { name: "查看策略版本" })).toHaveAttribute("href", "/strategies?tab=versions&plan=" + id);
+  expect(api.post.mock.calls[0][1]).toMatchObject({ plan_id: id, question: "解释我的策略" });
+  expect(screen.queryByText("带入策略中心回测")).toBeNull();
+});
+
+it("ignores a foreign selector and discards a mismatched owner's late private response", async () => {
+  render(<Page state={{ analysis: { owner: "other", kind: "order", reference: id } }} />);
+  expect(screen.getByLabelText("你的问题")).toHaveValue("");
+  api.post.mockResolvedValueOnce({ data: { ...paperOrder, owner_id: "other" } });
+  ask("查询订单");
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法核对当前账户");
+  expect(api.post.mock.calls[0][1]).not.toHaveProperty("order_id");
+  expect(screen.queryByRole("article")).toBeNull();
+  expect(screen.queryByText("本次提问")).toBeNull();
+});
+
+it("links an individual day and both comparison periods with the same symbol", async () => {
+  const at = Date.UTC(2026, 1, 1, 4) / 1000;
+  render(<Page />);
+  api.post.mockResolvedValueOnce({ data: { ...answer, at, intent: "report", findings: ["truncated"],
+    facts: [{ key: "prior_pnl", value: "-1", unit: "USDT" }, { key: "pnl_change", value: "3", unit: "USDT" }],
+    records: [{ kind: "day", symbol: "BTCUSDT", reference: "2026-02-01", at, reason: "gain", facts: [] }],
+    citations: [0, 7].map(days => ({ source: "review", start: at - (days + 6) * 86400, at: at - days * 86400 })),
+  } });
+  ask("生成最近 7 天复盘报告");
+  await screen.findByText("净损益变化");
+  expect(screen.getByRole("link", { name: "查看当日复盘" })).toHaveAttribute("href",
+    "/review?start=2026-02-01&end=2026-02-01&symbol=BTCUSDT");
+  expect(screen.getByRole("link", { name: /上期同期/ })).toHaveAttribute("href",
+    "/review?start=2026-01-19&end=2026-01-25&symbol=BTCUSDT");
 });

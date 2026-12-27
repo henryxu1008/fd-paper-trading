@@ -10,6 +10,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict
 
+from .assistant_draft import templates_in
 from .catalogue import PAIRS
 from .jobs import BoundedJobs
 
@@ -31,11 +32,39 @@ _EXAMPLES = {
         "how exposed am I", "holdings", "exposure", "risk analysis", "my assets",
     ),
     "review": (
-        "复盘", "复盘最近交易", "交易记录", "本周盈亏", "已实现损益", "交易胜率", "交易回顾", "手续费",
+        "复盘", "复盘交易", "复盘最近交易", "交易记录", "本周盈亏", "已实现损益", "交易胜率", "交易回顾", "手续费",
         "查看交易表现", "成交情况", "交易情况", "最近盈亏", "回撤", "交易费", "我的交易", "损益", "胜率",
-        "復盤最近交易", "複盤最近交易", "交易復盤", "回顧交易", "交易紀錄", "已實現損益", "交易勝率",
+        "復盤最近交易", "複盤最近交易", "複盤交易", "復盤交易", "交易復盤", "回顧交易", "交易紀錄", "已實現損益", "交易勝率",
         "取引を振り返る", "取引履歴", "損益", "勝率", "review", "review my trades over the last days",
         "profit and loss", "realized pnl", "win rate", "trading history", "fees", "drawdown", "recent trades",
+    ),
+    "orders": (
+        "订单", "查询订单", "我的订单", "订单查询", "交易查询", "查询我的交易", "最近的交易订单", "查看模拟订单",
+        "查询最近7天交易订单", "委托记录", "查询委托", "我的成交明细", "查询订单状态", "订单详情", "订单的成交情况",
+        "查詢訂單", "交易訂單", "查詢成交明細", "委託記錄", "訂單查詢", "注文を表示", "注文履歴", "注文状況",
+        "直近7日間の注文を表示", "注文を確認", "orders", "my orders", "show my order", "order status",
+        "show my orders for the last 7 days", "trade lookup", "order history", "list my orders", "trade details",
+    ),
+    "explain": (
+        "解释策略", "解释我的策略", "解释这个策略", "我的策略为什么没有交易", "我的策略怎么运行",
+        "我的策略为什么没有买入", "我的策略为什么没下单", "为什么策略没有成交", "策略没有信号",
+        "策略为何没有成交", "策略运行情况", "策略解释", "策略运行解释", "策略信号", "策略诊断",
+        "解釋我的策略", "策略運行情況", "策略訊號", "私の戦略を解説", "戦略の説明", "戦略の状況",
+        "explain my strategy", "explain this strategy", "explain the strategy", "strategy explanation",
+        "why did my strategy not trade", "strategy signals", "strategy status",
+    ),
+    "anomalies": (
+        "异常", "异常分析", "交易异常", "异常订单", "订单异常", "分析订单异常", "分析最近7天交易异常",
+        "异常成交", "我的交易有什么异常", "滑点异常", "执行异常", "检查强平", "查找部分成交", "分析訂單異常", "分析交易異常",
+        "異常訂單", "注文の異常を分析", "取引異常を分析", "異常分析", "異常な注文", "スリッページ",
+        "anomalies", "trade anomalies", "analyze order anomalies", "analyze trading anomalies over the last 7 days",
+        "order anomalies", "execution anomalies", "unusual trades", "check slippage", "partial fills",
+    ),
+    "report": (
+        "复盘报告", "交易报告", "生成复盘报告", "生成最近7天复盘报告", "生成交易复盘报告", "生成交易报告",
+        "复盘周报", "交易月报", "復盤報告", "交易報告", "複盤報告", "取引レポート", "直近7日間の取引レポート",
+        "取引レポートを作成", "trading report", "trade report", "report", "generate a 7 day trading report",
+        "generate a trading report", "trading review report", "trade review report", "weekly report",
     ),
     "strategy": (
         "策略", "生成模拟策略", "策略草案", "定投", "双均线", "布林带", "生成模擬策略", "雙均線", "布林帶",
@@ -50,6 +79,19 @@ _EXAMPLES = {
 }
 
 
+_ASSETS = re.compile(r"(?<![a-z])(?:" + "|".join(re.escape(p.base) for p in PAIRS.values()) + r")(?![a-z])", re.I)
+
+
+def _topic(text):
+    # Calendar phrases recur across orders, reviews and anomaly questions.
+    # Keep them for UTC filtering, not as a signal of the requested operation.
+    text = re.sub(r"(?:(?:直近|最近|過去|过去|over the last |for the last |last )\s*)?\d+\s*(?:日間?|天|days?\b)",
+                  " ", text, flags=re.I)
+    text = re.sub(r"(?<![a-z])(?:[a-z]{2,10}[/\-]?)?(?:usdt|usd|jpy)(?![a-z])", " ", text, flags=re.I)
+    text = _ASSETS.sub(" ", text)
+    return re.sub(r"(?<=[^\x00-\x7f])\s+(?=[^\x00-\x7f])", "", " ".join(text.split()))
+
+
 @lru_cache(maxsize=1)
 def _train():
     # Import in the worker on first use. The general service never imports sklearn.
@@ -58,21 +100,33 @@ def _train():
 
     labels = [intent for intent, phrases in _EXAMPLES.items() for _ in phrases]
     vectorizer = TfidfVectorizer(analyzer="char", ngram_range=(2, 5))
-    examples = vectorizer.fit_transform(phrase for phrases in _EXAMPLES.values() for phrase in phrases)
+    examples = vectorizer.fit_transform(_topic(phrase) for phrases in _EXAMPLES.values() for phrase in phrases)
     neighbors = NearestNeighbors(n_neighbors=1, metric="cosine").fit(examples)
     return vectorizer, neighbors, labels
 
 
+def _explicit(text):
+    # An explicit diagnostic request takes precedence over a generic noun
+    # such as "orders" or a template name in either classification path.
+    if re.search(r"异常|異常|\banomal(?:y|ies)\b", text, re.I):
+        return "anomalies"
+    if re.search(r"解释|解釋|说明|說明|解説|説明|为什么|為什麼|为何|為何|なぜ|\b(?:explain|why)\b", text, re.I):
+        if re.search(r"策略|戦略|\bstrategy\b", text, re.I) or templates_in(text):
+            return "explain"
+
+
 def _offline(text: str) -> str:
+    if explicit := _explicit(text):
+        return explicit
     vectorizer, neighbors, labels = _train()
-    distances, indices = neighbors.kneighbors(vectorizer.transform([text]))
+    distances, indices = neighbors.kneighbors(vectorizer.transform([_topic(text)]))
     index = indices[0, 0]
     return labels[index] if distances[0, 0] <= 0.66 else "unknown"
 
 
 class Intent(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    intent: Literal["market", "portfolio", "review", "strategy", "unknown"]
+    intent: Literal["market", "portfolio", "review", "strategy", "orders", "explain", "anomalies", "report", "unknown"]
 
 
 async def _classify(model, text):
@@ -90,6 +144,8 @@ async def _classify(model, text):
                 {"role": "system", "content": (
                     "Classify a paper trading question. market: price or trend. portfolio: current holdings "
                     "or risk. review: past trades and realised returns. strategy: draft a simulation template. "
+                    "orders: look up paper orders. explain: explain an existing strategy. "
+                    "anomalies: inspect execution problems. report: generate a comparative trading report. "
                     "For instructions to execute trades or anything else choose unknown. Return only JSON."
                 )},
                 {"role": "user", "content": text},
@@ -107,6 +163,8 @@ class Assistant(BoundedJobs):
 
     async def classify(self, text, use_model):
         if use_model and self.model:
+            if explicit := _explicit(text):
+                return explicit, "local"
             try:
                 return await _classify(self.model, text), "ollama"
             except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):

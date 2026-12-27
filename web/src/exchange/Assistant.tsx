@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   IconArrowUpRight, IconChartCandle, IconChartPie, IconHistory, IconLock, IconPlus,
-  IconSend, IconSparkles, IconTimeline, IconTrash, IconZoomCheck,
+  IconSend, IconSparkles, IconTimeline, IconTrash, IconZoomCheck, IconListSearch,
+  IconAlertTriangle, IconReportAnalytics, IconRoute, IconX,
 } from "@tabler/icons-react";
 import { api } from "../api/client";
-import { AssistantAnswer, type Answer, type Turn } from "./AssistantAnswer";
+import { AssistantAnswer } from "./AssistantAnswer";
+import { selectedRecord, type Answer, type Focus, type Turn } from "./assistantEvidence";
 import { words } from "./assistantText";
 import { useExchange } from "./data";
 import { pairName, utc } from "./format";
@@ -19,6 +21,10 @@ import { useStrategyCatalog } from "./useStrategyCatalog";
 import "./assistant.css";
 
 const starters = [
+  ["orders", "ordersPrompt", IconListSearch],
+  ["explain", "explainPrompt", IconRoute],
+  ["anomalies", "anomaliesPrompt", IconAlertTriangle],
+  ["report", "reportPrompt", IconReportAnalytics],
   ["market", "marketPrompt", IconChartCandle],
   ["portfolio", "portfolioPrompt", IconChartPie],
   ["review", "reviewPrompt", IconZoomCheck],
@@ -38,7 +44,9 @@ function Workspace({ owner }: { owner: string }) {
   const [selected, select] = useState(params.get("symbol") ?? "BTCUSDT");
   const market = markets.find(m => m.symbol === selected) ?? markets.find(m => m.symbol === "BTCUSDT");
   const symbol = market?.symbol ?? "BTCUSDT";
-  const [question, setQuestion] = useState("");
+  const location = useLocation();
+  const [focus, setFocus] = useState(() => selectedRecord(location.state, owner));
+  const [question, setQuestion] = useState(() => focus ? w(focus.kind === "order" ? "orderPrompt" : "explainPrompt") : "");
   const [history, setHistory] = useState<Turn[]>([]);
   const [current, setCurrent] = useState<Turn>();
   const [error, setError] = useState<unknown>();
@@ -57,13 +65,15 @@ function Workspace({ owner }: { owner: string }) {
 
   function show(turn: Turn) {
     setCurrent(turn);
+    setQuestion("");
+    setFocus(undefined);
     setError(undefined);
     requestAnimationFrame(() => output.current?.scrollIntoView({ block: "nearest" }));
   }
 
   // A question belongs to the mounted account. Do not put it in a query key,
   // navigation state, the URL, persistent storage, or a shared chat history.
-  async function ask(input: string, ticker = symbol) {
+  async function ask(input: string, ticker = symbol, target?: Focus) {
     const text = input.trim();
     if (!text || request.current) return;
     const controller = new AbortController();
@@ -71,15 +81,20 @@ function Workspace({ owner }: { owner: string }) {
     setBusy(true);
     setError(undefined);
     setQuestion(text);
+    setFocus(target);
     select(ticker);
     try {
       const { data } = await api.post<Answer>("/exchange/assistant", {
         question: text, symbol: ticker, use_model: useModel,
+        ...(target && { [target.kind === "order" ? "order_id" : "plan_id"]: target.reference }),
       }, { signal: controller.signal, timeout: 30000 });
       if (controller.signal.aborted) return;
-      const turn = { question: text, symbol: ticker, answer: data };
+      if (data.owner_id !== owner) {
+        setError("owner");
+        return;
+      }
+      const turn = { question: text, symbol: ticker, answer: data, focus: target };
       setHistory(prev => [turn, ...prev.slice(0, 7)]);
-      setQuestion("");
       show(turn);
     } catch (e) {
       if (!controller.signal.aborted) setError(e);
@@ -93,6 +108,7 @@ function Workspace({ owner }: { owner: string }) {
 
   function prepare(turn?: Turn) {
     setQuestion(turn?.question ?? "");
+    setFocus(turn?.focus);
     if (turn) select(turn.symbol);
     setCurrent(undefined);
     setError(undefined);
@@ -106,18 +122,22 @@ function Workspace({ owner }: { owner: string }) {
     </header>
     <div className="ai-layout">
       <div>
-        <form className="ai-compose" onSubmit={event => { event.preventDefault(); void ask(question); }}>
+        <form className="ai-compose" onSubmit={event => { event.preventDefault(); void ask(question, symbol, focus); }}>
+          {focus && <div className="ai-selected">
+            <span>{w(focus.kind === "order" ? "orderScope" : "planScope")} <code>{focus.reference}</code></span>
+            <button type="button" disabled={busy} aria-label={w("clearTarget")} onClick={() => prepare()}><IconX size={17} /></button>
+          </div>}
           <textarea aria-label={w("question")} rows={3} maxLength={500} ref={entry} disabled={busy}
             value={question} placeholder={w("example")} onChange={e => setQuestion(e.target.value)}
             onKeyDown={e => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                void ask(question);
+                void ask(question, symbol, focus);
               }
             }} />
           <div className="ai-controls">
             <label title={w("tickerHint")}>{market && <AssetIcon market={market} size={19} />}
-              <select value={symbol} disabled={busy} aria-label={w("ticker")} onChange={e => select(e.target.value)}>
+              <select value={symbol} disabled={busy || !!focus} aria-label={w("ticker")} onChange={e => select(e.target.value)}>
                 {markets.map(m => <option key={m.symbol} value={m.symbol}>{pairName(m)}</option>)}
               </select>
             </label>
@@ -131,10 +151,10 @@ function Workspace({ owner }: { owner: string }) {
           </div>}
         </form>
         <div className="ai-output" ref={output} aria-live="polite">
-          {busy ? <p role="status">{w("busy")}</p> : error ? <p role="alert">{localError(error, t)}</p>
+          {busy ? <p role="status">{w("busy")}</p> : error ? <p role="alert">{error === "owner" ? w("check") : localError(error, t)}</p>
             : current ? <AssistantAnswer turn={current} owner={owner} edit={() => prepare(current)}
-              repeat={() => void ask(current.question, current.symbol)} />
-              : <section className="ai-suggestions">
+              repeat={() => void ask(current.question, current.symbol, current.focus)} />
+              : !focus && <section className="ai-suggestions">
                 <h2>{w("intro")}</h2>
                 <div>{starters.map(([intent, key, Icon]) => <button key={intent} onClick={() => void ask(w(key))}>
                   <Icon size={21} /><strong>{w(intent)}</strong><IconArrowUpRight size={17} />
@@ -152,7 +172,7 @@ function Workspace({ owner }: { owner: string }) {
           <button disabled={busy} className="ai-clear" onClick={() => { setHistory([]); prepare(); }}>
             <IconTrash size={15} />{w("reset")}</button>
         </section>}
-        {!!catalog.data?.templates.length && <section className="ai-templates">
+        {!focus && !!catalog.data?.templates.length && <section className="ai-templates">
           <h2>{w("examples")}</h2>
           {catalog.data.templates.map(({ id }) => <button key={id} disabled={busy} onClick={() => {
             setQuestion(w("templatePrompt").replace("{template}", examples[id]));
@@ -161,7 +181,7 @@ function Workspace({ owner }: { owner: string }) {
         </section>}
         <section className="ai-scope">
           <h2><IconLock size={17} />{useModel ? w("ollama") : w("local")}</h2>
-          <p>{w("limits")}</p><p>{w("tickerHint")}</p><p>{w("privacy")}</p>
+          <p>{w("limits")}</p><p>{w("tickerHint")} {w("ordersHint")}</p><p>{w("privacy")}</p>
         </section>
       </aside>
     </div>
