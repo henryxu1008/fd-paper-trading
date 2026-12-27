@@ -1,5 +1,19 @@
 import "@testing-library/jest-dom";
 
+// jsdom does not implement Web Locks. Exercise the granted callback by
+// default. Contention and unsupported devices are tested separately.
+if (!navigator.locks) {
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      async request(name: string, options: LockOptions | LockGrantedCallback, callback?: LockGrantedCallback) {
+        const granted = typeof options === "function" ? options : callback!;
+        return granted({ name, mode: "exclusive" });
+      },
+    },
+  });
+}
+
 // jsdom does not implement matchMedia; lightweight-charts (via fancy-canvas)
 // calls it on chart creation, so polyfill it for component tests.
 if (!window.matchMedia) {

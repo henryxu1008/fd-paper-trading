@@ -4,6 +4,20 @@ import { registerForExchange } from "./exchangeRegistration";
 // Keep interception in Playwright. WebKit can otherwise deliver the response via the service worker.
 test.use({ serviceWorkers: "block" });
 
+test("disables paper submission if cross-tab coordination is unavailable", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "locks", { value: undefined }));
+  const sent: string[] = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().endsWith("/exchange/orders")) sent.push(req.url());
+  });
+  await registerForExchange(page, "/register", crypto.randomUUID());
+  await expect(page.getByText(/已暂停模拟操作/)).toBeVisible();
+  const ticket = page.locator("#order");
+  await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.0001");
+  await expect(ticket.getByRole("button", { name: "模拟买入 BTC" })).toBeDisabled();
+  expect(sent).toHaveLength(0);
+});
+
 test("recovers a committed paper order after a lost response and never sends it twice", async ({ page }) => {
   await registerForExchange(page, "/register", crypto.randomUUID());
   const orders = "/api/v1/exchange/orders", checks = "/api/v1/exchange/commands/";

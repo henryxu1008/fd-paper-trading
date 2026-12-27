@@ -4,7 +4,7 @@ import { IconRefresh } from "@tabler/icons-react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { useT } from "./language";
-import { exclusive, isCurrent, validResult, type Receipt } from "./pendingCommand";
+import { canCoordinate, exclusive, isCurrent, validResult, type Receipt } from "./pendingCommand";
 import type { Result } from "./types";
 
 type Lookup = { owner_id: string; request_id: string; result: Result | null };
@@ -30,26 +30,28 @@ export function PendingResult({ receipt, unavailable, resumed, finish }: {
     },
   });
   const busy = query.isFetching || unavailable;
+  const readOnly = !canCoordinate();
   const missing = query.isSuccess && query.data === null;
   useEffect(() => {
     const result = query.data;
-    if (!result || unavailable) return;
+    if (!result || unavailable || readOnly) return;
     void exclusive(owner, async () => {
       if (!isCurrent(receipt)) return false;
       finish(result);
       return true;
     }).catch(() => { /* Preserve the selector for a later verification. */ });
-  }, [query.data, query.dataUpdatedAt, unavailable, receipt, finish, owner]);
+  }, [query.data, query.dataUpdatedAt, unavailable, receipt, finish, owner, readOnly]);
   return <div className="ex-alert command-recovery" role="alert">
     <span>{unavailable ? t("等待恢复连接，原操作不会自动重发。", "Waiting for recovery. No automatic resubmission.")
       : query.isFetching ? t("正在核对原请求…", "Checking the original request…")
+      : readOnly && query.isSuccess && query.data ? t("已核实原记录", "Original order confirmed")
       : missing ? t("暂未查到记录，原操作仍可能生效。", "No record yet. The original request may still take effect.")
       : t("结果待核对，原操作不会自动重发。", "Unconfirmed result. No automatic resubmission.")}</span>
     <code>{request_id}</code>
     <button disabled={busy} onClick={() => void query.refetch()}><IconRefresh size={16} />
       {t("核对原请求", "Check original request")}</button>
     <Link to="/wallet?tab=history">{t("查看流水", "View ledger")}</Link>
-    {missing && (!confirm
+    {missing && !readOnly && (!confirm
       ? <button disabled={busy} onClick={() => setConfirm(true)}>{t("已核对流水", "Ledger checked")}</button>
       : <>
         <span>{t("解除后请勿重复操作，原请求仍可能入账。", "Avoid repeating this action after clearing. It may still settle.")}</span>

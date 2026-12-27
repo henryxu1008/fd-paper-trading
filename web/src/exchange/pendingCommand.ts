@@ -45,12 +45,15 @@ function snapshot(owner?: string) {
   } catch { return null; }
 }
 
-// Never queue a click behind another tab's POST. By then both quote and
-// confirmation may be stale. Older WebViews still check storage before send.
-export function exclusive(owner: string, work: () => Promise<boolean>) {
-  return navigator.locks
-    ? navigator.locks.request(key(owner), { ifAvailable: true }, lock => lock ? work() : false)
-    : work();
+export function canCoordinate() {
+  try { return typeof navigator.locks?.request === "function"; } catch { return false; }
+}
+
+// localStorage alone cannot atomically reserve a slot. Do not queue a click
+// behind another tab's POST or run a mutation without the account lock.
+export async function exclusive(owner: string, work: () => Promise<boolean>) {
+  if (!canCoordinate()) return false;
+  return navigator.locks.request(key(owner), { ifAvailable: true }, lock => lock ? work() : false);
 }
 
 export function useReceipt(owner?: string) {

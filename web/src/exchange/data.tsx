@@ -9,7 +9,7 @@ import { useAuth } from "../store/auth";
 import { localError, useT } from "./language";
 import { automationEvent } from "./strategyLabels";
 import { PendingResult } from "./PendingResult";
-import { exclusive, isCurrent, release, reserve, useReceipt, validResult, type Receipt } from "./pendingCommand";
+import { canCoordinate, exclusive, isCurrent, release, reserve, useReceipt, validResult, type Receipt } from "./pendingCommand";
 import { disconnected, useVenueConnection } from "./connection";
 import { intervals, type Action, type Interval, type Portfolio, type Result, type Snapshot } from "./types";
 
@@ -181,7 +181,9 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   const missingPair = isAxiosError(market.error) && market.error.response?.status === 404;
   const marketFailed = !missingPair && (syncing || market.isError || market.isPaused);
   const walletFailed = !!token && (link.offline || account.dataUpdatedAt < link.resumed || account.isError || account.isPaused);
-  const unavailable = walletFailed || (!!token && !account.data);
+  const readBlocked = walletFailed || (!!token && !account.data);
+  const noLock = !!token && !canCoordinate();
+  const unavailable = readBlocked || noLock;
   const refresh = () => {
     void market.refetch();
     if (token) void client.invalidateQueries({ queryKey: walletKey });
@@ -274,8 +276,12 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     streaming, stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,
   }}>
     {children}
+    {noLock && <div className="ex-alert" role="alert">
+      {t("浏览器无法协调多个窗口，已暂停模拟操作。请更新浏览器或系统 WebView，仍可查询原请求。",
+        "Paper commands paused. Update the browser or WebView to support cross-tab locks. Receipt lookup is still available.")}
+    </div>}
     {pending && !busy && <PendingResult key={pending.request_id} receipt={pending}
-      unavailable={unavailable} resumed={link.resumed} finish={result => finish(pending, result)} />}
+      unavailable={readBlocked} resumed={link.resumed} finish={result => finish(pending, result)} />}
     {notice && !pending && <div className={"notice " + (notice.error ? "negative" : "")} role={notice.error ? "alert" : "status"}>
       {notice.text}
       <button onClick={() => setNotice(null)} aria-label={t("关闭", "Close")}><IconX size={17} /></button>
