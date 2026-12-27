@@ -1,13 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { registerForExchange } from "./exchangeRegistration";
 
 test("keep sketches across reloads, pick a limit and review a dragged protective price before saving", async ({ page }, info) => {
   const errors: Error[] = [];
   page.on("pageerror", err => errors.push(err));
-  await page.goto("/register");
-  await page.getByLabel("邮箱").fill("charts-" + crypto.randomUUID() + "@example.invalid");
-  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
-  await page.locator(".auth-form").getByRole("button", { name: "注册" }).click();
-  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await registerForExchange(page, "/register", crypto.randomUUID());
   await page.goto("/futures/BTCUSDT");
   const chart = page.locator(".charts:not(.compact)").first();
   const button = (name: string) => chart.getByRole("button", { name, exact: true });
