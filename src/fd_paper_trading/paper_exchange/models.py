@@ -208,6 +208,9 @@ class CopyPlan(ExchangeBase):
     # Null on the original venue examples. Only template settings and signal
     # cursors belong here, never custom source or another account's identity.
     spec: Mapped[dict | None] = mapped_column(JSONB)
+    # Private, bounded worker observations. These never participate in public
+    # strategy specs, approval fingerprints, balances or scheduling decisions.
+    diagnostics: Mapped[list[dict] | None] = mapped_column(JSONB)
     publication: Mapped[Publication | None] = relationship(lazy="joined")
 
 

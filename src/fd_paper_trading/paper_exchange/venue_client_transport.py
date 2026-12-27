@@ -7,8 +7,9 @@ from .order_wire import ProtocolError, _decode
 
 
 class VenueError(Exception):
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, risks=()):
         self.code = code
+        self.risks = tuple(risks)
         super().__init__(code)
 
 

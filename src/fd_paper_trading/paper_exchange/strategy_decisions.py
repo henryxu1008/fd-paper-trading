@@ -12,14 +12,14 @@ from uuid import UUID
 from ..api.errors import APIError
 from ..marketdata.provider import Bar
 from ..strategy.spec import TemplateSpec
-from . import strategies
+from . import plan_diagnostics, strategies
 from .catalogue import PAIRS
 from .leaders import STEP, completed_bars, replay_score
 from .matching import PRICE_STEP, fill_facts, settle_spot, template_buy, walk
 from .models import CopyPlan, Wallet
 from .quant_models import Decision, Version
 from .rules import ZERO, number
-from .tape import after_close
+from .tape import close_wait
 
 ENGINE = "template-4h-v1"
 FUNDS = ("cash", "quantity", "avg_price", "cost_basis", "realized_pnl", "fees")
@@ -155,15 +155,19 @@ def end_shadow(plan):
         plan.spec = {k: v for k, v in plan.spec.items() if k != "shadow"}
 
 
-async def advance_shadow(exchange, wallet, source, end, frame, *, starting=False):
+async def advance_shadow(exchange, wallet, source, end, frame, *, now, starting=False):
     shadow = source.spec.get("shadow")
-    if not shadow:
+    if not shadow or (not shadow.get("selling") and shadow["last_bar"] >= end):
         return
     # An outstanding sell belongs to its original decision, even if a new
     # candle has closed while waiting for depth.
-    if not after_close(frame, shadow["last_bar"] if shadow.get("selling") else end):
+    boundary = shadow["last_bar"] if shadow.get("selling") else end
+    context = dict(shadow=True, frame=frame, bar_end=boundary)
+    if reason := close_wait(frame, boundary):
         if starting:
             raise APIError("feed_stale", "Waiting for depth after the candle close", 409)
+        if shadow.get("next_at", 0) <= now:
+            plan_diagnostics.note(source, now, "waiting", reason, **context)
         return
     if frame.at < shadow.get("next_at", 0):
         return
@@ -173,9 +177,9 @@ async def advance_shadow(exchange, wallet, source, end, frame, *, starting=False
         prior = await exchange.session.get(Decision, key)
         if not prior or not prior.shadow:
             source.spec = {**source.spec, "shadow": dict(shadow, missed_at=end)}
+            plan_diagnostics.note(source, now, "blocked", "SHADOW_MISSING", **context)
             return
-    elif shadow["last_bar"] >= end:
-        return
+    failure = "CANDLES_MISSING"
     try:
         sample = await _shadow_sample(exchange.tape, wallet, source, end, frame, shadow, prior)
     except Exception as exc:
@@ -183,14 +187,17 @@ async def advance_shadow(exchange, wallet, source, end, frame, *, starting=False
         # cancellations must still propagate to the caller's transaction.
         if starting:
             raise APIError("strategy_version", "Cannot evaluate this shadow", 409) from exc
+        failure = "SHADOW_FAILED"
         sample = None
     if sample is None:
         if starting:
             raise APIError("feed_stale", "Waiting for completed candles", 409)
         retry = frame.at + 1 if prior else end + STEP
         source.spec = {**source.spec, "shadow": dict(shadow, missed_at=end, next_at=retry)}
+        plan_diagnostics.note(source, now, "blocked", failure, **context)
         return
-    decision, state = sample
+    decision, state, event = sample
+    plan_diagnostics.note(source, now, **event, **context)
     # A slow exit may consume the first quote of a newer bar. Evaluate
     # that bar independently on the next fresh sample, even if paper is idle.
     state["next_at"] = frame.at + 1 if state["selling"] else max(frame.at + 1, decision.bar_end + STEP)
@@ -217,12 +224,19 @@ async def _shadow_sample(tape, wallet, source, end, frame, shadow, prior):
         if not fill.filled_quantity:
             fill, reason = None, "NO_DEPTH"
     facts = fee = None
+    event = dict(status="hold", reason="NO_SIGNAL", signal=decision.result["signal"])
     if fill:
         side = "BUY" if size > 0 else "SELL"
         facts = dict(fill_facts(fill), side=side)
         change, fee, _ = settle_spot(plan, PAIRS[plan.symbol], side, facts)
         plan.cash += change
         plan.fees += fee
+        # Attribute only this leg. Decision.result can aggregate earlier legs.
+        event.update(status="partial" if size < 0 and plan.quantity else "filled", reason="SIGNAL",
+                     side=side, quantity=facts["quantity"], cash_change=number(change), fee=number(fee))
+    elif reason:
+        event.update(status="waiting" if size < 0 else "blocked", reason=reason,
+                     side="BUY" if size > 0 else "SELL")
     state = dict(selling=size < 0 and bool(plan.quantity), **balances(plan))
     finish(decision, frame, facts=facts, fee=fee, reason=reason, pending=state["selling"])
-    return decision, state
+    return decision, state, event

@@ -68,6 +68,7 @@ async def two(v, configure, monkeypatch, *, arm_second=True, **values):
     return client
 
 
+@pytest.mark.exchange_replay
 async def test_identical_last_slot_competes_under_one_owner_lock_across_bindings(account, configure, monkeypatch):
     v = account
     client = await two(v, configure, monkeypatch, max_pending="75", max_orders=1)
@@ -80,12 +81,37 @@ async def test_identical_last_slot_competes_under_one_owner_lock_across_bindings
         await asyncio.wait_for(barrier.wait(), 20)
         return SPOT
 
+    # The first reservation is durable but unconfirmed while the losing
+    # request is reviewed. Keep this ordering independent of process load.
+    release = asyncio.Event()
+
+    async def acknowledge(*args):
+        await asyncio.wait_for(release.wait(), 20)
+        return Snapshot("open", "42", "0")
+
+    async def attempt(request):
+        try:
+            return await request
+        finally:
+            release.set()
+
+    client.place.side_effect = v.client_stub.place.side_effect = acknowledge
     client.preflight.side_effect = v.client_stub.preflight.side_effect = preflight
     first, second = await asyncio.gather(
-        v.client.post(PATH + "/desk/orders", headers=v.auth, json=ticket(review_id=proof)),
-        secondary(v, "orders", ticket()),
+        attempt(v.client.post(PATH + "/desk/orders", headers=v.auth, json=ticket(review_id=proof))),
+        attempt(secondary(v, "orders", ticket())),
     )
     assert sorted([first.status_code, second.status_code]) == [200, 409], (first.text, second.text)
+    failure = next(r for r in (first, second) if r.status_code == 409).json()["error"]
+    assert failure["code"] == "venue_risk"
+    caps = [dict(field="risk", code="order_count"), dict(field="risk", code="pending")]
+    assert failure["fields"] == [*caps, dict(field="risk", code="uncertain")]
+    # An acknowledged order still consumes the same capacity, but has
+    # stopped being a source of uncertainty.
+    v.client_stub.preflight.side_effect = None
+    v.client_stub.preflight.return_value = SPOT
+    refused = await post(v, "orders", ticket(), 409)
+    assert refused["error"]["fields"] == caps
     assert client.place.await_count + v.client_stub.place.await_count == 1
     risk = (await page(v))["risk"]
     assert risk["accounts"] == 2 and Decimal(risk["equity"]) == 1500

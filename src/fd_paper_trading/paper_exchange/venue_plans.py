@@ -12,8 +12,21 @@ from .venue_adapter import DEFAULT_SPOT
 from .venue_client_transport import VenueError, require
 from .venue_config import configured_accounts
 from .venue_inventory import inventory
-from .venue_control import MAX_AGE, Control, Plan, VenueOrder, armed, audit, fresh, ready, scoped
+from .venue_control import MAX_AGE, Control, Plan, VenueAudit, VenueOrder, armed, audit, fresh, ready, scoped
 from .venue_orders import drain, manage, release_unsent, submit
+
+
+async def last_blocks(db, account, paused_ids):
+    """Use the last lifecycle event, independent of the overview's 30-entry activity window."""
+    if not paused_ids:
+        return {}
+    log = VenueAudit
+    rows = await db.scalars(scoped(log, account).where(
+        log.request_id.in_(paused_ids),
+        log.action.in_(("plan_authorize", "plan_resume", "plan_pause", "plan_exit", "plan_blocked")),
+    ).distinct(log.request_id).order_by(log.request_id, log.id.desc()))
+    return {r.request_id: dict(at=r.at, **r.diagnosis) for r in rows
+            if r.action == "plan_blocked" and r.diagnosis}
 
 
 async def sources(db, owner):
@@ -166,7 +179,7 @@ async def _dispatch(db, state, a, active):
             await db.commit()
             if refresh:
                 return failures, True
-        except VenueError:
+        except VenueError as error:
             await db.rollback()
             await access.locked_user(db, a.owner)
             # A failed preflight from the previous grant must never pause a
@@ -174,7 +187,7 @@ async def _dispatch(db, state, a, active):
             plan = await db.get(Plan, selected.id, populate_existing=True)
             if plan and plan.status == "active" and plan.grant_id == selected.grant_id:
                 plan.status = "paused"
-                audit(db, a, "plan_blocked", selected.id)
+                audit(db, a, "plan_blocked", selected.id, refusal=error)
             await db.commit()
             failures += 1
     return failures, False

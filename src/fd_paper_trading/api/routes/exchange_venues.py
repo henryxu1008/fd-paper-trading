@@ -106,7 +106,8 @@ def boundary():
                  "unconfirmed": 409, "conflict": 409, "rejected": 409, "stale": 409,
                  "busy": 409, "unsupported": 422, "limit": 409, "confirmation": 403, "risk": 409}
         code = exc.code if exc.code in codes else "unavailable"
-        raise APIError("venue_" + code, "Check the external account and order status", codes[code]) from None
+        fields = [dict(field="risk", code=reason) for reason in control.risk_codes(exc)]
+        raise APIError("venue_" + code, "Check the external account and order status", codes[code], fields) from None
 
 
 async def consent(request, db, owner, name, payload):
@@ -146,10 +147,13 @@ async def account_status(db, state, a, row, shared, rehearsed):
         checks["reconciliation"] = recovery["funds_verified"] and streaming
         row["recovery"] = recovery
     plans = []
-    for p in await db.scalars(scoped(Plan, a)):
+    grants = list(await db.scalars(scoped(Plan, a)))
+    blocks = await venue_plans.last_blocks(db, a, [p.id for p in grants if p.status == "paused"])
+    for p in grants:
         paused = p.status == "active" and (not armed or p.epoch != ctl.epoch)
         plans.append(dict(id=p.id, source_id=p.source_id, symbol=p.symbol, kind=p.kind, source_release=p.source_release,
                           budget=format(p.budget, "f"), used=format(p.used, "f"),
+                          blocked=blocks.get(p.id) if p.status == "paused" else None,
                           status="paused" if paused else p.status))
     logs = await db.scalars(scoped(VenueAudit, a).order_by(VenueAudit.id.desc()).limit(30))
     row.update(review_id=control.review_id(state, a, ctl), stream=stream,

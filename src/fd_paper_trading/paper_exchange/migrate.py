@@ -10,8 +10,9 @@ from ..persistence.base import is_local_paper_database
 from .work_store import LEADER, MIGRATE, WORKERS
 
 BASE = "venue_51"
-HEAD = "venue_553_replacements"
-REVISIONS = (BASE, "venue_54", "venue_55", "venue_55_risk_quant", "venue_552_archive", HEAD)
+HEAD = "venue_57_diagnostics"
+REVISIONS = (BASE, "venue_54", "venue_55", "venue_55_risk_quant", "venue_552_archive",
+             "venue_553_replacements", HEAD)
 # Alembic installs module proxies while a command is running. Avoid
 # overlapping commands on independent venues in the same event loop.
 _commands = asyncio.Lock()
@@ -32,6 +33,10 @@ HEALTHY_SCHEMA = """
     AND to_regclass('exchange_strategy_versions') IS NOT NULL
     AND to_regclass('exchange_strategy_decisions') IS NOT NULL
     AND to_regclass('exchange_strategy_actions') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_copy_plans')
+                AND attname='diagnostics' AND atttypid='jsonb'::regtype AND NOT attisdropped)
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_venue_audit')
+                AND attname='diagnosis' AND atttypid='jsonb'::regtype AND NOT attisdropped)
     AND 2 = (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('exchange_venue_plans')
              AND attname IN ('source_release', 'grant_id') AND NOT attisdropped)
 """

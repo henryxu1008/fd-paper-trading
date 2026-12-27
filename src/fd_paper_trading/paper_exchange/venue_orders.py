@@ -296,7 +296,8 @@ async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=N
         )
         if Decimal(row.filled or "0") > (previous[1] or 0):
             await venue_accounts.invalidate_fill(db, a)
-        audit(db, a, row.status, row.request_id)
+        audit(db, a, row.status, row.request_id,
+              refusal=error if operation == "place" and row.status == "rejected" else None)
         if operation in ("fetch", "cancel"):
             confirmed = (not error and not venue_amend.pending(row)
                          and (row.status in TERMINAL or operation == "fetch" and row.status in ("open", "partial")))
