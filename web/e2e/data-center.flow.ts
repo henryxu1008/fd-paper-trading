@@ -16,6 +16,15 @@ test("inspect venue status and reuse a closed interval for CSV", async ({ page }
   await monitor.getByRole("button", { name: /ETH\/USDT/ }).click();
   await expect(page.locator(".data-metrics")).toContainText("ETH/USDT");
   await expect(page.locator(".data-metrics")).toContainText("标记价");
+  const quality = page.locator(".recording-quality");
+  await expect(quality).toContainText("录制质量 · ETH/USDT");
+  await expect(quality).toContainText("可重现率");
+  await expect(quality).toContainText("450 / 450");
+  await quality.getByLabel("统计时长").selectOption("1");
+  await expect(quality).toContainText("30 / 30");
+  await quality.getByRole("button", { name: "上一段" }).click();
+  await quality.getByRole("button", { name: "回到最新" }).click();
+  await expect(quality).toContainText("30 / 30");
   const interval = page.getByRole("combobox", { name: "周期", exact: true });
   await interval.selectOption("1m");
   const submit = page.getByRole("button", { name: "查询并归档" });
@@ -25,8 +34,19 @@ test("inspect venue status and reuse a closed interval for CSV", async ({ page }
   await submit.click();
   await expect(page.locator(".archive-stats")).toContainText("120 / 120", { timeout: 20000 });
   await expect(page.locator(".archive-chart canvas").first()).toBeVisible();
+  const batches = page.locator(".archive-hash summary");
+  await expect(batches).toContainText(/本机合成.*版本 #\d+.*归档批次/);
+  const revision = await batches.innerText();
   await submit.click();
   await expect(page.locator(".archive-stats span").filter({ hasText: "复用缓存" })).toContainText("120");
+  const cache = page.waitForResponse(res => res.url().includes("/exchange/archive?") &&
+    new URL(res.url()).searchParams.get("cached_only") === "true");
+  await page.getByRole("button", { name: "只查缓存" }).click();
+  expect((await cache).ok()).toBe(true);
+  await expect(page.locator(".archive-stats span").filter({ hasText: "本次新增" })).toContainText("0");
+  await expect(batches).toHaveText(revision);
+  await batches.click();
+  await expect(page.locator(".archive-batches")).toContainText("UTC");
   await page.getByLabel("筛选品种").clear();
   await expect(page.locator(".monitor-rows button")).toHaveCount(27);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);

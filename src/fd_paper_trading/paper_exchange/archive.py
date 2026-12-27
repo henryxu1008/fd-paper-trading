@@ -2,18 +2,20 @@
 
 import asyncio
 import hashlib
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from itertools import batched
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from ..api.errors import APIError
 from ..marketdata.provider import Bar
 from .catalogue import DAY, PAIRS, TICK, TIMEFRAMES
+from .data_quality import gaps
 from .market import candles
 from .models import CandleRecord
 from .public_data import CRYPTO, REFERENCES, positive
@@ -155,20 +157,39 @@ async def _binance(data, w: Window, missing: set[int]) -> dict:
     return rows
 
 
+@dataclass(frozen=True, order=True)
+class Batch:
+    revision: int
+    recorded_at: int | None
+
+
 @dataclass
 class History:
     window: Window
     bars: list[Bar]
     missing: list[int]
-    cached: int
+    origins: dict[int, Batch]
+    added: int
+
+    @property
+    def cached(self):
+        # Another process might have supplied some of the original gaps.
+        return len(self.bars) - self.added
 
     def export(self) -> dict:
         w = self.window
+        expected = len(self.bars) + len(self.missing)
+        counts = Counter(self.origins.values())
         return dict(source=w.source, symbol=w.symbol, timeframe=w.timeframe,
                     reference=REFERENCES[w.symbol] if w.source == "yahoo_reference" else None,
-                    expected=len(self.bars) + len(self.missing), cached=self.cached, missing=self.missing,
+                    expected=expected, closed=(w.stop - w.start) // w.step - expected,
+                    cached=self.cached, added=self.added, missing=self.missing, gaps=gaps(self.missing, w.step),
+                    revision=max((b.revision for b in counts), default=0),
+                    batches=[dict(revision=b.revision, recorded_at=b.recorded_at, count=counts[b])
+                             for b in sorted(counts)],
                     fingerprint=fingerprint([self]),
-                    rows=[{"time": b.ts, **{k: str(getattr(b, k)) for k in FIELDS}} for b in self.bars])
+                    rows=[{"time": b.ts, "revision": self.origins[b.ts].revision,
+                           **{k: str(getattr(b, k)) for k in FIELDS}} for b in self.bars])
 
 
 def fingerprint(histories: list[History]) -> str:
@@ -190,10 +211,32 @@ class Archive:
     async def _stored(self, w):
         async with self.sessions() as session:
             c = CandleRecord
-            return dict((await session.execute(select(c.ts, c.ohlcv).where(
+            rows = await session.execute(select(c.ts, c.ohlcv, c.revision, c.recorded_at).where(
                 c.source == w.key[0], c.symbol == w.symbol, c.timeframe == w.timeframe,
                 c.ts >= w.start, c.ts < w.stop,
-            ))).all())
+            ))
+            return {ts: (ohlcv, Batch(revision or 0, at)) for ts, ohlcv, revision, at in rows}
+
+    async def _append(self, w, records):
+        # Serialize version allocation only during the write. Other processes can
+        # fetch overlapping ranges without holding a database connection or lock.
+        c = CandleRecord
+        async with self.sessions.begin() as session:
+            await session.execute(text(
+                "SELECT pg_advisory_xact_lock(hashtext('exchange_candles'), hashtext(:series))"
+            ), {"series": "/".join(w.key)})
+            last = await session.scalar(select(func.max(c.revision)).where(
+                c.source == w.key[0], c.symbol == w.symbol, c.timeframe == w.timeframe,
+            ))
+            revision = (last or 0) + 1
+            recorded_at = int(datetime.now(UTC).timestamp())
+            added = 0
+            for part in batched(records, 1000):
+                stmt = insert(c).values([dict(source=w.key[0], symbol=w.symbol, timeframe=w.timeframe,
+                                              ts=ts, ohlcv=values, revision=revision, recorded_at=recorded_at)
+                                         for ts, values in part]).on_conflict_do_nothing()
+                added += len((await session.scalars(stmt.returning(c.ts))).all())
+        return added
 
     async def _fetch(self, w, missing, expected):
         if w.source == "local_synthetic":
@@ -211,23 +254,32 @@ class Archive:
             # Keep available cached results visible. A partial series cannot be backtested.
             return {}
 
-    async def load(self, symbol, timeframe, start, stop) -> History:
+    async def load(self, symbol, timeframe, start, stop, *, cached_only=False) -> History:
         w = window(self.tape, symbol, timeframe, start, stop)
         expected = await asyncio.to_thread(w.expected)
+        if not expected:
+            return History(w, [], [], {}, 0)
+        added = 0
+        if cached_only:
+            # Read one committed snapshot without queuing behind an in-flight download.
+            data = await self._stored(w)
+        else:
+            data, added = await self._fill(w, expected)
+        return History(w, [Bar(ts, *map(Decimal, data[ts][0])) for ts in expected if ts in data],
+                       [ts for ts in expected if ts not in data],
+                       {ts: data[ts][1] for ts in expected if ts in data}, added)
+
+    async def _fill(self, w, expected):
         # Keys are bounded by the instrument and interval catalogues, never by dates or users.
         async with self.locks.setdefault(w.key, asyncio.Lock()):
             data = await self._stored(w)
             needed = [ts for ts in expected if ts not in data]
-            cached = len(expected) - len(needed)
-            if needed:
-                fresh = await self._fetch(w, needed, expected)
-                records = [dict(source=w.key[0], symbol=symbol, timeframe=timeframe, ts=ts, ohlcv=fresh[ts])
-                           for ts in needed if ts in fresh]
-                if records:
-                    async with self.sessions.begin() as session:
-                        for part in batched(records, 1000):
-                            await session.execute(insert(CandleRecord).values(list(part)).on_conflict_do_nothing())
-                    # Other processes may have committed first. Use the canonical persisted data.
-                    data = await self._stored(w)
-        return History(w, [Bar(ts, *map(Decimal, data[ts])) for ts in expected if ts in data],
-                       [ts for ts in needed if ts not in data], cached)
+            if not needed:
+                return data, 0
+            fresh = await self._fetch(w, needed, expected)
+            records = [(ts, fresh[ts]) for ts in needed if ts in fresh]
+            if not records:
+                return data, 0
+            added = await self._append(w, records)
+            # Use canonical values and acquisition evidence even if another writer won.
+            return await self._stored(w), added

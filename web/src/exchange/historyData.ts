@@ -2,7 +2,8 @@ import { fmt, utc } from "./format";
 import type { Candle, Interval, Market } from "./types";
 import type { Translate } from "./language";
 
-export type HistoryBar = Omit<Candle, "volume"> & { volume: string };
+export type Gap = { start: number; stop: number; count: number };
+export type HistoryBar = Omit<Candle, "volume"> & { volume: string; revision: number };
 export interface History {
   source: "binance_spot" | "yahoo_reference" | "local_synthetic";
   reference: string | null;
@@ -11,8 +12,30 @@ export interface History {
   fingerprint: string;
   rows: HistoryBar[];
   expected: number;
+  closed: number;
   cached: number;
+  added: number;
   missing: number[];
+  gaps: Gap[];
+  revision: number;
+  batches: { revision: number; recorded_at: number | null; count: number }[];
+}
+
+export interface RecordingReport {
+  symbol: string;
+  source: History["source"] | "unavailable";
+  reference: string | null;
+  mode: "recorded" | "synthetic" | "unavailable";
+  start: number;
+  stop: number;
+  step: number;
+  expected: number;
+  closed: number;
+  observed: number;
+  usable: number;
+  unverified_depth: number;
+  missing: number;
+  gaps: Gap[];
 }
 
 export function health(m: Market, stale: boolean, t: Translate) {
@@ -36,6 +59,10 @@ export function provider(source: Market["source"] | "local_synthetic", t: Transl
   }
 }
 
+export function revisionLabel(id: number, t: Translate) {
+  return id ? t("版本", "Revision") + " #" + id : t("旧数据，版本未知", "Legacy, revision unknown");
+}
+
 export function qualityClass(m: Market, stale: boolean) {
   if (stale || m.quality === "stale" || m.quality === "anomaly") return "down";
   return m.quality === "ok" ? "up" : "";
@@ -45,12 +72,12 @@ export function csv(history: History) {
   const { source, symbol, timeframe, rows, reference } = history;
   // All text values come from the fixed catalogue. Prices retain their stored precision.
   const header = source === "yahoo_reference" ? "session_date" : "time_utc";
-  return ["source,reference,symbol,interval," + header + ",open,high,low,close,volume",
+  return ["source,reference,symbol,interval," + header + ",open,high,low,close,volume,revision",
     ...rows.map(b => [source, reference, symbol, timeframe,
       source === "yahoo_reference" ? utc(b.time, true).slice(0, 10) : new Date(b.time * 1000).toISOString(),
-      b.open, b.high, b.low, b.close, b.volume].join(","))].join("\r\n");
+      b.open, b.high, b.low, b.close, b.volume, b.revision].join(","))].join("\r\n");
 }
 
-export function coverage(h: History) {
-  return h.expected ? fmt(h.rows.length / h.expected * 100, 2, true) + "%" : "—";
+export function coverage(count: number, expected: number) {
+  return expected ? fmt(count / expected * 100, 2, true) + "%" : "—";
 }

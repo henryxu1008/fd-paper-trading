@@ -4,17 +4,23 @@ import type { Market } from "./types";
 
 const fixture: History = {
   source: "binance_spot", symbol: "BTCUSDT", timeframe: "1h", reference: null,
-  fingerprint: "abc", cached: 0, expected: 2, missing: [3600],
-  rows: [{ time: 0, open: "1.23450000", high: "2", low: "1", close: "2", volume: "10.05000000" }],
+  fingerprint: "abc", cached: 0, added: 1, expected: 2, closed: 0, missing: [3600],
+  gaps: [{ start: 3600, stop: 7200, count: 1 }],
+  revision: 42, batches: [{ revision: 42, recorded_at: 9000, count: 1 }],
+  rows: [{ time: 0, open: "1.23450000", high: "2", low: "1", close: "2", volume: "10.05000000", revision: 42 }],
 };
 
 describe("historical data", () => {
-  it("keeps exact prices, timestamps and gaps on CSV download", () => {
-    expect(coverage(fixture)).toBe("50%");
-    expect(coverage({ ...fixture, rows: [], expected: 0 })).toBe("—");
+  it("distinguishes zero coverage from an empty trading window", () => {
+    expect(coverage(1, 2)).toBe("50%");
+    expect(coverage(0, 2)).toBe("0%");
+    expect(coverage(0, 0)).toBe("—");
+  });
+  it("keeps exact prices, timestamps, revisions and gaps on CSV download", () => {
     const lines = csv(fixture).split("\r\n");
     expect(lines).toHaveLength(2);
-    expect(lines[1]).toBe("binance_spot,,BTCUSDT,1h,1970-01-01T00:00:00.000Z,1.23450000,2,1,2,10.05000000");
+    expect(lines[0]).toMatch(/volume,revision$/);
+    expect(lines[1]).toBe("binance_spot,,BTCUSDT,1h,1970-01-01T00:00:00.000Z,1.23450000,2,1,2,10.05000000,42");
   });
   it("distinguishes vendor trading dates from execution timestamps", () => {
     const result = csv({ ...fixture, source: "yahoo_reference", symbol: "XAUUSD", reference: "GC=F", timeframe: "1d" });

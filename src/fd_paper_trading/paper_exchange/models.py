@@ -17,11 +17,17 @@ class CandleRecord(ExchangeBase):
     """Closed bars, write once. Preserve decimal strings exactly across restarts."""
 
     __tablename__ = "exchange_candles"
+    __table_args__ = (
+        Index("ix_exchange_candles_revision", "source", "symbol", "timeframe", "revision"),
+    )
     source: Mapped[str] = mapped_column(String(48), primary_key=True)
     symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
     timeframe: Mapped[str] = mapped_column(String(4), primary_key=True)
     ts: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     ohlcv: Mapped[list[str]] = mapped_column(JSONB)
+    # Pre-V5.8 rows have no proven acquisition time or batch.
+    revision: Mapped[int | None] = mapped_column(BigInteger)
+    recorded_at: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class ResearchReport(ExchangeBase):

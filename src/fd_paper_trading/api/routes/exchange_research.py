@@ -9,6 +9,7 @@ from pydantic import Field, StrictInt
 
 from ...paper_exchange import laboratory
 from ...paper_exchange.archive import period
+from ...paper_exchange.data_quality import MAX_MINUTES
 from .exchange_security import private
 from .exchange_strategies import Venue, _Finite, _Series
 from .paper_exchange import Command, _Amount, _Symbol
@@ -43,9 +44,17 @@ Lab = Annotated[laboratory.Laboratory, Depends(_lab)]
 
 
 @router.get("/archive")
-async def candles(exchange: Venue, lab: Lab, symbol: _Symbol, timeframe: str, start: date, end: date) -> dict:
+async def candles(exchange: Venue, lab: Lab, symbol: _Symbol, timeframe: str, start: date, end: date,
+                  cached_only: bool = False) -> dict:
     bounds = period(start, end, exchange.clock())
-    return await lab.reads.submit(exchange.user_id, lab.export, symbol, timeframe, *bounds)
+    return await lab.reads.submit(exchange.user_id, lab.export, symbol, timeframe, *bounds, cached_only)
+
+
+@router.get("/recording-quality")
+async def recording_quality(exchange: Venue, lab: Lab, symbol: _Symbol,
+                            minutes: Annotated[int, Query(ge=1, le=MAX_MINUTES)] = MAX_MINUTES,
+                            until: int | None = None) -> dict:
+    return await lab.recording(exchange.user_id, symbol, minutes, exchange.clock(), until)
 
 
 @router.post("/research")
