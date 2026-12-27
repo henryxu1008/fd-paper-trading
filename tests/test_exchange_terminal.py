@@ -90,14 +90,16 @@ async def test_market_coalescing_and_read_only_account_frames(venue, monkeypatch
     v.clock.now += 120
     stale = await wallet(v)
     assert stale["active"] and stale["history"]["entries"][0]["kind"] == "PREMIUM"
+    direct = await snapshots._market_data(state, v.clock.now, BTC.symbol, "1m", 240)
     market = AsyncMock(wraps=snapshots._market_data)
     view = AsyncMock(wraps=snapshots.observed_portfolio)
     monkeypatch.setattr(snapshots, "_market_data", market)
     monkeypatch.setattr(snapshots, "observed_portfolio", view)
     with monkeypatch.context() as guard:
         guard.setattr(Exchange, "synchronize", AsyncMock(side_effect=AssertionError("a read advanced matching")))
-        await asyncio.gather(*(routes._snapshot(state, BTC.symbol, "1m") for _ in range(8)))
+        rows = await asyncio.gather(*(routes._snapshot(state, BTC.symbol, "1m") for _ in range(8)))
         assert market.await_count == 1
+        assert direct["revision"] == 0 and all(row == direct for row in rows)
         data = await asyncio.gather(*(feed.account(one, v.clock.now) for _ in range(8)))
         assert view.await_count == 1
         assert all(d["user"]["id"] == str(one) and d["active"] for d in data)

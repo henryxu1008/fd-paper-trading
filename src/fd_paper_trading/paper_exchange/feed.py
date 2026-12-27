@@ -45,10 +45,9 @@ class ExchangeFeed:
         at = now - now % tape.tick
         return await self._snapshots(at, symbol, timeframe, limit, getattr(tape, "revision", 0))
 
-    async def _market(self, now, symbol, timeframe, limit, revision):
+    async def _market(self, now, symbol, timeframe, limit, _revision):
         with self.state.telemetry.operation("feed.market"):
-            data = await _market_data(self.state, now, symbol, timeframe, limit)
-            return {**data, "revision": revision}
+            return await _market_data(self.state, now, symbol, timeframe, limit)
 
     async def _account(self, owner, second):
         state = self.state
@@ -67,7 +66,11 @@ async def _market_data(state, now, symbol, timeframe, limit):
         raise APIError("invalid_timeframe", "Unknown candle interval")
     pair = resolve_pair(symbol) if symbol else None
     tape = state.exchange_tape
+    # Sample the revision with the book for both direct and coalesced reads.
+    # The cache key was computed before the async task started and may be older.
+    revision = getattr(tape, "revision", 0)
     data = await tape.snapshot(now, pair, timeframe, limit)
+    data["revision"] = revision
     if pair and data["detail"]["book"]["bids"]:
         quote = tape.frame(pair.symbol, data["time"]).quote
         data["detail"]["liquidation"] = liquidation_preview(quote.bid, quote.ask)
