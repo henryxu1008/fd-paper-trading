@@ -79,11 +79,11 @@ uv run python -m fd_paper_trading.paper_exchange.ops_cli status
 ## 演练与现场记录
 
 ```sh
-uv run python scripts/verify-paper-recovery.py --previous-release --report exchange-drill.json
-uv run python scripts/check-exchange-load.py
+uv run --locked python scripts/verify-paper-recovery.py --previous-release --adjacent-release --report exchange-drill.json
+uv run --locked python scripts/check-exchange-load.py --drill exchange-drill.json --report exchange-release.json
 ```
 
-需预先准备 `postgres:17.2-alpine` 和仓库中的 V5.1 提交 `940205e2d1093bad5a8b625e175f2dd61c5d3e65`。首条命令只写新报告文件。省略 `--previous-release` 时仅演练数据库版本回退。CI 还会从固定提交导出旧代码，运行旧版本 API、读取原账本并重新升级。测试使用临时 PostgreSQL、随机回环端口和临时密钥。报告显式标记 `scope=offline`，不包含登录信息或具体订单。
+需预先准备 `postgres:17.2-alpine` 和[离线发布验收指南](./release-workbench.md#运行发布验收)列出的 V5.1、V5.9 提交。两条命令均只写新报告文件。不带两个版本参数时仅演练数据库版本回退，无法通过完整发布验收。CI 从固定提交导出旧代码，运行旧版本 API、读取原账本并重新升级。测试使用临时 PostgreSQL、随机回环端口和临时密钥。报告显式标记 `scope=offline`，不包含登录信息或具体订单。
 
 | 测量 | 口径 |
 | --- | --- |
