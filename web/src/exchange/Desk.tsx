@@ -1,21 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import Split from "split-grid";
 import { useHotkeys } from "react-hotkeys-hook";
-import { IconLayoutGrid, IconLayoutColumns, IconSquare, IconAdjustmentsHorizontal, IconKeyboard, IconArrowUpRight, IconFolders, IconTrash } from "@tabler/icons-react";
-import { api } from "../api/client";
+import { IconLayoutGrid, IconLayoutColumns, IconSquare, IconAdjustmentsHorizontal, IconKeyboard, IconFolders, IconTrash } from "@tabler/icons-react";
 import { Dialog } from "./Dialog";
 import { productLabel, useT } from "./language";
 import { initial, usePreferences, validName, maxWorkspaces } from "./workspaceStore";
 import { workspaceText } from "./locales/workspace";
 import { shortcutBlocked } from "./ticketDraft";
 import "./workspaces.css";
-import { useFavorites, Change, Loading, Quote } from "./ui";
-import { pairName, routeFor } from "./format";
-import type { Detail, Market, Product, Snapshot } from "./types";
-import type { ChartGroup } from "./ChartPane";
-import TradingChart from "./TradingChart";
+import { useFavorites } from "./ui";
+import { routeFor } from "./format";
+import type { Detail, Market, Product } from "./types";
+export { Comparison } from "./Comparison";
 
 type Context = {
   owner?: string; product: Product; markets: Market[]; timeframe: Detail["timeframe"];
@@ -151,7 +148,7 @@ export function TerminalTools({ desk, options }: { desk: Desk; options: boolean 
           title={label} aria-label={label}><Icon size={16}/>{count}</button>;
       })}
     </div>
-    {desk.count > 1 && <small>{t("周期与缩放联动", "Linked interval and zoom")}</small>}
+    {desk.count > 1 && <small>{t("周期、缩放与十字线联动", "Linked interval, zoom & crosshair")}</small>}
     {desk.context.owner && <button type="button" className="workspace-open" onClick={() => desk.setDialog("workspace")}>
       <IconFolders size={16} />{w("title")}
     </button>}
@@ -174,46 +171,4 @@ export function TerminalTools({ desk, options }: { desk: Desk; options: boolean 
       </div>
     </Dialog>}
   </div>;
-}
-
-function PeerChart({ market, timeframe, group }: { market: Market; timeframe: Detail["timeframe"]; group: ChartGroup }) {
-  const t = useT();
-  const symbol = market.symbol;
-  const query = useQuery({
-    queryKey: ["exchange", "markets", symbol, timeframe], refetchInterval: 3000, gcTime: 60000,
-    queryFn: async ({ signal }) => (await api.get<Snapshot>("/exchange/markets", {
-      signal, params: { symbol, timeframe }, timeout: 9000,
-    })).data,
-  });
-  const detail = query.data?.detail;
-  if (query.isError || !detail) return <Loading retry={query.isError ? () => void query.refetch() : undefined} />;
-  if (!detail.candles.length) return <p className="empty">{t("暂无行情", "No market data")}</p>;
-  return <TradingChart compact market={market} detail={detail} group={group} />;
-}
-
-export function Comparison({ desk, markets, detail, group, product }: {
-  desk: Desk; markets: Market[]; detail: Detail; group: ChartGroup; product: Product;
-}) {
-  const t = useT();
-  const available = markets.filter(m => m.symbol !== detail.symbol && m.source !== "unavailable");
-  const peers: Market[] = [];
-  for (let i = 0; i < desk.count - 1; i++) {
-    const free = available.filter(m => !peers.includes(m));
-    const next = free.find(m => m.symbol === desk.peers[i]) ?? free.find(m => m.category === "crypto") ?? free[0];
-    if (next) peers.push(next);
-  }
-  return <>{peers.map((m, i) => <section key={i} className="compare-chart">
-    <header>
-      <select aria-label={t("对比交易对", "Compare market") + " " + (i + 1)} value={m.symbol}
-        onChange={e => desk.patch({ peers: peers.map((p, j) => j === i ? e.target.value : p.symbol) })}>
-        {available.filter(p => p === m || !peers.includes(p)).map(p =>
-          <option key={p.symbol} value={p.symbol}>{pairName(p)}</option>)}
-      </select>
-      <Quote market={m}/><Change market={m}/>
-      <Link aria-label={t("打开交易对", "Open market") + " " + m.symbol} to={routeFor(product, m.symbol) + "?tf=" + detail.timeframe}>
-        <IconArrowUpRight size={17}/>
-      </Link>
-    </header>
-    <PeerChart key={m.symbol} market={m} timeframe={detail.timeframe} group={group}/>
-  </section>)}</>;
 }

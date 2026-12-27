@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useState } from "react";
-import { Link, useLocation, useParams } from "react-router-dom";
-import { IconChevronDown, IconArrowRight, IconArrowsExchange, IconArrowDown, IconArrowUp } from "@tabler/icons-react";
+import { Link, useLocation } from "react-router-dom";
+import { IconChevronDown, IconArrowRight, IconArrowsExchange } from "@tabler/icons-react";
 import { useExchange } from "./data";
 import { IconBellPlus } from "@tabler/icons-react";
 import { useT, productLabel } from "./language";
@@ -12,13 +12,14 @@ import { ChartGroup } from "./ChartPane";
 import { WatchGroups, useWatchGroup } from "./WatchGroups";
 import { TerminalTools, Comparison, useDesk } from "./Desk";
 import TradingChart from "./TradingChart";
-import { ticketSide } from "./routes";
+import { ticketSide, tradeSymbol } from "./routes";
+import { OrderBook } from "./OrderBook";
 import OrderTicket from "./OrderTicket";
 import { useTicketDraft } from "./ticketDraft";
 import { AccountSwitch, ExternalAccount, useTradingAccount, type Directory } from "./TradingAccounts";
 import { useDiscipline } from "./disciplineState";
 import { Activity } from "./Wallet";
-import type { Category, Detail, Level, Market, Product, Snapshot } from "./types";
+import type { Category, Detail, Market, Product, Snapshot } from "./types";
 import "./terminal.css";
 import "./terminal-responsive.css";
 import "./desk.css";
@@ -84,66 +85,11 @@ function PairHeader({ market: m, product, choose }: { market: Market; product: P
   </div>;
 }
 
-function Depth({ levels, asks, precision, choose }: {
-  levels: Level[]; asks?: boolean; precision: number; choose?: (price: string) => void;
-}) {
-  const t = useT();
-  const total = levels[levels.length - 1]?.total || 1;
-  return <div className={asks ? "ask-levels" : "bid-levels"}>
-    {(asks ? [...levels].reverse() : levels).map((level, i) => {
-      const contents = <>
-        <i style={{ width: (level.total / total * 100) + "%" }} />
-        <span className={asks ? "down" : "up"}>{fmt(level.price, precision)}</span>
-        <span>{fmt(level.quantity, 4)}</span><span>{fmt(level.total, 4)}</span>
-      </>;
-      return choose ? <button key={i} type="button" className="depth-row"
-        title={t("填入限价", "Use limit price")} onClick={() => choose(level.price)}>{contents}</button> :
-        <div key={i} className="depth-row">{contents}</div>;
-    })}
-  </div>;
-}
-
-function OrderBook({ market, detail, choose }: { market: Market; detail: Detail; choose?: (price: string) => void }) {
-  const t = useT();
-  const { book, trades } = detail;
-  const up = trades[0]?.side === "BUY";
-  const props = { precision: market.precision, choose };
-  return <div className="tape">
-    <section className="panel order-book">
-      <h3>{t("盘口", "Order book")} <small>{pairName(market)}</small></h3>
-      <div className="depth-row depth-title">
-        <span>{t("价格", "Price")} ({market.quote})</span><span>{t("数量", "Size")} ({market.base})</span>
-        <span>{t("累计", "Total")}</span>
-      </div>
-      <Depth levels={book.asks} asks {...props} />
-      <div className={"depth-mark " + (up ? "up" : "down")}>{market.observed_at ? fmt(market.price, market.precision) : "—"}
-        {up ? <IconArrowUp size={17} /> : <IconArrowDown size={17} />}
-        <span>{market.quote}</span>
-      </div>
-      <Depth levels={book.bids} {...props} />
-    </section>
-    <section className="panel recent">
-      <h3>{t("最新成交", "Recent trades")}</h3>
-      <div className="depth-row depth-title">
-        <span>{t("价格", "Price")} ({market.quote})</span><span>{t("数量", "Size")} ({market.base})</span>
-        <span>{t("时间", "Time")} (UTC)</span>
-      </div>
-      <div className="prints">
-        {!trades.length && <p className="empty">{t("暂无逐笔成交", "No recent prints")}</p>}
-        {trades.map(r => <div className="depth-row" key={r.serial ?? r.time}>
-          <span className={r.side === "BUY" ? "up" : "down"}>{fmt(r.price, market.precision)}</span>
-          <span>{fmt(r.quantity, 4)}</span><span>{utc(r.time)}</span>
-        </div>)}
-      </div>
-    </section>
-  </div>;
-}
-
 function Workspace(props: Props & { directory: Directory }) {
   const { product, snapshot, market, detail } = props;
   const t = useT();
   const { hash, search } = useLocation();
-  const { signedIn, portfolio, busy, checking, walletFailed } = useExchange();
+  const { signedIn, portfolio, busy, checking, walletFailed, stale, unavailable } = useExchange();
   const { directory } = props;
   const paper = directory.choice.kind === "paper";
   const owner = signedIn ? portfolio?.user.id : undefined;
@@ -154,6 +100,7 @@ function Workspace(props: Props & { directory: Directory }) {
     timeframe: detail.timeframe, paper, onRestore: resetDraft });
   const group = useMemo(() => new ChartGroup(), [detail.timeframe, market.symbol]);
   const options = product === "options";
+  const canPick = paper && signedIn && !options && market.open && !busy && !checking && !stale && !unavailable;
   const side = ticketSide(product, search);
   useLayoutEffect(() => {
     resetDraft();
@@ -167,8 +114,9 @@ function Workspace(props: Props & { directory: Directory }) {
     { id: "order", text: t("交易", "Trade") }, { id: "chart", text: t("图表", "Chart") },
     { id: "book", text: t("盘口", "Book") }, { id: "markets", text: t("市场", "Markets") },
   ];
-  const ticket = paper ? <OrderTicket draftRevision={revision} chartDraft={chartDraft} product={product} snapshot={snapshot}
-    market={market} limit={limit} setLimit={setLimit} blocked={discipline.isError ? undefined : discipline.data?.blocked[0]} />
+  const ticket = paper ? <OrderTicket key={revision} chartDraft={chartDraft} product={product} snapshot={snapshot}
+    market={market} limit={limit} setLimit={setLimit} blocked={discipline.data?.blocked?.[0]}
+    verifying={discipline.isPending} retryRules={discipline.isError ? () => void discipline.refetch() : undefined} />
     : <ExternalAccount directory={directory} product={product} market={market} stale={walletFailed} />;
   const sideTicket = options || signedIn;
   const focusTicket = () => {
@@ -202,7 +150,7 @@ function Workspace(props: Props & { directory: Directory }) {
           {market.source === "unavailable" ? t("此指数仅在离线练习场提供。", "Index available in offline mode only.") :
             t("等待外部行情，暂不显示 K 线。", "Waiting for public candles.")}
         </p> : <TradingChart draftRevision={revision} detail={detail} market={market} option={options} product={product}
-          group={group} paper={paper} choose={paper && signedIn && !options ? (price, mode) => {
+          group={group} paper={paper} choose={canPick ? (price, mode) => {
             pickChart(price, mode); focusTicket();
           } : undefined} />}
         <Comparison desk={desk} markets={snapshot.markets} detail={detail} group={group} product={product} />
@@ -213,9 +161,8 @@ function Workspace(props: Props & { directory: Directory }) {
       <div className="trade-right">
         {signedIn && portfolio && <AccountSwitch directory={directory} wallet={portfolio} busy={busy || checking} />}
         {sideTicket && ticket}
-        {!options && <OrderBook market={market} detail={detail} choose={paper && signedIn ? price => {
-          if (chartDraft) pickChart(price, "limit");
-          else setLimit(price);
+        {!options && <OrderBook market={market} detail={detail} choose={canPick ? price => {
+          pickChart(price, "limit");
           focusTicket();
         } : undefined} />}
       </div>
@@ -231,18 +178,18 @@ export default function Terminal({ product }: { product: Product }) {
 }
 
 function SessionDesk({ owner, product }: { owner: string; product: Product }) {
-  const directory = useTradingAccount(owner);
+  const { portfolio, resetBook, snapshot, missingPair, marketFailed, refresh } = useExchange();
+  const directory = useTradingAccount(owner, resetBook);
   const t = useT();
-  const symbol = useParams().symbol?.toUpperCase();
-  const { snapshot, missingPair, marketFailed, refresh } = useExchange();
+  const symbol = tradeSymbol(useLocation().pathname);
   const market = snapshot?.markets.find(m => m.symbol === symbol);
-  if (missingPair || !symbol || !/^[A-Z]{5,12}$/.test(symbol)) {
+  if (missingPair || !symbol) {
     return <section className="empty"><h2>{t("未找到交易对", "Market not found")}</h2>
       <Link className="primary" to="/markets">{t("查看全部行情", "View all markets")}</Link>
     </section>;
   }
   if (!snapshot?.detail || !market || snapshot.detail.symbol !== symbol)
     return <Loading retry={marketFailed ? refresh : undefined} />;
-  return <Workspace key={JSON.stringify([symbol, product, directory.choice])} directory={directory}
+  return <Workspace key={JSON.stringify([symbol, product, directory.choice, portfolio?.reset_at])} directory={directory}
     product={product} market={market} snapshot={snapshot} detail={snapshot.detail} />;
 }

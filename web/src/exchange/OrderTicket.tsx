@@ -18,6 +18,7 @@ import { useDeviceSetting } from "./device";
 import { mobileText } from "./locales/mobile";
 import { workspaceText } from "./locales/workspace";
 import { shortcutBlocked, type ChartDraft } from "./ticketDraft";
+import { FirstTrade } from "./FirstTrade";
 import { disciplineText } from "./locales/discipline";
 import type { Block } from "./disciplineState";
 import type { MarginMode, Market, Portfolio, PositionMode, Product, Protection, Snapshot } from "./types";
@@ -25,6 +26,8 @@ import type { MarginMode, Market, Portfolio, PositionMode, Product, Protection, 
 interface TicketProps {
   draftRevision?: number;
   blocked?: Block;
+  verifying?: boolean;
+  retryRules?: () => void;
   chartDraft?: ChartDraft;
   product: Product;
   market: Market;
@@ -33,7 +36,7 @@ interface TicketProps {
   setLimit: (v?: string) => void;
 }
 
-function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, wallet, points, positive, blocked }: TicketProps & {
+function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, wallet, points, positive, blocked, verifying, retryRules }: TicketProps & {
   wallet: Portfolio;
   points: boolean;
   positive: boolean;
@@ -104,8 +107,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
       quantity: calc.pending ? new Decimal(qty) : calc.filled, fx: m.quote_per_usdt,
     } : undefined) : !rules.risk_tiers ? snapshot.detail?.liquidation?.[positive ? "LONG" : "SHORT"][leverage] : undefined;
   const available = calc.selling ? wallet.holdings.find(h => h.symbol === m.symbol)?.available ?? "0" : cash;
-  const restricted = !!blocked && !(spot && !positive);
-  const disabled = restricted || stale || unavailable || busy || (!m.open && (!calc.selling || !!m.source));
+  const restricted = !!(blocked || verifying || retryRules) && !(spot && !positive);
+  const disabled = restricted || checking || stale || unavailable || busy || (!m.open && (!calc.selling || !!m.source));
   const planned = protect && (!spot || !positive);
   const riskError = !planned ? "" : !Object.values(risk).some(Boolean) ? t("请填写至少一个保护条件。", "Enter at least one exit condition.") :
     protectionError(risk, m, spot ? m.price : conditional ? limit ?? trigger! : calc.price.toFixed(), spot || positive, t);
@@ -172,6 +175,14 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
     } else await run(command);
   }
 
+  const canQuote = !options && !conditional && !spotExit && m.open;
+  function quote(price: string) {
+    if (!canQuote || disabled || preview || !validAmount(price, m.precision)) return;
+    setQuick(true);
+    setLimit(price);
+    document.getElementById("order")?.scrollIntoView({ block: "nearest" });
+  }
+
   useHotkeys("shift+a,shift+b,shift+p", event => {
     if (disabled || checking || preview || shortcutBlocked(event)) return;
     // On small screens the ticket stays mounted behind the chart and book.
@@ -182,13 +193,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
       void submit();
       return;
     }
-    if (options || conditional || spotExit || !m.open) return;
-    const price = event.code === "KeyB" ? m.bid : m.ask;
-    if (validAmount(price, m.precision)) {
-      setQuick(true);
-      setLimit(price);
-      panel.scrollIntoView({ block: "nearest" });
-    }
+    quote(event.code === "KeyB" ? m.bid : m.ask);
   });
 
   return <form onSubmit={submit}>
@@ -213,6 +218,12 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
         {spot && !positive && <button type="button" aria-pressed={spotExit} onClick={() => {
           setLimit(); setTrigger(undefined); setProtect(true); setDraft(standard);
         }}>{t("止盈止损", "TP / SL")}</button>}
+      </div>}
+      {canQuote && <div className="best-prices">
+        <button type="button" aria-keyshortcuts="Shift+B" disabled={disabled || !validAmount(m.bid, m.precision)}
+          onClick={() => quote(m.bid)}>{t("买一", "Bid")} <b className="up">{fmt(m.bid, m.precision)}</b></button>
+        <button type="button" aria-keyshortcuts="Shift+A" disabled={disabled || !validAmount(m.ask, m.precision)}
+          onClick={() => quote(m.ask)}>{t("卖一", "Ask")} <b className="down">{fmt(m.ask, m.precision)}</b></button>
       </div>}
       {policy && <SpotControls draft={draft} change={setDraft} limit={limit !== undefined} base={m.base} />}
       {conditional && <>
@@ -304,6 +315,10 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
       </dl>
       {capped && <p className="ticket-hint">{t("已按盘口可成交数量下调，实际占用以成交为准。", "Size capped at displayed depth. Actual cost depends on fills.")}</p>}
       {visibleError && <div className="down ticket-error" role="alert">{visibleError}</div>}
+      {restricted && retryRules && <p className="ticket-hint" role="alert">
+        {t("交易纪律读取失败，暂停新开仓。", "Trading limits unavailable. New exposure paused.")}{" "}
+        <button type="button" className="gold" onClick={retryRules}>{t("重新检查", "Check again")}</button>
+      </p>}
       {restricted && blocked && <p className="ticket-hint" role="status">
         <span className="down">{disciplineText(t)(blocked)}</span>{" "}
         <Link className="gold" to="/discipline">{disciplineText(t)("title")} →</Link>
@@ -312,6 +327,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
       {quick && <p className="ticket-hint">{workspaceText(t)("hint")}</p>}
       <button type="submit" disabled={disabled} className={"place " + (positive ? "long" : "short")}>
         {checking ? t("结果待核对", "Check pending result") : busy ? t("正在提交…", "Submitting…") :
+          restricted && verifying ? t("正在核对交易纪律…", "Checking trading limits…") :
           swipe || quick ? mobileText(t)("preview") :
           spotExit ? t("提交保护卖单", "Place protective sell") : t("模拟", "Practice ") + (oco ? "OCO " : "") + (positive ? labelUp : labelDown) + " " + m.base}
       </button>
@@ -351,6 +367,7 @@ export default function OrderTicket(props: TicketProps) {
     </div> : signedIn && <h3>{t(...productLabel[product])}<span>{t("模拟交易", "Paper trading")}</span></h3>}
     {options && points && <p className="points-help">{t("向看涨或看跌方向偏移行权价，每点为一个最小价格单位。",
       "Move the strike up for calls or down for puts. One point equals one tick.")}</p>}
+    {signedIn && product === "spot" && <FirstTrade market={market} />}
     {!signedIn ? <div className="login-prompt">
       <p>{t("登录后即可进行模拟交易", "Log in to practice trading")}</p>
       <Link className="primary" state={state} to="/login">{t("登录", "Log in")}</Link>

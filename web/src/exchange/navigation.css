@@ -1,0 +1,77 @@
+/* Anchor the directory to the full header so the trigger can sit at either edge. */
+.site-header .more { position: static; }
+.site-header .more .tool-directory {
+  top: 100%;
+  left: clamp(12px, calc(46vw - 270px), 28vw);
+  right: auto;
+  width: min(540px, calc(100% - 24px));
+  max-width: none;
+  padding: 12px;
+  overscroll-behavior: contain;
+}
+.site-header .nav-groups { display: grid; gap: 8px; }
+.site-header .tool-directory .nav-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.site-header .nav-groups section { min-width: 0; }
+.site-header .nav-groups h4, .site-header .search-heading {
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 6px 10px;
+  white-space: normal;
+}
+.site-header .nav-groups h4 { color: var(--gold); }
+.site-header .nav-groups a, .site-header .nav-utilities a {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 7px 10px;
+  gap: 6px;
+  min-height: 34px;
+  line-height: 1.4;
+}
+.site-header .nav-groups a small { font-size: 11px; }
+.site-header .nav-utilities {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, auto));
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.site-header .nav-utilities a { color: var(--sub); font-size: 13px; }
+.site-header .user-menu .dropdown { width: min(246px, calc(100vw - 28px)); overscroll-behavior: contain; }
+.site-header .user-menu .nav-groups { margin-block: 6px; }
+.site-header .user-menu .dropdown > button { border-top: 1px solid var(--line); }
+.site-header .site-search kbd {
+  border: 1px solid #414850;
+  border-radius: 4px;
+  line-height: 1.45;
+  font-size: 10px;
+  padding-inline: 4px;
+}
+.site-header .site-search.showing kbd { display: none; }
+.site-header .site-search .results { overscroll-behavior: contain; }
+.site-header .site-search .results [role=group] + [role=group] {
+  border-top: 1px solid var(--line);
+  margin-top: 3px;
+  padding-top: 3px;
+}
+.site-header .site-search .results [role=option] { min-height: 38px; padding-block: 8px; }
+.site-header .site-search .results [role=option] :is(span:last-child, b) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.site-header .site-search .results [role=option] b { font-weight: 500; }
+@media (max-width: 950px) {
+  .site-header .more .tool-directory { left: auto; right: 12px; }
+}
+@media (max-width: 700px) {
+  .site-header .more .tool-directory {
+    max-height: calc(100dvh - var(--dock-height) - 136px);
+    padding: 8px;
+  }
+  .site-header .nav-groups a, .site-header .nav-utilities a,
+  .site-header .site-search .results [role=option] { min-height: 44px; }
+  .site-header .nav-groups a, .site-header .nav-groups h4 { padding-inline: 7px; }
+  .site-header .nav-utilities { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .site-header .site-search .results { max-height: min(58dvh, 360px); }
+}

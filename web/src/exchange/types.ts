@@ -153,6 +153,8 @@ export type TradePlan = Protection & SpotExecution & {
   margin_mode?: MarginMode; position_mode?: PositionMode; maintenance_rate?: string; cross_offset?: string;
 };
 export interface Execution {
+  product?: Product;
+  symbol?: string;
   bot?: BotSettings["bot"];
   bot_settings?: BotSettings;
   fixed?: string | null;
@@ -204,8 +206,6 @@ export interface Entry extends Execution {
   balance: string;
   kind: EventKind;
   id?: string;
-  product?: Product;
-  symbol?: string;
   side?: Side;
   quantity?: string;
   price?: string | null;

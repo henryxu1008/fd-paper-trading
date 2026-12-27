@@ -5,6 +5,7 @@ import { maxDrawings, readDrawings, type Drawing, type Point, type Target } from
 import { PositionDialog } from "./Protection";
 import { useT } from "./language";
 import type { StudyLine } from "./indicators";
+import type { OrderLine } from "./chartOrders";
 import type { Detail, Market, OpenTrade, Protection } from "./types";
 import { amount } from "./format";
 import { workspaceText } from "./locales/workspace";
@@ -13,9 +14,10 @@ import "./chartTools.css";
 
 type Tool = Drawing["kind"] | Target | "order" | "stop";
 
-export function DrawingPane({ market, detail, group, lines, mode, scope, choose, positions, draftRevision }: {
+export function DrawingPane({ market, detail, group, lines, mode, scope, choose, positions, draftRevision, annotations }: {
   market: Market; detail: Detail; group: ChartGroup; lines: StudyLine[]; mode: "area" | "candles";
   scope: string; choose?: PickChart; positions: OpenTrade[]; draftRevision?: number;
+  annotations?: OrderLine[];
 }) {
   const t = useT();
   const w = workspaceText(t);
@@ -70,6 +72,11 @@ export function DrawingPane({ market, detail, group, lines, mode, scope, choose,
     // Disarm the picker on a new ticket or position without remounting the chart.
     reset();
   }, [position?.id, draftRevision]);
+  const mayPick = !!choose;
+  useLayoutEffect(() => {
+    // A stale or busy ticket must not rearm a previous price pick on recovery.
+    if (!mayPick && (tool === "order" || tool === "stop")) reset();
+  }, [mayPick, tool]);
 
   function change(target: Target, price: number) {
     reset();
@@ -131,7 +138,7 @@ export function DrawingPane({ market, detail, group, lines, mode, scope, choose,
     </div>}
     <div className="primary-plot">
       <header><strong>{market.base}/{market.quote}</strong> {detail.timeframe}</header>
-      <Pane mode={mode} candles={detail.candles} precision={market.precision} lines={lines} group={group}
+      <Pane mode={mode} candles={detail.candles} precision={market.precision} lines={lines} group={group} annotations={annotations}
         controls={{ drawings, start, pick: tool ? pick : undefined, position, change }} />
     </div>
     {editing && <PositionDialog initial="protect" id={editing.id} suggested={editing.suggested} close={() => setEditing(undefined)} />}
