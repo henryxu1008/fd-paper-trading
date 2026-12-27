@@ -78,6 +78,19 @@ test("backtest an edit, shadow and replay a closed bar, then promote and roll ba
   await expect(page.getByRole("button", { name: /新建版本|影子运行|升级模拟策略|回退模拟策略/ })).toHaveCount(0);
   await shadow.getByRole("button", { name: "复算信号" }).click();
   await expect(shadow).toContainText("复算一致");
+  // Analysis must explain the archived funded version, not its former shadow.
+  const strategy = await page.getByLabel("选择个人策略").inputValue();
+  await page.getByRole("link", { name: "请助手解释策略" }).click();
+  await expect(page.locator(".ai-selected code")).toHaveText(strategy);
+  await click("提问");
+  const card = page.locator(".ai-records li");
+  await expect(card).toHaveCount(1, { timeout: 20000 });
+  await expect(card).toContainText("定期买入 · 4h · v1");
+  await expect(card).toContainText("已结束");
+  await expect(card).toContainText(strategy);
+  await width();
+  await card.getByRole("link", { name: "查看策略版本" }).click();
+  await expect(page.getByLabel("选择个人策略")).toHaveValue(strategy);
   // The original purchase remains independently reviewable after archival.
   await page.getByText("执行诊断").click();
   const paper = evidence.getByRole("link", { name: /查看模拟单/ }).last();

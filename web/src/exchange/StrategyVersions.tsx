@@ -6,6 +6,7 @@ import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { useExchange } from "./data";
 import { Dialog } from "./Dialog";
+import { words } from "./assistantText";
 import { CurrentPassword } from "./PasswordForm";
 import type { LiveOrder } from "./venueModel";
 import { connectionText } from "./locales/connections";
@@ -252,6 +253,8 @@ function StrategyHistory({ id, user, editor }: VersionProps & { id: string }) {
       <header>
         <h2>{current.symbol} · {amount(current.budget)} USDT</h2>
         <div>
+          {!walletFailed && !query.isError && !query.isPaused && <Link className="outline" to="/assistant"
+            state={{ analysis: { owner: user.id, kind: "strategy", reference: id } }}>{words(t)("explainPlan")}</Link>}
           <button className="outline" disabled={busy || query.isFetching} onClick={() => void query.refetch()}>
             <IconRefresh size={16} />{t("刷新", "Refresh")}</button>
           {!archived && <button className="primary" disabled={locked} onClick={() => setEditing(editing ? undefined : data.review_id)}>

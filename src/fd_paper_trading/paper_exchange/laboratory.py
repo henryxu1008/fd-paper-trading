@@ -1,22 +1,23 @@
 """Bounded research jobs and private reports. No route through the matching engine."""
 
 import asyncio
+import hashlib
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date
 from uuid import UUID, uuid4
 
-from sqlalchemy import Numeric, case, cast, func, select
+from sqlalchemy import ARRAY, BigInteger, Numeric, String, case, cast, column, func, literal, select
 
 from ..errors import APIError
 from ..persistence.models import User
 from . import research
-from .archive import Archive, DAY, EPOCH, fingerprint, period
+from .archive import Archive, DAY, EPOCH, History, fingerprint, period
 from .catalogue import TIMEFRAMES
 from .data_quality import recording_quality
 from .jobs import BoundedJobs
 from .ledger_facts import COPY_FILLS
-from .models import CandleRecord, Entry, ResearchReport, Trade
+from .models import Entry, ResearchReport, Trade
 from .review import ledger_events
 
 
@@ -40,6 +41,33 @@ async def _existing(session, owner, request_id, settings):
         raise APIError("idempotency_conflict", "Request ID already used with other settings", 409)
     if saved:
         return {**_metadata(saved), "result": saved.result}
+
+
+async def _reference(session, owner, report_id):
+    r = ResearchReport
+    row = (await session.execute(select(
+        r.settings, r.source, r.fingerprint, r.result["dataset"].label("dataset"),
+    ).where(r.user_id == owner, r.id == report_id))).one_or_none()
+    if not row:
+        raise APIError("not_found", "Report not found", 404)
+    return row
+
+
+def _manifest(histories: list[History]) -> tuple[str, list[dict]]:
+    dataset = []
+    for history in histories:
+        revisions = sorted({batch.revision for batch in history.origins.values()})
+        # The same revisions can cover different bars. Tie every candle to its
+        # acquisition batch and timestamp without changing the V2.6 fingerprint.
+        provenance = hashlib.sha256()
+        for bar in history.bars:
+            batch = history.origins[bar.ts]
+            provenance.update(f"{bar.ts}:{batch.revision}:{batch.recorded_at}\n".encode())
+        dataset.append(dict(symbol=history.window.symbol, revision=max(revisions, default=0),
+                            revisions=revisions, fingerprint=fingerprint([history]),
+                            provenance_fingerprint=provenance.hexdigest()))
+    checksum = dataset[0]["fingerprint"] if len(histories) == 1 else fingerprint(histories)
+    return checksum, dataset
 
 
 class Laboratory:
@@ -66,23 +94,42 @@ class Laboratory:
         return await self.recordings.submit(owner, recording_quality, self.sessions, self.archive.tape,
                                             symbol, minutes, now, until)
 
+    async def snapshot(self, settings, start, stop, reference):
+        histories = []
+        for symbol in settings["symbols"]:
+            history = await self.archive.load(symbol, settings["timeframe"], start, stop,
+                                              cached_only=reference is not None)
+            if history.missing:
+                raise APIError("feed_stale", "Incomplete market history. Review gaps in Data Center", 409)
+            histories.append(history)
+        checksum, dataset = await asyncio.to_thread(_manifest, histories)
+        # Legacy snapshots have only the full content fingerprint. New reports
+        # also pin the acquisition revisions covering each requested market.
+        if reference is not None and (
+            reference.source != histories[0].window.source or reference.fingerprint != checksum
+            or (reference.dataset is not None and reference.dataset != dataset)
+        ):
+            raise APIError("feed_stale", "The archived data no longer matches the requested report", 409)
+        return histories, checksum, dataset
+
     async def run(self, owner: UUID, request_id: UUID, now: int, settings: dict):
         async with self.sessions() as session:
             if saved := await _existing(session, owner, request_id, settings):
                 return saved
+            reference = None
+            if prior := settings.get("replay_of"):
+                reference = await _reference(session, owner, UUID(prior))
+                # A chain of reproductions differs only in the immediate parent reference.
+                if settings != dict(reference.settings, replay_of=prior):
+                    raise APIError("invalid_strategy", "A reproduction must keep the original settings and execution costs")
         research.validate(settings)
         start, stop = period(date.fromisoformat(settings["start"]), date.fromisoformat(settings["end"]), now)
-        histories = []
-        for symbol in settings["symbols"]:
-            history = await self.archive.load(symbol, settings["timeframe"], start, stop)
-            if history.missing:
-                raise APIError("feed_stale", "Incomplete market history. Review gaps in Data Center", 409)
-            histories.append(history)
+        histories, checksum, dataset = await self.snapshot(settings, start, stop, reference)
         series = {h.window.symbol: h.bars for h in histories}
         result, error = await asyncio.get_running_loop().run_in_executor(self.workers, _calculate, settings, series)
         if error:
             raise APIError(*error)
-        checksum = await asyncio.to_thread(fingerprint, histories)
+        result["dataset"] = dataset
         async with self.sessions.begin() as session:
             # Serialize version assignment even when a request was retried on a second worker.
             await session.execute(select(User.id).where(User.id == owner).with_for_update())
@@ -118,26 +165,42 @@ async def get_report(exchange, report_id, *, details=True):
     return {**_metadata(row), **({"result": row.result} if details else {})}
 
 
-async def deviation(exchange, report_id):
+def _open_prices(histories: list[History]):
+    # Use only the validated input. Rejoining the mutable archive after the
+    # checksum would introduce a race with a restore. Three typed arrays keep
+    # PostgreSQL parameter count constant even for four 10,000-bar markets.
+    symbols, timestamps, opens = [], [], []
+    for history in histories:
+        symbols.extend([history.window.symbol] * len(history.bars))
+        timestamps.extend(bar.ts for bar in history.bars)
+        opens.extend(bar.open for bar in history.bars)
+    return func.unnest(
+        literal(symbols, type_=ARRAY(String)), literal(timestamps, type_=ARRAY(BigInteger)),
+        literal(opens, type_=ARRAY(Numeric)),
+    ).table_valued(column("symbol", String), column("ts", BigInteger), column("price", Numeric)).render_derived()
+
+
+async def deviation(exchange, report_id, lab: Laboratory):
     """All own spot executions in the study period, vs. their archived candle opens."""
-    report = await get_report(exchange, report_id, details=False)
-    settings = report["settings"]
+    report = await _reference(exchange.session, exchange.user_id, report_id)
+    await exchange.session.rollback()
+    settings = report.settings
     start = (date.fromisoformat(settings["start"]) - EPOCH).days * DAY
     stop = ((date.fromisoformat(settings["end"]) - EPOCH).days + 1) * DAY
     symbol = func.coalesce(Trade.symbol, Entry.detail["symbol"].astext)
     price = cast(Entry.detail["price"].astext, Numeric)
     buy = Entry.kind.in_(("BUY", "COPY_BUY"))
     step = TIMEFRAMES[settings["timeframe"]]
-    c = CandleRecord
-    expected = cast(c.ohlcv[0].astext, Numeric)
+    histories, _, _ = await lab.reads.submit(exchange.user_id, lab.snapshot, settings, start, stop, report)
+    c = _open_prices(histories)
+    expected = c.c.price
     cost = (price / expected - 1) * case((buy, 10000), else_=-10000)
     q = ledger_events(
         exchange, symbol.label("symbol"), case((buy, "BUY"), else_="SELL").label("side"),
         Entry.occurred_at.label("time"), price.label("price"), expected.label("expected"), cost.label("bps"),
         func.count().over().label("fills"), func.count(cost).over().label("matched"), func.avg(cost).over().label("mean"),
         symbol=None, product=None, source=None,
-    ).outerjoin(c, (c.source == report["source"]) & (c.symbol == symbol) & (c.timeframe == settings["timeframe"])
-                & (c.ts == Entry.occurred_at - Entry.occurred_at % step)).where(
+    ).outerjoin(c, (c.c.symbol == symbol) & (c.c.ts == Entry.occurred_at - Entry.occurred_at % step)).where(
         Entry.kind.in_(("BUY", "SELL", *COPY_FILLS)), symbol.in_(settings["symbols"]),
         Entry.occurred_at >= start, Entry.occurred_at < stop, price.is_not(None),
     ).order_by(Entry.occurred_at.desc(), Entry.sequence.desc()).limit(200)

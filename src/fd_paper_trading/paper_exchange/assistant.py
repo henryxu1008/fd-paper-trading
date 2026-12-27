@@ -1,24 +1,37 @@
 """Ground the intent in read-only venue projections, never free-form model output."""
 
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import APIError
-from . import strategies, stress, valuation
-from .assistant_draft import draft, template_of
+from . import assistant_records as records, strategy_parameters, stress, valuation
+from .assistant_draft import draft, template_of, templates_in
 from .assistant_intent import symbols
+from .assistant_records import cite as _cite, fact as _fact
 from .catalogue import DAY, PAIRS
-from .review import review
-from .rules import number
+from .models import Wallet
+from .tape import Tape
 
 
-def _fact(key, value, unit=""):
-    return dict(key=key, value=number(value) if isinstance(value, Decimal) else str(value), unit=unit)
+@dataclass(frozen=True)
+class ReadView:
+    """A snapshot has no methods for enrollment, commands or settlement."""
 
+    session: AsyncSession
+    user_id: UUID
+    at: int
+    tape: Tape
 
-def _cite(source, at, *, start=None, provider=None):
-    return dict(source=source, at=at, provider=provider, start=start)
+    def clock(self):
+        return self.at
+
+    def frame(self, symbol, at):
+        return self.tape.frame(symbol, at)
 
 
 async def _market(answer, feed, text):
@@ -63,7 +76,7 @@ async def _market(answer, feed, text):
 
 
 async def _portfolio(answer, exchange):
-    wallet = await valuation.read_wallet(exchange)
+    wallet = await exchange.session.get(Wallet, exchange.user_id)
     at = exchange.clock()
     at -= at % exchange.tape.tick
     answer["at"] = at
@@ -89,72 +102,112 @@ async def _portfolio(answer, exchange):
                        _fact("exposed", report["invested"], "USDT"), _fact("shock", report["change"], "USDT")]
 
 
+_CALENDAR = {
+    "yesterday": r"昨天|昨日|yesterday",
+    "today": r"今天|今日|today",
+    "week": r"本周|本週|今週|this week",
+    "previous_week": r"上周|上週|先週|last week",
+    "month": r"本月|今月|this month",
+    "previous_month": r"上月|上个月|上個月|先月|last month",
+    "seven": r"一周|一週|一週間|周报|週報|weekly|\bweek\b",
+    "thirty": r"月报|月報|monthly",
+}
+
+
 def _window(text, at):
     today = at - at % DAY
+    date = datetime.fromtimestamp(at, UTC)
     text = text.lower()
+    matches = [name for name, pattern in _CALENDAR.items() if re.search(pattern, text)]
+    if "seven" in matches and ("week" in matches or "previous_week" in matches):
+        matches.remove("seven")
+    if len(matches) > 1:
+        return None
+    period = next(iter(matches), None)
     if re.search(r"\d", text):
         periods = re.findall(r"(\d+)\s*(?:天|日|days?)", text)
-        if (len(periods) != 1 or not 1 <= int(periods[0]) <= 366
+        if (period or len(periods) != 1 or not 1 <= int(periods[0]) <= 366
                 or re.search(r"[-−+.]\s*\d", text) or len(re.findall(r"\d+", text)) != 1):
             return None
         days = int(periods[0])
-    elif re.search(r"昨天|昨日|yesterday", text):
+    elif period == "yesterday":
         return today - DAY, today
-    elif re.search(r"今天|今日|today", text):
+    elif period == "today":
         days = 1
-    elif re.search(r"本周|本週|今週|this week", text):
-        days = datetime.fromtimestamp(at, UTC).weekday() + 1
-    elif re.search(r"本月|今月|this month", text):
-        days = datetime.fromtimestamp(at, UTC).day
+    elif period == "week":
+        days = date.weekday() + 1
+    elif period == "previous_week":
+        end = today - date.weekday() * DAY
+        return end - 7 * DAY, end
+    elif period == "month":
+        days = date.day
+    elif period == "previous_month":
+        end = today - (date.day - 1) * DAY
+        return end - datetime.fromtimestamp(end - 1, UTC).day * DAY, end
     else:
-        days = 7 if re.search(r"一周|一週|一週間|week", text) else 30
+        days = 7 if period == "seven" else 30
     return max(0, today - (days - 1) * DAY), at + 1
 
 
-async def _review(answer, exchange, text):
-    # Match the review screen's UTC calendar and its inclusive reset sequence.
-    window = _window(text, answer["at"])
-    if not window:
-        answer["findings"].append("clarify")
-        return
-    start, end = window
-    report = await review(exchange, start=start, end=end,
-                          symbol=answer["symbol"], product=None, source=None)
-    summary = report["summary"]
-    findings = answer["findings"]
-    answer["citations"].append(_cite("review", end - 1, start=min(end - 1, report["start"])))
-    for key in ("fills", "closed", "realized_pnl", "fees", "win_rate", "max_drawdown"):
-        unit = "USDT" if key in ("realized_pnl", "fees") else "%" if key in ("win_rate", "max_drawdown") else ""
-        if summary[key] is not None:
-            answer["facts"].append(_fact(key, summary[key], unit))
-    if not summary["closed"]:
-        findings.append("open" if summary["fills"] else "idle")
-    else:
-        net = Decimal(summary["realized_pnl"])
-        findings.append("gain" if net > 0 else "loss" if net < 0 else "even")
-        if summary["closed"] < 5:
-            findings.append("small_sample")
+_COMMAND = re.compile(
+    r"下单|下單|买入|買入|卖出|賣出|撤单|撤單|转账|轉帳|启动策略|啟動策略|重置账户|撤销|撤銷|删除交易"
+    r"|(?:今すぐ買う|注文を出す|注文を取り消す|送金する|戦略を開始)"
+    r"|\b(?:buy|sell|submit|withdraw|transfer|place (?:an? )?order|cancel (?:my |this |the )?order|start (?:my |the )?strategy)\b",
+    re.I,
+)
+# CJK and Latin letters share a Unicode word boundary class, e.g. 查询OKX订单.
+_EXTERNAL = re.compile(
+    r"实盘|實盤|真实账户|真實帳戶|取引所|実口座|币安|幣安|欧易|歐易"
+    r"|(?<![a-z0-9])(?:live|demo|testnet|okx|binance)(?![a-z0-9])", re.I,
+)
+_DRAFT_QUANTITY = re.compile(r"每次(?:买入|買入)(?=\s*(?:[=:为為]\s*)?\d)")
+_PERIOD = re.compile(r"\d|" + "|".join(_CALENDAR.values()), re.I)
 
 
-async def answer(exchange, feed, text, default, intent, engine):
-    data = dict(intent=intent, engine=engine, source=exchange.tape.name, at=exchange.clock(), symbol=None,
-                facts=[], findings=[], citations=[], draft=None)
-    if intent == "unknown":
-        data["findings"].append("clarify")
+async def answer(exchange, feed, text, default, intent, engine, *, order_id=None, plan_id=None):
+    data = dict(owner_id=exchange.user_id, intent=intent, engine=engine, source=exchange.tape.name,
+                at=exchange.at, symbol=None, facts=[], findings=[], citations=[], records=[], draft=None)
+    findings = data["findings"]
+    # Classification cannot turn a request to act into a strategy draft,
+    # or a reference into a fallback query of unrelated account records.
+    historical = intent == "explain" and re.search(r"为什么|為什麼|为何|為何|なぜ|why\b", text, re.I)
+    command_text = text
+    if intent == "strategy" and re.search(r"生成|草案|拟定|擬定", text):
+        command_text = _DRAFT_QUANTITY.sub("数量", text)
+    if _COMMAND.search(command_text) and not historical:
+        findings.append("read_only")
+    elif _EXTERNAL.search(text):
+        findings.append("paper_only")
+    elif (intent == "unknown" or (order_id and intent not in ("orders", "anomalies"))
+          or (plan_id and intent != "explain") or ((plan_id or order_id) and _PERIOD.search(text))):
+        findings.append("clarify")
     elif intent == "portfolio":
         await _portfolio(data, exchange)
     else:
         names = symbols(text)
         if len(names) > 1 or not names.issubset(PAIRS):
-            data["findings"].append("unsupported")
+            findings.append("unsupported")
             return data
-        if intent == "review":
-            data["symbol"] = next(iter(names), None)
-            await _review(data, exchange, text)
+        data["symbol"] = next(iter(names), None)
+        if intent == "explain":
+            candidates = templates_in(text)
+            if _PERIOD.search(text) or len(candidates) > 1:
+                findings.append("clarify")
+            else:
+                await records.plans(exchange, data, plan_id, next(iter(candidates), None))
+        elif intent in ("review", "report", "orders", "anomalies"):
+            window = (0, exchange.at + 1) if order_id else _window(text, exchange.at)
+            if window is None:
+                findings.append("clarify")
+            elif intent in ("review", "report"):
+                filters = dict(symbol=data["symbol"], product=None, source=None)
+                await records.review_report(exchange, data, window, filters)
+            else:
+                await records.orders(exchange, data, window, order_id)
         else:
-            symbol = next(iter(names), default)
-            if symbol not in PAIRS or (intent == "strategy" and symbol not in strategies.SYMBOLS):
-                data["findings"].append("unsupported")
+            symbol = data["symbol"] or default
+            if symbol not in PAIRS or (intent == "strategy" and symbol not in strategy_parameters.SYMBOLS):
+                findings.append("unsupported")
                 return data
             data["symbol"] = symbol
             await _market(data, feed, text)

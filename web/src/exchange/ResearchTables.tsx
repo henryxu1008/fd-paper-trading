@@ -2,9 +2,10 @@ import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { amount, fmt, signed, tone, utc } from "./format";
-import { useT, type Translate } from "./language";
+import { errorCode, localError, useT, type Translate } from "./language";
 import { labels } from "./strategyInputs";
-import type { Deviation, Report } from "./researchModel";
+import type { Deviation, Report, Selection } from "./researchModel";
+import { memberName } from "./ResearchValidation";
 import { Loading } from "./ui";
 import { Table } from "./Wallet";
 
@@ -13,20 +14,29 @@ const sideLabel = (side: string, t: Translate) => side === "BUY" ? t("买入", "
 const params = (fields: Record<string, number>, t: Translate) =>
   Object.entries(fields).map(([k, value]) => t(...labels[k]) + " " + amount(value)).join(" · ");
 
-export function Optimization({ report }: { report: Report }) {
+function windowOutcome(t: Translate, total: number, daily?: number, trades?: number) {
+  return <div>
+    <span className={tone(total)}>{signed(total)}%</span>
+    {daily != null && <small className="research-sample">{t("日均收益", "Daily average")} {signed(daily, 4)}%</small>}
+    {trades != null && <small className="research-sample">{t("成交笔数", "Trades")} {trades}</small>}
+  </div>;
+}
+
+export function Optimization({ selection }: { selection: Selection }) {
   const t = useT();
-  const { windows, ranking } = report.result;
+  const { windows, ranking } = selection;
   const drawdown = t("最大回撤", "Max drawdown"), settings = t("策略参数", "Parameters");
   return <>
     {!!windows.length && <>
-      <h2>{t("滚动验证", "Walk-forward tests")} · UTC</h2>
+      <h2>{windows.length === 1 ? t("单次样本外", "Holdout") : t("滚动验证", "Walk-forward tests")} · UTC</h2>
       <Table columns={[t("训练期", "Training"), t("验证期", "Test"), settings,
         t("训练收益", "Train return"), t("验证收益", "Test return"), drawdown]}
         rows={windows.map(w => ({ key: w.test_start, cells: [
           <>{timestamp(w.train_start)}<br />{timestamp(w.train_end)}</>,
           <>{timestamp(w.test_start)}<br />{timestamp(w.test_end)}</>,
           <span className="research-params">{params(w.params, t)}</span>,
-          signed(w.train_return_pct) + "%", <span className={tone(w.return_pct)}>{signed(w.return_pct)}%</span>,
+          windowOutcome(t, w.train_return_pct, w.train_daily_pct, w.train_trade_count),
+          windowOutcome(t, w.return_pct, w.test_daily_pct, w.trade_count),
           fmt(w.drawdown_pct) + "%",
         ] }))} />
     </>}
@@ -58,13 +68,18 @@ function Paged<T>({ columns, entries, cells }: { columns: string[]; entries: T[]
 
 export function TradeHistory({ report }: { report: Report }) {
   const t = useT();
+  const members = report.result.members;
+  const basket = members && members.length > 1;
   return <>
     <p>{t("时间为 K 线起始时刻。信号在该根收盘后生效。", "Times mark bar opens. A signal is available only after its bar closes.")}</p>
     <Paged entries={report.result.trades} columns={[
+      ...(basket ? [t("策略", "Strategy")] : []),
       t("交易对", "Pair"), t("方向", "Side"), t("信号", "Signal") + " · UTC", t("成交", "Fill") + " · UTC",
       t("成交量 / 委托量", "Filled / requested"), t("成交价格", "Fill price"), t("手续费", "Fee"),
       t("滑点", "Slippage"), t("已实现盈亏", "Realized P&L"),
-    ]} cells={row => [row.symbol, sideLabel(row.side, t), timestamp(row.signal_ts), timestamp(row.ts),
+    ]} cells={row => [
+      ...(basket ? [row.member != null && members[row.member] ? memberName(members[row.member], row.member, t) : "—"] : []),
+      row.symbol, sideLabel(row.side, t), timestamp(row.signal_ts), timestamp(row.ts),
       amount(row.quantity) + " / " + amount(row.requested), amount(row.price), amount(row.fee), amount(row.slippage),
       row.side === "SELL" ? amount(row.realized) : "—"]} />
   </>;
@@ -76,9 +91,15 @@ export function DeviationTable({ id, owner }: { id: string; owner: string }) {
     queryKey: ["exchange", "portfolio", "research", owner, id, "deviation"],
     queryFn: async ({ signal }) =>
       (await api.get<Deviation>("/exchange/research/" + id + "/deviation", { signal, timeout: 30000 })).data,
-    refetchOnWindowFocus: false, gcTime: 0,
+    refetchOnWindowFocus: false, gcTime: 0, retry: false,
   });
-  const data = query.data;
+  if (query.isError) return <div>
+    <p className="gold" role="alert">{errorCode(query.error) === "feed_stale"
+      ? t("无法核对原始行情版本，已停止计算成交偏差。", "The original data version could not be verified. Fill deviation is unavailable.")
+      : localError(query.error, t)}</p>
+    <button className="outline" onClick={() => void query.refetch()}>{t("重试", "Retry")}</button>
+  </div>;
+  const data = query.isPaused ? undefined : query.data;
   return <>
     <p>{t("对比本账户在报告区间内这些交易对的模拟成交价与对应 K 线开盘价，包含手动成交。正数表示成交不利。",
       "Compares this account’s paper fills for these markets and dates with the corresponding bar opens. Includes manual fills. Positive means worse execution.")}</p>
@@ -93,6 +114,6 @@ export function DeviationTable({ id, owner }: { id: string; owner: string }) {
         t("参考开盘价", "Reference open"), t("成交偏差", "Fill deviation") + " · bp",
       ]} cells={r => [r.symbol, sideLabel(r.side, t), utc(r.time, true), amount(r.price), amount(r.expected),
         r.bps === null ? "—" : signed(r.bps)]} />
-    </> : <Loading retry={query.isError ? () => void query.refetch() : undefined} />}
+    </> : <Loading retry={query.isPaused ? () => void query.refetch() : undefined} />}
   </>;
 }

@@ -1,13 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { registerForExchange } from "./exchangeRegistration";
 
 test("inspect a private analysis and replay an assistant draft without funding it", async ({ page }, info) => {
   await page.goto("/assistant?symbol=ETHUSDT");
   await expect(page).toHaveURL(/\/login/);
-  await page.goto("/register");
-  await page.getByLabel("邮箱", { exact: true }).fill("ai-" + crypto.randomUUID() + "@example.invalid");
-  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
-  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await registerForExchange(page, "/register", crypto.randomUUID());
   await page.goto("/assistant?symbol=ETHUSDT");
   const root = page.locator(".assistant-page");
   const answer = root.locator(".ai-answer");
@@ -39,4 +36,44 @@ test("inspect a private analysis and replay an assistant draft without funding i
   await expect(page.getByLabel(/^慢线周期/)).toHaveValue("20");
   await page.getByRole("button", { name: /我的策略/ }).click();
   await expect(page.getByText("还没有运行中的策略。")).toBeVisible();
+});
+
+test("trace a paper fill to its evidence and review without issuing commands", async ({ page }, info) => {
+  await registerForExchange(page, "/register", crypto.randomUUID());
+  const ticket = page.locator("#order");
+  await ticket.getByRole("combobox", { name: "执行方式" }).selectOption("FOK");
+  await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.0001");
+  await ticket.getByRole("button", { name: "模拟买入 BTC" }).click();
+  await expect(page.locator(".activity tbody")).toContainText("0.0001");
+  const posts: string[] = [];
+  page.on("request", req => {
+    const path = new URL(req.url()).pathname;
+    if (req.method() === "POST" && path.startsWith("/api/v1/exchange/")) posts.push(path);
+  });
+  await page.goto("/order-center?environment=paper");
+  const row = page.locator(".order-center .oc-row");
+  await row.click();
+  await page.getByRole("link", { name: "请助手分析此单" }).click();
+  const root = page.locator(".assistant-page");
+  const answer = root.locator(".ai-answer");
+  const reference = await root.locator(".ai-selected code").innerText();
+  expect(posts).toEqual([]);
+  await root.getByRole("button", { name: "提问", exact: true }).click();
+  await expect(answer.locator(".ai-records")).toContainText(reference, { timeout: 20000 });
+  await expect(answer.locator(".ai-records")).toContainText("成交均价");
+  await answer.getByRole("link", { name: "查看订单", exact: true }).click();
+  await expect(page).toHaveURL(url => url.searchParams.get("q") === reference && url.searchParams.get("environment") === "paper");
+  await expect(row).toHaveCount(1);
+  await page.goto("/assistant");
+  await root.getByRole("button", { name: /分析最近 7 天交易异常/ }).click();
+  await expect(answer).toContainText("抽查订单数");
+  await root.getByRole("button", { name: "新问题" }).click();
+  await root.getByRole("button", { name: /生成最近 7 天复盘报告/ }).click();
+  await expect(answer).toContainText("当前无法比较");
+  await expect(answer).toContainText("成交天数");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
+  await answer.getByRole("link", { name: "查看当日复盘" }).click();
+  await expect(page).toHaveURL(url => url.pathname === "/review" && !!url.searchParams.get("start")
+    && url.searchParams.get("start") === url.searchParams.get("end"));
+  expect(posts).toEqual(Array(3).fill("/api/v1/exchange/assistant"));
 });

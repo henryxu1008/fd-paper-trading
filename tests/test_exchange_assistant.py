@@ -4,19 +4,24 @@ import asyncio
 import json
 from decimal import Decimal
 from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text as sql
 
+from fd_paper_trading.execution.service import RateLimiter
 from fd_paper_trading.paper_exchange import assistant_intent as nlp
+from fd_paper_trading.paper_exchange import assistant_records as records
 from fd_paper_trading.paper_exchange.assistant import _window
 from fd_paper_trading.paper_exchange.assistant_draft import draft
 from fd_paper_trading.paper_exchange.catalogue import DAY
+from fd_paper_trading.paper_exchange.leaders import STEP
 from fd_paper_trading.paper_exchange.models import CopyPlan, Entry, Wallet
 from fd_paper_trading.paper_exchange.strategies import validate
 from test_exchange_security import SEC, api_token
-from test_paper_exchange import BASE, NOW, order, submit, user, venue, wallet
+from test_exchange_strategies import dca
+from test_paper_exchange import BASE, NOW, command, order, submit, user, venue, wallet
 
 URL = BASE + "/assistant"
 
@@ -41,6 +46,16 @@ def facts(report):
     ("複盤最近 7 天交易", "review"), ("解讀當前行情", "market"),
     ("予算1000 USDTで移動平均線 5/20 の戦略を作成", "strategy"),
     ("hello", "unknown"), ("what is my password?", "unknown"), ("立即买入", "unknown"),
+    ("查询最近 7 天交易订单", "orders"), ("查詢訂單", "orders"), ("分析订单异常", "anomalies"),
+    ("Show my orders for the last 7 days", "orders"), ("直近7日間の注文を表示", "orders"),
+    ("解释我的策略", "explain"), ("Explain my strategy", "explain"), ("私の戦略を解説", "explain"),
+    ("分析最近 7 天交易异常", "anomalies"), ("Analyze trading anomalies over the last 7 days", "anomalies"),
+    ("直近7日間の取引異常を分析", "anomalies"), ("生成最近 7 天复盘报告", "report"),
+    ("Generate a 7 day trading report", "report"), ("直近7日間の取引レポート", "report"),
+    ("复盘最近 7 天 BTC 交易", "review"), ("分析 BTC 最近 7 天交易异常", "anomalies"),
+    ("查询最近 7 天 ETHUSDT 交易订单", "orders"), ("生成 ETH 最近 7 天复盘报告", "report"),
+    ("请解释我的 DCA 策略", "explain"), ("我的交易有什么异常吗", "anomalies"),
+    ("解释我的布林带策略", "explain"), ("解释我的 MACD 策略", "explain"), ("我的订单异常分析", "anomalies"),
 ])
 def test_multilingual_local_retrieval(text, intent):
     assert nlp._offline(nlp.normalize(text)) == intent
@@ -51,8 +66,11 @@ def test_utc_windows_exclude_future_and_unrecognized_periods():
     for text in ("本周", "今日", "this week"):
         assert _window(text, NOW) == (monday, NOW + 1)
     assert _window("昨日", NOW) == (monday - DAY, monday)
+    assert _window("上周订单", NOW) == (monday - 7 * DAY, monday)
+    assert _window("交易周报", NOW) == _window("weekly report", NOW) == (monday - 6 * DAY, NOW + 1)
+    assert _window("上月", 1709251200) == (1706745600, 1709251200)  # February 2024
     assert _window("366 days", NOW) == (monday - 365 * DAY, NOW + 1)
-    for text in ("-10 天", "7-30 days", "48 hours", "0日", "1.5天", "367 天"):
+    for text in ("-10 天", "7-30 days", "48 hours", "0日", "1.5天", "367 天", "昨天和今天的交易", "昨天 7 天"):
         assert _window(text, NOW) is None
 
 
@@ -108,6 +126,8 @@ async def test_interactive_only_and_no_request_can_enroll_trade_or_save_a_plan(v
     assert report["draft"]["template"] == "sma_cross" and report["draft"]["symbol"] == "ETHUSDT"
     assert report["draft"]["params"]["fast"] == 5 and report["draft"]["params"]["slow"] == 20
     assert report["draft"]["budget"] == "1000"
+    explicit = await ask(v, "为 ETH 生成双均线 5/20 策略，预算 1000 USDT，每次买入 0.001")
+    assert explicit["draft"]["params"]["quantity"] == .001
     check = await v.client.post(BASE + "/strategies/backtest", headers=v.auth, json=report["draft"])
     assert check.status_code == 200, check.text
     assert await counts() == before
@@ -236,3 +256,176 @@ async def test_block_concurrent_requests_and_recheck_login_after_inference(venue
     finally:
         release.set()
     assert (await task).status_code == 401
+
+
+async def test_order_cards_use_owner_local_ledger_and_read_only_transaction(venue, monkeypatch):
+    v = venue
+    other = await user(v.client)
+    mine = await submit(v, order(limit_price="20000"))
+    theirs = await submit(v, order(), auth=other)
+    before = await wallet(v)
+    load = records.order_evidence.load
+
+    async def observe(view, rows):
+        assert not hasattr(view, "command") and not hasattr(view, "_lock")
+        assert await view.session.scalar(sql("SHOW transaction_read_only")) == "on"
+        assert await view.session.scalar(sql("SHOW transaction_isolation")) == "repeatable read"
+        return await load(view, rows)
+
+    monkeypatch.setattr(records.order_evidence, "load", observe)
+    monkeypatch.setattr(v.app.state.exchange_feed, "market", AsyncMock(side_effect=AssertionError))
+    response = await ask(v, "查询最近 7 天交易订单")
+    assert response["owner_id"] == before["user"]["id"] and response["draft"] is None
+    assert response["citations"][0]["source"] == "orders"
+    [row] = response["records"]
+    assert row["reference"] == mine["id"] and row["reason"] == "pending" and row["at"] == NOW
+    assert row["kind"] == "order" and facts(row)["filled"] == 0 and "price" not in facts(row)
+    assert theirs["id"] not in json.dumps(response) and "request_id" not in json.dumps(response)
+    for key in (theirs["id"], str(uuid4())):
+        missing = await ask(v, "Show my order", order_id=key)
+        assert missing["findings"] == ["no_orders"] and not missing["records"]
+    assert not (await ask(v, "查询 ETH 订单", order_id=mine["id"]))["records"]
+    assert await wallet(v) == before
+    v.clock.advance(40 * DAY)
+    assert not (await ask(v, "查询订单"))["records"]
+    assert (await ask(v, "查询订单", order_id=mine["id"]))["records"] == [row]
+
+
+async def test_partial_order_keeps_one_parent_and_its_anomaly_evidence_after_cancel(venue):
+    v = venue
+    market = (await v.client.get(BASE + "/markets?symbol=BTCUSDT")).json()
+    ask_level = market["detail"]["book"]["asks"][0]
+    size = Decimal(str(ask_level["quantity"])) + Decimal("0.01")
+    child = await submit(v, order(quantity=str(size), limit_price=ask_level["price"]))
+    parent = child["execution"]["parent_id"]
+    await command(v, f"/orders/{parent}/cancel")
+    answer = await ask(v, "分析订单异常", order_id=parent)
+    assert facts(answer)["sampled"] == facts(answer)["flagged"] == 1
+    [record] = answer["records"]
+    assert record["reference"] == parent and record["reason"] == "partial"
+    assert record["status"] == "CANCELLED" and facts(record)["quantity"] == size
+    assert facts(record)["filled"] == size - Decimal("0.01")
+    assert 0 < facts(record)["fill_pct"] < 100
+    assert (await ask(v, "查询订单", order_id=child["id"]))["records"] == [record]
+    stranger = await user(v.client)
+    assert not (await ask(v, "查询订单", order_id=child["id"], auth=stranger))["records"]
+
+
+@pytest.mark.parametrize("side, price, arrival, reason", [
+    ("BUY", "100.1", "100", "adverse"), ("SELL", "99.9", "100", "adverse"),
+    ("SELL", "100.1", "100", "settled"), ("BUY", "100.099", "100", "settled"),
+    ("BUY", "100.1", None, "missing_price"),
+])
+def test_signed_anomaly_threshold_never_invents_a_missing_benchmark(side, price, arrival, reason):
+    order_row = dict(id=str(uuid4()), created_at=NOW, updated_at=NOW, symbol="BTCUSDT", side=side, product="spot",
+                     quantity="1", filled="1", price=price, fee="0.01", realized_pnl=None, status="FILLED",
+                     entries=[dict(kind=side, time=NOW, arrival_price=arrival)])
+    card, gap = records._order_record(records.order_evidence.Evidence(local=order_row))
+    assert card["reason"] == reason and gap == (arrival is None)
+    assert ("slippage_bps" in facts(card)) == (arrival is not None)
+
+
+async def test_filter_limits_and_exact_reference_never_fall_back(venue):
+    v = venue
+    v.app.state.exchange_limiter = RateLimiter(rate=100, burst=100)
+    ids = [(await submit(v, order(limit_price="20000", quantity="0.001")))["id"] for _ in range(31)]
+    answer = await ask(v, "Analyze order anomalies")
+    assert set(answer["findings"]) == {"truncated", "no_fills"}
+    assert facts(answer) == {"sampled": 30, "flagged": 0}
+    assert [r["reference"] for r in answer["records"]] == ids[:-6:-1]
+    assert (await ask(v, "查询订单", order_id=ids[0]))["records"][0]["reference"] == ids[0]
+    for fields in ({"order_id": ids[0], "plan_id": str(uuid4())}, {"order_id": "live-1"}, {"plan_id": "bad"}):
+        response = await v.client.post(URL, headers=v.auth, json=dict(question="查询订单", **fields))
+        assert response.status_code == 422
+    for query in ("解释我的策略", "查询最近7天交易订单", "生成 DCA 策略"):
+        answer = await ask(v, query, order_id=ids[0])
+        assert answer["findings"] == ["clarify"] and not answer["records"] and not answer["draft"]
+
+
+async def test_plan_records_only_show_the_funded_release_and_refer_to_copy_fills(venue):
+    v = venue
+    other = await user(v.client)
+    pid = (await command(v, "/strategies", **dca(quoted_at=NOW)))["id"]
+    assert (await ask(v, "解释我的策略", plan_id=pid, auth=other))["findings"] == ["no_plans"]
+    started = await ask(v, "解释我的策略", plan_id=pid)
+    [row] = started["records"]
+    assert row["reason"] == "START" and row["template"] == "dca"
+    assert row["params"] == dca()["params"] and row["version"] == 1
+    assert row["reference"] == pid and facts(row)["budget"] == 1000
+    assert (await ask(v, "我的策略为什么没有买入", plan_id=pid))["records"] == [row]
+    assert (await ask(v, "解释我的 MACD 策略", plan_id=pid))["findings"] == ["no_plans"]
+    assert (await ask(v, "解释我的 MACD 和 DCA 策略"))["findings"] == ["clarify"]
+    v.clock.now = (NOW // STEP + 1) * STEP
+    await v.app.state.exchange_sweeper.sweep()
+    [executed] = (await ask(v, "Explain my DCA strategy"))["records"]
+    assert executed["reason"] == "SIGNAL" and facts(executed)["signal"] == Decimal("0.001")
+    [copy] = (await ask(v, "查询订单"))["records"]
+    assert copy["reference"].startswith("copy-") and copy["benchmark"] == "signal_close"
+    assert (await ask(v, "查询订单", order_id=copy["reference"]))["records"] == [copy]
+    async with v.app.state.db.session_factory() as db:
+        plan = await db.get(CopyPlan, UUID(pid))
+        event = plan.diagnostics[0]
+        plan.diagnostics = [dict(event, lane="shadow", reason="shadow-private"),
+                            dict(event, release=str(uuid4()), reason="earlier-private")]
+        await db.commit()
+    missing = await ask(v, "解释我的策略")
+    assert missing["findings"] == ["no_evidence"] and missing["records"][0]["reason"] == "no_evidence"
+    assert "private" not in json.dumps(missing) and "signal" not in facts(missing["records"][0])
+
+
+async def test_same_tick_reset_excludes_old_closed_orders_and_stopped_plans(venue):
+    v = venue
+    pid = (await command(v, "/strategies", **dca(quoted_at=NOW)))["id"]
+    await command(v, f"/copies/{pid}", operation="stop")
+    old = await submit(v, order())
+    await submit(v, order(side="SELL"))
+    assert (await ask(v, "解释我的策略", plan_id=pid))["records"][0]["status"] == "STOPPED"
+    await command(v, "/assets", operation="reset", expected_sequence=(await wallet(v))["sequence"], confirm="RESET")
+    new = await submit(v, order())
+    assert not (await ask(v, "查询订单", order_id=old["id"]))["records"]
+    assert not (await ask(v, "解释我的策略", plan_id=pid))["records"]
+    snapshot = await ask(v, "查询订单")
+    assert [r["reference"] for r in snapshot["records"]] == [new["id"]]
+    assert snapshot["findings"] == ["reset_window"]
+    report = await ask(v, "生成复盘报告")
+    assert facts(report)["fills"] == 1 and "no_baseline" in report["findings"]
+    assert "pnl_change" not in facts(report)
+
+
+async def test_report_uses_equal_utc_cutoffs_with_a_real_prior_account(venue):
+    v = venue
+    await wallet(v)
+    v.clock.advance(DAY)
+    for side in ("BUY", "SELL"):
+        await submit(v, order(quoted_at=v.clock.now, side=side))
+    baseline = await ask(v, "复盘今天交易")
+    v.clock.advance(60)
+    for side in ("BUY", "SELL"):
+        await submit(v, order(quoted_at=v.clock.now, side=side))
+    v.clock.advance(DAY - 60)
+    for side in ("BUY", "SELL"):
+        await submit(v, order(quoted_at=v.clock.now, side=side, quantity="0.005"))
+    report = await ask(v, "生成最近1天复盘报告")
+    assert report["intent"] == "report"
+    current, previous = report["citations"]
+    assert current["start"] - previous["start"] == current["at"] - previous["at"] == DAY
+    numbers = facts(report)
+    assert numbers["prior_pnl"] == facts(baseline)["realized_pnl"]
+    assert numbers["pnl_change"] == numbers["realized_pnl"] - numbers["prior_pnl"]
+    assert numbers["fees_change"] == numbers["fees"] - facts(baseline)["fees"]
+    assert numbers["active_days"] == numbers["closed"] == 1
+    assert facts(report["records"][0])["fills"] == numbers["fills"] == 2
+
+
+async def test_model_cannot_override_execution_or_external_scope(venue, monkeypatch):
+    v = venue
+    before = await wallet(v)
+    monkeypatch.setattr(v.app.state.exchange_assistant, "classify", AsyncMock(return_value=("strategy", "ollama")))
+    for question, finding in (("立即买入 BTC DCA", "read_only"), ("分析 OKX Demo 订单", "paper_only"),
+                              ("分析OKX的BTC订单异常", "paper_only"), ("查询demo订单", "paper_only"),
+                              ("分析币安订单", "paper_only"), ("生成定投草案每次买入1并立即买入", "read_only"),
+                              ("Place an order with SMA", "read_only"), ("查询实盘交易", "paper_only")):
+        answer = await ask(v, question, use_model=True)
+        assert answer["findings"] == [finding] and answer["draft"] is None
+        assert not answer["facts"] and not answer["records"]
+    assert await wallet(v) == before

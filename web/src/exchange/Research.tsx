@@ -5,12 +5,12 @@ import { IconArrowUpRight, IconChartAreaLine, IconRefresh } from "@tabler/icons-
 import { api } from "../api/client";
 import { useExchange } from "./data";
 import { fmt } from "./format";
-import { localError, useT, type Translate } from "./language";
+import { errorCode, localError, useT, type Translate } from "./language";
 import { ResearchReport } from "./ResearchReport";
 import { barsPerDay, dateRange, limits, readPlan, reportLabel, suggestedWindows, toDraft, type Cost, type Draft, type Report,
   type Settings, type Summary } from "./researchModel";
-import { defaults, labels, parseInputs, sample } from "./strategyInputs";
-import { templateName } from "./strategyLabels";
+import { defaults } from "./strategyInputs";
+import { initialMember, ResearchStrategies } from "./ResearchStrategies";
 import type { Market, Snapshot } from "./types";
 import { Loading } from "./ui";
 import { type Catalog, useStrategyCatalog } from "./useStrategyCatalog";
@@ -31,15 +31,17 @@ function initialPlan(catalog: Catalog, snapshot: Snapshot): Draft {
   const symbol = catalog.symbols.includes("BTCUSDT") ? "BTCUSDT" : catalog.symbols[0];
   const first = catalog.templates[0];
   return {
-    ...dateRange(snapshot.time, 90), timeframe: "4h", symbols: [symbol], template: first.id, budget: "1000",
-    values: sample(first, defaults(first, snapshot.markets.find(m => m.symbol === symbol))),
-    objective: "return_pct", rolling: true, train_bars: "180", test_bars: "90",
+    ...dateRange(snapshot.time, 90), timeframe: "4h", symbols: [symbol], budget: "1000",
+    members: [initialMember(first, snapshot.markets.find(m => m.symbol === symbol))],
+    objective: "return_pct", mode: "rolling", train_bars: "180", test_bars: "90",
     fee_bps: String(Number(catalog.fee) * 10000), slippage_bps: "5", delay_bars: "1", participation_pct: "1",
   };
 }
 
-function runError(error: unknown, t: Translate) {
-  const code = (error as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code;
+function runError(error: unknown, t: Translate, replay = false) {
+  const code = errorCode(error);
+  if (replay && code === "feed_stale")
+    return t("缓存数据缺失或版本已变，无法按原报告复算。", "Cached data is missing or changed. The original run cannot be replayed.");
   if (code === "feed_stale")
     return <>{t("历史数据不完整，请到数据中心检查所选区间。", "History is incomplete. Check the period in the data center.")}
       {" "}<Link to="/data-center" className="gold">{t("数据中心", "Data center")} ↗</Link></>;
@@ -73,8 +75,9 @@ function PlanPreview({ plan, count, error }: { plan: ReturnType<typeof readPlan>
           {!!windows && <span>{t("样本外", "Out-of-sample")} × {windows}</span>}
         </div>
       </div>
-      <p>{windows
-        ? t("每次只用训练期选择参数，验证期依次向后滚动。报告仅汇总样本外表现。",
+      <p>{windows === 1
+        ? t("仅在训练期选参，剩余数据全部用于一次样本外验证。", "Tune on training bars, then evaluate once on all remaining bars.")
+        : windows ? t("每次只用训练期选择参数，验证期依次向后滚动。报告仅汇总样本外表现。",
           "Each training window selects parameters for the next test window. The report only aggregates out-of-sample results.")
         : t("同一区间用于选择参数和评估收益，结果可能过于乐观。", "Using the same period for tuning and evaluation can overstate returns.")}</p>
     </>}
@@ -92,17 +95,11 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
     const next = { ...draft, ...changes };
     setDraft(range && !customWindows.current ? { ...next, ...suggestedWindows(next) } : next);
   };
-  const { symbols, values, rolling } = draft;
-  const definition = catalog.templates.find(d => d.id === draft.template)!;
+  const { symbols, members, mode } = draft;
   const market = (symbol: string): Market | undefined => snapshot.markets.find(m => m.symbol === symbol);
-  const { grid, count, error: invalid } = parseInputs(definition, values, draft.budget, t,
-    Object.values(values).some(v => /[,，、]/.test(v)) ? {
-      limit: 24, repeat: t("同一参数的候选值不能重复。", "Use distinct candidates for each parameter."),
-      limits: t("请调整组合数量", "Adjust the combination count"),
-    } : undefined);
   const yesterday = dateRange(snapshot.time, 1).end;
-  const plan = readPlan(draft, grid, count, yesterday, t);
-  const error = invalid || plan.error;
+  const plan = readPlan(draft, catalog.templates, yesterday, t);
+  const { count, error } = plan;
   const cache = useQueryClient();
   const key = ["exchange", "portfolio", "research", owner];
   const [selected, setSelected] = useState<string>();
@@ -127,11 +124,14 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
   });
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (run.isPending || error) return;
+    if (!error) save(plan.settings);
+  }
+  function save(settings: Settings) {
+    if (run.isPending) return;
     // A transport failure can happen after the server saved the report.
-    const hash = hashKey([plan.settings]);
+    const hash = hashKey([settings]);
     if (last.current?.hash !== hash) last.current = { hash, id: crypto.randomUUID() };
-    run.mutate({ ...plan.settings, request_id: last.current.id }, {
+    run.mutate({ ...settings, request_id: last.current.id }, {
       onSuccess(report) {
         last.current = undefined;
         const { result: data, ...metadata } = report;
@@ -151,8 +151,11 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
   function toggle(symbol: string) {
     const next = symbols.includes(symbol) ? symbols.filter(s => s !== symbol) : [...symbols, symbol];
     if (!next.length || next.length > 4) return;
-    update({ symbols: next, values: next[0] === symbols[0] ? values :
-      { ...values, quantity: defaults(definition, market(next[0])).quantity } });
+    update({ symbols: next, members: next[0] === symbols[0] ? members : members.map(row => {
+      const definition = catalog.templates.find(d => d.id === row.template);
+      if (!definition) return row;
+      return { ...row, values: { ...row.values, quantity: defaults(definition, market(next[0])).quantity } };
+    }) });
   }
   function numeric(field: Cost) {
     const [min, max] = limits[field];
@@ -195,24 +198,7 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
               aria-pressed={draft.start === span.start && draft.end === span.end}>{n}D</button>;
           })}
         </div>
-        <label>{t("策略模板", "Template")}
-          <select value={draft.template} onChange={e => {
-            const next = catalog.templates.find(d => d.id === e.target.value)!;
-            update({ template: next.id, values: { ...sample(next, defaults(next, market(symbols[0]))), quantity: values.quantity } });
-          }}>
-            {catalog.templates.map(d => <option value={d.id} key={d.id}>{templateName(d.id, t)}</option>)}
-          </select>
-        </label>
-        <p>{t("用逗号分隔候选值，例如 8, 10, 12。多个参数会交叉组合。",
-          "Separate candidates with commas, e.g. 8, 10, 12. Each combination is tested.")}</p>
-        <div className="strategy-parameters">
-          {Object.keys(definition.params).map(k => <label key={k}><span>{t(...labels[k])}{k === "quantity" && " · " + (market(symbols[0])?.base ?? symbols[0])}</span>
-            <input value={values[k]} maxLength={420} onChange={e => update({ values: { ...values, [k]: e.target.value } })} />
-          </label>)}
-          <label><span>{t("策略预算", "Strategy budget")} · USDT</span>
-            <input inputMode="decimal" value={draft.budget} maxLength={16} onChange={e => update({ budget: e.target.value.trim() })} /></label>
-        </div>
-        {symbols.length > 1 && <p>{t("预算均分。其他品种按首根开盘价折算为等值数量。", "Budget is split equally. Other sizes use equivalent value at the first open.")}</p>}
+        <ResearchStrategies draft={draft} templates={catalog.templates} split={plan.split} market={market(symbols[0])} update={update} />
         <label>{t("优化目标", "Objective")}
           <select value={draft.objective} onChange={e => update({ objective: e.target.value as Draft["objective"] })}>
             <option value="return_pct">{t("最高收益率", "Highest return")}</option>
@@ -221,23 +207,28 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
           </select>
         </label>
         <div className="research-options">
-          <button type="button" aria-pressed={!rolling} onClick={() => update({ rolling: false })}>{t("样本内", "In-sample")}</button>
-          <button type="button" aria-pressed={rolling} onClick={() => update({ rolling: true })}>{t("滚动样本外", "Walk-forward")}</button>
+          <button type="button" aria-pressed={mode === "in_sample"} onClick={() => update({ mode: "in_sample" })}>{t("样本内", "In-sample")}</button>
+          <button type="button" aria-pressed={mode === "holdout"} onClick={() => update({ mode: "holdout" })}>{t("单次样本外", "Holdout")}</button>
+          <button type="button" aria-pressed={mode === "rolling"} onClick={() => update({ mode: "rolling" })}>{t("滚动样本外", "Walk-forward")}</button>
         </div>
-        {rolling && <div className="strategy-parameters">{numeric("train_bars")}{numeric("test_bars")}</div>}
+        {mode !== "in_sample" && <div className="strategy-parameters">{numeric("train_bars")}
+          {mode === "rolling" ? numeric("test_bars") : <label>{t(...costLabels.test_bars)}
+            <input value={plan.settings.test_bars > 0 ? plan.settings.test_bars : "—"} readOnly />
+          </label>}
+        </div>}
         <h2>{t("成交假设", "Execution model")}</h2>
         <div className="strategy-parameters">
           {numeric("fee_bps")}{numeric("slippage_bps")}{numeric("delay_bars")}{numeric("participation_pct")}
         </div>
         <p>{t("延迟 1 根表示下一根开盘成交。深度按上一根成交量占比估算。1 bp = 0.01%。",
           "A one-bar delay fills at the next open. Depth uses a share of the prior bar’s volume. 1 bp = 0.01%.")}</p>
-        <div className="form-row">{t("参数组合", "Combinations")}<b>{invalid ? "—" : count} / 24</b></div>
+        <div className="form-row">{t("参数组合", "Combinations")}<b>{count || "—"} / 24</b></div>
         {items.length > 0 && !error && <details className="research-update">
           <summary>{t("回测计划", "Backtest plan")} · {fmt(plan.bars, 0)} × {symbols.length}</summary>
           <PlanPreview plan={plan} count={count} />
         </details>}
         {error && <p role="alert" className="down">{error}</p>}
-        {run.isError && !error && <p role="alert" className="down">{runError(run.error, t)}</p>}
+        {run.isError && !run.variables?.replay_of && !error && <p role="alert" className="down">{runError(run.error, t)}</p>}
         <button className="primary" disabled={!!error || run.isPending}>
           <IconChartAreaLine size={18} />{run.isPending ? t("回测中…", "Testing…") : t("运行并保存", "Run and save")}
         </button>
@@ -257,6 +248,8 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
       {history.isPending || (current && detail.isPending) ? <Loading /> : detail.isError
         ? <Loading retry={() => void detail.refetch()} /> : detail.data
           ? <ResearchReport key={detail.data.id} report={detail.data} items={items} owner={owner}
+            replay={() => save({ ...detail.data.settings, replay_of: detail.data.id })}
+            replayError={run.isError && run.variables?.replay_of === current ? runError(run.error, t, true) : undefined}
             pending={run.isPending} restore={settings => {
               customWindows.current = !!settings.train_bars;
               setDraft(toDraft(settings));

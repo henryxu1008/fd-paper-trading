@@ -111,8 +111,11 @@ jobs:
         run: uv run --locked pytest -ra -n 2 --max-worker-restart=0 --durations=15
       - name: Verify isolated exchange backup and restore
         run: |
-          git fetch --no-tags --depth=1 origin 940205e2d1093bad5a8b625e175f2dd61c5d3e65
-          git fetch --no-tags --depth=1 origin c77481809328879e9ec90728039b226a527ca7fc
+          uv run --locked python - <<'PY'
+          import subprocess
+          from scripts.exchange_resilience import BASELINE, ADJACENT
+          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", BASELINE, ADJACENT], check=True)
+          PY
           uv run --locked python scripts/verify-paper-recovery.py --previous-release --adjacent-release --report "$RUNNER_TEMP/exchange-drill.json"
       - name: Check ledger evidence and performance budgets
         run: uv run --locked python scripts/check-exchange-load.py --drill "$RUNNER_TEMP/exchange-drill.json" --report "$RUNNER_TEMP/exchange-release.json"

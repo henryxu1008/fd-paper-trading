@@ -11,8 +11,8 @@ from ..strategy import indicators
 from ..strategy.ctx import Signal, StrategyContext
 from ..strategy.templates import DcaEvaluator, make_evaluator
 from .catalogue import QUANTITY_STEP, TIMEFRAMES
-from .rules import ZERO
-from .strategies import PARAM_LIMITS
+from .ledger_facts import ZERO
+from .strategy_parameters import PARAM_LIMITS
 
 
 @dataclass
@@ -50,15 +50,18 @@ def _recursive_indicator(template: str, params: dict, rows: list[Bar]) -> list:
 class Replay:
     """Equal initial allocations. Validation windows share positions and queued orders."""
 
-    def __init__(self, settings: dict, series: dict[str, list[Bar]], *, record: bool):
+    def __init__(self, settings: dict, series: dict[str, list[Bar]], *, record: bool, weight_pct: int = 100):
         self.template = settings["template"]
         self.step = TIMEFRAMES[settings["timeframe"]]
         self.delay = settings["delay_bars"]
-        self.fraction = Decimal(str(settings["participation_pct"])) / 100
+        # Reserve one budget and volume allowance per member. Training and
+        # evaluation obey the same cap even if all members trade the same bar.
+        weight = Decimal(weight_pct) / 100
+        self.fraction = Decimal(str(settings["participation_pct"])) / 100 * weight
         self.costs = CostModel(enabled=True, commission_rate=Decimal(str(settings["fee_bps"])) / BPS,
                                slippage_bps=Decimal(str(settings["slippage_bps"])), stamp_tax_rate=ZERO)
         self.series = series
-        self.initial = Decimal(settings["budget"])
+        self.initial = Decimal(settings["budget"]) * weight
         self.allocation = self.initial / len(settings["symbols"])
         self.accounts = {symbol: _Account(self.allocation) for symbol in settings["symbols"]}
         self.totals = CostTotals()

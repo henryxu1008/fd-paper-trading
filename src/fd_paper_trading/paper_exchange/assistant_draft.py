@@ -4,7 +4,7 @@ import re
 from decimal import ROUND_DOWN, Decimal
 
 from ..errors import APIError
-from . import strategies
+from . import strategy_parameters
 from .catalogue import PAIRS, QUANTITY_STEP
 from .rules import number, spot_cost
 
@@ -30,8 +30,12 @@ _LABELS = {
 _AMOUNT = r"(?<![0-9.])([0-9]{1,9}(?:\.[0-9]{1,6})?)(?![0-9.]|(?!usdt(?![a-z]))[a-z]|\s*[a-z]\d)"
 
 
+def templates_in(text):
+    return [name for name, pattern in _TEMPLATES.items() if re.search(pattern, text, re.I)]
+
+
 def template_of(text):
-    matches = [name for name, pattern in _TEMPLATES.items() if re.search(pattern, text, re.I)]
+    matches = templates_in(text)
     return matches[0] if len(matches) == 1 else None
 
 
@@ -82,7 +86,7 @@ def _parameters(text, fields):
 
 
 def draft(text: str, symbol: str, template: str, price: Decimal):
-    fields = strategies.PARAM_LIMITS[template]
+    fields = strategy_parameters.PARAM_LIMITS[template]
     values = _parameters(text, fields)
     budget = values.pop("budget", Decimal("1000"))
     if "quantity" not in values:
@@ -97,7 +101,7 @@ def draft(text: str, symbol: str, template: str, price: Decimal):
             params[key] = float(value)
     intent = dict(symbol=symbol, template=template, budget=number(budget), params=params)
     try:
-        spec = strategies.validate(intent)
+        spec = strategy_parameters.validate(intent)
     except APIError as exc:
         raise ValueError from exc
     intent["params"] = spec.params
