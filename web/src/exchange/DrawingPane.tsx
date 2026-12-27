@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconChartDots, IconChevronDown, IconLine, IconList, IconMinus, IconTrash, IconArrowBackUp, IconX } from "@tabler/icons-react";
 import { ChartGroup, Pane } from "./ChartPane";
 import { maxDrawings, readDrawings, type Drawing, type Point, type Target } from "./chartDrawings";
@@ -13,9 +13,9 @@ import "./chartTools.css";
 
 type Tool = Drawing["kind"] | Target | "order" | "stop";
 
-export function DrawingPane({ market, detail, group, lines, mode, scope, choose, positions }: {
+export function DrawingPane({ market, detail, group, lines, mode, scope, choose, positions, draftRevision }: {
   market: Market; detail: Detail; group: ChartGroup; lines: StudyLine[]; mode: "area" | "candles";
-  scope: string; choose?: PickChart; positions: OpenTrade[];
+  scope: string; choose?: PickChart; positions: OpenTrade[]; draftRevision?: number;
 }) {
   const t = useT();
   const w = workspaceText(t);
@@ -66,10 +66,10 @@ export function DrawingPane({ market, detail, group, lines, mode, scope, choose,
     document.addEventListener("keydown", cancel, true);
     return () => document.removeEventListener("keydown", cancel, true);
   }, [tool]);
-  useEffect(() => {
-    // If the selected position settles, never carry an armed price picker over to another trade.
+  useLayoutEffect(() => {
+    // Disarm the picker on a new ticket or position without remounting the chart.
     reset();
-  }, [position?.id]);
+  }, [position?.id, draftRevision]);
 
   function change(target: Target, price: number) {
     reset();

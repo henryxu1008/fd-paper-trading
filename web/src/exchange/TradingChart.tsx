@@ -11,11 +11,12 @@ import { DrawingPane } from "./DrawingPane";
 import type { PickChart } from "./ticketDraft";
 
 type ChartProps = {
-  detail: Detail; market: Market; option?: boolean; product?: Product;
+  detail: Detail; market: Market; option?: boolean; product?: Product; draftRevision?: number;
   choose?: PickChart; group?: ChartGroup; compact?: boolean; onInterval?: (tf: Interval) => void; paper?: boolean;
 };
 
-export default function TradingChart({ detail, market, option = false, group: shared, compact, choose, product, onInterval, paper }: ChartProps) {
+export default function TradingChart({ detail, market, option = false, group: shared, compact, choose, product,
+  onInterval, paper, draftRevision }: ChartProps) {
   const t = useT();
   const { portfolio, signedIn } = useExchange();
   const [params, setParams] = useSearchParams();
@@ -72,7 +73,7 @@ export default function TradingChart({ detail, market, option = false, group: sh
     </div>
     {replay && <Replay market={market} close={() => setReplay(false)} />}
     {owner ? <DrawingPane key={scope + (paper ? ":paper" : ":view")} scope={scope} detail={detail} market={market} positions={active}
-      mode={area ? "area" : "candles"} lines={lines} group={group}
+      mode={area ? "area" : "candles"} lines={lines} group={group} draftRevision={draftRevision}
       choose={paper && signedIn && choose && !option ? (price, mode) => {
         setExpanded(false);
         choose(price, mode);

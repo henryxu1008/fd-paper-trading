@@ -49,9 +49,18 @@ test("restore only layout and review a chart or keyboard draft before a paper or
   // cached candles for the target interval.
   await quantity.fill("0.003");
   await chart();
+  const boll = page.getByRole("button", { name: /BOLL/ });
+  await boll.click();
+  await button("分时").click();
+  await button("图上下单").click();
+  await button("全屏").click();
   const interval = page.locator(".chart-tools").getByRole("button", { name: "5m", exact: true });
   await interval.click();
   await expect(interval).toHaveAttribute("aria-pressed", "true");
+  await expect(button("图上下单")).toHaveAttribute("aria-pressed", "false");
+  await expect(boll).toHaveAttribute("aria-pressed", "true");
+  await expect(button("分时")).toHaveAttribute("aria-pressed", "true");
+  await button("退出全屏").click();
   if (mobile) await page.locator(".mobile-trade-tabs").getByText("交易", { exact: true }).click();
   await expect(ticket.getByLabel(/触发价格/)).toHaveCount(0);
   await expect(quantity).toHaveValue("");

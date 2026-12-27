@@ -149,7 +149,7 @@ function Workspace(props: Props & { directory: Directory }) {
   const owner = signedIn ? portfolio?.user.id : undefined;
   const discipline = useDiscipline(paper ? owner : undefined);
   const [current, setCurrent] = useState<Tab>("order");
-  const { limit, setLimit, chartDraft, pickChart, resetDraft, revision, chartRevision } = useTicketDraft();
+  const { limit, setLimit, chartDraft, pickChart, resetDraft, revision } = useTicketDraft();
   const desk = useDesk(market, setCurrent, { owner, product, markets: snapshot.markets,
     timeframe: detail.timeframe, paper, onRestore: resetDraft });
   const group = useMemo(() => new ChartGroup(), [detail.timeframe, market.symbol]);
@@ -201,7 +201,7 @@ function Workspace(props: Props & { directory: Directory }) {
         {snapshot.source === "public" && !detail.candles.length ? <p className="empty">
           {market.source === "unavailable" ? t("此指数仅在离线练习场提供。", "Index available in offline mode only.") :
             t("等待外部行情，暂不显示 K 线。", "Waiting for public candles.")}
-        </p> : <TradingChart key={chartRevision} detail={detail} market={market} option={options} product={product}
+        </p> : <TradingChart draftRevision={revision} detail={detail} market={market} option={options} product={product}
           group={group} paper={paper} choose={paper && signedIn && !options ? (price, mode) => {
             pickChart(price, mode); focusTicket();
           } : undefined} />}

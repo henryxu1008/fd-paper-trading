@@ -10,19 +10,17 @@ export function useTicketDraft() {
   const [limit, setLimit] = useState<string>();
   const [chartDraft, setChartDraft] = useState<ChartDraft>();
   const [revision, advance] = useState(0);
-  const [chartRevision, resetChart] = useState(0);
   const resetDraft = useCallback(() => {
     setLimit(undefined);
     setChartDraft(undefined);
     advance(n => n + 1);
-    resetChart(n => n + 1);
   }, []);
   const pickChart: PickChart = (price, mode) => {
     setLimit(mode === "limit" ? price : undefined);
     setChartDraft({ mode, price });
     advance(n => n + 1);
   };
-  return { limit, setLimit, chartDraft, pickChart, resetDraft, revision, chartRevision };
+  return { limit, setLimit, chartDraft, pickChart, resetDraft, revision };
 }
 
 export function shortcutBlocked(event: KeyboardEvent) {

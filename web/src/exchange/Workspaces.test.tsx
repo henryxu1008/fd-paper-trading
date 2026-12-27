@@ -33,7 +33,7 @@ function Workbench({ owner, paper = true, now = quotes.time }: { owner: string; 
   return <>
     <output>{pathname + search + hash}</output>
     <TerminalTools desk={desk} options={false} />
-    <TradingChart detail={quotes.detail!} paper={paper} product="spot" choose={pickChart} market={btc} />
+    <TradingChart detail={quotes.detail!} draftRevision={revision} paper={paper} product="spot" choose={pickChart} market={btc} />
     {paper && <OrderTicket draftRevision={revision} chartDraft={chartDraft} product="spot"
       market={btc} snapshot={{ ...quotes, time: now }} limit={limit} setLimit={setLimit} />}
   </>;
@@ -70,6 +70,9 @@ it("saves named layouts per owner and restores a clean ticket without reviving a
   const mounted = render(app());
   click("双图联动");
   fill(qty(), "0.000123");
+  click("分时");
+  click("图上触发价");
+  expect(getButton("图上触发价")).toHaveAttribute("aria-pressed", "true");
   click("工作区");
   fill(screen.getByLabelText("工作区名称"), "  Test  ");
   click("保存工作区");
@@ -80,6 +83,8 @@ it("saves named layouts per owner and restores a clean ticket without reviving a
   ]);
   click("恢复工作区 Test");
   expect(qty()).toHaveValue("");
+  expect(getButton("图上触发价")).toHaveAttribute("aria-pressed", "false");
+  expect(getButton("分时")).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByText("/trade/BTCUSDT?tf=5m")).toBeVisible();
   click("单图");
   mounted.rerender(app("other", false));
