@@ -22,8 +22,9 @@ import { vaultJa } from "./vault";
 import { orderCenterJa } from "./orderCenter";
 import { rehearsalJa } from "./rehearsal";
 import { diagnosticsJa } from "./diagnostics";
+import { executionQualityJa } from "./executionQuality";
 
 export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
   ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa,
-  ...diagnosticsJa };
+  ...diagnosticsJa, ...executionQualityJa };

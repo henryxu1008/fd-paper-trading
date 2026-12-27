@@ -10,6 +10,7 @@ export const path = "/exchange/order-center";
 export const environments = ["paper", "demo", "live"] as const;
 export const sources = ["manual", "copy", "strategy", "trader", "bot", "plan", "rehearsal", "imported"] as const;
 export const views = ["all", "open", "closed", "attention"] as const;
+export type Filters = Partial<Record<"environment" | "source" | "venue" | "account" | "view" | "q" | "symbol", string>>;
 type Environment = typeof environments[number];
 type Status = keyof typeof statusLabel | Order["status"];
 type Reason = "unbound" | "unverified" | "order_mismatch" | "fill_mismatch" | "liquidated" |
@@ -25,6 +26,23 @@ export interface CenterOrder extends NativeLinks {
 }
 export interface Page {
   items: CenterOrder[]; owner_id: string; accounts: string[]; before: string | null;
+}
+type Benchmark = "arrival" | "paper_fill" | "signal_close";
+type Mean = { value: string | null; samples: number };
+export interface QualityReport {
+  owner_id: string; as_of: number; limit: number; truncated: boolean;
+  groups: {
+    origin: CenterOrder["origin"]; orders: number;
+    fill_pct: Mean; ack_seconds: Mean; first_fill_seconds: Mean; cancel_seconds: Mean; cancel_pct: Mean;
+    cancel_attempts: number; cancel_pending: number; cancel_lost: number;
+    slippage: { benchmark: Benchmark; bps: Mean }[];
+  }[];
+}
+export interface OrderQuality {
+  benchmark: Benchmark | null; benchmark_price: string | null; average_price: string | null;
+  slippage_bps: string | null; fill_pct: string | null;
+  signal_seconds: number | null; ack_seconds: number | null; first_fill_seconds: number | null;
+  cancel_seconds: number | null; cancel_outcome: "canceled" | "lost" | "pending" | null;
 }
 type Receipt = {
   at: number; event_id?: string; status?: Status; filled?: string | null; kind?: EventKind;
@@ -47,6 +65,7 @@ export interface OrderDiagnostic {
   plan_id: string | null;
 }
 export interface Detail {
+  quality?: OrderQuality;
   diagnostics?: OrderDiagnostic;
   amendments?: { request_id: string; at: number; previous: Terms; proposed: Terms;
     status: "confirmed" | "superseded" | "not_sent" | "pending"; resolved_at: number | null }[];

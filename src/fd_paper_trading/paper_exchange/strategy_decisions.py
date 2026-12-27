@@ -14,6 +14,7 @@ from ..marketdata.provider import Bar
 from ..strategy.spec import TemplateSpec
 from . import plan_diagnostics, strategies
 from .catalogue import PAIRS
+from .execution_quality import slippage
 from .leaders import STEP, completed_bars, replay_score
 from .matching import PRICE_STEP, fill_facts, settle_spot, template_buy, walk
 from .models import CopyPlan, Wallet
@@ -99,15 +100,6 @@ async def replay(inputs, expected, digest):
     actual = await asyncio.to_thread(_calculate, inputs)
     return dict(matched=all(expected[k] == value for k, value in actual.items()), **actual,
                 digest=digest, bars=len(inputs["bars"]), end=inputs["end"], source=inputs["source"])
-
-
-def slippage(price, benchmark, side):
-    if price is None or not benchmark or not side:
-        return None
-    with localcontext() as ctx:
-        ctx.prec = 80
-        factor = 10000 if side == "BUY" else -10000
-        return number(((Decimal(price) / Decimal(benchmark) - 1) * factor).quantize(Decimal("0.0001")))
 
 
 def finish(decision, frame, *, facts=None, fee=None, reason=None, pending=False):

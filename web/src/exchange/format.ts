@@ -20,6 +20,8 @@ export function fmt(value: number | string | null | undefined, digits = 2, trim 
 }
 
 export const signed = (value: string | number, digits = 2) => (Number(value) > 0 ? "+" : "") + fmt(value, digits);
+export const slippage = (bps: string | null) => bps == null ? "—" : signed(bps, 4) + " bp";
+export const seconds = (value: string | number | null) => value == null ? "—" : fmt(value, 4, true) + " s";
 export const tone = (value: string | number) => Number(value) > 0 ? "up" : Number(value) < 0 ? "down" : "neutral";
 export const amount = (value: number | string | null | undefined) => fmt(value, 8, true);
 export const utc = (time: number, full = false) => new Date(time * 1000).toISOString().slice(full ? 0 : 11, 19).replace("T", " ");

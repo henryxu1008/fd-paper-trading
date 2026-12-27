@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAuth } from "../store/auth";
@@ -140,6 +140,44 @@ it.each([true, false])("pages and replays archived strategies read-only (active 
   expect(await screen.findByText(/复算一致/)).toBeVisible();
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith(base + "stopped2/replay", { release: observation.release, bar_end: wallet.time });
+});
+
+it("keeps same-signal shadow and external deltas separate and never invents comparisons or delays", async () => {
+  plans = [plan];
+  const unavailable = { signal_seconds: null, shadow_gap_bps: null, shadow_quantity_gap: null };
+  const observation = { version: 1, bar_end: wallet.time, digest: "digest", outcome: "filled", signal: "0.001",
+    close: "50000", backtest_qty: "0.001", quantity: "0.001", quantity_gap: "0", price: "50000",
+    slippage_bps: "0", fee: "0.05", live: [], quality: unavailable };
+  const fallback = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (url: string) => {
+    if (url.endsWith("/archive")) return { data: { items: [], before: null } };
+    if (!url.endsWith("/versions")) return fallback(url);
+    return { data: { plan_id: plan.id, current: 1, review_id: "review", status: "RUNNING", published: false,
+      versions: [1, 2].map(version => ({ ...plan, version, created_at: wallet.time, released: version === 1 })),
+      shadow: null, changes: [], before: null, observations: [
+        { ...observation, release: "paper", shadow: false, live: [{
+          request_id: "external-1", status: "filled", matched: true, quantity: "0.0005", price: "50005",
+          slippage_bps: "1", quantity_gap: "-0.0005", delay_seconds: null, fees: {},
+        }] },
+        { ...observation, version: 2, release: "shadow", shadow: true, quantity: "0.0009", price: "49995",
+          quality: { signal_seconds: 0, shadow_gap_bps: "-1", shadow_quantity_gap: "-0.0001" } },
+        { ...observation, version: 2, release: "shadow", shadow: true, bar_end: wallet.time - 14400 },
+      ] } };
+  });
+  renderPage("/strategies?tab=versions");
+  const shadows = await screen.findAllByText("影子相对模拟滑点");
+  expect(shadows).toHaveLength(2);
+  expect(shadows[0].nextElementSibling).toHaveTextContent("-1.0000 bp");
+  expect(shadows[1].nextElementSibling).toHaveTextContent("—");
+  expect(screen.getAllByText("影子量 − 模拟量")[0].nextElementSibling).toHaveTextContent("-0.0001");
+  expect(screen.getAllByText("收盘至首次决策")[1].nextElementSibling).toHaveTextContent("0 s");
+  const summary = screen.getByText(/外部成交 · 全部成交/);
+  fireEvent.click(summary);
+  const external = within(summary.closest("details")!);
+  expect(external.getByText("实盘量 − 模拟量").nextElementSibling).toHaveTextContent("-0.0005");
+  expect(external.getByText("相对模拟滑点").nextElementSibling).toHaveTextContent("+1.0000 bp");
+  expect(external.getByText("信号至提交用时").nextElementSibling).toHaveTextContent("—");
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 it("distinguishes demo, personal and community activity in alerts", () => {

@@ -1,21 +1,18 @@
 """Read-only order lifecycles. Recovery belongs to the original execution routes."""
+from collections import defaultdict
 from decimal import Decimal, localcontext
 from uuid import UUID
 
 from sqlalchemy import String, and_, cast, func, or_, select, tuple_
-from sqlalchemy.orm import load_only
 
 from ..api.errors import APIError
-from . import access, connections, execution_diagnostics, order_index, review, venue_book
-from .catalogue import PAIRS
+from . import access, connections, execution_diagnostics, execution_quality, order_evidence, order_index, review, venue_book
+from .catalogue import DAY, PAIRS
 from .matching import FILLS
-from .order_history import OrderChange
-from .venue_accounts import VenueEvent
 from .venue_amend import Amendment
 from .venue_control import VenueOrder
 from .venue_client import VenueError
 from .venue_config import accounts
-from .venue_statement import VenueDay, VenuePosting
 
 PUBLIC = (
     "origin", "reference", "environment", "venue", "site", "account", "current_account",
@@ -49,19 +46,12 @@ def _summary(row, local):
     return result
 
 
-async def _live_links(exchange, rows):
-    ids = [UUID(r.reference) for r in rows if r.origin == "live"]
-    if not ids:
-        return {}
-    orders = await exchange.session.scalars(select(VenueOrder).where(
-        VenueOrder.owner == exchange.user_id, VenueOrder.request_id.in_(ids),
-    ))
-    return {str(o.request_id): dict(o.links(), native=o.fields.get("native")) for o in orders}
+def _links(order):
+    return dict(order.links(), native=order.fields.get("native"))
 
 
-async def page(exchange, filters):
+async def _select(exchange, directory, filters, limit, *, before=None, since=None):
     owner = exchange.user_id
-    directory = _directory(owner)
     r = order_index.index(exchange, directory).c
     query = select(*r)
     for key in ("environment", "venue", "symbol", "source"):
@@ -79,23 +69,45 @@ async def page(exchange, filters):
         query = query.where(r.attention.is_not(None))
     elif filters.view != "all":
         query = query.where(r.active == (filters.view == "open"))
-    if filters.before:
-        stamp, origin, reference = filters.before.split(".")
+    if since is not None:
+        query = query.where(r.updated_at >= since)
+    if before:
+        stamp, origin, reference = before.split(".")
         query = query.where(tuple_(r.updated_at, r.origin, r.reference) < (int(stamp), origin, reference))
-    query = query.order_by(r.updated_at.desc(), r.origin.desc(), r.reference.desc()).limit(filters.limit + 1)
-    rows = (await exchange.session.execute(query)).mappings().all()
+    query = query.order_by(r.updated_at.desc(), r.origin.desc(), r.reference.desc()).limit(limit + 1)
+    return (await exchange.session.execute(query)).mappings().all()
+
+
+async def quality(exchange, filters):
+    owner, now = exchange.user_id, exchange.clock()
+    limit = execution_quality.LIMIT
+    since = now - filters.window_days * DAY if filters.window_days else None
+    rows = await _select(exchange, _directory(owner), filters, limit, since=since)
+    sample = rows[:limit]
+    evidence = await order_evidence.load(exchange, sample)
+    groups = defaultdict(list)
+    for row in sample:
+        groups[row.origin].append(evidence[row.origin, row.reference].metrics(row))
+    return dict(owner_id=owner, as_of=now, limit=limit, truncated=len(rows) > limit,
+                groups=[execution_quality.summarize(key, groups[key]) for key in sorted(groups)])
+
+
+async def page(exchange, filters):
+    owner = exchange.user_id
+    directory = _directory(owner)
+    rows = await _select(exchange, directory, filters, filters.limit, before=filters.before)
     before = None
     if len(rows) > filters.limit:
         rows = rows[:-1]
         last = rows[-1]
         before = f"{last.updated_at}.{last.origin}.{last.reference}"
     local = await review.selected_orders(exchange, [r.reference for r in rows if r.origin == "paper"])
-    links = await _live_links(exchange, rows)
+    orders = await order_evidence.live_orders(exchange, [r.reference for r in rows if r.origin == "live"])
     items = []
     for row in rows:
         item = _summary(row, local.get(row.reference) if row.origin == "paper" else None)
-        if row.origin == "live":
-            item.update(links.get(row.reference, {}))
+        if row.origin == "live" and row.reference in orders:
+            item.update(_links(orders[row.reference]))
         items.append(item)
     return dict(
         owner_id=owner, before=before, accounts=sorted(name for demo, _, _, _, name, _ in directory if not demo),
@@ -116,38 +128,11 @@ def _paper_history(order):
     return events
 
 
-async def _remote_history(exchange, row):
-    change = OrderChange
-    keys = [and_(change.origin == row.origin, change.reference == row.reference)]
-    if row.imported:
-        keys.append(and_(change.origin == "imported", change.reference == row.imported))
-    changes = await exchange.session.scalars(select(change).where(
-        change.owner == exchange.user_id, or_(*keys),
-    ).order_by(change.id))
-    events = [c.public() for c in changes]
+def _remote_history(row, evidence):
+    events = list(evidence.changes)
     postings = []
-    if row.environment != "live" or row.ambiguous or not row.venue_order_id:
-        return events, postings
-    # Exchange fill IDs are scoped by account and market. Never assign an
-    # unlinked trade or count a cumulative order observation as a fill.
-    e = VenueEvent
-    d = e.data
-    p, day = VenuePosting, VenueDay
-    fills = await exchange.session.execute(select(d, p, day).select_from(e).outerjoin(p, and_(
-        p.owner == e.user_id, p.binding == e.binding, p.event_key == e.event_key,
-    )).outerjoin(day, and_(
-        day.owner == p.owner, day.binding == p.binding, day.day == p.day,
-    )).options(
-        # Do not fetch the whole daily statement (including every valuation
-        # point and balance) for each individual fill.
-        load_only(p.at, p.data), load_only(day.through, day.blocked, day.reference),
-    ).where(
-        e.user_id == exchange.user_id, e.binding == row.binding, d["kind"].astext == "fill",
-        d["product"].astext == row.product, d["symbol"].astext == row.symbol,
-        d["order_id"].astext == row.venue_order_id, d["side"].astext == row.side,
-    ).order_by(e.at, e.event_key))
-    for fill, posting, statement in fills:
-        if fill["quantity"] is None or Decimal(fill["quantity"]) <= 0:
+    for fill, posting, statement in evidence.trades:
+        if fill["side"] != row.side or fill["quantity"] is None or Decimal(fill["quantity"]) <= 0:
             continue
         # A joined key alone is insufficient after a partial restore. Use
         # the same signed amount and fee conversion as the statement writer.
@@ -168,12 +153,12 @@ async def detail(exchange, origin, reference):
     row = (await exchange.session.execute(query)).mappings().one_or_none()
     if not row:
         raise APIError("not_found", "Order not found", 404)
-    local = None
+    evidence = (await order_evidence.load(exchange, [row], detail=True))[origin, reference]
+    local = evidence.local
     if origin == "paper":
-        local = (await review.selected_orders(exchange, [reference]))[reference]
         events = _paper_history(local)
     else:
-        events, postings = await _remote_history(exchange, row)
+        events, postings = _remote_history(row, evidence)
     fees = {}
     attributed = Decimal(0)
     with localcontext() as ctx:
@@ -186,16 +171,18 @@ async def detail(exchange, origin, reference):
                 fees[asset] = fees.get(asset, Decimal(0)) + Decimal(e["fee"])
     order, amendments = _summary(row, local), []
     if origin == "live":
-        order.update((await _live_links(exchange, [row])).get(reference, {}))
+        if evidence.order:
+            order.update(_links(evidence.order))
         attempts = await exchange.session.scalars(select(Amendment).where(
             Amendment.owner == owner, Amendment.target == UUID(reference),
         ).order_by(Amendment.revision))
         amendments = [attempt.public() for attempt in attempts]
     diagnostics = execution_diagnostics.paper(order, local) if local else await execution_diagnostics.remote(
-        exchange.session, owner, row, events, postings, attributed, order.get("pending"),
+        exchange.session, owner, row, events, postings, attributed, order.get("pending"), evidence,
     )
     return dict(
         owner_id=owner, order=order, events=events, amendments=amendments, diagnostics=diagnostics,
+        quality=evidence.metrics(row),
         opening_unitemized=format(row.opening_unitemized, "f") if row.opening_unitemized else None,
         attributed=local["filled"] if local else format(attributed, "f") if row.environment == "live" else None,
         fees=[dict(asset=k, amount=format(v, "f")) for k, v in sorted(fees.items())],

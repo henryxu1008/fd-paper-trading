@@ -15,6 +15,7 @@ import { Loading } from "./ui";
 import { EvidenceTime, ExecutionDiagnostics, SourceOrder } from "./ExecutionDiagnostics";
 import { diagnosticText } from "./locales/diagnostics";
 import { executionReason } from "./executionReason";
+import { OrderMetrics } from "./ExecutionQuality";
 import { accountName, explanation, lookup, orderDetails, orderLists, originalPage, path, rowKey, sameSummary, status, type CenterOrder, type Detail } from "./orderCenterModel";
 
 function OrderDiagnostics({ info }: { info: Detail }) {
@@ -169,6 +170,7 @@ export function OrderTimeline({ owner, item, stale, back, pin }: {
         {original && <Link className="outline" to={original}>{w("link")}<IconArrowUpRight size={16} /></Link>}
       </div>
       {result && <p className={result.ok ? "up" : "down"} role={result.ok ? "status" : "alert"}>{result.message}</p>}
+      {!disabled && info.quality && <OrderMetrics quality={info.quality} quote={row.quote} />}
       <OrderDiagnostics info={info} />
       <Timeline info={info} />
     </>}

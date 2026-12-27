@@ -67,6 +67,12 @@ def walk(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: Decimal 
     return result
 
 
+def arrival(frame: Frame, side: str) -> dict:
+    """Freeze the displayed same-side execution benchmark before any limit or trigger."""
+    price = frame.quote.ask if side in ("BUY", "LONG") else frame.quote.bid
+    return dict(arrival_price=number(price), arrival_at=frame.at)
+
+
 def fill_facts(result: FillResult) -> dict:
     return {"fills": [{"price": number(p), "quantity": number(q)} for p, q in result.fills],
             "quantity": number(result.filled_quantity), "price": number(result.avg_fill_price)}

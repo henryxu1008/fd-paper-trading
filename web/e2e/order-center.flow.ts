@@ -38,10 +38,26 @@ test("local wizard, real paper lifecycle and isolated original-order verificatio
     await center.getByRole("button", { name: "筛选订单" }).click();
     await expect(center.getByRole("button", { name: /筛选条件.*BTCUSDT/ })).toHaveAttribute("aria-expanded", "false");
   }
+  const report = center.getByRole("region", { name: "执行质量分析" });
+  await report.getByRole("button", { name: /执行质量分析/ }).click();
+  const stats = report.getByRole("article", { name: "本机练习" });
+  await expect(stats).toContainText("订单数 1");
+  await expect(stats).toContainText("100%");
+  await expect(stats).toContainText("成交滑点 · 下单时对手价");
+  const recent = page.waitForResponse(r => new URL(r.url()).pathname === base + "/quality" &&
+    new URL(r.url()).searchParams.get("window_days") === "7");
+  await report.getByLabel("订单更新时间").selectOption("7");
+  expect((await recent).ok()).toBe(true);
+  await expect(stats).toContainText("首笔成交用时");
+  await width();
+  await report.getByRole("button", { name: /执行质量分析/ }).click();
   await center.locator(".oc-row").click();
   await expect(detail).toContainText("0.0001");
   await expect(detail).toContainText("手续费变动");
   await expect(detail.getByRole("button", { name: "核验原单" })).toHaveCount(0);
+  await detail.getByText("单笔执行质量").click();
+  await expect(detail.locator(".oq-order")).toContainText("成交比例 100%");
+  await expect(detail.locator(".oq-order")).toContainText("下单时对手价");
   await detail.getByText("执行诊断").click();
   const steps = detail.locator(".execution-evidence li");
   await expect(steps.filter({ hasText: "成交明细" })).toContainText("有记录");

@@ -1,12 +1,11 @@
 """Project an execution path from existing, owner-scoped receipts. Never contact an adapter."""
 from decimal import Decimal
-from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import select
 
 from .matching import COPY_FILLS, FILLS
 from .models import Entry
-from .venue_control import Plan, VenueAudit, VenueOrder
+from .venue_control import VenueAudit
 
 
 def _step(stage, state, at=None, reference=None):
@@ -14,7 +13,7 @@ def _step(stage, state, at=None, reference=None):
 
 
 def _source(steps, entry, automated):
-    sample = entry.get("sample")
+    sample = entry.get("sample", entry.get("arrival_at"))
     steps.append(_step("market", "recorded" if sample is not None else "missing", sample))
     if automated:
         signal = entry.get("signal_at")
@@ -42,29 +41,13 @@ def paper(order, local):
                 plan_id=first.get("copy_id"), risks=[])
 
 
-async def _signal(db, order):
-    """A grant may have been replaced. Follow the immutable reservation, never today's cursor."""
-    sequence = (order.routing or {}).get("signal_sequence")
-    if type(sequence) is not int:
-        return {}
-    row = (await db.execute(select(Entry.detail, Entry.kind, Plan.source_id).join(Plan, and_(
-        Plan.id == order.plan_id, Plan.owner == Entry.user_id, Plan.binding == order.binding,
-    )).where(Entry.user_id == order.owner, Entry.sequence == sequence))).one_or_none()
-    if (not row or row.kind not in COPY_FILLS or row.detail.get("copy_id") != str(row.source_id)
-            or row.detail.get("symbol") != order.fields["symbol"]
-            or row.kind != "COPY_" + order.fields["side"]
-            or row.detail.get("strategy_release") != order.routing.get("source_release")):
-        return {}
-    return dict(sequence=sequence, sample=row.detail.get("sample"), signal_at=row.detail.get("signal_at"))
-
-
-async def _intent(db, uid, row, steps, refused):
-    order = await db.get(VenueOrder, (uid, UUID(row.reference)))
+async def _intent(db, uid, row, steps, refused, evidence):
+    order = evidence.order
     diagnosis, source, plan_id = {}, None, None
     if order and order.binding == row.binding:
         plan_id = order.plan_id
         if plan_id:
-            entry = await _signal(db, order)
+            entry = evidence.entry
             _source(steps, entry, True)
             if entry:
                 source = f"copy-{entry['sequence']}"
@@ -101,7 +84,7 @@ def _accounting(steps, postings):
     return None
 
 
-async def remote(db, uid, row, events, postings, attributed, pending):
+async def remote(db, uid, row, events, postings, attributed, pending, evidence):
     steps, risks = [], []
     reason, source, plan_id = row.attention, None, None
     intent = next((e for e in events if e["operation"] == "place_intent"), None)
@@ -109,7 +92,7 @@ async def remote(db, uid, row, events, postings, attributed, pending):
     refused = next((e for e in events if e["operation"] == "not_sent"
                     and e["status"] == "rejected" and not e["venue_order_id"]), None)
     if row.origin == "live":
-        plan_id, source, diagnosis = await _intent(db, uid, row, steps, refused)
+        plan_id, source, diagnosis = await _intent(db, uid, row, steps, refused, evidence)
         if refused:
             reason, risks = diagnosis.get("reason", "not_sent"), diagnosis.get("risks", [])
         elif diagnosis:
