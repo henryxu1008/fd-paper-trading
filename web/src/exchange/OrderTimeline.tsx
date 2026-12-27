@@ -12,7 +12,38 @@ import { eventLabel, productLabel, sideLabel, useT } from "./language";
 import { connectionText } from "./locales/connections";
 import { orderText } from "./locales/orderCenter";
 import { Loading } from "./ui";
+import { EvidenceTime, ExecutionDiagnostics, SourceOrder } from "./ExecutionDiagnostics";
+import { diagnosticText } from "./locales/diagnostics";
+import { executionReason } from "./executionReason";
 import { accountName, explanation, lookup, orderDetails, orderLists, originalPage, path, rowKey, sameSummary, status, type CenterOrder, type Detail } from "./orderCenterModel";
+
+function OrderDiagnostics({ info }: { info: Detail }) {
+  const t = useT(), w = diagnosticText(t);
+  const trace = info.diagnostics;
+  if (!trace) return null;
+  const { reason, risks, next, steps, plan_id, source_order } = trace;
+  const attention = info.order.attention;
+  // The order warning already explains attention. Distinguish it from a
+  // separate historical execution block when both records are present.
+  const block = reason && (reason !== attention || !!risks?.length) && executionReason(reason, risks, t);
+  return <ExecutionDiagnostics headline={<>
+    {block && <strong className="gold">{block} </strong>}
+    {next !== "none" && w(next)}
+  </>}>
+    <span>{w("scope")} {steps.some(step => step.stage === "risk" && step.state === "recorded") && w("admission")}</span>
+    {plan_id && <span>{w("plan")} · <code>{plan_id}</code></span>}
+    {source_order && <SourceOrder reference={source_order}>{w("sourceOrder")}</SourceOrder>}
+    {!steps.length && <span>{w("evidence")}</span>}
+    <ol>{steps.map(step => <li key={step.stage} data-state={step.state}>
+      <div className="execution-line">
+        <b>{w(step.stage)}</b>
+        <strong data-state={step.state}>{w(step.state)}</strong>
+      </div>
+      {step.at != null && <EvidenceTime at={step.at} />}
+      {step.reference && <code>{step.reference}</code>}
+    </li>)}</ol>
+  </ExecutionDiagnostics>;
+}
 
 function Timeline({ info }: { info: Detail }) {
   const t = useT(), w = orderText(t);
@@ -138,6 +169,7 @@ export function OrderTimeline({ owner, item, stale, back, pin }: {
         {original && <Link className="outline" to={original}>{w("link")}<IconArrowUpRight size={16} /></Link>}
       </div>
       {result && <p className={result.ok ? "up" : "down"} role={result.ok ? "status" : "alert"}>{result.message}</p>}
+      <OrderDiagnostics info={info} />
       <Timeline info={info} />
     </>}
   </aside>;

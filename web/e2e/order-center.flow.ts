@@ -42,19 +42,35 @@ test("local wizard, real paper lifecycle and isolated original-order verificatio
   await expect(detail).toContainText("0.0001");
   await expect(detail).toContainText("手续费变动");
   await expect(detail.getByRole("button", { name: "核验原单" })).toHaveCount(0);
+  await detail.getByText("执行诊断").click();
+  const steps = detail.locator(".execution-evidence li");
+  await expect(steps.filter({ hasText: "成交明细" })).toContainText("有记录");
+  await expect(steps.filter({ hasText: "账务记录" })).toContainText("有记录");
+  await expect(steps.filter({ hasText: "账单核对" })).toHaveCount(0);
+  await width();
   const data: Page = await responses.get(base)!.json();
   const paper = data.items[0];
   expect(paper.environment).toBe("paper");
   expect(paper.quote).toBe("USDT");
   const rid = crypto.randomUUID();
   const original = "/api/v1/exchange/venues/qa-only/orders/" + rid + "/refresh";
-  const row: CenterOrder = { ...paper, reference: rid, source: "manual", origin: "live", environment: "live",
+  const row: CenterOrder = { ...paper, reference: rid, source: "plan", origin: "live", environment: "live",
     venue: "okx", site: "global", account: "qa-only", current_account: "qa-only",
     active: true, recoverable: true, status: "cancel_pending", attention: "cancel_pending",
     client_id: "c".repeat(32), venue_order_id: "87", quantity: "0.01", price: "50200", filled: "0.005" };
   const demo: CenterOrder = { ...paper, reference: rid, origin: "demo", environment: "demo", source: "rehearsal",
     venue: "okx", site: "us", status: "canceled", venue_order_id: "87", filled: "0" };
   const fixture: Detail = { owner_id: data.owner_id, order: row, attributed: "0.005",
+    diagnostics: { reason: "cancel_pending", next: "verify_order", source_order: "copy-35", plan_id: crypto.randomUUID(),
+      steps: [
+        { stage: "signal", state: "recorded", at: row.updated_at - 61, reference: "35" },
+        { stage: "risk", state: "recorded", at: row.updated_at - 60, reference: null },
+        { stage: "submission", state: "recorded", at: row.updated_at - 60, reference: rid },
+        { stage: "receipt", state: "waiting", at: row.updated_at - 58, reference: "87" },
+        { stage: "fills", state: "recorded", at: row.updated_at - 40, reference: "3456" },
+        { stage: "ledger", state: "missing", at: null, reference: null },
+        { stage: "reconciliation", state: "missing", at: null, reference: null },
+      ] },
     fees: [{ amount: "-0.1255", asset: "USDT" }], events: [
       { operation: "place_intent", at: row.updated_at - 60, status: "submitting" },
       { operation: "place", at: row.updated_at - 58, status: "open", filled: "0" },
@@ -76,6 +92,8 @@ test("local wizard, real paper lifecycle and isolated original-order verificatio
     calls.push(path);
     if (path !== original || req.method() !== "POST" || req.postData() !== "{}") return route.abort();
     Object.assign(row, { status: "canceled", active: false, attention: null, recoverable: false });
+    Object.assign(fixture.diagnostics!, { next: "reconcile", reason: "no_evidence" });
+    Object.assign(fixture.diagnostics!.steps[3], { state: "recorded", at: row.updated_at + 3 });
     fixture.events.push({ operation: "fetch", at: row.updated_at + 3, status: "canceled", filled: "0.005" });
     return route.fulfill({ json: { ok: true } });
   });
@@ -94,11 +112,18 @@ test("local wizard, real paper lifecycle and isolated original-order verificatio
   await expect(detail).toContainText("qa-only");
   await expect(detail).toContainText("0.005 / 0.01");
   await expect(detail).toContainText("3456");
+  await detail.getByText("执行诊断").click();
+  await expect(steps.filter({ hasText: "订单回报" })).toContainText("等待中");
+  await expect(steps.filter({ hasText: "账务记录" })).toContainText("无记录");
+  await expect(detail.getByRole("link", { name: /查看来源模拟单/ })).toHaveAttribute("href", "/order-center?environment=paper&q=copy-35");
   await width();
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("timeline.png"), fullPage: true });
   expect(calls).toEqual([]);
   await detail.getByRole("button", { name: "核验原单" }).click();
   await expect(detail.locator(".oc-header")).toContainText("已撤销");
+  await expect(steps.filter({ hasText: "订单回报" })).toContainText("有记录");
+  await expect(detail.locator(".execution-diagnostics summary")).toContainText("缺少核验依据");
+  await expect(steps.filter({ hasText: "账务记录" })).toContainText("无记录");
   await expect(detail.getByRole("button", { name: "核验原单" })).toHaveCount(0);
   if (info.project.use.isMobile) await detail.getByRole("button", { name: "返回订单列表" }).click();
   await expect(center.getByText("没有符合条件的订单")).toBeVisible();

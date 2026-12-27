@@ -226,7 +226,16 @@ export interface StrategySpec {
   params: Record<string, number>;
   budget: string;
 }
+export interface PlanDiagnostic {
+  at: number; lane: "paper" | "shadow";
+  status: "waiting" | "blocked" | "filled" | "partial" | "hold" | "paused" | "stopped" | "started" | "exiting";
+  reason: string;
+  bar_end?: number; sample?: number; depth_event_at?: number | null; source?: string;
+  sequence?: number; version?: number; release?: string; signal?: string;
+  side?: "BUY" | "SELL"; quantity?: string; cash_change?: string; fee?: string;
+}
 export interface CopyPlan {
+  diagnostics?: PlanDiagnostic[];
   bot_settings?: BotSettings;
   grid?: { buy: string; sell: string; quantity: string; armed: boolean }[];
   next_at?: number | null;

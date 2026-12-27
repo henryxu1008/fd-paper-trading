@@ -1,6 +1,6 @@
 # FD Paper 本机模拟交易
 
-[V2.5 至 V5.5 路线图与验收条件](./docs/paper-exchange/roadmap.md) · 专业行情与数据中心、量化回测、交易和账务、平台架构及应用扩展
+[V2.5 至 V6.5 路线图与验收条件](./docs/paper-exchange/roadmap.md) · 专业行情与数据中心、量化回测、交易和账务、平台架构及应用扩展
 
 在 Windows 上运行一个本地练习站。注册后首次打开钱包会自动记入 **10,000 模拟 USDT**。本机终端可使用模拟行情或公开行情，均在本机撮合。另有独立的[交易所模拟盘](./docs/paper-exchange/connections.md)，仅在单独配置并确认时向第三方模拟账户发单。练习金无现金价值。请使用专用测试邮箱和密码。
 
@@ -283,6 +283,10 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 **真实成交会影响本人在交易所的资金。** 查看[服务器配置、停单和发布验收](./docs/paper-exchange/venues.md)。请勿把交易所密钥交给网页、客服、聊天工具或代码仓库。CI 使用测试凭据和隔离数据库，真实账户验收另行记录。
 
+## V5.6 离线故障回放与 V5.7 执行诊断
+
+在「网格与定投」「我的策略」或「策略版本」展开「执行诊断」，查看等待、拦截、成交和资金变化。点击关联模拟单进入「订单中心」，在详情中核对委托登记、回报、逐笔成交和账单证据。旧记录没有证据的步骤保持缺失。详见[诊断指南和回放命令](./docs/paper-exchange/execution-diagnostics.md)。
+
 ## V5.4 生产基础设施与 V5.5 验收和容灾
 
 [服务、迁移与演练指南](./docs/paper-exchange/operations-resilience.md)覆盖同机主备、PgQueuer 任务队列、独立监控、Alembic 回退和恢复核验。管理后台可查看队列与进程状态，交易所账户的“发布验收”展示当前环境的现场记录。本机演练不计入现场验收。还原后需核实未结订单和资金，原交易授权不会恢复。
@@ -354,6 +358,7 @@ Pop-Location
 
 .\.venv\Scripts\python.exe scripts/check_contract_drift.py --check
 .\.venv\Scripts\python.exe scripts/check_contract_drift.py --selfcheck
+pwsh -NoProfile -File scripts/test-paper-exchange.ps1 -Replay
 pwsh -NoProfile -File scripts/test-paper-exchange.ps1
 # 安装 Chromium 后可在相同的一次性数据库中追加桌面和手机浏览器验收
 Push-Location web

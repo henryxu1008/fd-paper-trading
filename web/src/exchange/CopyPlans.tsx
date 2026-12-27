@@ -8,6 +8,7 @@ import { useT } from "./language";
 import { automationText } from "./locales/automation";
 import { Dialog } from "./Dialog";
 import { BotLadder } from "./BotLadder";
+import { PlanDiagnostics } from "./PlanDiagnostics";
 import { strategySummary } from "./strategyLabels";
 import type { CopyPlan, StrategySpec } from "./types";
 
@@ -203,6 +204,7 @@ export function CopyPlans({ plans }: { plans: CopyPlan[] }) {
           {p.status !== "EXITING" && <button disabled={busy || unavailable} className="outline down"
             onClick={() => manage("stop")}>{own || bot ? t("结束策略", "Stop strategy") : t("结束跟单", "Stop copying")}</button>}
         </div>
+        <PlanDiagnostics history={p.diagnostics} />
         {!!p.grid?.length && <details className="bot-levels">
           <summary>{t("查看网格", "View grid")}</summary><BotLadder rows={p.grid} />
         </details>}

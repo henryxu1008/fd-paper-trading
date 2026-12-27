@@ -43,6 +43,10 @@ test("backtest an edit, shadow and replay a closed bar, then promote and roll ba
   const shadow = page.locator(".signal-observation").filter({ hasText: "影子运行 · v2" });
   await shadow.getByRole("button", { name: "复算信号" }).click();
   await expect(shadow).toContainText("复算一致");
+  await page.getByText("执行诊断").click();
+  const evidence = page.locator(".execution-evidence");
+  await expect(evidence).toContainText("影子运行 v2");
+  await expect(evidence.getByRole("link", { name: /查看模拟单/ }).first()).toHaveAttribute("href", /environment=paper&q=copy-\d+$/);
   const width = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(info.project.use.viewport!.width);
   await width();
@@ -71,6 +75,18 @@ test("backtest an edit, shadow and replay a closed bar, then promote and roll ba
   await expect(page.getByRole("button", { name: /新建版本|影子运行|升级模拟策略|回退模拟策略/ })).toHaveCount(0);
   await shadow.getByRole("button", { name: "复算信号" }).click();
   await expect(shadow).toContainText("复算一致");
+  // The original purchase remains independently reviewable after archival.
+  await page.getByText("执行诊断").click();
+  const paper = evidence.getByRole("link", { name: /查看模拟单/ }).last();
+  const reference = (await paper.getAttribute("href"))!.split("q=")[1];
+  await paper.click();
+  await expect(page.locator(".oc-row")).toHaveCount(1);
+  await page.locator(".oc-row").click();
+  const detail = page.locator(".oc-detail");
+  await expect(detail).toContainText(reference);
+  await detail.getByText("执行诊断").click();
+  await expect(detail.locator(".execution-evidence")).toContainText("交易信号");
+  await expect(detail.locator(".execution-evidence")).toContainText("计划编号");
   await width();
   expect(exchange).toEqual([]);
   expect(errors).toEqual([]);
