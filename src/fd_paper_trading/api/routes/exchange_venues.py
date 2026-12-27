@@ -173,8 +173,9 @@ async def overview(request: Request, db: DB, owner: Owner) -> dict:
         shared = dict(public_quotes=state.public_quotes, operator=control.operator(state),
                       device=False, backup=False)
         evidence, now = acceptance.read(), access.now()
-        shared.update(acceptance.legacy(evidence, now))
         matrix = acceptance.matrix(evidence, "public" if state.public_quotes else "local_synthetic", now)
+        passed = {row["id"] for row in matrix["checks"] if row["status"] == "passed"}
+        shared.update(device="device" in passed, backup="restore" in passed)
         proofs = {}
         for a, row in zip(configured, rows, strict=True):
             key = (a.venue, a.site)
@@ -207,7 +208,7 @@ async def release_report(request: Request, db: DB, owner: Owner) -> dict:
     page = await overview(request, db, owner)
     proof = await control.demo_result(db, owner.id)
     return dict(
-        version="5.5", acceptance=page["acceptance"], checked_at=page["checked_at"], public_quotes=page["public_quotes"],
+        version=acceptance.VERSION, acceptance=page["acceptance"], checked_at=page["checked_at"], public_quotes=page["public_quotes"],
         detached_pending=len(page["detached"]),
         checks=page["checks"], accounts=[
             dict(venue=row["venue"], site=row["adapter"]["site"], checks=row["checks"], keys_checked_at=row["keys_checked_at"],

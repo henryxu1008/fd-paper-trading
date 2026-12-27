@@ -3,23 +3,41 @@ import json
 import os
 import re
 from pathlib import Path
+from time import time
 
-from . import access
+from . import site_review
+from .site_review import TTL, VERSION
 
-TTL = 30 * 86400
 MAX_BYTES = 128 * 1024
+
+
+def valid_identity(target: str, release: str) -> bool:
+    return (isinstance(target, str) and isinstance(release, str)
+            and bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", target))
+            and bool(re.fullmatch(r"[0-9a-f]{40}", release)))
+
+
 # Only these counters and disposition codes may leave the evidence reader.
 CHECKS = {
-    "peak": ("passed", ("concurrency", "requests", "errors", "p95_ms", "limit_ms")),
+    "soak": ("observed", ()),
+    "peak": ("passed", ("concurrency", "required_concurrency", "requests", "errors", "duration_ms",
+                        "required_rps", "p95_ms", "limit_ms")),
     "failover": ("taken_over", ("nodes", "duplicates", "duration_ms", "limit_ms")),
     "restore": ("reconciled", ("rto_ms", "rto_limit_ms", "gap_seconds", "gap_limit_seconds",
-                                "missing_entries", "unresolved")),
+                                "missing_entries", "recovered_entries", "unresolved")),
     "rollback": ("rolled_back", ("duration_ms", "limit_ms", "errors")),
     "orders": ("verified", ("unverified",)),
     "funds": ("reconciled", ("differences",)),
     "shutdown": ("stopped", ("duration_ms", "limit_ms", "unexpected_writes")),
-    "device": ("verified", ()),
+    "device": ("verified", ("reconnects", "repeat_taps", "duplicates", "unverified", "notification_tests")),
 }
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Ambiguous evidence")
+    return result
 
 
 def read():
@@ -30,7 +48,7 @@ def read():
         with path.open("rb") as stream:
             content = stream.read(MAX_BYTES + 1)
         if len(content) <= MAX_BYTES:
-            data = json.loads(content.decode("utf-8-sig"))
+            data = json.loads(content.decode("utf-8-sig"), object_pairs_hook=_unique)
             if isinstance(data, dict):
                 return data
     except (OSError, ValueError, RecursionError):
@@ -49,19 +67,27 @@ def legacy(data, now):
 
 
 def _within_budget(key, m):
-    if "limit_ms" in m and (not m["limit_ms"] or m.get("duration_ms", m.get("p95_ms")) > m["limit_ms"]):
+    if "limit_ms" in m and not 0 < m.get("p95_ms", m.get("duration_ms")) <= m["limit_ms"]:
         return False
     if key == "peak":
-        return 2 <= m["concurrency"] <= m["requests"] and m["errors"] == 0
+        if not m["duration_ms"]:
+            return False
+        m["measured_rps"] = (m["requests"] - min(m["errors"], m["requests"])) * 1000 // m["duration_ms"]
+        return (2 <= m["required_concurrency"] <= m["concurrency"] <= m["requests"] and m["errors"] == 0
+                and m["duration_ms"] >= m["p95_ms"] and 0 < m["required_rps"] <= m["measured_rps"])
+    if key == "device":
+        return (m["reconnects"] > 0 and m["repeat_taps"] > 0 and m["notification_tests"] > 0
+                and m["duplicates"] == m["unverified"] == 0)
     if key == "failover":
         return m["nodes"] >= 2 and m["duplicates"] == 0
     if key == "restore":
-        return (m["rto_limit_ms"] > 0 and m["rto_ms"] <= m["rto_limit_ms"]
+        return (0 < m["rto_ms"] <= m["rto_limit_ms"]
+                and m["missing_entries"] == m["recovered_entries"]
                 and m["gap_seconds"] <= m["gap_limit_seconds"] and m["unresolved"] == 0)
     return all(m.get(k, 0) == 0 for k in ("errors", "unverified", "differences", "unexpected_writes"))
 
 
-def _check(key, item, now):
+def _check(key, item, now, site, *, platform="physical"):
     if item is None:
         return dict(id=key, status="missing")
     if not _dated(item, now):
@@ -72,7 +98,17 @@ def _check(key, item, now):
         return dict(id=key, status="invalid")
     measures = {k: item[k] for k in fields}
     disposition = expected if item.get("disposition") == expected else "pending"
-    passed = item.get("passed") is True and disposition == expected and _within_budget(key, measures)
+    valid = _within_budget(key, measures)
+    if key == "device" and item.get("platform") != platform:
+        return dict(id=key, status="invalid")
+    if key == "soak":
+        result = site_review.soak(item, site)
+        if not result:
+            return dict(id=key, status="invalid")
+        valid, measures, at = result
+        if now - at >= TTL:
+            return dict(id=key, status="expired")
+    passed = item.get("passed") is True and disposition == expected and valid
     return dict(id=key, status="passed" if passed else "failed", measured_at=item["at"],
                 disposition=disposition, measures=measures)
 
@@ -84,14 +120,16 @@ def matrix(data, source, now=None):
     scope = "missing"
     if evidence is not None:
         scope = "mismatch"
-        if (isinstance(evidence, dict) and evidence.get("version") == "5.5"
+        if (isinstance(evidence, dict) and evidence.get("version") == VERSION
                 and evidence.get("scope") == "target" and evidence.get("source") == source
-                and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", target) and target == evidence.get("target")
-                and re.fullmatch(r"[0-9a-f]{40}", release) and release == evidence.get("release")
+                and valid_identity(target, release) and target == evidence.get("target")
+                and release == evidence.get("release") and source in ("public", "local_synthetic")
                 and isinstance(evidence.get("checks"), dict)):
             scope = "matched"
-    records = evidence["checks"] if scope == "matched" else {}
-    now = access.now() if now is None else now
-    checks = [_check(key, records.get(key), now) for key in CHECKS]
-    return dict(version="5.5", scope=scope, complete=all(c["status"] == "passed" for c in checks),
-                checks=checks)
+    site = evidence if scope == "matched" else {}
+    records = site.get("checks", {})
+    now = int(time()) if now is None else now
+    checks = [_check(key, records.get(key), now, site) for key in CHECKS]
+    emulator = _check("device", site.get("emulator"), now, site, platform="emulator")
+    review = site_review.review(site, checks, now)
+    return dict(version=VERSION, scope=scope, checks=checks, emulator=emulator, **review)

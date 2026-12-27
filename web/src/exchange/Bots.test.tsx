@@ -30,7 +30,7 @@ beforeEach(() => {
   api.post.mockImplementation(async (path: string) => ({
     data: path.endsWith("/preview")
       ? { grid: [{ buy: "49000", sell: "51000", quantity: "0", armed: true }], next_at: quotes.time + 86400 }
-      : { event: "COPY_START", execution: { origin: "bot" } },
+      : { id: "plan", replayed: false, event: "COPY_START", execution: { origin: "bot" } },
   }));
 });
 afterEach(() => {

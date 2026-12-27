@@ -227,6 +227,11 @@ body:has(dialog[open]) { overflow: hidden; }
 .notice { background: #123629; color: #64ecb8; border-color: #126344; }
 .notice.negative { color: #ffa1a9; background: #371822; border-color: #692639; }
 .offline button, .ex-alert button { text-decoration: underline; }
+.command-recovery { width: min(94%, 490px); gap: 6px 16px; }
+.command-recovery span, .command-recovery code { width: 100%; text-align: center; overflow-wrap: anywhere; }
+.command-recovery code { font-size: 12px; user-select: all; }
+.command-recovery button, .command-recovery a { display: inline-flex; align-items: center; gap: 5px; min-height: 42px; }
+.command-recovery a { text-decoration: underline; }
 .ex-loading, .empty { display: grid; gap: 20px; place-items: center; justify-content: center; text-align: center; color: var(--sub); min-height: 160px; padding: 32px 16px; }
 
 .auth-page { padding: 40px 0; min-height: 57vh; }

@@ -3,7 +3,9 @@
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Numeric, String, UniqueConstraint, text
+from sqlalchemy import (
+    ARRAY, BigInteger, CheckConstraint, ForeignKey, Index, Numeric, SmallInteger, String, UniqueConstraint, text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..persistence.base import ExchangeBase
@@ -239,6 +241,17 @@ class EquityPoint(ExchangeBase):
     at: Mapped[int] = mapped_column(BigInteger)
     equity: Mapped[Decimal] = mapped_column(_CASH)
     pnl: Mapped[Decimal] = mapped_column(_CASH)
+
+
+class NotificationPreference(ExchangeBase):
+    """Per-account filters. Permission and device opt-in stay on each device."""
+
+    __tablename__ = "exchange_notification_preferences"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
+    revision: Mapped[int] = mapped_column(BigInteger)
+    categories: Mapped[list[str]] = mapped_column(ARRAY(String(12)))
+    quiet_start: Mapped[int | None] = mapped_column(SmallInteger)
+    quiet_end: Mapped[int | None] = mapped_column(SmallInteger)
 
 
 class Message(ExchangeBase):

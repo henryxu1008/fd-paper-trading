@@ -79,9 +79,11 @@ function SiteChecks({ matrix }: { matrix: NonNullable<Overview["acceptance"]> })
         {matrix.checks.filter(row => row.status === "passed").length} / {matrix.checks.length}
       </strong>
     </div>
-    <p>{w("siteNote")}</p>
+    <p><strong className={matrix.complete ? "up" : "gold"}>
+      {w(matrix.complete ? "siteReady" : "siteBlocked")}</strong> · {w("siteNote")}</p>
     {matrix.scope === "mismatch" && <p role="alert" className="down">{w("siteMismatch")}</p>}
-    {matrix.checks.map(row => {
+    {!!matrix.blockers?.length && <p className="gold">{w("siteOutstanding")} · {matrix.blockers.map(label).join(" / ")}</p>}
+    {matrix.checks.concat(matrix.emulator ? [{ ...matrix.emulator, id: "emulator" }] : []).map(row => {
       const status = <span className={row.status === "passed" ? "up" : row.status === "failed" ? "down" : "gold"}>
         {label(row.status)}
       </span>;
@@ -93,6 +95,16 @@ function SiteChecks({ matrix }: { matrix: NonNullable<Overview["acceptance"]> })
           <div key={key}><dt>{label(key)}</dt><dd>{value}</dd></div>)}</dl>
       </details>;
     })}
+    {matrix.decision && <div className="live-line"><b>{w("siteDecision")}</b>
+      <span>{label(matrix.decision)}{matrix.reviewed_at ? " · " + time(matrix.reviewed_at) + " UTC" : ""}</span>
+    </div>}
+    {!!matrix.incidents?.length && <details>
+      <summary>{w("siteIncidents")} · {matrix.incidents.length}</summary>
+      {matrix.incidents.map((item, i) => <p key={i}>
+        {label(item.check)} · {label(item.disposition)} · {time(item.at)} UTC
+        {item.resolved_at ? " → " + time(item.resolved_at) + " UTC" : ""}
+      </p>)}
+    </details>}
   </section>;
 }
 
@@ -108,7 +120,7 @@ export function VenueChecks({ checks, account, acceptance, checkKeys, disabled }
     setFailed(false);
     try {
       const { data } = await api.get<Blob>(endpoint + "/release-report", { responseType: "blob", timeout: 15000 });
-      if (token === useAuth.getState().token) downloadBlob(data, "release-5.5.json");
+      if (token === useAuth.getState().token) downloadBlob(data, "release-6.5.json");
     } catch { setFailed(true); }
     finally { setDownloading(false); }
   }

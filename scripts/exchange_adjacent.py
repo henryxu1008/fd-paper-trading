@@ -110,6 +110,22 @@ async def _orders(client, phase, requests):
             await send(3, "CANCEL", "rollback", trade=trade)
 
 
+async def _check_mobile(client, phase, requests):
+    # Verify the original V6.3 command after the upgrade without sending a POST.
+    response = await client.get(API + "/commands/" + requests[0])
+    receipt = response.raise_for_status().json()
+    result = receipt.get("result") or {}
+    if receipt["request_id"] != requests[0] or result.get("event") != "BUY" or result.get("replayed") is not True:
+        raise RuntimeError("Could not recover the original receipt")
+    expected = dict(revision=1, categories=["risk"], quiet_start=1260, quiet_end=360)
+    if phase == "upgrade":
+        settings = dict(expected, owner=receipt["owner_id"], revision=0)
+        (await client.put(API + "/messages/preferences", json=settings)).raise_for_status()
+    wallet = (await client.get(API + "/portfolio")).raise_for_status().json()
+    if wallet["user"]["id"] != receipt["owner_id"] or wallet["inbox"]["preferences"] != expected:
+        raise RuntimeError("An upgrade lost notification preferences")
+
+
 async def _worker(phase, url, key, account, requests, schema, entries, pending):
     # Import the application only after selecting its source tree, before
     # init_db can bootstrap a previously empty store or migrate an older one.
@@ -127,6 +143,8 @@ async def _worker(phase, url, key, account, requests, schema, entries, pending):
             (await client.post("/api/v1/auth/register", json=account)).raise_for_status()
         client.headers.update(await login(client, account))
         await _orders(client, phase, requests)
+        if not prior:
+            await _check_mobile(client, phase, requests)
         params = dict(symbol="BTCUSDT", timeframe="1d", start="2025-01-02", end="2025-01-02",
                       cached_only=phase != "seed")
         history = (await client.get(API + "/archive", params=params)).raise_for_status().json()

@@ -67,7 +67,7 @@ beforeEach(() => {
       initial: "1000", equity: [1000, 1050], return_pct: 5, drawdown_pct: 2, trades: 2, position: "0.01",
       start: wallet.time - 21 * 86400, end: wallet.time, interval: 14400, source: "local_synthetic",
     } };
-    return { data: { event: "COPY_START", execution: { origin: "strategy" } } };
+    return { data: { id: "plan", replayed: false, event: "COPY_START", execution: { origin: "strategy" } } };
   });
 });
 afterEach(() => {

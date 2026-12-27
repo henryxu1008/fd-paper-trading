@@ -46,10 +46,14 @@ export type RestoreReview = {
   recovery_id: string; started_at: number; snapshot_revision: number; pending: number;
   orders_verified: boolean; funds_verified: boolean; can_confirm: boolean; missing_orders?: number;
 };
+type SiteCheck = { id: string; status: "passed" | "failed" | "missing" | "expired" | "invalid";
+  measures?: Record<string, number>; disposition?: string; measured_at?: number };
 export type Acceptance = {
   scope: "matched" | "missing" | "mismatch"; complete: boolean;
-  checks: { id: string; status: "passed" | "failed" | "missing" | "expired" | "invalid";
-    measures?: Record<string, number>; disposition?: string; measured_at?: number }[];
+  checks: SiteCheck[]; emulator?: SiteCheck;
+  decision?: "pending" | "approved" | "hold"; reviewed_at?: number | null;
+  blockers?: string[];
+  incidents?: { check: string; at: number; disposition: string; resolved_at?: number | null }[];
 };
 export interface Account {
   recovery?: RestoreReview;

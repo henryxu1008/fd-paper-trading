@@ -6,7 +6,8 @@ import time
 from prometheus_client import CollectorRegistry, Gauge, start_http_server
 from sqlalchemy import text
 
-from .supervision import REASONS, summary
+from .health_codes import REASONS
+from .supervision import summary
 
 
 class ServiceMetrics:
@@ -31,13 +32,13 @@ class ServiceMetrics:
             self.beat.labels(role).set(float("nan") if delay is None else delay)
 
 
-async def poll(database, source):
+async def poll(database, source, *, include_leader=False):
     try:
         async with asyncio.timeout(4), database.session_factory.begin() as db:
-            await db.execute(text("SET TRANSACTION READ ONLY"))
+            await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
             if await db.scalar(text("SELECT source FROM exchange_venue WHERE id=1")) != source:
                 raise RuntimeError("Venue mismatch")
-            return await summary(db)
+            return await summary(db, include_leader=include_leader)
     except Exception:
         return {"alerts": ["database"]}
 

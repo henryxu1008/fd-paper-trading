@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 
 // An Android device using USB port forwarding can reach the venue even with
 // no external network. Its WebView uses the actual HTTP / WS results instead.
-const disconnected = () => !window.fdPaperDevice && navigator.onLine === false;
+export const disconnected = () => !window.fdPaperDevice && navigator.onLine === false;
 
 export function useVenueConnection() {
   const client = useQueryClient();
@@ -13,7 +13,11 @@ export function useVenueConnection() {
       if (document.hidden || disconnected()) return;
       // Require a new frame (or successful poll) for both the wallet and the
       // order book before accepting another order. Never resend a command.
-      setLink({ offline: false, resumed: Date.now() });
+      const resumed = Date.now();
+      setLink({ offline: false, resumed });
+      // Do not let an in-flight poll from before suspension bless stale data.
+      void client.cancelQueries({ queryKey: ["exchange", "markets"], type: "active" });
+      void client.cancelQueries({ queryKey: ["exchange", "portfolio"], exact: true, type: "active" });
       void client.refetchQueries({ queryKey: ["exchange", "markets"], type: "active" });
       void client.refetchQueries({ queryKey: ["exchange", "portfolio"], exact: true, type: "active" });
     }

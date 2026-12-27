@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import APIError
 from ..persistence.models import User
-from . import advanced, assets, inbox, risk
+from . import advanced, assets, command_receipts, inbox, risk
 from .copying import Copier
 from .cross_replay import CrossReplay
 from .catalogue import GRANT, LEVERAGES, PAIRS, Pair
@@ -622,9 +622,7 @@ class Exchange:
         from .discipline import refusal
 
         wallet, now, trades = await self.synchronize()
-        previous = await self.session.scalar(
-            select(Entry).where(Entry.user_id == self.user_id, Entry.request_id == request_id)
-        )
+        previous = await command_receipts.lookup(self.session, self.user_id, request_id)
         if previous:
             if previous.intent != intent:
                 raise APIError("idempotency_conflict", "Request ID already belongs to another action", 409)
@@ -664,8 +662,4 @@ class Exchange:
                     raise APIError("cross_margin", "The new position would exhaust cross margin", 409)
             entry.request_id, entry.intent = request_id, intent
         await self.session.commit()
-        reference = entry.trade_id or (entry.detail or {}).get("copy_id") or entry.request_id
-        if (entry.detail or {}).get("parent_id") and (entry.detail.get("plan") or {}).get("time_in_force"):
-            reference = entry.detail["parent_id"]
-        return {"replayed": bool(previous), "id": str(reference), "event": entry.kind,
-                "execution": entry.detail}
+        return command_receipts.receipt(entry, replayed=bool(previous))

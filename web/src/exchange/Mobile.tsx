@@ -5,9 +5,11 @@ import { useDeviceSetting } from "./device";
 import { useT } from "./language";
 import { mobileText } from "./locales/mobile";
 import { Protected } from "./Wallet";
+import { NotificationSettings } from "./NotificationSettings";
+import type { NotificationPreferences } from "./types";
 import "./device.css";
 
-function Settings({ owner }: { owner: string }) {
+function Settings({ owner, preferences }: { owner: string; preferences?: NotificationPreferences }) {
   const t = useT(), w = mobileText(t);
   const [swipe, setSwipe] = useDeviceSetting(owner, "swipe");
   const [opted, setOpted] = useDeviceSetting(owner, "notifications");
@@ -44,11 +46,13 @@ function Settings({ owner }: { owner: string }) {
       </section>
       <section className="panel"><h2><IconBell />{w("notify")}</h2>
         <p>{w("notifyHint")}</p>
+        <small>{w("thisDevice")}</small>
         {window.fdPaperDevice ? <p>{w("native")}</p> : supported ?
           <button disabled={busy} className="outline" onClick={() => void toggle()}>{w(active ? "notifyOff" : "notifyOn")}</button>
           : <p>{w("noNotification")}</p>}
         <Link to="/messages" className="text-action">{t("消息中心", "Messages")}<IconArrowUpRight size={16} /></Link>
       </section>
+      {preferences && <NotificationSettings owner={owner} preferences={preferences} />}
       <section className="panel"><h2><IconDeviceMobile />{w("app")}</h2>
         <p>{w("offline")}</p>
         <a href="https://github.com/henryxu1008/fd-paper-trading/blob/main/docs/paper-exchange/mobile.md"
@@ -56,10 +60,10 @@ function Settings({ owner }: { owner: string }) {
       </section>
     </div>
     {error && <p role="alert" className="down">{error}</p>}
-    <p>{w("thisDevice")}</p>
   </section>;
 }
 
 export default function Mobile() {
-  return <Protected>{wallet => <Settings key={wallet.user.id} owner={wallet.user.id} />}</Protected>;
+  return <Protected>{wallet => <Settings key={wallet.user.id} owner={wallet.user.id}
+    preferences={wallet.inbox?.preferences} />}</Protected>;
 }

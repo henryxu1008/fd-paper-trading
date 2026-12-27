@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...auth.dependencies import get_current_user, get_session
-from ...paper_exchange import access, inbox
+from ...paper_exchange import access, command_receipts, inbox
 from ...paper_exchange.catalogue import TIMEFRAMES
 from ...paper_exchange.execution import orders_for
 from ...paper_exchange.leaders import EXAMPLES, leaderboard
@@ -23,6 +23,7 @@ from ...paper_exchange.rules import PREMIUM_RATES, number
 from ...paper_exchange.service import Exchange, resolve_pair
 from ...persistence.models import User
 from ..errors import APIError
+from .exchange_security import DB, Owner, private
 from .ws import stream_identity
 
 router = APIRouter(prefix="/exchange", tags=["local paper exchange"])
@@ -39,6 +40,15 @@ class AlertRequest(BaseModel):
     symbol: _Symbol
     direction: Literal["above", "below"]
     target: _Amount
+
+
+class NotificationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    owner: UUID
+    revision: StrictInt = Field(ge=0, lt=2**53 - 1)
+    categories: list[Literal["trade", "price", "risk", "option"]] = Field(max_length=4)
+    quiet_start: StrictInt | None = Field(ge=0, lt=1440)
+    quiet_end: StrictInt | None = Field(ge=0, lt=1440)
 
 
 class ReadRequest(BaseModel):
@@ -278,6 +288,14 @@ async def change_follow(
     return {"id": leader, "enabled": choice.enabled}
 
 
+@router.get("/commands/{request_id}", dependencies=[Depends(private)])
+async def command_status(request_id: UUID, owner: Owner, db: DB) -> dict:
+    """Absence is inconclusive. An in-flight command may still commit after this read."""
+    entry = await command_receipts.lookup(db, owner.id, request_id)
+    return dict(owner_id=owner.id, request_id=request_id,
+                result=command_receipts.receipt(entry, replayed=True) if entry else None)
+
+
 @router.get("/portfolio")
 async def wallet(
     response: Response, exchange: Exchange = Depends(_exchange), user: User = Depends(get_current_user),
@@ -297,6 +315,11 @@ async def messages(
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
     return await inbox.messages(exchange, category, unread, before)
+
+
+@router.put("/messages/preferences", dependencies=[Depends(private)])
+async def notification_settings(payload: NotificationRequest, owner: Owner, exchange: Exchange = Depends(_exchange)) -> dict:
+    return await inbox.save_preferences(exchange, **payload.model_dump())
 
 
 @router.post("/messages/read")

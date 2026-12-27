@@ -44,7 +44,7 @@ uv run python -m fd_paper_trading.paper_exchange.ops_cli observe --metrics-port 
 
 ## 升级与发布回退
 
-[独立 Alembic 版本链](../../src/fd_paper_trading/paper_exchange/migrations) 使用 `exchange_schema_version`。未标记的 V1–V5.1 数据库首次运行兼容升级，随后使用 `venue_51 → venue_54 → venue_55 → venue_55_risk_quant → venue_552_archive → venue_553_replacements → venue_57_diagnostics → venue_58_history`。通用服务的版本表不参与。引导和变更在事务内串行执行。标记不认识、行情来源不一致或当前版本缺失基础表时停止启动。归档版本为已停止的个人策略添加归档索引。V5.5.3 给共享的 `orders` 表补充改单关联和唯一索引。本机回退保留关联。V5.7 在计划与交易所审计表添加可空的 JSONB 诊断列，旧记录不补填，版本回退保留数据。V5.8 在 `exchange_candles` 上添加可空的 `revision` 和 `recorded_at` 以及序列版本索引。回退保留列和已有批次，旧程序追加的记录在升级后仍标记为版本未知。独立部署的通用服务使用自己的 [Alembic 迁移](../../alembic/versions/e7845639a21f_order_replacements.py)，部署时先执行 `uv run alembic upgrade head`。
+[独立 Alembic 版本链](../../src/fd_paper_trading/paper_exchange/migrations) 使用 `exchange_schema_version`。未标记的 V1–V5.1 数据库首次运行兼容升级，随后使用 `venue_51 → venue_54 → venue_55 → venue_55_risk_quant → venue_552_archive → venue_553_replacements → venue_57_diagnostics → venue_58_history → venue_64_notifications`。V6.4 新增 `exchange_notification_preferences`。相邻版本回退时保留该表，旧版忽略这些过滤规则。通用服务的版本表不参与。引导和变更在事务内串行执行。标记不认识、行情来源不一致或当前版本缺失基础表时停止启动。归档版本为已停止的个人策略添加归档索引。V5.5.3 给共享的 `orders` 表补充改单关联和唯一索引。本机回退保留关联。V5.7 在计划与交易所审计表添加可空的 JSONB 诊断列，旧记录不补填，版本回退保留数据。V5.8 在 `exchange_candles` 上添加可空的 `revision` 和 `recorded_at` 以及序列版本索引。回退保留列和已有批次，旧程序追加的记录在升级后仍标记为版本未知。独立部署的通用服务使用自己的 [Alembic 迁移](../../alembic/versions/e7845639a21f_order_replacements.py)，部署时先执行 `uv run alembic upgrade head`。
 
 [组合风控与策略版本](./risk-strategy-versions.md)在 V5.5 发布后追加迁移。升级会暂停旧版未绑定版本的个人策略交易授权。回退保留规则、峰值、决策和版本记录，撤销受影响的执行授权。旧程序不会执行这些新增检查，也不会记录新的可复算信号。回退期间保持外部执行关闭，重新升级后先核实所有持仓、未结委托与历史缺口。
 
@@ -83,7 +83,7 @@ uv run --locked python scripts/verify-paper-recovery.py --previous-release --adj
 uv run --locked python scripts/check-exchange-load.py --drill exchange-drill.json --report exchange-release.json
 ```
 
-需预先准备 `postgres:17.2-alpine` 和[离线发布验收指南](./release-workbench.md#运行发布验收)列出的 V5.1、V6.1 提交。两条命令均只写新报告文件。不带两个版本参数时仅演练数据库版本回退，无法通过完整发布验收。CI 从固定提交导出旧代码，运行旧版本 API、读取原账本并重新升级。测试使用临时 PostgreSQL、随机回环端口和临时密钥。报告显式标记 `scope=offline`，不包含登录信息或具体订单。
+需预先准备 `postgres:17.2-alpine` 和[离线发布验收指南](./release-workbench.md#运行发布验收)列出的 V5.1、V6.3 提交。两条命令均只写新报告文件。不带两个版本参数时仅演练数据库版本回退，无法通过完整发布验收。CI 从固定提交导出旧代码，运行旧版本 API、读取原账本并重新升级。测试使用临时 PostgreSQL、随机回环端口和临时密钥。报告显式标记 `scope=offline`，不包含登录信息或具体订单。
 
 | 测量 | 口径 |
 | --- | --- |
@@ -94,4 +94,4 @@ uv run --locked python scripts/check-exchange-load.py --drill exchange-drill.jso
 
 现场验收使用 [JSON 模板](./acceptance.example.json) 的私有副本。保存在仓库与静态目录之外，限制读取权限。给 API 配置 `FD_VENUE_EVIDENCE_FILE` 绝对路径、`FD_EXCHANGE_TARGET` 环境代号（1–48 位小写字母、数字、短横线或下划线，首位字母或数字）及 `FD_EXCHANGE_RELEASE` 完整小写 40 位 Git SHA。匹配版本、目标、发布提交和行情来源的 `scope=target` 记录才进入“发布验收”。可在 `/venues?tab=checks` 查看或导出脱敏 JSON。文件最多 128 KiB，由受信任的运维人员维护，系统不会独立鉴定记录真伪。
 
-每一项按模板填写已完成的处置代码、UTC 秒时间戳 `at`、非空内部依据 `reference`、测量值和 `passed`。不要填写凭据或账户信息。提前确定耗时和缺口预算，模板中的零耗时上限不能通过。峰值测试至少两路并发且无错误，接管至少两个实例且无重复执行。恢复必须满足 RTO 和 RPO，未解记录、资金差异、未查证订单、回滚错误和停机后的意外写入都必须为零。超过或等于 30 天、未来时间、其他部署、缺失及超预算记录均无法通过。原有 `backup` 与 `device` 简单标志仅保留兼容展示。现场矩阵和账户恢复限制相互独立，均不会自动开启交易。
+[V6.5 现场验收和运行手册](./site-release.md)说明持续观测、容量预算、灾备核销、真机验收、处置与审批。验收页上的真机和备份项只使用与部署匹配的检查记录。旧版两个简单标志无法满足现场验收，原有账户恢复限制继续独立生效。

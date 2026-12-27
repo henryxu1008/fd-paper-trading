@@ -55,6 +55,7 @@ test("swipes require fresh confirmation and the dock preserves the chosen direct
   await context.setOffline(true);
   try {
     await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+    await expect(page.locator(".offline")).toContainText("当前离线");
     await expect(dialog).toHaveCount(0);
     await expect(preview).toBeDisabled();
     await swipe(rail, 120);

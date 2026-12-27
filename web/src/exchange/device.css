@@ -6,6 +6,13 @@
 .device-grid p, .device-page > p, .swipe-preview { font-size: 14px; line-height: 1.65; }
 .device-grid label { cursor: pointer; font-size: 14px; }
 .device-grid input { width: 19px; height: 19px; accent-color: var(--gold); }
+.device-grid small { color: var(--sub); line-height: 1.6; }
+.notification-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px 12px;
+  width: 100%; margin: 0; padding: 0; border: 0; min-width: 0; }
+.notification-filters label { min-height: 40px; flex-wrap: wrap; }
+.notification-filters .notification-quiet { grid-column: 1/-1; border-top: 1px solid var(--line); padding-top: 8px; }
+.notification-filters input[type=time] { width: 100%; min-width: 0; height: 42px; color-scheme: dark;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: inherit; padding-inline: 6px; }
 .swipe-rail { color: var(--sub); touch-action: pan-y; position: relative; user-select: none;
   -webkit-user-select: none; border-radius: 9px; background: var(--raised); border: 1px solid var(--line);
   min-height: 48px; font-size: 13px; padding: 12px 14px 12px 40px; text-align: center; margin-block: 9px; }

@@ -39,7 +39,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
   positive: boolean;
 }) {
   const t = useT();
-  const { run, stale, unavailable, busy, checking, placed } = useExchange();
+  const { run, stale, unavailable, busy, checking, lastOrderRequest } = useExchange();
   const navigate = useNavigate();
   const { search, hash } = useLocation();
   const [input, setQty] = useState("");
@@ -58,10 +58,13 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
   const [draft, setDraft] = useState(standard);
   const [swipe] = useDeviceSetting(wallet.user.id, "swipe");
   const [preview, setPreview] = useState<Prepared>();
+  // Clear only the ticket that dispatched the command. Other tabs can be
+  // recovering unrelated actions while this user is still entering a size.
   useEffect(() => {
+    if (!lastOrderRequest) return;
     setQty("");
     setAttempt(false);
-  }, [placed]);
+  }, [lastOrderRequest]);
   const { rules } = snapshot;
   const spot = product === "spot";
   const futures = product === "futures";

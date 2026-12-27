@@ -1,0 +1,133 @@
+"""Offline observations use a disposable venue and never issue an order."""
+import asyncio
+import json
+
+import pytest
+from sqlalchemy import text
+
+from fd_paper_trading.paper_exchange import observer, ops_cli, site_review, soak
+from fd_paper_trading.persistence import base
+from test_paper_exchange import venue
+
+
+def bind(monkeypatch):
+    monkeypatch.setenv("FD_EXCHANGE_TARGET", "practice-a")
+    monkeypatch.setenv("FD_EXCHANGE_RELEASE", "a" * 40)
+
+
+async def test_soak_reads_only_the_current_venue_in_read_only_snapshots(
+    venue, exchange_database_url, monkeypatch, tmp_path, capsys,
+):
+    bind(monkeypatch)
+    # Only the fixture's temporary clone is added to the normal DB guard.
+    monkeypatch.setattr(ops_cli, "is_local_paper_database", base.is_local_paper_database)
+    monkeypatch.setenv("PAPER_DATABASE_URL", exchange_database_url)
+    summary = observer.summary
+    reads = []
+
+    async def checked(db, **kwargs):
+        reads.append(await db.scalar(text("SHOW transaction_read_only")))
+        return await summary(db, **kwargs)
+
+    monkeypatch.setattr(observer, "summary", checked)
+    runtime = venue.app.state.exchange_runtime
+    path = tmp_path / "soak.json"
+    # Establish the real API lock and one worker heartbeat. No concurrent
+    # application jobs should be needed for these read-only probes.
+    await runtime.wait_for_leadership()
+    try:
+        await venue.app.state.exchange_accounting.sweep()
+        args = ["soak", "--duration-seconds", "1", "--report", str(path)]
+        assert await asyncio.to_thread(ops_cli.main, args) == 0
+        report = json.loads(path.read_text())
+        assert report["target"] == "practice-a" and report["release"] == "a" * 40
+        assert report["scope"] == "observation" and report["source"] == "local_synthetic"
+        assert report["ended"] == "duration" and "passed" not in report
+        assert report["summary"]["samples"] == len(reads) >= 2 and set(reads) == {"on"}
+        assert report["summary"]["duration_seconds"] >= 1
+        assert report["summary"]["max_gap_seconds"] >= 1
+        assert report["summary"]["errors"] == 0
+        site = dict(version=site_review.VERSION, target="practice-a", release="a" * 40, source="local_synthetic")
+        record = dict(observation=report, at=report["at"])
+        assert site_review.soak(record, site) == (False, report["summary"], report["at"])
+        assert "leader" not in report and "leader" not in report["summary"]
+        assert "postgres" not in capsys.readouterr().out + str(report)
+        # An incorrect source must not count as an observation of this venue.
+        other = tmp_path / "wrong.json"
+        assert await asyncio.to_thread(ops_cli.main, [*args[:-1], str(other), "--public-quotes"]) == 2
+        mismatch = json.loads(other.read_text())
+        assert mismatch["summary"]["errors"] == mismatch["alert_samples"]["database"] >= 2
+    finally:
+        await runtime.stop()
+
+
+def test_sampling_distinguishes_failed_work_leadership_and_lost_counter_history():
+    series = soak.Samples()
+    view = dict(leader=130001, depth=7, oldest=3, processed=980, failed=25, alerts=[])
+    series.record(view, 0, 100)
+    series.record(dict(view, depth=4, processed=989, failed=26), 5.1, 105.1)
+    series.record(dict(alerts=["database"]), 11, 111)
+    series.record(dict(view, leader=130002, processed=995, failed=26, alerts=["recovery", "queue"]), 18, 118)
+    series.record(dict(view, leader=130002, processed=0, failed=0), 23.2, 123.2)
+    series.record(dict(view, leader=130002, processed=3, failed=0), 28, 128)
+    assert series.summary == dict(duration_seconds=28, samples=6, max_gap_seconds=7, errors=4,
+                                  processed_checks=18, failed_checks=1, leader_changes=1,
+                                  peak_depth=7, oldest_seconds=3)
+    assert series.counts["database"] == series.counts["recovery"] == series.counts["queue"] == 1
+    assert series.counts["check_failed"] == series.counts["counter_reset"] == 1
+    assert series.changes[-1] == dict(elapsed_seconds=28, alerts=())
+    # Sleep or a wall clock jump does not falsely extend monotonic coverage.
+    series.record(view, 33, 200)
+    assert series.summary["duration_seconds"] == 33 and series.summary["max_gap_seconds"] == 72
+    assert series.counts["clock"] == 1
+
+
+async def test_interruption_preserves_redacted_incomplete_evidence_without_overwriting(monkeypatch, tmp_path):
+    path = tmp_path / "partial.json"
+    started = asyncio.Event()
+
+    async def sample(*args, **kwargs):
+        started.set()
+        return dict(alerts=["database", "private"], leader=1234567, detail="private")
+
+    monkeypatch.setattr(observer, "poll", sample)
+    settings = dict(target="practice-a", release="a" * 40, path=path, duration=300, interval=5)
+    task = asyncio.create_task(soak.observe(None, "local_synthetic", **settings))
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    saved = path.read_text()
+    report = json.loads(saved)
+    assert report["ended"] == "interrupted" and report["summary"]["errors"] == 1
+    assert "1234567" not in saved and "private" not in saved
+    with pytest.raises(FileExistsError):
+        await soak.observe(None, "local_synthetic", **settings)
+    assert path.read_text() == saved
+
+
+def test_sampling_bounds_repeated_alerts():
+    series = soak.Samples()
+    for i in range(100):
+        series.record(dict(alerts=["database"] if i % 2 else ["database", "scheduler"]), i, i)
+    assert len(series.changes) == 64 and series.omitted == 36
+    assert series.summary["errors"] == 100 and series.counts["scheduler"] == 50
+
+
+def test_soak_requires_a_bound_target_and_valid_sampling_options(monkeypatch, tmp_path):
+    monkeypatch.setenv("PAPER_DATABASE_URL", "postgresql+asyncpg://127.0.0.1:1/paper_trading_local")
+    monkeypatch.delenv("FD_EXCHANGE_TARGET", raising=False)
+    monkeypatch.delenv("FD_EXCHANGE_RELEASE", raising=False)
+    path = tmp_path / "report"
+    args = ["soak", "--report", str(path)]
+    with pytest.raises(SystemExit, match="2"):
+        ops_cli.main(args)
+    bind(monkeypatch)
+    for flags in (["--once"], ["--confirm-rollback"], ["--metrics-port", "8000"],
+                  ["--duration-seconds", "0"], ["--duration-seconds", "2592001"],
+                  ["--interval-seconds", "61"], ["--duration-seconds", "2", "--interval-seconds", "3"]):
+        with pytest.raises(SystemExit, match="2"):
+            ops_cli.main(args + flags)
+    with pytest.raises(SystemExit, match="2"):
+        ops_cli.main(["observe", "--report", str(path)])
+    assert not path.exists()

@@ -2,21 +2,22 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { isAxiosError } from "axios";
-import { IconRefresh, IconX } from "@tabler/icons-react";
+import { IconX } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { backoffDelay } from "../realtime/useRealtime";
 import { useAuth } from "../store/auth";
 import { localError, useT } from "./language";
 import { automationEvent } from "./strategyLabels";
-import { useVenueConnection } from "./connection";
+import { PendingResult } from "./PendingResult";
+import { canCoordinate, exclusive, isCurrent, release, reserve, useReceipt, validResult, type Receipt } from "./pendingCommand";
+import { disconnected, useVenueConnection } from "./connection";
 import { intervals, type Action, type Interval, type Portfolio, type Result, type Snapshot } from "./types";
 
 const base = "/exchange";
 const walletKey = ["exchange", "portfolio"];
-const pendingKey = "fd-exchange-pending-v1";
-type Pending = { request_id: string; owner: string; action: Action };
 interface ExchangeData {
   streaming: boolean;
+  offline: boolean;
   snapshot?: Snapshot;
   timeframe: Interval;
   portfolio?: Portfolio;
@@ -30,6 +31,7 @@ interface ExchangeData {
   checking: boolean;
   actionError?: string;
   placed?: Result;
+  lastOrderRequest?: string;
   run: (action: Action) => Promise<boolean>;
   refresh: () => void;
 }
@@ -41,17 +43,7 @@ export function useExchange() {
   return state;
 }
 
-function readPending(owner: string): Pending | null {
-  try {
-    const value = JSON.parse(sessionStorage.getItem(pendingKey + owner) || "null");
-    if (value?.request_id && value.owner === owner &&
-      ["place", "close", "cancel", "protect", "margin", "asset", "copy_start", "copy_control",
-        "strategy_start", "strategy_publish", "strategy_unpublish", "trader_copy", "bot_start"].includes(value.action?.action)) return value;
-  } catch { /* An invalid record cannot be sent. */ }
-  return null;
-}
-
-async function send({ request_id, action }: Pending) {
+async function send(request_id: string, action: Action) {
   const url = action.action === "asset" ? "/assets" :
     action.action === "strategy_start" ? "/strategies" :
     action.action === "bot_start" ? "/bots" :
@@ -65,10 +57,14 @@ async function send({ request_id, action }: Pending) {
   return (await api.post<Result>(base + url, { ...payload, request_id }, { timeout: 10000 })).data;
 }
 
-function latestAccount(current: Portfolio | undefined, next: Portfolio) {
+export function latestAccount(current: Portfolio | undefined, next: Portfolio) {
   if (!current || next.user.id !== current.user.id) return next;
   const diff = (next.sequence ?? 0) - (current.sequence ?? 0);
-  return diff < 0 || (!diff && next.time < current.time) ? current : next;
+  const [latest, other] = diff < 0 || (!diff && next.time < current.time) ? [current, next] : [next, current];
+  // Inbox preferences change independently of the wallet's ledger sequence.
+  // Keep the selected arrival and unread watermark from the same projection.
+  return (other.inbox?.preferences?.revision ?? -1) > (latest.inbox?.preferences?.revision ?? -1)
+    ? { ...latest, inbox: other.inbox } : latest;
 }
 
 function useStream(symbol: string | undefined, timeframe: Interval, token: string | null,
@@ -173,19 +169,21 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
       return latestAccount(client.getQueryData<Portfolio>(walletKey), next);
     },
   });
-  const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
   const [placed, setPlaced] = useState<Result>();
+  const [lastOrderRequest, setLastOrderRequest] = useState<string>();
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
-  const running = useRef(false);
+  const running = useRef<Receipt>();
   const owner = token ? account.data?.user.id : undefined;
-  const unknown = !!(pending && pending.owner === owner);
+  const pending = useReceipt(owner);
   const syncing = link.offline || market.dataUpdatedAt < link.resumed;
   const stale = syncing || market.isError || market.isPlaceholderData || market.isPaused || !market.data;
   const missingPair = isAxiosError(market.error) && market.error.response?.status === 404;
   const marketFailed = !missingPair && (syncing || market.isError || market.isPaused);
   const walletFailed = !!token && (link.offline || account.dataUpdatedAt < link.resumed || account.isError || account.isPaused);
-  const unavailable = walletFailed || (!!token && !account.data);
+  const readBlocked = walletFailed || (!!token && !account.data);
+  const noLock = !!token && !canCoordinate();
+  const unavailable = readBlocked || noLock;
   const refresh = () => {
     void market.refetch();
     if (token) void client.invalidateQueries({ queryKey: walletKey });
@@ -197,77 +195,94 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [notice]);
   useEffect(() => {
-    if (!token) {
-      client.removeQueries({ queryKey: walletKey });
-      setNotice(null);
-      setPlaced(undefined);
-    }
-  }, [token, client]);
+    if (!token) client.removeQueries({ queryKey: walletKey });
+    setNotice(null);
+    setPlaced(undefined);
+    setLastOrderRequest(undefined);
+    running.current = undefined;
+    setBusy(false);
+  }, [token, client, owner]);
 
-  useEffect(() => {
-    setPending(owner ? readPending(owner) : null);
-  }, [owner]);
-
-  function clearPending(id: string) {
-    sessionStorage.removeItem(pendingKey + id);
-    setPending(null);
+  function sameAccount(row: Receipt) {
+    return token && token === useAuth.getState().token &&
+      row.owner === client.getQueryData<Portfolio>(walletKey)?.user.id;
   }
 
-  async function submit(command: Pending, retry = false) {
-    if (unavailable || link.offline || running.current || command.owner !== owner) return false;
-    running.current = true;
-    setBusy(true);
-    setNotice(null);
-    try {
-      sessionStorage.setItem(pendingKey + command.owner, JSON.stringify(command));
-      const result = await send(command);
-      clearPending(command.owner);
-      if (useAuth.getState().token === token) {
-        if (command.action.action === "place") setPlaced(result);
-        const message = result.replayed ? t("已核实原记录", "Original order confirmed") :
-          automationEvent(result.event, result.execution?.origin, t) + t("成功", " · Done");
-        const rest = result.execution?.remaining;
-        const extra = rest && Number(rest) > 0 ? " · " + (result.execution?.resting ? t("剩余挂单 ", "Resting ") :
-          result.event === "PARTIAL_CLOSE" ? t("剩余持仓 ", "Still open ") : t("未成交已取消 ", "Unfilled, cancelled ")) + rest : "";
-        setNotice({ text: message + extra, error: false });
-        await client.invalidateQueries({ queryKey: walletKey });
-      }
-      return true;
-    } catch (err) {
-      const status = isAxiosError(err) ? err.response?.status : undefined;
-      if (status && status < 500 && !(retry && [401, 408, 429].includes(status))) {
-        clearPending(command.owner);
-        setNotice({ text: localError(err, t), error: true });
-      } else {
-        setPending(command);
-      }
-      refresh();
-      return false;
-    } finally {
-      running.current = false;
-      setBusy(false);
+  function finish(row: Receipt, result: Result | null) {
+    if (!sameAccount(row) || !isCurrent(row)) return;
+    release(row);
+    if (row.kind === "place" && result) setPlaced(result);
+    if (!result) {
+      setNotice({ text: t("已解除待核对状态，请留意后续流水。", "Pending check cleared. Monitor your ledger."), error: false });
+    } else {
+      const message = result.replayed ? t("已核实原记录", "Original order confirmed") :
+        automationEvent(result.event, result.execution?.origin, t) + t("成功", " · Done");
+      const rest = result.execution?.remaining;
+      const extra = rest && Number(rest) > 0 ? " · " + (result.execution?.resting ? t("剩余挂单 ", "Resting ") :
+        result.event === "PARTIAL_CLOSE" ? t("剩余持仓 ", "Still open ") : t("未成交已取消 ", "Unfilled, cancelled ")) + rest : "";
+      setNotice({ text: message + extra, error: false });
     }
+    // A slow account refresh must not keep the command lock after releasing its selector.
+    void client.invalidateQueries({ queryKey: walletKey });
   }
 
   const run = async (action: Action) => {
     const needsQuote = action.action === "place" || "quoted_at" in action;
-    if (!owner || unknown || unavailable || (stale && needsQuote)) return false;
-    return submit({ owner, request_id: crypto.randomUUID(), action });
+    if (!owner || running.current || pending || unavailable || (stale && needsQuote)) return false;
+    const row = { owner, request_id: crypto.randomUUID(), kind: action.action };
+    running.current = row;
+    setBusy(true);
+    setNotice(null);
+    try {
+      return await exclusive(owner, async () => {
+        if (running.current !== row || !sameAccount(row) || disconnected() || !reserve(row)) return false;
+        try {
+          if (row.kind === "place") setLastOrderRequest(row.request_id);
+          const result = await send(row.request_id, action);
+          if (!sameAccount(row)) return false;
+          // A proxy can return 200 with an empty or truncated response.
+          if (!validResult(result)) return false;
+          finish(row, result);
+          return true;
+        } catch (err) {
+          const status = isAxiosError(err) ? err.response?.status : undefined;
+          if (sameAccount(row)) {
+            // Never clear an ambiguous timeout, even if the proxy used 408.
+            if (status && status >= 400 && status < 500 && status !== 408 && isCurrent(row)) {
+              release(row);
+              setNotice({ text: localError(err, t), error: true });
+            }
+            refresh();
+          }
+          return false;
+        }
+      });
+    } catch {
+      if (sameAccount(row)) setNotice({ text: t("无法记录请求编号，操作未发送。请检查浏览器存储权限。",
+        "Could not save the request ID. Nothing sent. Check browser storage permissions."), error: true });
+      return false;
+    } finally {
+      if (running.current === row) {
+        running.current = undefined;
+        setBusy(false);
+      }
+    }
   };
 
   return <Context.Provider value={{
     snapshot: market.data, timeframe, portfolio: token ? account.data : undefined, signedIn: !!token,
-    busy: busy || unknown, checking: unknown && !busy, placed,
+    busy: busy || !!pending, checking: !!pending && !busy, placed, lastOrderRequest, offline: link.offline,
     actionError: notice?.error ? notice.text : undefined,
     streaming, stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,
   }}>
     {children}
-    {unknown && pending && <div className="ex-alert" role="alert">
-      {t("上次操作结果待确认。重试将使用原请求编号。", "Result not confirmed. Retrying uses the same request ID.")}
-      <button disabled={busy || unavailable} onClick={() => void submit(pending, true)}><IconRefresh size={16} />{t("重试", "Retry")}</button>
-      <button disabled={busy} onClick={() => clearPending(pending.owner)}>{t("已核对流水", "Ledger checked")}</button>
+    {noLock && <div className="ex-alert" role="alert">
+      {t("浏览器无法协调多个窗口，已暂停模拟操作。请更新浏览器或系统 WebView，仍可查询原请求。",
+        "Paper commands paused. Update the browser or WebView to support cross-tab locks. Receipt lookup is still available.")}
     </div>}
-    {notice && <div className={"notice " + (notice.error ? "negative" : "")} role={notice.error ? "alert" : "status"}>
+    {pending && !busy && <PendingResult key={pending.request_id} receipt={pending}
+      unavailable={readBlocked} resumed={link.resumed} finish={result => finish(pending, result)} />}
+    {notice && !pending && <div className={"notice " + (notice.error ? "negative" : "")} role={notice.error ? "alert" : "status"}>
       {notice.text}
       <button onClick={() => setNotice(null)} aria-label={t("关闭", "Close")}><IconX size={17} /></button>
     </div>}

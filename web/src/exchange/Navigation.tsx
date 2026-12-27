@@ -5,7 +5,8 @@ import { useExchange } from "./data";
 import { notifyDevice } from "./device";
 import { useT } from "./language";
 import { messageTitle } from "./messageFormat";
-import type { Portfolio } from "./types";
+import type { Arrival } from "./types";
+import { useAuth } from "../store/auth";
 
 function Badge() {
   const { portfolio } = useExchange();
@@ -42,25 +43,32 @@ export function NewMessage() {
   const t = useT();
   const owner = portfolio?.user.id;
   const inbox = portfolio?.inbox;
-  const seen = useRef<{ owner: string; id: number }>();
-  const [item, setItem] = useState<Portfolio["inbox"]>();
+  const seen = useRef<{ owner: string; id: number; arrival?: number }>();
+  const [item, setItem] = useState<Arrival>();
   useEffect(() => {
     const prev = seen.current;
-    seen.current = owner && inbox ? { owner, id: inbox.latest_id } : undefined;
-    if (!owner || prev?.owner !== owner || !inbox?.unread || pathname === "/messages") setItem(undefined);
-    else if (inbox.latest_id > prev.id) {
-      setItem(inbox);
-      void notifyDevice(owner, t);
+    const arrival = inbox?.arrival;
+    const same = owner && prev?.owner === owner;
+    // Advance past muted and already-read messages too, even across reconnects.
+    seen.current = owner && inbox ? { owner, id: Math.max(same ? prev.id : 0, inbox.latest_id),
+      arrival: pathname === "/messages" ? undefined : arrival?.id } : undefined;
+    if (!same || !arrival || !inbox?.unread || pathname === "/messages") setItem(undefined);
+    else if (arrival.id > prev.id) {
+      setItem(arrival);
+      const token = useAuth.getState().token;
+      void notifyDevice(owner, t, { id: arrival.id, valid: () => Boolean(token && useAuth.getState().token === token
+        && seen.current?.owner === owner && seen.current.arrival === arrival.id) });
     }
   }, [owner, inbox, pathname, t]);
+  useEffect(() => () => { seen.current = undefined; }, []);
   useEffect(() => {
     if (!item) return;
     const timer = window.setTimeout(() => setItem(undefined), 5200);
     return () => window.clearTimeout(timer);
   }, [item]);
-  if (!item?.kind || !owner || seen.current?.owner !== owner || pathname === "/messages") return null;
+  if (!item?.kind || !owner || seen.current?.owner !== owner || item.id !== inbox?.arrival?.id || pathname === "/messages") return null;
   return <div className="arrival" role="status">
-    <Link to="/messages"><IconBell size={17} />{item.symbol} · {messageTitle(item.kind, t, item.origin)}</Link>
+    <Link to="/messages"><IconBell size={17} />{item.symbol} · {messageTitle(item.kind, t, item.origin ?? undefined)}</Link>
     <button aria-label={t("关闭", "Close")} onClick={() => setItem(undefined)}><IconX size={16} /></button>
   </div>;
 }

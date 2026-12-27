@@ -65,7 +65,7 @@ beforeEach(() => {
     if (path.endsWith("/review")) return { data: report };
     return { data: params.before ? { items: [], before: null } : { items: [order], before: 10 } };
   });
-  api.post.mockResolvedValue({ data: { event: "CANCEL", id: order.id } });
+  api.post.mockResolvedValue({ data: { event: "CANCEL", id: order.id, replayed: false } });
 });
 afterEach(() => {
   HTMLDialogElement.prototype.showModal = showModal;

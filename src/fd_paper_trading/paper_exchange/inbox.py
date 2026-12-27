@@ -4,13 +4,14 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import any_, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from ..errors import APIError
 from .catalogue import PAIRS, Pair
 from .market import first_crossing
 from .ledger_facts import FILLS
-from .models import Entry, Message, PriceAlert, Trade, Wallet
+from .models import Entry, Message, NotificationPreference, PriceAlert, Trade, Wallet
 from .rules import number, threshold
 from .tape import SYNTHETIC, Frame, session_open
 
@@ -139,21 +140,69 @@ async def advance(exchange: "Exchange", now: int) -> None:
             alert.checked_at = until
 
 
+def preferences(row: NotificationPreference | None) -> dict:
+    if row is None:
+        return dict(revision=0, categories=["trade", "price", "risk", "option"], quiet_start=None, quiet_end=None)
+    return dict(revision=row.revision, categories=row.categories, quiet_start=row.quiet_start, quiet_end=row.quiet_end)
+
+
+async def save_preferences(exchange: "Exchange", *, owner: UUID, revision: int, categories: list[str],
+                           quiet_start: int | None, quiet_end: int | None) -> dict:
+    if owner != exchange.user_id:
+        raise APIError("account_changed", "Reload the active account", 409)
+    if (len(categories) != len(set(categories)) or (quiet_start is None) != (quiet_end is None)
+            or quiet_start is not None and quiet_start == quiet_end):
+        raise APIError("invalid_preferences", "Use unique categories and a valid UTC time range")
+    # Both the first write and all subsequent updates compare a version in SQL.
+    # Editing preferences must never create a wallet or acquire its trading lock.
+    values = dict(revision=revision + 1, categories=categories, quiet_start=quiet_start, quiet_end=quiet_end)
+    table = NotificationPreference
+    if revision == 0:
+        stmt = insert(table).values(user_id=owner, **values).on_conflict_do_nothing()
+    else:
+        stmt = update(table).where(table.user_id == owner, table.revision == revision).values(**values)
+    if (await exchange.session.scalar(stmt.returning(table.revision))) is None:
+        raise APIError("preferences_changed", "Reload the latest notification preferences", 409)
+    await exchange.session.commit()
+    return values
+
+
+def _outside_quiet(minutes):
+    # Minutes since midnight UTC on the venue clock, including overnight intervals.
+    start, end = NotificationPreference.quiet_start, NotificationPreference.quiet_end
+    return or_(start.is_(None), (minutes - start + 1440) % 1440 >= (end - start + 1440) % 1440)
+
+
 async def summary(exchange: "Exchange") -> dict:
     user = exchange.user_id
-    unread = select(func.count()).select_from(Message).where(
-        Message.user_id == user, Message.read_at.is_(None)).scalar_subquery()
+    pref = NotificationPreference
+    # Select the newest eligible unread event across the entire batch. A later
+    # muted fill must not hide a risk warning in the same stream update.
+    allowed = (or_(pref.user_id.is_(None), Message.category == any_(pref.categories))
+               & _outside_quiet((Message.occurred_at // 60) % 1440)
+               & _outside_quiet(exchange.clock() // 60 % 1440))
+    unread = select(
+        func.count().label("total"), func.max(Message.id).filter(allowed).label("arrival_id"),
+    ).select_from(Message).outerjoin(pref, pref.user_id == user).where(
+        Message.user_id == user, Message.read_at.is_(None)).cte()
     count = select(func.count()).select_from(PriceAlert).where(PriceAlert.user_id == user).scalar_subquery()
     last = select(Message.id, Message.kind, Message.detail["symbol"].astext.label("symbol"),
                   Message.detail["origin"].astext.label("origin")).where(
         Message.user_id == user).order_by(Message.id.desc()).limit(1).cte()
     row = (await exchange.session.execute(select(
-        unread.label("unread"), count.label("alerts"),
+        unread.c.total.label("unread"), count.label("alerts"),
         func.coalesce(select(last.c.id).scalar_subquery(), 0).label("latest_id"),
         select(last.c.kind).scalar_subquery().label("kind"), select(last.c.symbol).scalar_subquery().label("symbol"),
         select(last.c.origin).scalar_subquery().label("origin"),
-    ))).mappings().one()
+        pref, unread.c.arrival_id, Message.kind.label("arrival_kind"),
+        Message.detail["symbol"].astext.label("arrival_symbol"), Message.detail["origin"].astext.label("arrival_origin"),
+    ).select_from(unread).outerjoin(pref, pref.user_id == user)
+        .outerjoin(Message, Message.id == unread.c.arrival_id))).mappings().one()
     result = dict(row)
+    result["preferences"] = preferences(result.pop("NotificationPreference"))
+    result["arrival"] = {k: result.pop("arrival_" + k) for k in ("id", "kind", "symbol", "origin")}
+    if result["arrival"]["id"] is None:
+        result["arrival"] = None
     if result.get("origin") is None:
         result.pop("origin", None)
     return result

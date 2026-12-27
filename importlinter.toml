@@ -42,6 +42,7 @@ source_modules = [
     "fd_paper_trading.paper_exchange.order_center",
     "fd_paper_trading.paper_exchange.order_index",
     "fd_paper_trading.paper_exchange.order_evidence",
+    "fd_paper_trading.paper_exchange.command_receipts",
     "fd_paper_trading.paper_exchange.execution_diagnostics",
     "fd_paper_trading.paper_exchange.strategy_attribution",
 ]
@@ -101,3 +102,20 @@ forbidden_modules = [
     "httpx", "aiohttp", "pybotters",
 ]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Target release decisions cannot depend on a database, transport or trading service"
+type = "forbidden"
+source_modules = [
+    "fd_paper_trading.paper_exchange.acceptance",
+    "fd_paper_trading.paper_exchange.site_review",
+    "fd_paper_trading.paper_exchange.release_check",
+]
+forbidden_modules = [
+    "fd_paper_trading.persistence", "fd_paper_trading.api",
+    "fd_paper_trading.paper_exchange.service",
+    "fd_paper_trading.paper_exchange.venue_control",
+    "fd_paper_trading.paper_exchange.venue_client",
+    "fd_paper_trading.paper_exchange.observer",
+    "sqlalchemy", "fastapi", "httpx", "aiohttp", "pybotters",
+]

@@ -258,7 +258,7 @@ function FloatingHelp({ open }: { open: () => void }) {
 export default function Shell() {
   const t = useT();
   const { lang } = useLanguage();
-  const { marketFailed, walletFailed, refresh, snapshot, streaming } = useExchange();
+  const { marketFailed, walletFailed, refresh, snapshot, streaming, offline } = useExchange();
   const connections = useMatch(pages.connections);
   const live = !!useMatch(pages.venues);
   const center = !!useMatch(pages.orderCenter);
@@ -287,9 +287,11 @@ export default function Shell() {
         t("离线行情 · 可回放", "Offline · Replayable prices")}</span>
       <b>{t("仅模拟成交", "Simulated fills only")}</b>
     </div>}
-    {((!connections && !live && !center && marketFailed) || walletFailed) &&
-      <div className="offline" role="status">{t("同步中，暂时无法下单", "Syncing. Trading temporarily unavailable.")}
-        <button onClick={refresh}>{t("刷新", "Refresh")}</button></div>}
+    {(offline || (!connections && !live && !center && marketFailed) || walletFailed) &&
+      <div className="offline" role="status">{offline
+        ? t("当前离线，暂停提交。联网后将核对原请求。", "Offline. Submissions paused. Pending results will be checked on reconnect.")
+        : t("同步中，暂时无法下单", "Syncing. Trading temporarily unavailable.")}
+        {!offline && <button onClick={refresh}>{t("刷新", "Refresh")}</button>}</div>}
     <main><Outlet /></main>
     {!live && !center && <Footer onHelp={showHelp} />}
     <MobileDock />
