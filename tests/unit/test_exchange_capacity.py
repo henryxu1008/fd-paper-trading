@@ -5,6 +5,21 @@ from uuid import uuid4
 
 import pytest
 
+from fd_paper_trading.config import Settings
+
+
+def test_paper_pool_reuses_burst_connections_without_overriding_config(monkeypatch):
+    for name in ("DB_POOL_SIZE", "DB_MAX_OVERFLOW"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    base = Settings(_env_file=None)
+    venue = base.for_paper_exchange()
+    assert (base.db_pool_size, base.db_max_overflow) == (10, 20)
+    assert (venue.db_pool_size, venue.db_max_overflow) == (30, 0)
+    for overrides in (dict(db_pool_size=5), dict(db_max_overflow=0), dict(db_pool_size=4, db_max_overflow=2)):
+        configured = Settings(_env_file=None, **overrides)
+        assert configured.for_paper_exchange() is configured
+
 
 @pytest.fixture
 def capacity(monkeypatch):
@@ -53,6 +68,18 @@ def test_budget_and_percentiles(capacity):
     assert distribution(list(range(100, 0, -1))) == {"count": 100, "p50_ms": 50, "p95_ms": 95, "p99_ms": 99}
     p = capacity.PROFILES["soak"]
     assert (p.enrolled, p.active, p.streams, p.period_seconds * p.rounds) == (1000, 100, 500, 1800)
+
+
+def test_frame_validation_keys_on_all_received_bytes_and_includes_the_final_stall(capacity):
+    valid = '{"market":{"time":10}}'
+    capacity.public_tick.cache_clear()
+    assert capacity.public_tick(valid) == capacity.public_tick(valid) == 10
+    assert capacity.public_tick.cache_info().hits == 1
+    with pytest.raises(RuntimeError, match="unexpected public frame"):
+        capacity.public_tick('{"market":{"time":10},"account":{}}')
+    sub = capacity.Subscription()
+    sub.max_stall, sub.updated = 3, 100
+    assert sub.stall(115) == 15
 
 
 def test_reconcile_owner_request_order_and_sequence_even_if_totals_match(capacity):

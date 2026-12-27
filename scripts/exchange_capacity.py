@@ -11,6 +11,7 @@ import sys
 from collections import Counter
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 from time import perf_counter, process_time
 
@@ -46,6 +47,7 @@ class Monitor:
     def __init__(self, app):
         self.app = app
         self.peak_orders = self.orders = self.peak_pool = self.queries = 0
+        self.connects = 0
         self.slow = Counter()
         self.elapsed = self.longest = 0
 
@@ -64,6 +66,9 @@ class Monitor:
         context.probe_start = perf_counter()
         self.peak_pool = max(self.peak_pool, conn.engine.pool.checkedout())
 
+    def connected(self, connection, record):
+        self.connects += 1
+
     def after(self, conn, cursor, statement, params, context, many):
         ms = (perf_counter() - context.probe_start) * 1000
         self.queries += 1
@@ -75,16 +80,18 @@ class Monitor:
 
     @contextmanager
     def observe(self, engine):
+        event.listen(engine, "connect", self.connected)
         event.listen(engine, "before_cursor_execute", self.before)
         event.listen(engine, "after_cursor_execute", self.after)
         try:
             yield
         finally:
+            event.remove(engine, "connect", self.connected)
             event.remove(engine, "before_cursor_execute", self.before)
             event.remove(engine, "after_cursor_execute", self.after)
 
     def stats(self):
-        return dict(statements=self.queries, peak_connections=self.peak_pool,
+        return dict(statements=self.queries, peak_connections=self.peak_pool, new_connections=self.connects,
                     mean_ms=round(self.elapsed / self.queries, 2), max_ms=round(self.longest, 2),
                     slow_100ms=sum(self.slow.values()), slow_by_table=dict(self.slow))
 
@@ -115,6 +122,15 @@ async def loopback(monitor):
             await task
 
 
+@lru_cache(maxsize=2)
+def public_tick(frame):
+    # All 500 sockets still read and compare every byte. Avoid parsing the same
+    # 240 candles 500 times on the server's event loop inside the load driver.
+    payload = orjson.loads(frame)
+    require(payload.keys() == {"market"}, "unexpected public frame")
+    return payload["market"]["time"]
+
+
 class Subscription:
     def __init__(self):
         self.ready = asyncio.Event()
@@ -129,10 +145,8 @@ class Subscription:
             await ws.send_json({"type": "subscribe"})
             last = perf_counter()
             while True:
-                payload = orjson.loads(await ws.receive_str(timeout=15))
+                tick = public_tick(await ws.receive_str(timeout=15))
                 now = perf_counter()
-                require(payload.keys() == {"market"}, "unexpected public frame")
-                tick = payload["market"]["time"]
                 require(tick >= self.last_tick, "regressing market")
                 if started.is_set():
                     self.frames += 1
@@ -173,7 +187,8 @@ async def exercise(state, client, profile, monitor, people):
                     await asyncio.sleep(max(0.01, remaining))
                 if index == 0 or (index + 1) % 5 == 0:
                     print(f"Round {index + 1}/{profile.rounds}, {sum(s.frames for s in subscriptions)} frames, "
-                          f"peak placements {monitor.peak_orders}, late rounds {late}",
+                          f"peak placements {monitor.peak_orders}, late rounds {late}, "
+                          f"max place {max(workload.samples['place']):.0f} ms, new connections {monitor.connects}",
                           file=sys.stderr, flush=True)
         end = perf_counter()
         seconds, cpu_seconds = end - start, process_time() - cpu

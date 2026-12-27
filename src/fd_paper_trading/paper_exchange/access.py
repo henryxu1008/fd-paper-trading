@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import Request
 from sqlalchemy import BigInteger, ForeignKey, Numeric, String, UniqueConstraint, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, lazyload, mapped_column
+from sqlalchemy.orm import Mapped, joinedload, lazyload, mapped_column, raiseload
 
 from ..errors import APIError
 from ..auth.security import verify_password
@@ -99,17 +99,33 @@ def live(instance: UUID):
     return (Login.instance == instance, Login.expires_at > now())
 
 
-async def valid(db: AsyncSession, instance: UUID, uid: UUID, sid: UUID, *, touch=False) -> bool:
-    match = (Login.id == sid, Login.user_id == uid, *live(instance))
-    last = await db.scalar(select(Login.last_seen).where(*match))
-    if last is None:
-        return False
-    # Only the initial authentication check may touch activity, before any writes.
-    if touch and last <= now() - 60:
-        result = await db.execute(update(Login).where(*match).values(last_seen=now()))
-        await db.commit()
-        return bool(result.rowcount)
-    return True
+def _session(instance: UUID, uid: UUID, sid: UUID):
+    return Login.id == sid, Login.user_id == uid, *live(instance)
+
+
+async def valid(db: AsyncSession, instance: UUID, uid: UUID, sid: UUID) -> bool:
+    """Recheck a grant without touching activity or committing the caller's transaction."""
+    return await db.scalar(select(Login.id).where(*_session(instance, uid, sid))) is not None
+
+
+async def session_user(db: AsyncSession, instance: UUID, uid: UUID, sid: UUID) -> User | None:
+    """Read the live session, owner and group limits in the same statement."""
+    # Only the initial check can commit a touch. Never load classic accounts,
+    # strategies or API token collections on an exchange HTTP/WS request.
+    query = (select(User, Login.last_seen).join(Login, Login.user_id == User.id)
+             .options(joinedload(User.group), raiseload("*")).execution_options(populate_existing=True))
+    row = (await db.execute(query.where(*_session(instance, uid, sid)))).one_or_none()
+    if row is None:
+        return None
+    user, last = row
+    if last > now() - 60:
+        return user
+    await db.execute(update(Login).where(*_session(instance, uid, sid), Login.last_seen == last)
+                     .values(last_seen=now()))
+    await db.commit()
+    # The session can be revoked or another tab can touch it while waiting.
+    # Re-read both the session and its owner with a fresh expiry check.
+    return await db.scalar(query.where(*_session(instance, uid, sid)))
 
 
 async def locked_user(db: AsyncSession, uid: UUID) -> User | None:

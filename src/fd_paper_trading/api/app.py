@@ -98,6 +98,8 @@ def create_app(
     if paper_exchange and not paper_only:
         raise ValueError("The practice exchange requires local paper-only mode")
     settings = get_settings()
+    if paper_exchange:
+        settings = settings.for_paper_exchange()
     url = database_url or settings.database_url
 
     # MCP's streamable-HTTP session manager needs its own lifespan; compose

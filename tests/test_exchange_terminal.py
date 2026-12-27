@@ -220,10 +220,10 @@ async def test_account_queries_are_bounded_by_populated_sections(venue, monkeypa
         queries.clear()
         socket = SimpleNamespace(app=v.app, state=SimpleNamespace())
         assert await routes.stream_identity(socket, v.auth["Authorization"].split()[1]) == (owner, 17)
-        assert len(queries) <= 2  # live session, active owner + group limits
+        assert len(queries) == 1  # live session, active owner + group limits
         queries.clear()
         assert await wallet(v) == first
-        assert len(queries) <= 6  # authentication + empty projection + history
+        assert len(queries) <= 5  # authentication + empty projection + history
         await submit(v, order())
         queries.clear()
         changed = await feed.account(owner, NOW + 2)

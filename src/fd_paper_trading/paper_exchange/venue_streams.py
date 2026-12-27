@@ -5,8 +5,8 @@ from time import monotonic
 
 from . import access
 from .venue_errors import VenueError, require
-from .venue_refresh import sources
-from .venue_subscription import live_status, sandbox_status
+from .venue_refresh import Source, sources
+from .venue_subscription import Subscription, live_status, sandbox_status
 
 __all__ = ["Stream", "Streams", "live_status", "sandbox_status"]
 
@@ -156,7 +156,11 @@ class Streams:
         failures = sum(w.status()["phase"] in ("delayed", "retrying") for w in self.workers.values())
         return len(wanted), failures
 
-    def status(self, key):
+    def status(self, key: Subscription):
+        # Older callers pass a reconciliation source. Dataclass equality
+        # distinguishes it from the subscription used to key workers.
+        if isinstance(key, Source):
+            key = key.subscription
         worker = self.workers.get(key)
         if worker and self.runtime.leader and not worker.task.done():
             return worker.status()

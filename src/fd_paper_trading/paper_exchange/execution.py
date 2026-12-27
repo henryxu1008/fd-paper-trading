@@ -5,9 +5,13 @@ from uuid import UUID
 
 from ..errors import APIError
 from .connections import SandboxOrders
+from .order_receipts import TERMINAL, merge_receipt
 from .review import orders
 from .service import Exchange
 from .venue_adapter import Venue
+
+# Keep existing Python consumers on the same receipt rules as both adapters.
+__all__ = ["LocalOrders", "OrderExecution", "TERMINAL", "Venue", "merge_receipt", "orders_for"]
 
 
 class OrderExecution(Protocol):

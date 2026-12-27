@@ -40,6 +40,13 @@ def order(a):
     )
 
 
+def test_execution_receipt_aliases_use_the_shared_validation_rules():
+    from fd_paper_trading.paper_exchange import execution, order_receipts
+
+    assert execution.TERMINAL is order_receipts.TERMINAL
+    assert execution.merge_receipt is order_receipts.merge_receipt
+
+
 def test_read_only_directory_tracks_only_the_current_owners_identity_and_reader_availability(configure, monkeypatch):
     owner = uuid4()
     first = entry(owner, id="desk", site="us", write_env="FD_FIXTURE_WRITER")
@@ -143,6 +150,7 @@ def test_live_stream_status_cannot_cross_owner_key_generation_or_environment():
         status=lambda: {"phase": "live"}, task=SimpleNamespace(done=lambda: False),
     )
     assert live_status(state, a)["phase"] == "live"
+    assert runtime.streams.status(source) == live_status(state, a)
     for replacement in (dict(owner=uuid4()), dict(key_id=lambda: "next"), dict(binding="other")):
         other = SimpleNamespace(**(vars(a) | replacement))
         with pytest.raises(VenueError, match="stale"):
@@ -152,6 +160,7 @@ def test_live_stream_status_cannot_cross_owner_key_generation_or_environment():
     assert sandbox_status(state, a.owner, conn)["phase"] == "stopped"
     runtime.leader = False
     assert live_status(state, a)["phase"] == "stopped"
+    assert runtime.streams.status(source)["phase"] == "stopped"
 
 
 def test_both_native_legs_apply_the_same_instrument_tick_and_capabilities():

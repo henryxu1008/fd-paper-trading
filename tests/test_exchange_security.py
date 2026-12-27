@@ -6,10 +6,11 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 
 from fd_paper_trading.api.routes.ws import stream_identity
-from fd_paper_trading.paper_exchange.access import AdminAudit, Recovery
+from fd_paper_trading.paper_exchange import access
+from fd_paper_trading.paper_exchange.access import AdminAudit, Login, Recovery
 from fd_paper_trading.paper_exchange.account_lifecycle import set_admin
 from fd_paper_trading.paper_exchange.admin_cli import change
 from test_paper_exchange import BASE, user, venue, wallet
@@ -73,6 +74,35 @@ async def test_session_ownership_logout_and_stream_revocation(venue):
     assert (await v.client.post(SEC + "/logout", headers=v.auth)).status_code == 204
     await profile(v, v.auth, 401)
     await profile(v, stranger)
+
+
+async def test_simultaneous_activity_and_revocation_during_session_refresh(venue, monkeypatch):
+    state = venue.app.state
+    uid = UUID((await wallet(venue))["user"]["id"])
+    sid = UUID(next(s["id"] for s in (await profile(venue, venue.auth))["sessions"] if s["current"]))
+    now = access.now()
+    monkeypatch.setattr(access, "now", lambda: now)
+
+    async def age():
+        async with state.db.session_factory.begin() as db:
+            await db.execute(update(Login).where(Login.id == sid).values(last_seen=now - 60))
+
+    await age()
+    await asyncio.gather(*(wallet(venue) for _ in range(4)))
+    async with state.db.session_factory() as db:
+        assert (await db.get(Login, sid)).last_seen == now
+    await age()
+    async with state.db.session_factory() as db:
+        commit = db.commit
+
+        async def revoke_after_touch():
+            await commit()
+            async with state.db.session_factory.begin() as other:
+                await other.execute(delete(Login).where(Login.id == sid))
+
+        monkeypatch.setattr(db, "commit", revoke_after_touch)
+        assert await access.session_user(db, state.exchange_instance, uid, sid) is None
+    await profile(venue, venue.auth, 401)
 
 
 async def test_recovery_is_secret_single_use_and_revokes_sessions_and_tokens(venue):

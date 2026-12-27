@@ -103,7 +103,8 @@ class Workload:
                 data = await response.json()
                 if response.status != 200:
                     code = data.get("error", {}).get("code", "unknown")
-                    raise RuntimeError(f"{name} HTTP {response.status} ({code})")
+                    elapsed = (perf_counter() - start) * 1000
+                    raise RuntimeError(f"{name} HTTP {response.status} ({code}) after {elapsed:.0f} ms")
                 self.samples[name].append((perf_counter() - start) * 1000)
                 return data
         finally:
