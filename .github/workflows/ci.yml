@@ -102,10 +102,11 @@ jobs:
         run: uv run python scripts/check_contract_drift.py --check
       - name: Prove the drift gate can fail
         run: uv run python scripts/check_contract_drift.py --selfcheck
-      - name: Run backend tests
+      - name: Run backend tests with isolated PostgreSQL clones
         env:
+          FD_EXCHANGE_TEST_REQUIRED: '1'
           FD_EXCHANGE_TEST_URL: postgresql+asyncpg://postgres:ephemeral-test-only@127.0.0.1:${{ job.services.exchange-db.ports[5432] }}/paper_trading_local
-        run: uv run pytest -ra
+        run: uv run --locked pytest -ra -n 2 --max-worker-restart=0 --durations=15
       - name: Verify isolated exchange backup and restore
         run: |
           git fetch --no-tags --depth=1 origin 940205e2d1093bad5a8b625e175f2dd61c5d3e65

@@ -148,6 +148,7 @@ def confirmation(row):
                 review_id=row["review_id"], reviewed=True)
 
 
+@pytest.mark.exchange_replay
 async def test_gate_requires_each_receipt_then_fresh_statement_and_exact_interactive_review(armed):
     v = armed
     path = await simulate_restore(v)

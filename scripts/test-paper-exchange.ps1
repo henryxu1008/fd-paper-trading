@@ -1,5 +1,5 @@
 #requires -Version 7.2
-param([switch]$Browser)
+param([switch]$Browser, [ValidateRange(0, 8)][int]$Workers = 2, [switch]$Replay)
 # Use a disposable database for matching, concurrent wallet writes and settlement tests.
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -30,8 +30,10 @@ try {
   # Pick up new exchange suites without keeping a second per-feature list in this script.
   $exchangeTests = Get-ChildItem -LiteralPath 'tests', 'tests/unit' -File -Filter 'test_exchange_*.py' |
     Sort-Object FullName | Select-Object -ExpandProperty FullName
-  & $Python -m pytest tests/test_paper_exchange.py @exchangeTests --tb=short -ra
+  $selection = if ($Replay) { @('-m', 'exchange_replay') } else { @() }
+  & $Python -m pytest tests/test_paper_exchange.py @exchangeTests @selection --tb=short -ra -n $Workers --max-worker-restart=0 --durations=15
   if ($LASTEXITCODE) { throw 'Practice venue tests failed' }
+  if ($Replay -and !$Browser) { return }
   & $Python scripts/verify-paper-recovery.py
   if ($LASTEXITCODE) { throw 'Isolated archive and recovery checks failed' }
   & $Python scripts/check-exchange-load.py

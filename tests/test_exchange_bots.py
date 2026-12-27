@@ -5,6 +5,8 @@ from dataclasses import replace
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
+
 from fd_paper_trading.execution.service import RateLimiter
 from fd_paper_trading.marketdata.provider import Quote
 from fd_paper_trading.paper_exchange.leaders import STEP
@@ -202,6 +204,7 @@ async def test_grid_gap_buy_partial_sell_pause_and_restart_conserve_wallet(venue
     assert (await report(v, "/review", source="bot"))["summary"]["fills"] == 5
 
 
+@pytest.mark.exchange_replay
 async def test_dca_does_not_consume_a_due_period_until_both_clocks_reach_the_close(venue, monkeypatch):
     v = venue
     book = v.app.state.exchange_tape = TestBook()

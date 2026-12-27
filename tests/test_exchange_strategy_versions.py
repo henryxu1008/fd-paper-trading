@@ -413,10 +413,8 @@ async def grant_source(v, monkeypatch, *, cross=False, copy=False):
     class FixtureTape(SyntheticTape):
         name = "public"
 
-    # The shared paper sweeper can spend more than a signal lifetime
-    # settling other test wallets. Advance time explicitly with the fixture.
-    now = access.now()
-    monkeypatch.setattr(access, "now", lambda: now)
+    # Authorization time is advanced separately from paper replay.
+    now = v.clock.freeze_access(monkeypatch).now
     tape = FixtureTape()
     monkeypatch.setattr(v.state, "exchange_tape", tape)
     v.clock.now = now - now % tape.tick - STEP
