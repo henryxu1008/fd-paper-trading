@@ -73,8 +73,13 @@ function OrderDetail({ order, close }: { order: Order; close: () => void }) {
 function LinkedOrder({ wallet, id, close }: { wallet: Portfolio; id: string; close: () => void }) {
   const t = useT();
   const exact = useReport<Page>("orders", wallet, { order_id: id });
-  const row = exact.data?.items.find(item => item.id === id);
-  if (row) return <OrderDetail order={{ ...row, plan: wallet.active.find(x => x.id === id)?.plan ?? row.plan }} close={close} />;
+  // The scoped lookup resolves child fills and UUID aliases to their
+  // canonical parent. Never pick an arbitrary row from an ambiguous page.
+  const row = !exact.isError && exact.data?.items.length === 1 ? exact.data.items[0] : undefined;
+  if (row) {
+    const plan = wallet.active.find(x => x.id === row.id)?.plan ?? row.plan;
+    return <OrderDetail order={{ ...row, plan }} close={close} />;
+  }
   return <Dialog title={t("订单详情", "Order details")} close={close}>
     {exact.isPending && !exact.isPaused ? <Loading /> : <p role="alert">
       {t("无法打开这笔订单，请检查单号和当前账户。", "Could not open this order. Check the ID and your account.")}

@@ -84,6 +84,11 @@ async def test_partial_order_owns_cancel_and_preserves_the_original_size(venue):
     child = await submit(v, order(quantity=str(size), limit_price=ask["price"]))
     [partial] = (await report(v, "/orders", status="PARTIAL"))["items"]
     assert partial["id"] == child["execution"]["parent_id"]
+    child_id = next(e["id"] for e in partial["entries"] if e["kind"] == "BUY")
+    assert child_id != partial["id"]
+    for reference in (child_id, child_id.upper(), partial["id"].upper()):
+        assert (await report(v, "/orders", order_id=reference))["items"] == [partial]
+    assert not (await report(v, "/orders", auth=await user(v.client), order_id=child_id))["items"]
     assert Decimal(partial["quantity"]) == size
     assert Decimal(partial["remaining"]) == Decimal("0.01")
     assert Decimal(partial["filled"]) == size - Decimal("0.01")

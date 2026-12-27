@@ -98,6 +98,36 @@ it("opens an off-page order by exact id without replacing the original filters o
   })));
 });
 
+const parentId = "1234abcd-2222-4333-8444-555555555555";
+const childId = "5678abcd-2222-4333-8444-555555555555";
+
+it.each([childId, parentId.toUpperCase()])("opens the canonical parent and live plan for %s", async reference => {
+  const get = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (path: string, options) => {
+    if (path.endsWith("/portfolio")) return { data: { ...wallet, active: [
+      { id: parentId, plan: { time_in_force: "GTC", twap_slices: 5, released_slices: 3, twap_interval: 60 } },
+    ] } };
+    if (options.params?.order_id === reference) return { data: {
+      items: [{ ...order, id: parentId, entries: [{ ...order.entries[0], id: childId }] }], before: null,
+    } };
+    return get(path, options);
+  });
+  renderPage("/orders?order_id=" + reference);
+  expect(await screen.findByText(parentId)).toBeVisible();
+  expect(within(screen.getByRole("dialog")).getByText("3 / 5")).toBeVisible();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it.each([0, 2])("does not open an unrelated order for %i exact results", async count => {
+  const get = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (path: string, options) => options.params?.order_id === childId
+    ? { data: { items: [order, { ...order, id: parentId }].slice(0, count), before: null } }
+    : get(path, options));
+  renderPage("/orders?order_id=" + childId);
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法打开这笔订单");
+  expect(screen.queryByText(parentId)).toBeNull();
+});
+
 it("exports the full filtered range, clears the cursor on filter change and cancels the parent of a partial fill", async () => {
   renderPage("/orders?symbol=BTCUSDT&start=2026-12-03&end=2026-12-03&source=manual");
   const params = { symbol: "BTCUSDT", source: "manual", start: Date.UTC(2026, 11, 3) / 1000, end: Date.UTC(2026, 11, 4) / 1000 };
