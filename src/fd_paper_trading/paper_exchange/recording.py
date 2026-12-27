@@ -7,7 +7,7 @@ from decimal import Decimal
 import httpx
 from sqlalchemy import delete, func, select
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..marketdata.provider import Quote
 from .catalogue import PAIRS, TIMEFRAMES
 from .models import PriceAlert, RecordedQuote, Trade

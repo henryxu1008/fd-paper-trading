@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from ..api.errors import APIError
+from ..errors import APIError
 from . import bots, plan_diagnostics, strategies, strategy_decisions as decisions
 from .catalogue import GRANT, PAIRS, QUANTITY_STEP
 from .leaders import EXAMPLES, STEP, example

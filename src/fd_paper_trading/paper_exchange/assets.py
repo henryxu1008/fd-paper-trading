@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from ..api.errors import APIError
+from ..errors import APIError
 from .catalogue import GRANT, PAIRS, QUANTITY_STEP
 from .copying import active
 from .matching import buy_size

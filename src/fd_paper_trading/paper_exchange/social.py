@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..persistence.models import User
 from . import access, strategies
 from .access import AdminAudit

@@ -13,7 +13,7 @@ from sqlalchemy import BigInteger, ForeignKey, Index, String, UniqueConstraint, 
 from sqlalchemy.orm import Mapped, mapped_column
 from standardwebhooks.webhooks import Webhook, WebhookVerificationError
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User
 from . import access

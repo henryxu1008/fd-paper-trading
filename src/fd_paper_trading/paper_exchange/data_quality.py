@@ -4,7 +4,7 @@ import asyncio
 
 from sqlalchemy import select
 
-from ..api.errors import APIError
+from ..errors import APIError
 from .catalogue import PAIRS
 from .models import RecordedQuote
 from .public_data import CRYPTO, REFERENCES

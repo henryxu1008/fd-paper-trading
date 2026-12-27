@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, String, UniqueConstraint, func, select, update
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..auth.security import hash_api_token
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User

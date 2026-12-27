@@ -6,7 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from ..api.errors import APIError
+from ..errors import APIError
 from . import assets, copying
 from .catalogue import PAIRS
 from .models import CopyPlan, Holding, Trade, Wallet

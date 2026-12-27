@@ -1,0 +1,60 @@
+[tool.importlinter]
+root_package = "fd_paper_trading"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Exchange services must not depend on HTTP routes or response handlers"
+type = "forbidden"
+source_modules = ["fd_paper_trading.paper_exchange"]
+forbidden_modules = ["fd_paper_trading.api"]
+
+[[tool.importlinter.contracts]]
+name = "Execution measurements and ledger values are pure calculations"
+type = "forbidden"
+source_modules = [
+    "fd_paper_trading.errors",
+    "fd_paper_trading.paper_exchange.venue_errors",
+    "fd_paper_trading.paper_exchange.ledger_facts",
+    "fd_paper_trading.paper_exchange.execution_quality",
+]
+forbidden_modules = [
+    "fd_paper_trading.persistence",
+    "fd_paper_trading.paper_exchange.service",
+    "fd_paper_trading.paper_exchange.matching",
+    "fd_paper_trading.paper_exchange.venue_client",
+    "sqlalchemy", "httpx", "aiohttp", "fastapi", "pybotters",
+]
+
+[[tool.importlinter.contracts]]
+name = "The reusable matching engine is independent of the paper application"
+type = "forbidden"
+source_modules = [
+    "fd_paper_trading.execution.fill_engine",
+    "fd_paper_trading.execution.positions",
+    "fd_paper_trading.isolated_contract",
+]
+forbidden_modules = ["fd_paper_trading.paper_exchange", "fd_paper_trading.api"]
+
+[[tool.importlinter.contracts]]
+name = "Order reports cannot call execution and exchange transports directly"
+type = "forbidden"
+source_modules = [
+    "fd_paper_trading.paper_exchange.order_center",
+    "fd_paper_trading.paper_exchange.order_index",
+    "fd_paper_trading.paper_exchange.order_evidence",
+    "fd_paper_trading.paper_exchange.execution_diagnostics",
+    "fd_paper_trading.paper_exchange.strategy_attribution",
+]
+forbidden_modules = [
+    "fd_paper_trading.paper_exchange.venue_orders",
+    "fd_paper_trading.paper_exchange.venue_client",
+    "fd_paper_trading.paper_exchange.venue_client_transport",
+    "fd_paper_trading.paper_exchange.venue_http",
+    "fd_paper_trading.paper_exchange.order_wire",
+    "fd_paper_trading.paper_exchange.sandbox",
+    "fd_paper_trading.paper_exchange.matching",
+    "fd_paper_trading.paper_exchange.venue_plans",
+    "fd_paper_trading.paper_exchange.service",
+    "httpx", "aiohttp", "pybotters",
+]
+allow_indirect_imports = true

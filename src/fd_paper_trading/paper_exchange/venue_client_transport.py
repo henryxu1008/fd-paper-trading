@@ -4,22 +4,7 @@ from .venue_adapter import Adapter, Site
 from .venue_http import request_json
 
 from .order_wire import ProtocolError, _decode
-
-
-class VenueError(Exception):
-    def __init__(self, code: str, *, risks=()):
-        self.code = code
-        self.risks = tuple(risks)
-        super().__init__(code)
-
-
-class GrantExpired(VenueError):
-    """The one-use grant was refused locally, before signing or sending a request."""
-
-
-def require(condition, code="unavailable") -> None:
-    if not condition:
-        raise VenueError(code)
+from .venue_errors import GrantExpired, VenueError, require
 
 
 def _result(action: str, status: int, data, binance: bool):

@@ -8,22 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-
-class APIError(Exception):
-    """Raise from a route to produce a standardized error response."""
-
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        status_code: int = 400,
-        fields: list[dict] | None = None,
-    ) -> None:
-        self.code = code
-        self.message = message
-        self.status_code = status_code
-        self.fields = fields or []
-        super().__init__(message)
+from ..errors import APIError as APIError
 
 
 _STATUS_CODE_MAP = {

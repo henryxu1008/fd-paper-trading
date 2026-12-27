@@ -3,12 +3,12 @@
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
 from typing import Literal, cast
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..isolated_contract import IsolatedPosition, closing_pnl, liquidation_price, opening_amounts, unrealized_pnl
 from .catalogue import FUTURES_FEE, LEVERAGES, MAINTENANCE, PAIRS, SPOT_FEE, Pair
+from .ledger_facts import ZERO, number
 from .models import Trade
 
-ZERO = Decimal(0)
 ACTIVE = ("PENDING", "ACTIVE")
 FUNDING_INTERVAL = 8 * 3600
 FUNDING_RATE = Decimal("0.0001")  # One basis point for the synthetic funding schedule.
@@ -19,10 +19,6 @@ PREMIUM_RATES = {60: Decimal(".0005"), 300: Decimal(".001"), 900: Decimal(".002"
 
 def cash(value: Decimal, *, debit: bool = False) -> Decimal:
     return value.quantize(CASH_STEP, rounding=ROUND_CEILING if debit else ROUND_FLOOR)
-
-
-def number(value: Decimal | None) -> str | None:
-    return None if value is None else format(value, "f")
 
 
 def spot_cost(pair: Pair, price: Decimal, quantity: Decimal, buy: bool) -> tuple[Decimal, Decimal]:

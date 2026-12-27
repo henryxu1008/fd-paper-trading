@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import select, tuple_
 
-from ..api.errors import APIError
+from ..errors import APIError
 from . import plan_diagnostics, strategies, strategy_decisions as decisions
 from .execution import TERMINAL
 from .leaders import STEP, completed_bars

@@ -4,7 +4,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..persistence.models import User
 from . import access, connections, venue_accounts, vault_runtime as vault
 from .execution import TERMINAL

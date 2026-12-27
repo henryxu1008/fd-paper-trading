@@ -7,7 +7,7 @@ import casbin
 from sqlalchemy import CheckConstraint, ForeignKey, String, select
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User
 from .access import locked_user

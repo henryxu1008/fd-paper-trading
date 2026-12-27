@@ -6,12 +6,12 @@ from uuid import UUID
 from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Numeric, func, or_, select
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User
 from . import access, assets
 from .catalogue import DAY
-from .matching import FILLS
+from .ledger_facts import FILLS
 from .models import Entry, Trade
 from .review import realized_amount
 from .rules import ZERO, number

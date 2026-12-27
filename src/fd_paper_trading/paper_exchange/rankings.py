@@ -3,7 +3,7 @@
 from sqlalchemy import Numeric, case, cast, func, select
 
 from .catalogue import DAY
-from .matching import COPY_FILLS
+from .ledger_facts import COPY_FILLS
 from .models import CopyPlan, Entry, Publication
 
 

@@ -12,7 +12,7 @@ from uuid import UUID
 from asgiref.sync import sync_to_async
 from sqlalchemy.engine import URL
 
-from ..api.errors import APIError
+from ..errors import APIError
 
 _database: URL | None = None
 _migrated = False

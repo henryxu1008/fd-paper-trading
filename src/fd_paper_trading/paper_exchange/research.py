@@ -7,7 +7,7 @@ from itertools import groupby
 
 import numpy as np
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..marketdata.provider import Bar
 from ..strategy.walk_forward import expand_grid, grid_size, sort_matrix
 from . import strategies

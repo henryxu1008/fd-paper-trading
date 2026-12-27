@@ -11,7 +11,7 @@ from sqlalchemy import BigInteger, ForeignKey, Numeric, String, UniqueConstraint
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, lazyload, mapped_column
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..auth.security import verify_password
 from ..config import get_settings
 from ..persistence.base import ExchangeBase

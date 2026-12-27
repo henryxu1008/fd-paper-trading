@@ -6,7 +6,7 @@ and is persisted by the same transaction as the wallet and its depth cursor.
 
 from decimal import Decimal
 
-from ..api.errors import APIError
+from ..errors import APIError
 from .catalogue import DAY, PAIRS, QUANTITY_STEP, TICK
 from .matching import depth_usage, walk
 from .models import Trade, Wallet

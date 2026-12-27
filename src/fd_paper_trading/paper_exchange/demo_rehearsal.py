@@ -4,7 +4,7 @@ from uuid import UUID
 
 from sqlalchemy import delete, select
 
-from ..api.errors import APIError
+from ..errors import APIError
 from . import access, connections, demo_probe, vault_runtime as vault
 from .demo_records import DemoRun, latest
 from .execution import TERMINAL

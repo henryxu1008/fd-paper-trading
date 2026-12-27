@@ -14,6 +14,8 @@ $OriginalPassword = $env:POSTGRES_PASSWORD
 $ContainerId = $null
 Push-Location -LiteralPath $Root
 try {
+  & (Join-Path $Root '.venv\Scripts\lint-imports.exe') --no-cache importlinter.toml
+  if ($LASTEXITCODE) { throw 'Exchange module boundary checks failed' }
   $env:POSTGRES_PASSWORD = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
   $ContainerId = docker run --pull never --rm -d --publish '127.0.0.1::5432' --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD -e POSTGRES_DB=paper_trading_local postgres:17.2-alpine
   if ($LASTEXITCODE -or $ContainerId -notmatch '^[a-f0-9]{64}$') { throw 'Could not launch disposable PostgreSQL' }

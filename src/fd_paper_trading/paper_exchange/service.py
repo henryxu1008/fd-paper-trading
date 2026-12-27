@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..persistence.models import User
 from . import advanced, assets, inbox, risk
 from .copying import Copier

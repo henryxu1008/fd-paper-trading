@@ -4,7 +4,7 @@ import asyncio
 from contextlib import nullcontext
 from uuid import UUID
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..execution.service import RateLimiter
 
 

@@ -11,7 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..execution.service import RateLimiter
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB
