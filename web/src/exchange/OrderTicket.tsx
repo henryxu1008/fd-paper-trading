@@ -39,7 +39,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
   positive: boolean;
 }) {
   const t = useT();
-  const { run, stale, unavailable, busy, checking } = useExchange();
+  const { run, stale, unavailable, busy, checking, lastOrderRequest } = useExchange();
   const navigate = useNavigate();
   const { search, hash } = useLocation();
   const [input, setQty] = useState("");
@@ -60,10 +60,11 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
   const [preview, setPreview] = useState<Prepared>();
   // Clear only the ticket that dispatched the command. Other tabs can be
   // recovering unrelated actions while this user is still entering a size.
-  const place = (command: Prepared["command"]) => run(command, () => {
+  useEffect(() => {
+    if (!lastOrderRequest) return;
     setQty("");
     setAttempt(false);
-  });
+  }, [lastOrderRequest]);
   const { rules } = snapshot;
   const spot = product === "spot";
   const futures = product === "futures";
@@ -168,7 +169,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
     const command = prepare(snapshot.time);
     if (swipe || quick || !event) {
       setPreview({ command, owner: wallet.user.id, price: m.mark_price ?? m.price, cash: amount(calc.cash.toFixed()) });
-    } else await place(command);
+    } else await run(command);
   }
 
   useHotkeys("shift+a,shift+b,shift+p", event => {
@@ -317,7 +318,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
       {reviewing && preview && <Preview value={preview} now={snapshot.time}
         close={() => setPreview(undefined)} confirm={() => {
           setPreview(undefined);
-          void place(preview.command);
+          void run(preview.command);
         }} />}
       <p className="ticket-hint"><IconInfoCircle size={15} />
         {policy ? <SpotHint draft={draft} limit={limit !== undefined} /> : spot ? t("逐档撮合。市价余量取消，挂单冻结资金或持仓。", "Depth fills. Market remainders cancel. Resting orders reserve funds or holdings.")

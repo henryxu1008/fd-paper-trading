@@ -31,7 +31,8 @@ interface ExchangeData {
   checking: boolean;
   actionError?: string;
   placed?: Result;
-  run: (action: Action, onDispatch?: () => void) => Promise<boolean>;
+  lastOrderRequest?: string;
+  run: (action: Action) => Promise<boolean>;
   refresh: () => void;
 }
 
@@ -170,6 +171,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   });
   const [busy, setBusy] = useState(false);
   const [placed, setPlaced] = useState<Result>();
+  const [lastOrderRequest, setLastOrderRequest] = useState<string>();
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const running = useRef<Receipt>();
   const owner = token ? account.data?.user.id : undefined;
@@ -194,6 +196,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     if (!token) client.removeQueries({ queryKey: walletKey });
     setNotice(null);
     setPlaced(undefined);
+    setLastOrderRequest(undefined);
     running.current = undefined;
     setBusy(false);
   }, [token, client, owner]);
@@ -221,7 +224,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     void client.invalidateQueries({ queryKey: walletKey });
   }
 
-  const run = async (action: Action, onDispatch?: () => void) => {
+  const run = async (action: Action) => {
     const needsQuote = action.action === "place" || "quoted_at" in action;
     if (!owner || running.current || pending || unavailable || (stale && needsQuote)) return false;
     const row = { owner, request_id: crypto.randomUUID(), kind: action.action };
@@ -232,7 +235,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
       return await exclusive(owner, async () => {
         if (running.current !== row || !sameAccount(row) || disconnected() || !reserve(row)) return false;
         try {
-          onDispatch?.();
+          if (row.kind === "place") setLastOrderRequest(row.request_id);
           const result = await send(row.request_id, action);
           if (!sameAccount(row)) return false;
           // A proxy can return 200 with an empty or truncated response.
@@ -266,7 +269,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
 
   return <Context.Provider value={{
     snapshot: market.data, timeframe, portfolio: token ? account.data : undefined, signedIn: !!token,
-    busy: busy || !!pending, checking: !!pending && !busy, placed, offline: link.offline,
+    busy: busy || !!pending, checking: !!pending && !busy, placed, lastOrderRequest, offline: link.offline,
     actionError: notice?.error ? notice.text : undefined,
     streaming, stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,
   }}>
