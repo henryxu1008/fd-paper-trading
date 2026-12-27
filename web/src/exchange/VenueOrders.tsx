@@ -9,6 +9,8 @@ import { awaiting, orderValue, asset, resting } from "./connectionOrders";
 import { active, reducibleQuantity, type Account, type Instrument, type Confirm, type LiveOrder, type Source } from "./venueModel";
 import { AmendForm, canAmend, initialDraft, instruction, NativeFields, NativeSummary, reservation } from "./VenueNative";
 import { time } from "./VenueOverview";
+import { executionReason } from "./executionReason";
+import { diagnosticText } from "./locales/diagnostics";
 
 type Props = { account: Account; disabled: boolean; confirm: Confirm; room?: string };
 const instrumentId = (i: Instrument) => [i.product, i.symbol, i.margin_mode].join("-");
@@ -150,7 +152,11 @@ export function LivePlans({ account: a, sources, disabled, confirm }: Props & { 
           <p>{current(plan.source_id)?.name ?? plan.source_id}</p></details>
           {plan.kind === "strategy" && plan.status === "paused" && current(plan.source_id)?.source_release &&
             plan.source_release !== current(plan.source_id)?.source_release && <p className="gold">{automationText(t)("changeGrant")}</p>}</>,
-        plan.budget, plan.used, w(plan.status),
+        plan.budget, plan.used, <>{w(plan.status)}
+          {plan.status === "paused" && plan.blocked && <div className="plan-block">
+            <b>{diagnosticText(t)("diagnostics")} · {time(plan.blocked.at)} UTC</b>
+            <p>{executionReason(plan.blocked.reason, plan.blocked.risks, t)}</p>
+          </div>}</>,
         plan.status === "exited" ? "—" : <div className="live-buttons">
           {plan.status === "active" ? <button className="outline" disabled={disabled}
             onClick={() => confirm({ kind: "pause", plan })}>{w("pause")}</button> :

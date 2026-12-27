@@ -42,6 +42,7 @@ class VenueAudit(ExchangeBase):
     action: Mapped[str] = mapped_column(String(60))
     at: Mapped[int] = mapped_column(BigInteger, default=access.now)
     request_id: Mapped[UUID | None]
+    diagnosis: Mapped[dict | None] = mapped_column(JSONB)
 
 
 class VenueOrder(ExchangeBase):
@@ -103,8 +104,29 @@ class Plan(ExchangeBase):
     cursor: Mapped[int] = mapped_column(BigInteger)
 
 
-def audit(db, account, action, request_id=None):
-    db.add(VenueAudit(owner=account.owner, binding=account.binding, action=action, request_id=request_id))
+_REFUSALS = frozenset((
+    "stale", "disabled", "limit", "conflict", "unavailable", "auth", "permissions", "restricted",
+    "unsupported", "risk", "unconfirmed", "rejected",
+))
+_RISKS = frozenset((
+    "daily", "gross", "drawdown", "pending", "auto", "order_count", "membership", "uncertain",
+    "stale", "no_accounts", "circuit", "recovery", "unpriced", "margin",
+))
+
+
+def risk_codes(error):
+    return sorted(_RISKS.intersection(error.risks)) if error.code in ("limit", "risk") else []
+
+
+def audit(db, account, action, request_id=None, *, refusal=None):
+    # Store only local categorical evidence with the transaction that blocked
+    # execution. Never persist an exception message, upstream payload or key.
+    diagnosis = None
+    if refusal:
+        diagnosis = dict(reason=refusal.code if refusal.code in _REFUSALS else "no_evidence",
+                         risks=risk_codes(refusal))
+    db.add(VenueAudit(owner=account.owner, binding=account.binding, action=action, request_id=request_id,
+                      at=access.now(), diagnosis=diagnosis))
 
 
 def revoke(db, ctl):

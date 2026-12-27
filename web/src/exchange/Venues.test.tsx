@@ -3,7 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { wallet } from "./fixtures.testdata";
-import { endpoint, type Account, type Overview, type Plan } from "./venueModel";
+import { endpoint, venueError, type Account, type Overview, type Plan } from "./venueModel";
+import { translate } from "./language";
 import Venues from "./Venues";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
@@ -78,6 +79,32 @@ function tripped(): NonNullable<Overview["risk"]> {
     equity: "255", drawdown_pct: "15", spot: "0", swaps: "100", pending: "0", orders: 0, daily: "50",
     auto: "20", allocated: "30", manual_room: "0", gross: "100", symbols: { BTC: "100" } };
 }
+
+it("explains a paused grant with the recorded risk evidence without resuming the plan", async () => {
+  const blocked = { at: 1800000000, reason: "risk", risks: ["recovery", "uncertain"] };
+  account.plans = [{ ...plan, status: "paused", blocked }, { ...plan, id: "active", source_id: "other", blocked }];
+  await show("/venues?tab=plans");
+  expect(screen.getByText(/执行诊断 · .* UTC/)).toBeVisible();
+  expect(screen.getByText(/还原核验未完成 · 存在未核验委托/)).toBeVisible();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it.each(["venue_risk", "venue_limit"])("localizes only approved manual %s details", code => {
+  const fields = [
+    { field: "risk", code: "pending" }, { field: "risk", code: "order_count" },
+    { field: "risk", code: "circuit" }, { field: "risk", code: "circuit" },
+    { field: "other", code: "gross" }, { field: "risk", code: "transport_message" },
+    { field: "risk", code: "clear" }, null,
+  ];
+  const err = { isAxiosError: true, response: { status: 409, data: { error: { code, fields } } } };
+  const message = venueError(err, translate.zh);
+  expect(message).toContain("未结金额上限 · 未结订单数上限 · 组合已熔断");
+  expect(message.match(/组合已熔断/g)).toHaveLength(1);
+  expect(message).not.toMatch(/总敞口|transport_message|组合检查通过/);
+  expect(venueError(err, translate.en)).toContain("Open notional cap · Open order limit · Circuit breaker tripped");
+  err.response.data.error.code = "venue_unsupported";
+  expect(venueError(err, translate.zh)).not.toContain("组合已熔断");
+});
 
 it.each([true, false])("shows effective caps beside saved limits (server caps present: %s)", async useServer => {
   state.risk = { ...tripped(), auto: "50", capacity: "50", equity_ready: false,
@@ -379,6 +406,21 @@ it("lets the user halt while a slow sync is still in flight", async () => {
   expect(api.post).toHaveBeenLastCalledWith(path + "halt", { current_password: code }, expect.anything());
   finish();
   await waitFor(() => expect(button("同步账户")).toBeEnabled());
+});
+
+it("keeps the historical manual risk block visible after the fresh account state loads", async () => {
+  api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409, data: { error: {
+    code: "venue_risk", message: "raw upstream detail", fields: [{ field: "risk", code: "recovery" }],
+  } } } });
+  await show();
+  ticket();
+  click("核对实盘委托");
+  await confirm(request.confirmation);
+  await waitFor(() => expect(cache.isFetching()).toBe(0));
+  const alert = await screen.findByText(/组合风控未通过.*还原核验未完成/);
+  expect(alert).toHaveTextContent(api.post.mock.calls[0][1].request_id);
+  expect(alert).not.toHaveTextContent("raw upstream detail");
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
 
 it("enforces price ticks, size steps, mark bands, account limits and user confirmation for live spot", async () => {

@@ -1,7 +1,7 @@
 """Exercise real row locks and the HTTP boundary using a disposable local PostgreSQL."""
 
 import asyncio
-import os
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -126,16 +126,36 @@ async def user(client):
     return {"Authorization": f"Bearer {login['access_token']}"}
 
 
+@dataclass
+class ScenarioClock:
+    """Virtual UTC seconds. Market replay must not move authorization time."""
+
+    now: int = NOW
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        if not isinstance(seconds, int) or seconds < 0:
+            raise ValueError("Expected a non-negative number of whole seconds")
+        self.now += seconds
+        return self.now
+
+    @staticmethod
+    def freeze_access(monkeypatch, at=None):
+        from fd_paper_trading.paper_exchange import access
+
+        clock = ScenarioClock(access.now() if at is None else at)
+        monkeypatch.setattr(access, "now", clock)
+        return clock
+
+
 @pytest.fixture
-async def venue():
-    url = os.environ.get("FD_EXCHANGE_TEST_URL")
-    if not url:
-        pytest.skip("Run scripts/test-paper-exchange.ps1 for the dedicated PostgreSQL tests")
-    app = create_app(database_url=url, paper_exchange=True, paper_only=True)
-    clock = SimpleNamespace(now=NOW)
-    app.state.exchange_clock = lambda: clock.now
-    await init_db(app.state.db)
+async def venue(exchange_database_url):
+    app = create_app(database_url=exchange_database_url, paper_exchange=True, paper_only=True)
+    clock = app.state.exchange_clock = ScenarioClock()
     try:
+        await init_db(app.state.db)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             yield SimpleNamespace(client=client, auth=await user(client), clock=clock, app=app)
     finally:
@@ -363,7 +383,7 @@ async def test_expiry_uses_exact_expiry_tick_and_shared_wallet(venue):
     assert (await wallet(v))["available"] == final["available"]
 
 
-async def test_restart_settles_at_expiry_before_any_account_request(venue):
+async def test_restart_settles_at_expiry_before_any_account_request(venue, exchange_database_url):
     """Inspect durable settlement before making the first account request."""
     from sqlalchemy import select
 
@@ -376,7 +396,7 @@ async def test_restart_settles_at_expiry_before_any_account_request(venue):
     await v.app.state.db.engine.dispose()
 
     restarted = create_app(
-        database_url=os.environ["FD_EXCHANGE_TEST_URL"], paper_exchange=True, paper_only=True,
+        database_url=exchange_database_url, paper_exchange=True, paper_only=True,
     )
     restarted.state.exchange_clock = lambda: NOW + 120
     try:

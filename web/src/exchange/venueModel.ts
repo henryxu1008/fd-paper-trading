@@ -1,6 +1,7 @@
 import { isAxiosError } from "axios";
 import { localError, type Translate } from "./language";
 import { liveText, isVenueError } from "./locales/venues";
+import { executionReason } from "./executionReason";
 import type { Adapter, Credential, Order, StreamStatus, Ticket, Venue } from "./connectionOrders";
 
 export const endpoint = "/exchange/venues";
@@ -28,6 +29,7 @@ export type LiveOrder = Request & Pick<Order, "client_id" | "venue_order_id" | "
 export type Source = { id: string; kind: "copy" | "strategy" | "bot"; symbol: string; name: string;
   source_release?: string | null; version?: number | null };
 export type Plan = Omit<Source, "name"> & {
+  blocked?: { at: number; reason: string; risks: string[] } | null;
   source_id: string; budget: string; used: string; status: "active" | "paused" | "exited";
 };
 type Entry = {
@@ -134,6 +136,12 @@ export function command(action: Action) {
 export function venueError(err: unknown, t: Translate) {
   const response = isAxiosError(err) ? err.response : undefined;
   const code = response?.data?.error?.code;
+  if (code === "venue_risk" || code === "venue_limit") {
+    const fields = response?.data?.error?.fields;
+    const risks = Array.isArray(fields) ? fields.flatMap(item =>
+      item?.field === "risk" && typeof item.code === "string" ? [item.code] : []) : [];
+    return executionReason(code === "venue_risk" ? "risk" : "limit", risks, t);
+  }
   if (isVenueError(code)) return liveText(t)(code);
   return response && response.status < 500 ? localError(err, t) : liveText(t)("statusUnknown");
 }

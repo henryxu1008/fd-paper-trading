@@ -46,14 +46,10 @@ async def test_owner_isolation_utc_close_and_read_only_restart(venue):
     await command(v, "/assets", operation="transfer_in", amount="60")
     await command(v, "/assets", operation="convert", from_asset="USDT", to_asset="JPY", amount="100", quoted_at=NOW)
     # Automatic reconciliation runs without a browser and never changes balances.
-    # The shared disposable DB can have more than a single sweep of older accounts.
-    async with asyncio.timeout(60):
-        while True:
-            assert 1 <= await v.app.state.exchange_accounting.sweep() <= 20
-            async with v.app.state.db.session_factory() as db:
-                if current := await db.get(Reconciliation, uid):
-                    assert current.report["ok"] and current.sequence == 4
-                    break
+    assert await v.app.state.exchange_accounting.sweep() == 1
+    async with v.app.state.db.session_factory() as db:
+        current = await db.get(Reconciliation, uid)
+        assert current.report["ok"] and current.sequence == 4
     a, b = await asyncio.gather(read(v), read(v))
     assert a == b and len(a["days"]) == 1
     day = a["days"][0]

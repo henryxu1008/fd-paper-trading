@@ -77,3 +77,31 @@ it("submits a UTC recurring plan without any grid fields", async () => {
     fixed: "50", budget: "500", interval_bars: 3, stop_pct: undefined, take_pct: undefined,
   }, expect.anything()));
 });
+
+it("shows the missing depth timestamp for a waiting DCA period and links only filled paper entries", async () => {
+  const plan = {
+    id: "bot-1", leader: "bot-1", symbol: btc.symbol, origin: "bot", status: "RUNNING",
+    budget: "100", fixed: "10", started_at: quotes.time - 86400, fresh: true, next_at: quotes.time,
+    bot_settings: { bot: "dca", interval_bars: 1 },
+    diagnostics: [
+      { at: quotes.time, lane: "paper", status: "waiting", reason: "UNKNOWN_DEPTH_TIME",
+        bar_end: quotes.time, sample: quotes.time, source: "binance_spot", depth_event_at: null },
+      { at: quotes.time - 14400, lane: "paper", status: "blocked", reason: "TOO_SMALL", sequence: 110 },
+      { at: quotes.time - 28800, lane: "paper", status: "filled", reason: "SIGNAL", sequence: 109,
+        side: "BUY", quantity: "0.0002", cash_change: "-10", fee: "0.01" },
+    ],
+  };
+  api.get.mockImplementation(async (path: string) => ({
+    data: path.endsWith("/markets") ? quotes : { ...wallet, copies: [plan] },
+  }));
+  show("/bots?tab=mine");
+  const toggle = await screen.findByText("执行诊断");
+  expect(toggle.closest("summary")).toHaveTextContent("盘口时间未核实，等待新盘口");
+  fireEvent.click(toggle);
+  expect(screen.getByText("未核实")).toBeVisible();
+  expect(screen.getByText("Binance 现货")).toBeVisible();
+  expect(screen.getByText("-10 USDT")).toBeVisible();
+  expect(screen.getByRole("link", { name: /查看模拟单/ })).toHaveAttribute("href", "/order-center?environment=paper&q=copy-109");
+  expect(screen.queryByText(/copy-110/)).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});

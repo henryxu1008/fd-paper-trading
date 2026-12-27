@@ -12,7 +12,7 @@ from .leaders import STEP
 from .models import CopyPlan
 from .rules import number
 from .strategies import SYMBOLS
-from .tape import Frame, after_close
+from .tape import Frame, close_wait
 
 if TYPE_CHECKING:
     from .copying import Copier
@@ -74,16 +74,22 @@ def resume(plan: CopyPlan, frame: Frame, now: int) -> None:
 def advance(copier: "Copier", plan: CopyPlan, frame: Frame) -> None:
     spec = plan.spec
     if spec["bot"] == "dca":
-        if plan.last_bar >= copier.end or not after_close(frame, copier.end):
+        if plan.last_bar >= copier.end:
             return
+        if reason := close_wait(frame, copier.end):
+            return copier.note(plan, "waiting", reason, frame=frame, bar_end=copier.end)
         plan.last_bar = copier.end
         if DcaEvaluator.due(copier.end // STEP, spec["interval_bars"]):
             if plan.cash < plan.fixed:
                 plan.reason = "TOO_SMALL"
-                copier.record(plan, "COPY_SKIP")
+                entry = copier.record(plan, "COPY_SKIP")
+                copier.note(plan, "blocked", plan.reason, frame=frame, bar_end=copier.end,
+                            side="BUY", sequence=entry.sequence)
             else:
                 plan.reason = "SIGNAL"
                 copier.fill(plan, frame, True)
+        else:
+            copier.note(plan, "hold", "NOT_DUE", frame=frame, bar_end=copier.end)
         return
 
     if frame.at <= plan.last_bar:
@@ -119,3 +125,5 @@ def advance(copier: "Copier", plan: CopyPlan, frame: Frame) -> None:
                 armed[i] = True
     if armed != spec["armed"] or lots != spec["lots"]:
         plan.spec = {**spec, "lots": lots, "armed": armed}
+    if frame.at > plan.last_bar:
+        copier.note(plan, "hold", "GRID_IDLE", frame=frame)

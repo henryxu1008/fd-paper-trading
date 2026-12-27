@@ -10,8 +10,11 @@ from fd_paper_trading.paper_exchange.order_history import OrderChange
 from fd_paper_trading.paper_exchange.sandbox import Snapshot
 from fd_paper_trading.paper_exchange.venue_control import Plan, VenueOrder
 from test_exchange_venue_accounts import balance, configure
+from test_exchange_order_center import read
 from test_exchange_venue_execution import account, armed, authorize_plan, desk, post, signal, sync_fills
 from test_paper_exchange import command, venue
+
+pytestmark = pytest.mark.exchange_replay
 
 
 async def assert_refused(v, *, used=0, status="paused"):
@@ -28,6 +31,16 @@ async def assert_refused(v, *, used=0, status="paused"):
             OrderChange.operation == "not_sent",
         ))).one()
         assert receipt.status == "rejected"
+    info = (await read(v, "/live/" + str(order.request_id)))["diagnostics"]
+    steps = {s["stage"]: s["state"] for s in info["steps"]}
+    assert steps["submission"] == steps["risk"] == "blocked"
+    assert "receipt" not in steps and info["next"] == "review_risk"
+    assert info["reason"] in ("unconfirmed", "disabled", "conflict", "stale")
+    [grant] = (await desk(v))["plans"]
+    if status == "active":
+        assert grant["blocked"] is None
+    else:
+        assert grant["blocked"]["reason"] == info["reason"]
 
 
 async def test_withdrawal_after_reservation_preserves_original_inventory(armed, monkeypatch):

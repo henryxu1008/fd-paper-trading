@@ -18,7 +18,7 @@ from .portfolio_risk import CENT_FRACTION, ZERO, Limits, Portfolio
 from .quant_models import PortfolioPolicy
 from .venue_accounts import VenueEvent, VenueSnapshot
 from .venue_book import money
-from .venue_client_transport import require
+from .venue_client_transport import VenueError, require
 from .venue_control import (
     MAX_AGE, UNCERTAIN, Control, Plan, VenueOrder, armed, audit, fresh, permit, require_fresh_stream, revoke_authorizations,
 )
@@ -201,8 +201,10 @@ async def admit(db, state, account, *, new=ZERO, automatic=False, allocation=ZER
     failures = book.breach(new=new, automatic=automatic, allocation=allocation)
     reserved = book.reserved[account.binding] + allocation
     charge = max(new, reserved + (ZERO if automatic else new))
-    require(used.get(account.binding, ZERO) + charge <= account.max_daily, "limit")
-    require(not failures, "risk")
+    if used.get(account.binding, ZERO) + charge > account.max_daily:
+        raise VenueError("limit", risks=["daily", *failures])
+    if failures:
+        raise VenueError("risk", risks=failures)
     scope.verify(state)
     return scope
 

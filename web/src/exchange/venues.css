@@ -50,6 +50,9 @@
 .live-page .records td .native-summary { white-space: normal; max-width: 250px; }
 .live-page .records td div > span.gold { display: block; white-space: normal; max-width: 235px; }
 .live-page .records details { white-space: normal; }
+.live-page .records .plan-block {
+  max-width: 265px; font-size: 13px; white-space: normal; margin-top: 4px; color: var(--gold);
+}
 .live-page .records summary { color: var(--gold); }
 .live-page .records details[open] { max-width: 260px; }
 .live-page .records .live-buttons { gap: 5px; }

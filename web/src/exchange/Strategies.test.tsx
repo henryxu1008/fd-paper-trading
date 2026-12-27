@@ -106,6 +106,10 @@ it.each([true, false])("pages and replays archived strategies read-only (active 
     const id = path.split("/").at(-2);
     return { data: { plan_id: id, current: 1, review_id: "review", status: id === plan.id ? "RUNNING" : "STOPPED",
       versions: [1, 2].map(version => ({ ...plan, version, created_at: wallet.time, released: version === 1 })),
+      diagnostics: id === "stopped2" ? [
+        { at: wallet.time, lane: "shadow", status: "partial", reason: "SIGNAL", version: 2, release: "shadow-2",
+          signal: "-1", side: "SELL", quantity: "0.2", cash_change: "0.123", fee: "0.003" },
+      ] : [],
       published: false, shadow: null, changes: [], before: null, observations: id === "stopped2" ? [observation] : [] } };
   });
   api.post.mockResolvedValue({ data: { matched: true, bars: 20, digest: observation.digest, signal: observation.signal } });
@@ -116,6 +120,7 @@ it.each([true, false])("pages and replays archived strategies read-only (active 
   }
   expect(await screen.findByText("没有可复算的历史信号。")).toBeVisible();
   expect(screen.getByLabelText("选择个人策略")).toHaveValue("stopped1");
+  expect(screen.getByText("执行诊断 · 暂无执行记录")).toBeVisible();
   expect(screen.getByText("结束时版本")).toBeVisible();
   expect(screen.queryByRole("button", { name: /新建版本|影子运行|升级模拟策略|回退模拟策略/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "加载更多已结束策略" }));
@@ -123,7 +128,15 @@ it.each([true, false])("pages and replays archived strategies read-only (active 
   expect(api.get).toHaveBeenCalledWith(base + "archive", expect.objectContaining({ params: { before: "stopped1" } }));
   expect(screen.queryByRole("button", { name: "加载更多已结束策略" })).toBeNull();
   change(/选择个人策略/, "stopped2");
-  fireEvent.click(await screen.findByRole("button", { name: "复算信号" }));
+  const replay = await screen.findByRole("button", { name: "复算信号" });
+  const toggle = screen.getByText("执行诊断");
+  expect(toggle.closest("summary")).toHaveTextContent("影子运行 v2");
+  fireEvent.click(toggle);
+  expect(screen.getByText("影子现金变动")).toHaveTextContent("0.123 USDT");
+  expect(screen.getByText("shadow-2")).toBeVisible();
+  expect(screen.queryByRole("link", { name: /查看模拟单/ })).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(replay);
   expect(await screen.findByText(/复算一致/)).toBeVisible();
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith(base + "stopped2/replay", { release: observation.release, bar_end: wallet.time });

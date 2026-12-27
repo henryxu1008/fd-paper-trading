@@ -45,6 +45,12 @@ async def test_session_owner_and_local_order_lifecycle(venue):
     assert detail["order"] == item and detail["events"][0]["kind"] == "BUY"
     assert Decimal(detail["fees"][0]["amount"]) < 0
     assert detail["attributed"] == item["filled"]
+    trace = detail["diagnostics"]
+    assert trace["next"] == "none" and trace["reason"] is None
+    assert [(s["stage"], s["state"]) for s in trace["steps"]] == [
+        ("market", "recorded"), ("submission", "recorded"), ("fills", "recorded"), ("ledger", "recorded"),
+    ]
+    assert trace["steps"][-1]["reference"] == detail["events"][0]["event_id"]
     other = await user(v.client)
     assert not (await read(v, headers=other))["items"]
     await read(v, path, 404, other)
@@ -77,6 +83,7 @@ async def test_cancelled_residual_keeps_child_liquidation_in_attention(venue, mu
     [summary] = (await read(v, q=parent))["items"]
     assert (await read(v, view="attention", q=parent))["items"] == [summary]
     assert summary == detail["order"] and summary["status"] == "CANCELLED"
+    assert detail["diagnostics"]["next"] == "review_liquidation"
     assert summary["active"] == multiple and summary["attention"] == "liquidated"
     assert (await read(v, view="open" if multiple else "closed", limit=1))["items"] == [summary]
     assert [e["kind"] for e in detail["events"]] == [
@@ -114,6 +121,9 @@ async def test_disconnection_partial_cancel_race_single_order_and_no_cross_envir
     assert info["quote"] == "USDT"
     assert info["recoverable"] and info["attention"] == "unknown" and info["venue"] == "binance"
     await read(v, "/live/" + rid, 404)
+    ambiguous = (await read(v, "/demo/" + rid))["diagnostics"]
+    assert ambiguous["reason"] == "unknown" and ambiguous["next"] == "verify_order"
+    assert [s["state"] for s in ambiguous["steps"]] == ["recorded", "waiting"]
     for _ in range(2):
         await call(v, path + "/refresh", {})
     await call(v, path + "/cancel", VERIFY)
@@ -127,6 +137,7 @@ async def test_disconnection_partial_cancel_race_single_order_and_no_cross_envir
     assert item["status"] == "filled" and not item["recoverable"]
     detail = await read(v, "/demo/" + rid)
     assert detail["order"] == item and not detail["fees"] and detail["attributed"] is None
+    assert [s["stage"] for s in detail["diagnostics"]["steps"]] == ["submission", "receipt"]
     assert [e["status"] for e in detail["events"]] == ["submitting", "unknown", "partial", "cancel_pending", "filled"]
     remote.place.assert_awaited_once()
     remote.cancel.assert_awaited_once()
@@ -229,6 +240,8 @@ async def test_live_import_exact_ids_fees_and_duplicate_sync_with_same_number_in
     imported = await read(v, "/imported/" + by_kind["imported"]["reference"])
     assert not imported["order"]["recoverable"] and imported["attributed"] == "1"
     assert imported["fees"] == [{"asset": "USDT", "amount": "-2"}]
+    assert imported["diagnostics"]["steps"][0]["stage"] == "receipt"
+    assert imported["diagnostics"]["next"] == "reconcile"
     assert len(imported["events"]) == 2
     assert await wallet(v) == v.initial
 
@@ -283,6 +296,7 @@ async def test_same_number_on_two_accounts_binding_replacement_and_owner_isolati
     old = (await read(v, link))["order"]
     assert not old["recoverable"] and old["attention"] == "unbound"
     assert old["account"] == "desk" and old["venue"] == "okx" and old["site"] == "global"
+    assert (await read(v, link))["diagnostics"]["next"] == "rebind"
 
 
 async def test_ambiguous_venue_id_never_charges_two_distinct_intents(armed):
@@ -439,6 +453,9 @@ async def test_verified_partial_before_opening_covers_only_unitemized_historical
     assert row["attention"] is None
     detail = await read(v, path)
     assert detail["attributed"] == "0.1" and detail["opening_unitemized"] == "0.3"
+    assert detail["diagnostics"]["reason"] == "opening_unitemized"
+    assert detail["diagnostics"]["next"] == "reconcile"
+    assert next(s["state"] for s in detail["diagnostics"]["steps"] if s["stage"] == "fills") == "missing"
 
     now += 10
     order.update(at=now, filled="0.5")

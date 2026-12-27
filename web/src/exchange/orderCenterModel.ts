@@ -34,7 +34,20 @@ type Receipt = {
   levels?: { price: string; quantity: string }[];
 };
 type Terms = { price: string; quantity: string };
+export interface OrderDiagnostic {
+  steps: {
+    stage: "market" | "signal" | "risk" | "reservation" | "submission" | "receipt" | "fills" | "ledger" | "reconciliation";
+    state: "recorded" | "waiting" | "blocked" | "missing" | "conflict";
+    at: number | null; reference: string | null;
+  }[];
+  reason: string | null;
+  risks?: string[];
+  next: "none" | "monitor" | "verify_order" | "reconcile" | "review_risk" | "rebind" | "review_liquidation";
+  source_order: string | null;
+  plan_id: string | null;
+}
 export interface Detail {
+  diagnostics?: OrderDiagnostic;
   amendments?: { request_id: string; at: number; previous: Terms; proposed: Terms;
     status: "confirmed" | "superseded" | "not_sent" | "pending"; resolved_at: number | null }[];
   owner_id: string; order: CenterOrder; events: Receipt[]; attributed: string | null;

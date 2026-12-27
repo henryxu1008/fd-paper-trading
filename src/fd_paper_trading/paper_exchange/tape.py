@@ -37,9 +37,19 @@ class Frame:
         return self
 
 
-def after_close(frame: Frame, end: int) -> bool:
+def close_wait(frame: Frame, end: int) -> str | None:
     """A late arrival cannot prove its depth was produced after the close."""
-    return frame.at >= end and frame.quote.ts_event > 0 and frame.quote.ts_event >= end
+    if frame.at < end:
+        return "PRE_CLOSE_SAMPLE"
+    if frame.quote.ts_event <= 0:
+        return "UNKNOWN_DEPTH_TIME"
+    if frame.quote.ts_event < end:
+        return "PRE_CLOSE_DEPTH"
+    return None
+
+
+def after_close(frame: Frame, end: int) -> bool:
+    return close_wait(frame, end) is None
 
 
 class Tape(Protocol):

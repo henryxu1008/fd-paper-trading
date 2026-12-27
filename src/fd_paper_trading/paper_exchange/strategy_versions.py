@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select, tuple_
 
 from ..api.errors import APIError
-from . import strategies, strategy_decisions as decisions
+from . import plan_diagnostics, strategies, strategy_decisions as decisions
 from .execution import TERMINAL
 from .leaders import STEP, completed_bars
 from .models import ARCHIVED_STRATEGY, CopyPlan, Wallet
@@ -149,12 +149,14 @@ async def change(exchange, pid, operation, payload):
                            version=number, release=str(uuid4()))
             plan.spec = dict(plan.spec, shadow=dict(program=program, last_bar=0, **decisions.balances(plan)))
             frame = exchange.frame(plan.symbol, now).require()
-            await decisions.advance_shadow(exchange, wallet, plan, end, frame, starting=True)
+            await decisions.advance_shadow(exchange, wallet, plan, end, frame, now=now, starting=True)
         elif operation == "stop":
             check(shadow and shadow["program"]["version"] == number)
+            plan_diagnostics.note(plan, now, "stopped", "SHADOW_STOPPED", shadow=True)
             decisions.end_shadow(plan)
         elif operation in ("promote", "rollback"):
             await _release(db, plan, target, operation, end)
+            plan_diagnostics.note(plan, now, "paused" if plan.status == "PAUSED" else "started", operation.upper())
         else:
             raise APIError("invalid_action", "Unknown strategy operation")
     result = dict(version=number, release=str(decisions.release(plan)), previous=current)
@@ -182,6 +184,7 @@ async def history(exchange, pid, before=None):
     records = [dict(kind=x.kind, version=x.result["version"], previous=x.result["previous"], at=x.at) for x in changes]
     page = await observations(db, plan, before)
     return dict(plan_id=pid, current=plan.spec.get("version", 1), release=decisions.release(plan), versions=live,
+                diagnostics=plan.diagnostics or [],
                 status=plan.status, published=bool(plan.publication), changes=records, review_id=_review(plan, versions),
                 shadow=dict(version=shadow["program"]["version"], cash=shadow["cash"], quantity=shadow["quantity"],
                             selling=shadow.get("selling", False), last_bar=shadow["last_bar"],

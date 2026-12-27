@@ -7,13 +7,13 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from ..api.errors import APIError
-from . import bots, strategies, strategy_decisions as decisions
+from . import bots, plan_diagnostics, strategies, strategy_decisions as decisions
 from .catalogue import GRANT, PAIRS, QUANTITY_STEP
 from .leaders import EXAMPLES, STEP, example
 from .matching import buy_size, fill_facts, settle_spot, template_buy, walk
 from .models import CopyPlan, Wallet
 from .rules import ZERO, cash, number
-from .tape import Frame, after_close
+from .tape import Frame, after_close, close_wait
 
 if TYPE_CHECKING:
     from .service import Exchange
@@ -57,6 +57,7 @@ def summary(plan: CopyPlan, frame: Frame) -> dict:
         "realized_pnl": number(plan.realized_pnl), "fills": plan.fills, "fixed": number(plan.fixed),
         "stop_pct": number(plan.stop_pct), "take_pct": number(plan.take_pct),
         "started_at": plan.started_at, "last_bar": plan.last_bar, "reason": plan.reason,
+        "diagnostics": plan_diagnostics.funded(plan),
     }
 
 
@@ -67,15 +68,25 @@ class Copier:
         self.now = now
         self.end = now - now % STEP
 
-    def record(self, p: CopyPlan, kind: str, change=ZERO, **facts):
+    def note(self, p, status, reason, **facts):
+        plan_diagnostics.note(p, self.now, status, reason, **facts)
+
+    def record(self, p: CopyPlan, kind: str, change=ZERO, *, evidence=None, **facts):
         if strategies.origin(p) == "strategy":
             facts.update(strategy_version=p.spec.get("version", 1), strategy_release=str(decisions.release(p)))
-        return self.exchange._book(
+        entry = self.exchange._book(
             self.wallet, None, kind, change, self.now, leader=p.leader, copy_id=str(p.id),
             symbol=p.symbol, product="spot", source=self.exchange.tape.name,
             copy_cash=number(p.cash), copy_quantity=number(p.quantity), signal_at=p.last_bar,
             budget=number(p.budget), reason=p.reason, **(strategies.metadata(p) | facts),
         )
+        if kind in ("COPY_START", "COPY_RESUME", "COPY_PAUSE"):
+            status = "paused" if kind == "COPY_PAUSE" else "started"
+            self.note(p, status, kind.removeprefix("COPY_"), sequence=entry.sequence)
+        elif kind in ("COPY_EXIT", "COPY_STOP"):
+            self.note(p, "exiting" if kind == "COPY_EXIT" else "stopped", p.reason,
+                      sequence=entry.sequence, frame=evidence)
+        return entry
 
     def finish(self, p: CopyPlan):
         proceeds, p.cash = p.cash, ZERO
@@ -83,43 +94,47 @@ class Copier:
         decisions.end_shadow(p)
         return self.record(p, "COPY_STOP", proceeds, plan_pnl=number(proceeds - p.budget))
 
-    def fill(self, p: CopyPlan, frame: Frame, buy: bool, target=ZERO, *, limit=None):
+    def fill(self, p: CopyPlan, frame: Frame, buy: bool, target=ZERO, *, limit=None, signal=None):
+        side = "BUY" if buy else "SELL"
+        bar_end = p.last_bar if limit is None and p.reason == "SIGNAL" else None
+        context = dict(frame=frame, bar_end=bar_end, side=side, signal=number(signal))
+
+        def unavailable(reason):
+            # A pending sale retains its original exit trigger. No execution
+            # and no wallet movement are recorded while waiting for bids.
+            entry = None
+            if buy or limit is not None:
+                p.reason = reason
+                if limit is None:
+                    entry = self.record(p, "COPY_SKIP")
+            status = "waiting" if reason == "NO_DEPTH" and not entry else "blocked"
+            self.note(p, status, reason, sequence=entry.sequence if entry else None, **context)
+            return entry
+
+        partial = False
         if buy and strategies.origin(p) == "strategy" and p.reason == "SIGNAL":
             result, reason = template_buy(self.wallet, frame, target, p.cash)
             if not result:
-                p.reason = reason
-                return self.record(p, "COPY_SKIP")
+                return unavailable(reason)
         elif buy:
             # The minimum applies to the requested budget, before subtracting
             # fees or rounding lots. A 1 USDT cap must still be executable.
             cap = min(p.cash, p.fixed or p.cash)
             scaled = target if p.spec else (target * p.budget / GRANT).quantize(QUANTITY_STEP, rounding="ROUND_DOWN")
             if cap < 1 or (not p.fixed and scaled * frame.quote.ask < 1):
-                p.reason = "TOO_SMALL"
-                if limit is not None:
-                    return None
-                return self.record(p, "COPY_SKIP")
+                return unavailable("TOO_SMALL")
             size = buy_size(self.wallet, frame, cap)
             if not p.fixed:
                 size = min(size, scaled)
             if not size:
-                p.reason = "NO_DEPTH"
-                if limit is not None:
-                    return None
-                return self.record(p, "COPY_SKIP")
+                return unavailable("NO_DEPTH")
             result = walk(self.wallet, frame, True, size, limit)
         else:
             size = target if limit is not None else p.quantity
             result = walk(self.wallet, frame, False, size, limit)
+            partial = result.filled_quantity < size
         if not result.filled_quantity:
-            if limit is not None:
-                p.reason = "NO_DEPTH"
-                return None
-            if buy:
-                p.reason = "NO_DEPTH"
-                return self.record(p, "COPY_SKIP")
-            return None
-        side = "BUY" if buy else "SELL"
+            return unavailable("NO_DEPTH")
         facts = fill_facts(result)
         if limit is not None:
             facts["limit_price"] = number(limit)
@@ -135,6 +150,8 @@ class Copier:
             p.spec = {**p.spec, "last_buy": p.last_bar}
         entry = self.record(p, "COPY_" + side, fee=fee, side=side, copy_change=number(change),
                             realized_pnl=None if buy else number(realized), sample=frame.at, **facts)
+        self.note(p, "partial" if partial else "filled", p.reason, sequence=entry.sequence,
+                  quantity=facts["quantity"], cash_change=number(change), fee=number(fee), **context)
         if not buy and not p.quantity:
             if p.status == "EXITING":
                 return self.finish(p)
@@ -237,6 +254,8 @@ class Copier:
         frame = self.exchange.frame(plan.symbol, self.now)
         if frame.tradable:
             self.fill(plan, frame, False)
+        else:
+            self.note(plan, "waiting", "FEED_STALE", frame=frame)
         return entry
 
     async def advance(self, p: CopyPlan):
@@ -261,6 +280,16 @@ class Copier:
             return
         frame = self.exchange.frame(p.symbol, self.now)
         if not frame.tradable:
+            if shadow and p.status in ("RUNNING", "SELLING") and shadow.get("next_at", 0) <= self.now:
+                self.note(p, "waiting", "FEED_STALE", shadow=True, frame=frame,
+                          bar_end=shadow["last_bar"] if shadow.get("selling") else self.end)
+            # Monitoring protections or handling a shadow retry does not
+            # imply the funded plan has another bar to evaluate.
+            if p.status in ("SELLING", "EXITING"):
+                self.note(p, "waiting", "FEED_STALE", frame=frame,
+                          bar_end=p.last_bar if p.status == "SELLING" else None)
+            elif p.status == "RUNNING" and (grid or p.last_bar < self.end):
+                self.note(p, "waiting", "FEED_STALE", frame=frame, bar_end=None if grid else self.end)
             return
         if p.status != "EXITING":
             pnl = value(p, frame) - p.budget
@@ -272,11 +301,12 @@ class Copier:
                 decisions.end_shadow(p)
                 if p.publication:
                     await self._withdraw(p)
-                self.record(p, "COPY_EXIT")
+                self.record(p, "COPY_EXIT", evidence=frame)
         if shadow and p.status in ("RUNNING", "SELLING"):
-            await decisions.advance_shadow(self.exchange, self.wallet, p, self.end, frame)
+            await decisions.advance_shadow(self.exchange, self.wallet, p, self.end, frame, now=self.now)
         if p.status in ("EXITING", "SELLING"):
-            if p.status == "SELLING" and not after_close(frame, p.last_bar):
+            if p.status == "SELLING" and (reason := close_wait(frame, p.last_bar)):
+                self.note(p, "waiting", reason, frame=frame, bar_end=p.last_bar)
                 return
             if p.quantity:
                 signal_exit = p.status == "SELLING" and strategies.origin(p) == "strategy"
@@ -289,37 +319,43 @@ class Copier:
         if p.status == "RUNNING" and strategies.origin(p) == "bot":
             bots.advance(self, p, frame)
             return
-        if p.status != "RUNNING" or p.last_bar >= self.end or not after_close(frame, self.end):
+        if p.status != "RUNNING" or p.last_bar >= self.end:
             return
+        context = dict(frame=frame, bar_end=self.end)
+        if reason := close_wait(frame, self.end):
+            return self.note(p, "waiting", reason, **context)
         observation = None
         if source:
             if source.last_bar != self.end:
-                return
+                return self.note(p, "waiting", "SOURCE_PENDING", **context)
             sell = not source.holding
             delta = Decimal(source.spec.get("last_buy") == self.end and not sell)
             dca = source.spec["template"] == "dca"
         elif p.spec:
             observation = await decisions.decide(self.exchange.tape, p, self.end)
             if not observation:
-                return
+                return self.note(p, "waiting", "CANDLES_MISSING", **context)
             delta = Decimal(observation.result["signal"])
             sell = delta < 0
             dca = p.spec["template"] == "dca"
         else:
             signal = await example(self.exchange.tape, p.leader, self.end)
             if not signal:
-                return
+                return self.note(p, "waiting", "CANDLES_MISSING", **context)
             delta = Decimal(signal["delta"])
             sell = Decimal(signal["position"]) == 0
             dca = signal["template"] == "dca"
         p.last_bar = self.end
         entry = None
+        signed = delta if observation else None
         if p.quantity and sell:
             p.status, p.reason = "SELLING", "SIGNAL"
-            entry = self.fill(p, frame, False)
+            entry = self.fill(p, frame, False, signal=signed)
         elif delta > 0 and (not p.quantity or dca):
             p.reason = "SIGNAL"
-            entry = self.fill(p, frame, True, delta)
+            entry = self.fill(p, frame, True, delta, signal=signed)
+        else:
+            self.note(p, "hold", "NO_SIGNAL", signal=number(signed), **context)
         if observation:
             filled = entry and entry.kind in ("COPY_BUY", "COPY_SELL")
             observation.sequence = entry.sequence if filled else None

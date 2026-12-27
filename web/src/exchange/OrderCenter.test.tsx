@@ -36,6 +36,51 @@ function show() {
   </MemoryRouter></QueryClientProvider>);
 }
 
+it("distinguishes an initial risk check and local intent from missing execution and accounting evidence", async () => {
+  Object.assign(row, { origin: "live", environment: "live", account: "desk", current_account: "desk" });
+  response.diagnostics = { reason: "unknown", next: "verify_order", source_order: "copy-52", plan_id: "grant-2",
+    risks: [], steps: [
+      { stage: "risk", state: "recorded", at: row.updated_at, reference: null },
+      { stage: "submission", state: "recorded", at: row.updated_at, reference: row.reference },
+      { stage: "receipt", state: "waiting", at: null, reference: null },
+      { stage: "ledger", state: "missing", at: null, reference: null },
+    ] };
+  show();
+  const toggle = await screen.findByText("执行诊断");
+  expect(screen.getByText(/核验原单，避免重复委托/)).toBeVisible();
+  fireEvent.click(toggle);
+  const trace = within(toggle.closest("details")!);
+  expect(trace.getByText(/预留额度时已通过初审/)).toBeVisible();
+  expect(trace.getByText(/grant-2/)).toBeVisible();
+  expect(trace.getByRole("link", { name: /来源模拟单/ })).toHaveAttribute("href", "/order-center?environment=paper&q=copy-52");
+  expect(trace.getAllByRole("listitem").map(item => item.dataset.state)).toEqual(["recorded", "recorded", "waiting", "missing"]);
+  expect(trace.getByText("无记录")).toBeVisible();
+  expect(trace.getByText("等待中")).toBeVisible();
+  expect(trace.queryAllByText(/ UTC$/)).toHaveLength(2);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["risk", "组合风控未通过", "review_risk"],
+  ["statement_mismatch", "账单仍有未解决的差异", "reconcile"],
+  ["unknown_transport_message", "原因未记录", "reconcile"],
+] as const)("explains a %s block without exposing backend messages or rerouting to a venue", async (reason, message, next) => {
+  Object.assign(row, { origin: "live", environment: "live", active: false, status: "rejected", attention: "rejected" });
+  response.diagnostics = { reason, next, risks: reason === "risk" ? ["recovery", "circuit", "auto"] : [],
+    source_order: "../wrong", plan_id: null, steps: [
+      { stage: "submission", state: "blocked", at: row.updated_at, reference: row.reference },
+    ] };
+  show();
+  const toggle = await screen.findByText("执行诊断");
+  expect(toggle.closest("summary")).toHaveTextContent(message);
+  if (reason === "risk") expect(toggle.closest("summary")).toHaveTextContent("还原核验未完成 · 组合已熔断 · 自动计划每日共享额度");
+  fireEvent.click(toggle);
+  expect(screen.queryByText(/unknown_transport_message/)).toBeNull();
+  expect(screen.queryByRole("link", { name: /来源模拟单/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "核验原单" })).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 it("recovers a demo original only on explicit request, with no new ticket or credentials", async () => {
   show();
   const button = await screen.findByRole("button", { name: "核验原单" });

@@ -3,7 +3,7 @@
 import asyncio
 import json
 from unittest.mock import AsyncMock
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
@@ -106,8 +106,6 @@ async def test_overlapping_cycles_and_restart_never_fill_a_twap_slice_twice(venu
     await submit(v, order(quantity="0.03", limit_price="200000", twap_slices=3, twap_interval=4))
     v.clock.now += 4
     entered, release = asyncio.Event(), asyncio.Event()
-    owner = UUID((await wallet(v))["user"]["id"])
-    monkeypatch.setattr(state.exchange_sweeper, "_pending", AsyncMock(return_value=({owner}, set(), set(), set())))
     original = state.exchange_sweeper.sweep
 
     async def hold():

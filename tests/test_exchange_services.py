@@ -17,25 +17,6 @@ from test_exchange_runtime import settled
 from test_paper_exchange import BASE, NOW, command, order, submit, user, venue, wallet
 
 
-async def recover_backlog(state):
-    # The PostgreSQL test venue is shared. In particular a private stream test
-    # terminates its scheduler with a batch already committed. Recover those
-    # jobs through the real consumer, without deleting or rescheduling them.
-    async with asyncio.timeout(75):
-        while True:
-            async with state.db.session_factory() as db:
-                if not await db.scalar(text("SELECT EXISTS (SELECT FROM exchange_work.fd_pgqueuer)")):
-                    return
-            count, _ = await work_queue.drain(state)
-            if not count:
-                await asyncio.sleep(.25)
-
-
-@pytest.fixture(autouse=True)
-async def quiescent_queue(venue):
-    await recover_backlog(venue.app.state)
-
-
 async def enqueue(state, uid, headers=None):
     async with state.db.session_factory.begin() as db:
         q = await work_queue._store(db)
@@ -49,14 +30,14 @@ async def test_published_batch_survives_producer_shutdown_and_drains_before_migr
     await wallet(venue, await user(venue.client))
     state.accounting_worker = True
     submitted = await state.exchange_accounting.sweep()
-    assert 2 <= submitted <= work_queue.BATCH
+    assert submitted == 2
     async with state.db.session_factory() as db:
         jobs = (await db.execute(text("SELECT payload FROM exchange_work.fd_pgqueuer"))).scalars().all()
         assert len(jobs) == len(set(jobs)) == submitted
     with pytest.raises(RuntimeError, match="Drain"):
         async with state.db.engine.begin() as conn:
             await migrate.rehearse(conn, state.db.exchange_source)
-    await recover_backlog(state)
+    assert await work_queue.drain(state) == (2, 0)
     async with state.db.session_factory() as db:
         for payload in jobs:
             assert await db.get(Reconciliation, UUID(bytes=payload))
@@ -71,7 +52,7 @@ async def test_local_order_lineage_upgrades_without_guessing_history(venue, vers
     db = venue.app.state.db
     original, replacement = uuid4(), uuid4()
     async with db.engine.connect() as conn:
-        # Shadow the shared production-shaped table only on this connection.
+        # Shadow the production-shaped table only on this connection.
         # Closing it rolls the version marker and fixture back together.
         await conn.execute(text("CREATE TEMP TABLE orders (id uuid PRIMARY KEY, client_order_id text) ON COMMIT DROP"))
         await conn.execute(text("INSERT INTO orders VALUES (:id, 'old')"), {"id": original})
@@ -200,12 +181,9 @@ async def test_worker_retry_is_redacted_linked_to_producer_and_persists_on_resta
     uid = UUID((await wallet(venue))["user"]["id"])
     await command(venue, "/assets", operation="deposit", amount="250")
     worker = state.exchange_accounting
-    # Scope the fixture to this one wallet even when the shared test store
-    # already contains earlier, independently due accounts.
-    with state.telemetry.operation("queue.publish"):
-        headers = {}
-        work_queue._CARRIER.inject(headers)
-        rid = await enqueue(state, uid, headers)
+    assert await worker.sweep() == 1
+    async with state.db.session_factory() as db:
+        rid = (await db.execute(text("SELECT id FROM exchange_work.fd_pgqueuer"))).scalar_one()
     parent = state.telemetry.recent.rows[0]
     with monkeypatch.context() as patch:
         patch.setattr(worker, "reconcile", AsyncMock(side_effect=RuntimeError("private queue failure")))
@@ -229,6 +207,7 @@ async def test_worker_retry_is_redacted_linked_to_producer_and_persists_on_resta
         assert str(uid) not in data and "private queue failure" not in data + caplog.text
 
 
+@pytest.mark.exchange_replay
 async def test_standby_cannot_schedule_before_lock_and_retired_leader_cannot_return(venue, monkeypatch):
     state = venue.app.state
     first = state.exchange_runtime
@@ -237,13 +216,6 @@ async def test_standby_cannot_schedule_before_lock_and_retired_leader_cannot_ret
     first.on_loss = retired.set
     await submit(venue, order(quantity="0.03", limit_price="200000", twap_slices=3, twap_interval=4))
     owner = UUID((await wallet(venue))["user"]["id"])
-    # Keep both scheduled jobs scoped to this fixture. A full batch of
-    # unrelated wallet audits in the shared database can outlast failover.
-    async def publish_owner(state):
-        return int(await enqueue(state, owner) is not None)
-
-    monkeypatch.setattr(work_queue, "publish", publish_owner)
-    monkeypatch.setattr(state.exchange_sweeper, "_pending", AsyncMock(return_value=({owner}, set(), set(), set())))
     await first.start()
     follower = asyncio.create_task(second.wait_for_leadership(.05))
     try:
@@ -259,7 +231,11 @@ async def test_standby_cannot_schedule_before_lock_and_retired_leader_cannot_ret
                                   max_order=1, max_daily=1, max_leverage=1, allow_auto=False,
                                   allow_swap=False, private_stream=False)
         before = permit(state, account)
-        venue.clock.now += 4
+        # Give the standby a committed ledger change even if its accounting
+        # cycle starts before the next TWAP slice settles. Both schedules
+        # must exercise real queue publication and consumer transactions.
+        await command(venue, "/assets", operation="deposit", amount="100")
+        venue.clock.advance(4)
         first._connection.terminate()
         await asyncio.wait_for(retired.wait(), 5)
         await asyncio.wait_for(follower, 5)
@@ -277,6 +253,7 @@ async def test_standby_cannot_schedule_before_lock_and_retired_leader_cannot_ret
         assert permit(state, account) != before
         rows = (await wallet(venue))["history"]["entries"]
         assert sorted(r["time"] for r in rows if r["kind"] == "BUY") == [NOW, NOW + 4]
+        assert sum(r["kind"] == "DEPOSIT" for r in rows) == 1
         assert "scheduler" not in (await observer.poll(state.db, state.db.exchange_source))["alerts"]
     finally:
         follower.cancel()

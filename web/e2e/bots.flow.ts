@@ -38,6 +38,9 @@ test("preview, fund and control spot grid and recurring bots on the same wallet"
   await expect(dialog).toContainText("12h");
   await dialog.getByRole("button", { name: "确认启动" }).click();
   await expect(plan).toContainText("下次定投");
+  await plan.getByText("执行诊断").click();
+  await expect(plan.locator(".execution-evidence")).toContainText("启动计划");
+  await expect(plan.locator(".execution-evidence").getByRole("link")).toHaveCount(0);
   await width();
   await plan.getByRole("link", { name: /策略流水/ }).click();
   await expect(page.locator(".ledger-event").first()).toContainText("定额定投");

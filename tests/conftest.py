@@ -1,7 +1,7 @@
 """Shared test fixtures and helpers.
 
-Tests run against an in-memory SQLite database via ``httpx``'s ASGI transport,
-so no external Postgres or broker is required.
+General API tests use SQLite. Only tests requesting the paper venue need
+the disposable PostgreSQL service and per-test clone fixtures.
 """
 
 import pytest
@@ -13,6 +13,7 @@ from fd_paper_trading.marketdata import SimulatedMarketDataProvider
 from fd_paper_trading.persistence.base import init_db
 
 TEST_DB_URL = "sqlite+aiosqlite://"
+pytest_plugins = ("exchange_postgres",)
 
 
 @pytest.fixture

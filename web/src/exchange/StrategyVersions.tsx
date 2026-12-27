@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { IconRefresh, IconPlus } from "@tabler/icons-react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { useExchange } from "./data";
@@ -14,6 +14,8 @@ import { amount, signed, utc } from "./format";
 import { copyReason, localError, useT } from "./language";
 import { strategySummary, templateName } from "./strategyLabels";
 import { automationText } from "./locales/automation";
+import { diagnosticText } from "./locales/diagnostics";
+import { PlanDiagnostics } from "./PlanDiagnostics";
 import type { CopyPlan, Portfolio, StrategySpec, Template } from "./types";
 import "./strategyVersions.css";
 
@@ -30,6 +32,7 @@ type Observation = {
   price: string | null; slippage_bps: string | null; fee: string | null; live: Fill[];
 };
 type History = {
+  diagnostics?: CopyPlan["diagnostics"];
   plan_id: string; review_id: string; current: number; status: string; published: boolean; versions: Version[];
   shadow: null | { version: number; quantity: string; cash: string; selling: boolean; last_bar: number; missed_at: number | null };
   observations: Observation[]; before: number | null;
@@ -116,7 +119,9 @@ function Signal({ row, url }: { row: Observation; url: string }) {
       <summary>{w("live")} · {connectionText(t)(fill.status)}
         {fill.matched ? " · " + amount(fill.quantity) + " @ " + amount(fill.price) :
           " · " + w(fill.no_fill ? "noFill" : "receipt")}</summary>
-      <code>{fill.request_id}</code>
+      <Link className="gold" to={"/order-center?environment=live&q=" + encodeURIComponent(fill.request_id)}>
+        {diagnosticText(t)("liveOrder")} → <code>{fill.request_id}</code>
+      </Link>
       <dl>
         <div><dt>{w("liveSlip")}</dt><dd>{fill.slippage_bps === null ? "—" : signed(fill.slippage_bps, 4) + " bp"}</dd></div>
         <div><dt>{w("delta")}</dt><dd>{fill.quantity_gap === null ? "—" : amount(fill.quantity_gap)}</dd></div>
@@ -247,6 +252,7 @@ function StrategyHistory({ id, user, editor }: VersionProps & { id: string }) {
         </div>
       </header>
       <p>{w(archived ? "readOnly" : "activeShadow")}</p>
+      <PlanDiagnostics history={data.diagnostics} />
       {!archived && data.published && <p className="gold">{w("published")}</p>}
       {trial && <p className="gold">{w("trial")} · v{trial.version} · {amount(trial.cash)} USDT
         {" · "}{amount(trial.quantity)} {current.symbol.replace(/USDT$/, "")} · {utc(trial.last_bar, true)} UTC</p>}
