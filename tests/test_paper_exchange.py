@@ -75,7 +75,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
         assert venue.state.db.local_schemas == (LocalExerciseBase.metadata, ExchangeBase.metadata)
         assert classic.state.db.local_schemas == (LocalExerciseBase.metadata,)
         assert set(ExchangeBase.metadata.tables) == {
-            "exchange_messages", "exchange_alerts",
+            "exchange_messages", "exchange_alerts", "exchange_notification_preferences",
             "exchange_sessions", "exchange_recovery", "exchange_security_events", "exchange_audit",
             "exchange_members", "exchange_contestants", "exchange_authenticators", "exchange_publications",
             "exchange_copy_plans", "exchange_balances", "exchange_equity",

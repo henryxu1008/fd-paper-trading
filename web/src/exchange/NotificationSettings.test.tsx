@@ -1,0 +1,85 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { useAuth } from "../store/auth";
+import { NotificationSettings } from "./NotificationSettings";
+import { NewMessage } from "./Navigation";
+import type { Arrival, NotificationPreferences } from "./types";
+
+const api = vi.hoisted(() => ({ put: vi.fn() }));
+vi.mock("../api/client", () => ({ api }));
+const refresh = vi.fn();
+let portfolio: ReturnType<typeof snapshot>;
+vi.mock("./data", () => ({ useExchange: () => ({ portfolio, walletFailed: false, refresh }) }));
+function snapshot(latest_id: number, id: number | null) {
+  const arrival: Arrival | null = id ? { id, kind: "LIQUIDATION_RISK", symbol: "ETHUSDT" } : null;
+  return { user: { id: "a" }, inbox: { latest_id, unread: 2, arrival } };
+}
+
+const settings: NotificationPreferences = { revision: 3, categories: ["risk", "option"], quiet_start: null, quiet_end: null };
+beforeEach(() => {
+  useAuth.getState().setToken("local-fixture");
+  portfolio = snapshot(10, 10);
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+  localStorage.clear();
+  useAuth.getState().logout();
+});
+
+it("validates quiet hours and saves filters independently of permission", async () => {
+  const prompt = vi.fn();
+  vi.stubGlobal("Notification", { requestPermission: prompt });
+  const updated = { ...settings, quiet_start: 1320, quiet_end: 420, categories: ["risk"] };
+  api.put.mockResolvedValueOnce({ data: { ...updated, revision: 4 } });
+  render(<NotificationSettings owner="a" preferences={settings} />);
+  fireEvent.click(screen.getByLabelText("免打扰时段（UTC）"));
+  fireEvent.click(screen.getByLabelText("期权"));
+  const save = screen.getByRole("button", { name: "保存通知偏好" });
+  fireEvent.change(screen.getByLabelText("结束时间"), { target: { value: "22:00" } });
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("结束时间"), { target: { value: "07:00" } });
+  fireEvent.click(save);
+  fireEvent.click(save);
+  await screen.findByText("通知偏好已保存");
+  expect(api.put).toHaveBeenCalledOnce();
+  expect(api.put).toHaveBeenCalledWith("/exchange/messages/preferences", { ...updated, owner: "a" }, expect.anything());
+  expect(prompt).not.toHaveBeenCalled();
+});
+
+it("will not silently replace another device's version", async () => {
+  api.put.mockRejectedValueOnce({ response: { data: { error: { code: "preferences_changed" } } } });
+  const view = render(<NotificationSettings owner="a" preferences={settings} />);
+  fireEvent.click(screen.getByLabelText("成交"));
+  fireEvent.click(screen.getByRole("button", { name: "保存通知偏好" }));
+  await screen.findByRole("alert");
+  expect(screen.getByLabelText("成交")).toBeChecked();
+  view.rerender(<NotificationSettings owner="a" preferences={{ ...settings, revision: 4, categories: [] }} />);
+  fireEvent.click(screen.getByRole("button", { name: "加载最新偏好" }));
+  expect(screen.getByLabelText("风险")).not.toBeChecked();
+  expect(screen.getByLabelText("成交")).not.toBeChecked();
+  expect(api.put).toHaveBeenCalledOnce();
+});
+
+it("uses eligible arrivals, advances past muted events, and ignores initial and stale frames", () => {
+  const postMessage = vi.fn();
+  vi.stubGlobal("fdPaperDevice", { postMessage });
+  const node = () => <MemoryRouter><NewMessage /></MemoryRouter>;
+  const view = render(node());
+  for (const s of [snapshot(12, null), snapshot(12, 12), snapshot(11, 11), snapshot(12, 12)]) {
+    portfolio = s;
+    view.rerender(node());
+  }
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(postMessage).not.toHaveBeenCalled();
+  portfolio = snapshot(14, 13);
+  view.rerender(node());
+  expect(screen.getByRole("status")).toHaveTextContent("ETHUSDT");
+  expect(postMessage.mock.calls).toEqual([["notify"]]);
+  portfolio = { ...snapshot(18, 18), user: { id: "b" } };
+  view.rerender(node());
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(postMessage).toHaveBeenCalledOnce();
+});

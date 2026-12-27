@@ -255,9 +255,23 @@ export type AssetRequest =
   | { operation: "convert"; amount: string; from_asset: string; to_asset: string; quoted_at: number }
   | { operation: "reset"; expected_sequence: number; confirm: "RESET" };
 
+export type NotificationPreferences = {
+  revision: number;
+  categories: import("./messageFormat").Message["category"][];
+  quiet_start: number | null;
+  quiet_end: number | null;
+};
+export type Arrival = {
+  id: number;
+  kind: import("./messageFormat").Message["kind"];
+  symbol?: string | null;
+  origin?: Origin | null;
+};
+
 export interface Portfolio {
   risk?: AccountRisk;
-  inbox?: { unread: number; latest_id: number; alerts: number; kind?: import("./messageFormat").Message["kind"] | null; symbol?: string | null; origin?: Origin };
+  inbox?: { unread: number; latest_id: number; alerts: number; kind?: Arrival["kind"] | null; symbol?: string | null;
+    origin?: Origin; preferences?: NotificationPreferences; arrival?: Arrival | null };
   copies?: CopyPlan[];
   currencies?: { asset: string; amount: string; value: string }[];
   copy_value?: string;

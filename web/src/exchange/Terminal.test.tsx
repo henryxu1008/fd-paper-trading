@@ -65,6 +65,7 @@ const enter = (name: string, value: string) => fireEvent.change(screen.getByRole
 
 beforeEach(() => {
   sessionStorage.clear();
+  localStorage.clear();
   useAuth.getState().setToken("local-fixture");
   useLanguage.getState().set("zh");
   cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -89,6 +90,22 @@ afterEach(() => {
 });
 
 describe("local trading experience", () => {
+  it("does not erase an unsent ticket when a different tab checks a cancellation", async () => {
+    app();
+    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    enter("数量 BTC", "0.002");
+    const key = "fd-exchange-pending-v2:" + wallet.user.id;
+    localStorage.setItem(key, JSON.stringify({ owner: wallet.user.id, request_id: crypto.randomUUID(), kind: "cancel" }));
+    fireEvent(window, new Event("storage"));
+    await screen.findByRole("button", { name: "结果待核对" });
+    expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("0.002");
+    localStorage.removeItem(key);
+    fireEvent(window, new Event("storage"));
+    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("0.002");
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+
   it("isolates account snapshots, clears drafts and never substitutes a changed account", async () => {
     const proto = HTMLDialogElement.prototype, original = proto.showModal;
     proto.showModal = function () { this.open = true; };
@@ -409,29 +426,38 @@ describe("local trading experience", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "执行方式" }), { target: { value: "IOC" } });
     enter("委托价格 USDT", "50001.25");
     enter("数量 BTC", "0.02");
-    mock.post.mockResolvedValueOnce({ data: { event: "BUY", execution: { remaining: "0.01", resting: false } } });
+    mock.post.mockResolvedValueOnce({ data: { id: "filled", replayed: false, event: "BUY", execution: { remaining: "0.01", resting: false } } });
     fireEvent.click(buy);
     expect(await screen.findByText(/未成交已取消 0.01/)).toBeVisible();
     expect(mock.post.mock.calls[1][1]).toMatchObject({ time_in_force: "IOC", quantity: "0.02" });
   });
-  it("reuses the original command ID after a lost response, including across a reload", async () => {
+  it("verifies the original command after a lost response without ever repeating the POST", async () => {
     mock.post.mockRejectedValueOnce(new Error("connection lost"));
     const view = app();
     await screen.findByRole("button", { name: "模拟买入 BTC" });
     click("限价单");
     enter("委托价格 USDT", "24000");
     enter("数量 BTC", "0.02");
-    click("模拟买入 BTC");
+    const first = button("模拟买入 BTC");
+    fireEvent.click(first);
+    fireEvent.click(first);
     await screen.findByRole("alert");
     expect(button("结果待核对")).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("");
+    const id = mock.post.mock.calls[0][1].request_id;
+    const record = "fd-exchange-pending-v2:" + wallet.user.id;
+    expect(JSON.parse(localStorage.getItem(record)!)).toEqual({ owner: wallet.user.id, request_id: id, kind: "place" });
     view.unmount();
     market = { ...market, time: market.time + 20 };
+    mock.get.mockImplementation(async (path: string) => ({
+      data: path.endsWith("/commands/" + id) ? { owner_id: wallet.user.id, request_id: id,
+        result: { event: "BUY", id: "filled", replayed: true } } :
+        path.endsWith("/markets") ? market : path.endsWith("/discipline") ? limits : account,
+    }));
     app();
-    const retry = await screen.findByRole("button", { name: "重试" });
-    fireEvent.click(retry);
-    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(2));
-    expect(mock.post.mock.calls[1]).toEqual(mock.post.mock.calls[0]);
-    expect(mock.post.mock.calls[1][1]).toMatchObject({ quoted_at: quotes.time, limit_price: "24000" });
+    await screen.findByText("已核实原记录");
+    expect(mock.post).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(record)).toBeNull();
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
   it("blocks a new order when the market closes but allows a sale", async () => {

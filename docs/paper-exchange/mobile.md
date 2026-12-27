@@ -51,7 +51,7 @@ gradle -p mobile/android --no-daemon :app:connectedDebugAndroidTest
 
 [本地单元测试](../../mobile/android/app/src/test/java/io/fdpaper/mobile/DevicePolicyTest.java)检查来源、锁状态与隐私通知规则。[设备测试](../../mobile/android/app/src/androidTest/java/io/fdpaper/mobile/VenueSmokeTest.java)检查锁定启动、离线、手动重连、系统已授权但应用尚未同意时的默认行为、通知内容和关闭。模拟器不覆盖实体传感器和各厂商系统策略。
 
-真机验收请额外记录设备型号、系统版本、WebView 版本和以下各项结果。
+请在[现场验收记录](./site-release.md)中把模拟器和真机分别填入 `acceptance.emulator` 和 `acceptance.checks.device`。真机验收请额外记录设备型号、系统版本、WebView 版本和以下各项结果。
 
 | 检查 | 预期 |
 | --- | --- |
@@ -60,3 +60,7 @@ gradle -p mobile/android --no-daemon :app:connectedDebugAndroidTest
 | 从一个实例切换至另一个实例 | 确认后才切换，需重新登录，两套通知开关各自生效 |
 | 临时拨动手势后取消 | 检查不会产生委托，只有用户完成网页确认才可能提交模拟单 |
 | 拔掉线缆再接上 | 不展示可交易的过期行情，不自动重复提交交易。恢复转发后可重连并对账 |
+
+### V6.4 现场补测
+
+在隔离练习账户中重复点按同一次确认，核对账本只增加一次。用测试代理中断已提交模拟订单的响应，重启应用并接回 USB，核对原编号只发起查询。再用两台设备修改同一账户的类别和跨午夜静音时段，确认旧草稿提示冲突、静音期间未读仍可查、另一台设备没有自动获取权限。记录测试次数、重复入账数、未核对笔数和处置编号。仅在授权的测试设备上进行。

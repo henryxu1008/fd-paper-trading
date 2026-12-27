@@ -1,6 +1,18 @@
 import type { Translate } from "../language";
 
 const messages = {
+  filters: ["账户通知偏好", "Account alerts"],
+  filterHint: ["同步到本账户的所有设备。未勾选或免打扰时段内的消息仍保留在消息中心。每台设备需单独授权。", "Syncs across your devices. Muted messages stay in the inbox. Allow notifications on each device separately."],
+  quiet: ["免打扰时段（UTC）", "Quiet hours (UTC)"],
+  from: ["开始时间", "Start"],
+  to: ["结束时间", "End"],
+  overnight: ["结束时间早于开始时间时，持续至次日。", "An earlier end time extends into the next day."],
+  invalidRange: ["请填写不同的开始和结束时间。", "Choose different start and end times."],
+  conflict: ["其他设备已更改偏好，请加载最新设置后再编辑。", "Settings changed on another device. Load the latest preferences before editing."],
+  latest: ["加载最新偏好", "Load latest preferences"],
+  saveError: ["无法确认保存结果，请联网核对设置。", "Save unconfirmed. Reconnect to check your settings."],
+  saved: ["通知偏好已保存", "Notification preferences saved"],
+  save: ["保存通知偏好", "Save notification preferences"],
   mobile: ["移动设置", "Mobile settings"],
   phone: ["移动体验", "Mobile experience"],
   developer: ["开放平台", "Developer platform"],
@@ -37,6 +49,18 @@ const messages = {
 export const mobileText = (t: Translate) => (key: keyof typeof messages) => t(...messages[key]);
 
 export const mobileJa = {
+  "账户通知偏好": "アカウントの通知設定",
+  "同步到本账户的所有设备。未勾选或免打扰时段内的消息仍保留在消息中心。每台设备需单独授权。": "全端末で同期します。通知しないメッセージも受信箱に残ります。各端末で通知の許可が必要です。",
+  "免打扰时段（UTC）": "通知休止時間（UTC）",
+  "开始时间": "開始時刻",
+  "结束时间": "終了時刻",
+  "结束时间早于开始时间时，持续至次日。": "終了時刻が開始時刻より早い場合は翌日まで続きます。",
+  "请填写不同的开始和结束时间。": "異なる開始時刻と終了時刻を入力してください。",
+  "其他设备已更改偏好，请加载最新设置后再编辑。": "別の端末で設定が変更されました。最新の設定を読み込んでください。",
+  "加载最新偏好": "最新の設定を読み込む",
+  "无法确认保存结果，请联网核对设置。": "保存を確認できません。再接続して設定を確認してください。",
+  "通知偏好已保存": "通知設定を保存しました",
+  "保存通知偏好": "通知設定を保存",
   "限价": "指値",
   "市价": "成行",
   "无法保存设备设置。": "端末の設定を保存できません。",

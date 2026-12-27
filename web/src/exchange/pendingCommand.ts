@@ -1,0 +1,103 @@
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import type { Action, Result } from "./types";
+
+export function validResult(value: Result | null | undefined): value is Result {
+  return !!value && typeof value.id === "string" && !!value.id.trim() &&
+    typeof value.event === "string" && !!value.event.trim() && typeof value.replayed === "boolean";
+}
+
+// A receipt selector must survive a reload but must never be sufficient to
+// re-issue an operation. Keep the body, quote and credentials out of storage.
+export type Receipt = { owner: string; request_id: string; kind: Action["action"] };
+const key = (owner: string) => "fd-exchange-pending-v2:" + owner;
+const legacy = (owner: string) => "fd-exchange-pending-v1" + owner;
+const changed = "fd-exchange-command";
+const notify = () => window.dispatchEvent(new Event(changed));
+const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const kinds: Action["action"][] = ["place", "close", "cancel", "protect", "margin", "asset", "copy_start",
+  "copy_control", "strategy_start", "strategy_publish", "strategy_unpublish", "trader_copy", "bot_start"];
+
+function parse(owner: string, value: string | null): Receipt | null {
+  if (!value) return null;
+  try {
+    const row = JSON.parse(value);
+    const kind = row?.kind ?? row?.action?.action;
+    if (row?.owner === owner && typeof row.request_id === "string" && idPattern.test(row.request_id) && kinds.includes(kind))
+      return { owner, request_id: row.request_id.toLowerCase(), kind };
+  } catch { /* Corrupt storage cannot create a command. */ }
+  return null;
+}
+
+function subscribe(update: () => void) {
+  window.addEventListener("storage", update);
+  window.addEventListener(changed, update);
+  window.addEventListener("pageshow", update);
+  return () => {
+    window.removeEventListener("storage", update);
+    window.removeEventListener(changed, update);
+    window.removeEventListener("pageshow", update);
+  };
+}
+
+function snapshot(owner?: string) {
+  try {
+    return owner ? localStorage.getItem(key(owner)) ?? sessionStorage.getItem(legacy(owner)) : null;
+  } catch { return null; }
+}
+
+// Never queue a click behind another tab's POST. By then both quote and
+// confirmation may be stale. Older WebViews still check storage before send.
+export function exclusive(owner: string, work: () => Promise<boolean>) {
+  return navigator.locks
+    ? navigator.locks.request(key(owner), { ifAvailable: true }, lock => lock ? work() : false)
+    : work();
+}
+
+export function useReceipt(owner?: string) {
+  const raw = useSyncExternalStore(subscribe, () => snapshot(owner));
+  const current = useMemo(() => owner ? parse(owner, raw) : null, [owner, raw]);
+  useEffect(() => {
+    if (!owner) return;
+    // Another tab may already be recovering a different old request. Strip
+    // this one down now, then promote it as soon as the shared slot is free.
+    try {
+      const old = parse(owner, sessionStorage.getItem(legacy(owner)));
+      if (!old) return;
+      sessionStorage.setItem(legacy(owner), JSON.stringify(old));
+      void exclusive(owner, async () => {
+        if (parse(owner, sessionStorage.getItem(legacy(owner)))?.request_id !== old.request_id) return false;
+        const shared = parse(owner, localStorage.getItem(key(owner)));
+        if (shared && shared.request_id !== old.request_id) return false;
+        if (!shared) localStorage.setItem(key(owner), JSON.stringify(old));
+        sessionStorage.removeItem(legacy(owner));
+        notify();
+        return true;
+      }).catch(() => { /* The old selector remains recoverable in this tab. */ });
+    } catch { /* Keep the legacy record until migration succeeds. */ }
+  }, [owner, raw]);
+  return current;
+}
+
+export function reserve(receipt: Receipt) {
+  const { owner, request_id } = receipt;
+  if (parse(owner, localStorage.getItem(key(owner))) || parse(owner, sessionStorage.getItem(legacy(owner)))) {
+    notify();
+    return false;
+  }
+  localStorage.setItem(key(owner), JSON.stringify(receipt));
+  notify();
+  return parse(owner, localStorage.getItem(key(owner)))?.request_id === request_id;
+}
+
+export function isCurrent({ owner, request_id }: Receipt) {
+  return parse(owner, snapshot(owner))?.request_id === request_id;
+}
+
+// An old GET or POST can finish after another tab has already advanced.
+export function release({ owner, request_id }: Receipt) {
+  if (parse(owner, localStorage.getItem(key(owner)))?.request_id === request_id)
+    localStorage.removeItem(key(owner));
+  if (parse(owner, sessionStorage.getItem(legacy(owner)))?.request_id === request_id)
+    sessionStorage.removeItem(legacy(owner));
+  notify();
+}

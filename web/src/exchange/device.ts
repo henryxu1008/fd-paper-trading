@@ -8,7 +8,7 @@ declare global {
   }
 }
 
-// Store only preferences. Device permissions never grant access to trading.
+// Preferences and an opaque cursor only. Device permissions never grant access to trading.
 type Preference = "swipe" | "notifications";
 const changed = "fd-device-change";
 const key = (owner: string, kind: Preference) => "fd-practice:" + owner + ":" + kind;
@@ -37,20 +37,30 @@ export function useDeviceSetting(owner: string, kind: Preference) {
   return [value, set] as const;
 }
 
-export async function notifyDevice(owner: string, t: Translate) {
+type Delivery = { id: number; valid: () => boolean };
+
+export async function notifyDevice(owner: string, t: Translate, delivery?: Delivery) {
   try {
-    // The Android shell owns opt-in, system permission and redaction. Only
-    // a fixed signal crosses that bridge, never inbox or account contents.
-    if (window.fdPaperDevice) {
-      window.fdPaperDevice.postMessage("notify");
-      return;
-    }
-    if (!enabled(owner, "notifications") || window.Notification?.permission !== "granted") return;
-    const registration = await navigator.serviceWorker?.getRegistration();
-    if (!registration?.active || !enabled(owner, "notifications")) return;
-    await registration.showNotification("FD Paper", {
-      body: mobileText(t)("notification"), icon: "/fd-paper-192.png",
-      tag: "fd-paper-inbox", silent: true,
-    });
+    // Never hold a cross-tab lock while waiting for a worker or permission.
+    const bridge = window.fdPaperDevice;
+    const permitted = () => enabled(owner, "notifications") && window.Notification?.permission === "granted";
+    if (!bridge && !permitted()) return;
+    const registration = bridge ? undefined : await navigator.serviceWorker?.getRegistration();
+    const cursor = "fd-practice:" + owner + ":notified";
+    const send = () => {
+      if (!bridge && (!registration?.active || !permitted())) return;
+      if (delivery) {
+        if (!delivery.valid() || Number(localStorage.getItem(cursor)) >= delivery.id) return;
+        localStorage.setItem(cursor, String(delivery.id));
+      }
+      // Only the fixed signal crosses the native permission gate.
+      if (bridge) return bridge.postMessage("notify");
+      return registration?.showNotification("FD Paper", {
+        body: mobileText(t)("notification"), icon: "/fd-paper-192.png",
+        tag: "fd-paper-inbox", silent: true,
+      });
+    };
+    if (delivery && navigator.locks) await navigator.locks.request(cursor, send);
+    else await send();
   } catch { /* An unavailable notification channel never interrupts the in-app inbox. */ }
 }

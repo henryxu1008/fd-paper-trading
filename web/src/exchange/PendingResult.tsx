@@ -1,0 +1,71 @@
+import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { IconRefresh } from "@tabler/icons-react";
+import { Link } from "react-router-dom";
+import { api } from "../api/client";
+import { useT } from "./language";
+import { exclusive, isCurrent, validResult, type Receipt } from "./pendingCommand";
+import type { Result } from "./types";
+
+type Lookup = { owner_id: string; request_id: string; result: Result | null };
+
+export function PendingResult({ receipt, unavailable, resumed, finish }: {
+  receipt: Receipt; unavailable: boolean; resumed: number; finish: (result: Result | null) => void;
+}) {
+  const t = useT();
+  const [confirm, setConfirm] = useState(false);
+  const { request_id, owner } = receipt;
+  const query = useQuery<Result | null>({
+    queryKey: ["exchange", "command", owner, request_id, resumed],
+    enabled: !unavailable,
+    retry: false, gcTime: 0,
+    // A missing row can just mean the original transaction has not committed.
+    refetchInterval: q => q.state.dataUpdateCount + q.state.errorUpdateCount < 3 ? 2500 : false,
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<Lookup>("/exchange/commands/" + request_id, { signal, timeout: 9000 });
+      if (data?.request_id !== request_id || data.owner_id !== owner ||
+          (data.result !== null && (!validResult(data.result) || !data.result.replayed)))
+        throw new Error("Receipt mismatch");
+      return data.result;
+    },
+  });
+  const busy = query.isFetching || unavailable;
+  const missing = query.isSuccess && query.data === null;
+  useEffect(() => {
+    const result = query.data;
+    if (!result || unavailable) return;
+    void exclusive(owner, async () => {
+      if (!isCurrent(receipt)) return false;
+      finish(result);
+      return true;
+    }).catch(() => { /* Preserve the selector for a later verification. */ });
+  }, [query.data, query.dataUpdatedAt, unavailable, receipt, finish, owner]);
+  return <div className="ex-alert command-recovery" role="alert">
+    <span>{unavailable ? t("等待恢复连接，原操作不会自动重发。", "Waiting for recovery. No automatic resubmission.")
+      : query.isFetching ? t("正在核对原请求…", "Checking the original request…")
+      : missing ? t("暂未查到记录，原操作仍可能生效。", "No record yet. The original request may still take effect.")
+      : t("结果待核对，原操作不会自动重发。", "Unconfirmed result. No automatic resubmission.")}</span>
+    <code>{request_id}</code>
+    <button disabled={busy} onClick={() => void query.refetch()}><IconRefresh size={16} />
+      {t("核对原请求", "Check original request")}</button>
+    <Link to="/wallet?tab=history">{t("查看流水", "View ledger")}</Link>
+    {missing && (!confirm
+      ? <button disabled={busy} onClick={() => setConfirm(true)}>{t("已核对流水", "Ledger checked")}</button>
+      : <>
+        <span>{t("解除后请勿重复操作，原请求仍可能入账。", "Avoid repeating this action after clearing. It may still settle.")}</span>
+        <button disabled={busy} onClick={async () => {
+          setConfirm(false);
+          // A second tab might still be awaiting the original response.
+          const done = await exclusive(owner, async () => {
+            if (unavailable || !isCurrent(receipt)) return false;
+            const final = await query.refetch();
+            if (!final.isSuccess || !isCurrent(receipt)) return false;
+            finish(final.data);
+            return true;
+          }).catch(() => false);
+          if (!done && isCurrent(receipt)) void query.refetch();
+        }}>{t("确认解除", "Clear pending result")}</button>
+        <button onClick={() => setConfirm(false)}>{t("取消", "Cancel")}</button>
+      </>)}
+  </div>;
+}
