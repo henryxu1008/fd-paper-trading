@@ -24,6 +24,8 @@ async def test_adjacent_commands_replay_in_both_directions(venue, probe):
     requests = [str(uuid4()) for _ in range(4)]
     for phase, entries, pending in probe.PHASES:
         await probe._orders(v.client, phase, requests)
+        if phase in ("upgrade", "reupgrade"):
+            await probe._check_mobile(v.client, phase, requests)
         report = (await v.client.post(BASE + "/accounting/reconcile")).raise_for_status().json()
         assert report["ok"] and report["sequence"] == entries
         open_orders = (await v.client.get(BASE + "/order-center", params={"view": "open"})).raise_for_status().json()

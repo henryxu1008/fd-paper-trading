@@ -283,6 +283,12 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 **真实成交会影响本人在交易所的资金。** 查看[服务器配置、停单和发布验收](./docs/paper-exchange/venues.md)。请勿把交易所密钥交给网页、客服、聊天工具或代码仓库。CI 使用测试凭据和隔离数据库，真实账户验收另行记录。
 
+## V6.4 移动端与多设备体验、V6.5 上线验收与运行保障
+
+在[移动设置](./docs/paper-exchange/device.md)按账户选择通知类型和 UTC 免打扰时段。每台设备独立授权。模拟操作中途断网后，刷新和重连会按原请求编号核对账本，结果未确认时请先检查流水。
+
+[现场验收和运行手册](./docs/paper-exchange/site-release.md)提供持续观测命令、容量和恢复指标、真机检查、处置复测和人工复核流程。缺少现场证据时保留待验收状态。交易所联调继续暂停。
+
 ## V6.2 量化研究平台与 V6.3 智能交易助手
 
 在[量化研究平台](./docs/paper-exchange/research.md)添加策略并分配权重，用单次样本外或滚动验证比较参数，查看每个策略的过拟合风险。打开原报告选择「固定数据复算」，系统会核对缓存、参数与成本并生成新版本。
@@ -291,7 +297,7 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 ## V6.0 平台工程与发布体系、V6.1 专业交易工作台
 
-在交易面板「切换交易账户」查看本机保存的账户记录，或在工具栏「工作区」保存、更新和恢复布局。本机模拟账户可在图上点选限价和条件单触发价，用 Shift + P 预览订单，确认后提交。详见[工作台用法与离线发布验收](./docs/paper-exchange/release-workbench.md)，包括依赖约束、V5.1 和 V6.1 的版本往返演练、账本核对与性能预算。
+在交易面板「切换交易账户」查看本机保存的账户记录，或在工具栏「工作区」保存、更新和恢复布局。本机模拟账户可在图上点选限价和条件单触发价，用 Shift + P 预览订单，确认后提交。详见[工作台用法与离线发布验收](./docs/paper-exchange/release-workbench.md)，包括依赖约束、V5.1 和 V6.3 的版本往返演练、账本核对与性能预算。
 
 ## V5.8 行情数据与 V5.9 订单执行质量
 
