@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAuth } from "../store/auth";
@@ -333,6 +333,26 @@ describe("local trading experience", () => {
       request_id: expect.any(String), product: "spot", side: "SELL", symbol: "BTCUSDT",
       quantity: "0.01", quoted_at: quotes.time, time_in_force: "IOC",
     });
+  });
+  it("retains the newest price, estimate and quoted time through a late refresh", async () => {
+    app();
+    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    enter("数量 BTC", "0.01");
+    const key = ["exchange", "markets", "BTCUSDT", "1m"];
+    const newest = { ...quotes, time: quotes.time + 8, revision: 12,
+      markets: [{ ...quotes.markets[0], price: "51000", ask: "51001.25" }],
+      detail: { ...quotes.detail!, book: { ...quotes.detail!.book,
+        asks: [{ price: "51001.25", quantity: 1, total: 1 }] } },
+    };
+    act(() => { cache.setQueryData(key, newest); });
+    await screen.findByText("51,001.25 USDT");
+    await act(async () => { await cache.refetchQueries({ queryKey: key, exact: true }); });
+    expect(cache.getQueryData(key)).toEqual(newest);
+    expect(screen.getByText("51,001.25 USDT")).toBeVisible();
+    expect(screen.getByText("510.5225125 USDT")).toBeVisible();
+    click("模拟买入 BTC");
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+    expect(mock.post.mock.calls[0][1]).toMatchObject({ quantity: "0.01", quoted_at: newest.time });
   });
   it("shows price improvement without replacing the submitted limit or bypassing the minimum", async () => {
     app();

@@ -7,6 +7,7 @@ import numpy as np
 
 from ..errors import APIError
 from ..strategy.templates import DcaEvaluator
+from .account_context import AccountContext
 from .catalogue import PAIRS, QUANTITY_STEP, SPOT_FEE
 from .leaders import STEP
 from .models import CopyPlan
@@ -16,10 +17,9 @@ from .tape import Frame, close_wait
 
 if TYPE_CHECKING:
     from .copying import Copier
-    from .service import Exchange
 
 
-def setup(intent: dict, exchange: "Exchange", now: int) -> dict:
+def setup(intent: dict, exchange: AccountContext, now: int) -> dict:
     symbol = intent["symbol"]
     if symbol not in SYMBOLS:
         raise APIError("invalid_strategy", "Only spot crypto pairs support automation")

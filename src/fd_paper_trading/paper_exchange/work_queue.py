@@ -1,21 +1,21 @@
 """Durable, coalesced wallet checks. Trading instructions are never accepted by this queue."""
 from datetime import timedelta
 from time import monotonic
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from asyncpg import PostgresError
 from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from sqlalchemy import String, cast, column, or_, select, table, text
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from .accounting import REFRESH, Reconciliation
-from .catalogue import DAY
-from .models import Wallet
+from . import supervision
 from .work_store import AUDIT, STALE, TASKS, WORKERS, queries
 
 BATCH = 20
+PUBLISH_PAGE = 128
+PUBLISH_SECONDS = 1.0
 MAX_BACKLOG = 512
 _CARRIER = TraceContextTextMapPropagator()
 
@@ -29,15 +29,9 @@ async def _store(session):
 
 
 async def publish(state):
-    """Publish a bounded page of due wallets. A busy wallet has at most one outstanding check."""
+    """Fill available capacity within a time budget; keep worker transactions independent."""
     now = state.exchange_clock()
-    queued = table("fd_pgqueuer", column("dedupe_key"), schema="exchange_work")
-    r = Reconciliation
-    due = (select(Wallet.user_id).outerjoin(r, r.user_id == Wallet.user_id)
-           .where(or_(r.user_id.is_(None), r.sequence != Wallet.sequence,
-                      r.checked_at < now - now % DAY, r.checked_at <= now - REFRESH, r.checked_at > now),
-                  ~select(queued.c.dedupe_key).where(queued.c.dedupe_key == cast(Wallet.user_id, String)).exists())
-           .order_by(r.checked_at.asc().nulls_first(), Wallet.user_id))
+    deadline = monotonic() + PUBLISH_SECONDS
     with state.telemetry.operation("queue.publish"):
         carrier = {}
         _CARRIER.inject(carrier)
@@ -47,18 +41,28 @@ async def publish(state):
             if not await session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": WORKERS + 1}):
                 return 0
             depth = await session.scalar(text("SELECT count(*) FROM exchange_work.fd_pgqueuer"))
-            capacity = min(BATCH, MAX_BACKLOG - depth)
-            if capacity <= 0:
-                return 0
-            owners = (await session.scalars(due.limit(capacity))).all()
-            if not owners:
-                return 0
-            ids = await queue.enqueue(
-                [AUDIT] * len(owners), [uid.bytes for uid in owners], priority=[0] * len(owners),
-                dedupe_key=[str(uid) for uid in owners], on_conflict="skip",
-                headers=[{"traceparent": carrier["traceparent"]} for _ in owners],
-            )
-            return sum(key is not None for key in ids)
+            capacity = MAX_BACKLOG - depth
+            accepted = 0
+            while capacity > 0 and (not accepted or monotonic() < deadline):
+                size = min(capacity, PUBLISH_PAGE)
+                owners = (await session.scalars(text("""
+                    SELECT user_id FROM exchange_work.wallet_schedule
+                    WHERE NOT queued AND (changed OR due_at <= :now OR checked_at > :now)
+                    ORDER BY due_at, user_id LIMIT :size
+                """), {"now": now, "size": size})).all()
+                if not owners:
+                    break
+                ids = await queue.enqueue(
+                    [AUDIT] * len(owners), [uid.bytes for uid in owners], priority=[0] * len(owners),
+                    dedupe_key=[str(uid) for uid in owners], on_conflict="skip",
+                    headers=[{"traceparent": carrier["traceparent"]} for _ in owners],
+                )
+                added = sum(key is not None for key in ids)
+                accepted += added
+                capacity -= added
+                if not added or len(owners) < size:
+                    break
+            return accepted
 
 
 def _context(headers):
@@ -112,6 +116,7 @@ async def _consume(state, worker):
                 # The ledger cursor still makes an exhausted wallet eligible
                 # on the next producer pass. Never advance it after a failure.
                 await queue.log_jobs([(job, "exception" if failed else "successful", None)])
+            await supervision.record_attempt(session, worker, failed)
             current = span.get_span_context()
             parent = trace.get_current_span(context).get_span_context()
             return dict(failed=failed, trace=trace.format_trace_id(current.trace_id),
@@ -120,18 +125,19 @@ async def _consume(state, worker):
                         duration_ms=round((monotonic() - started) * 1000))
 
 
-async def drain(state, worker=None):
-    from .supervision import worker_pulse
-
-    worker = worker or uuid4()
+async def drain(state, worker=None, *, limit=BATCH, seconds=None):
+    worker = worker or state.exchange_accounting.worker_id
+    deadline = monotonic() + seconds if seconds is not None else None
     count = failures = 0
     last = None
-    for _ in range(BATCH):
+    for _ in range(limit):
+        if count and deadline is not None and monotonic() >= deadline:
+            break
         result = await consume(state, worker)
         if result is None:
             break
         count += 1
         failures += int(result["failed"])
         last = result
-    await worker_pulse(state, worker, count, failures, last)
+    await supervision.worker_pulse(state, worker, count, failures, last)
     return count, failures

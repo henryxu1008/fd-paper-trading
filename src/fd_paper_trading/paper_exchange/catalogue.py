@@ -52,6 +52,13 @@ class Pair:
     def is_open(self, ts: int) -> bool:
         return self.category == "crypto" or (ts // DAY + 3) % 7 < 5
 
+    def open_tick(self, due: int, until: int) -> int | None:
+        """First eligible synthetic publication, skipping frozen calendar days."""
+        due += -due % TICK
+        while due <= until and not self.is_open(due):
+            due = (due // DAY + 1) * DAY
+        return due if due <= until else None
+
     def last_tick(self, ts: int) -> int:
         """Clip the weekend to Friday's last quote. All timestamps are UTC."""
         ts -= ts % TICK

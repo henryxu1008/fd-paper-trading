@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...auth.dependencies import get_current_user, get_session
 from ...auth.security import hash_api_token, hash_exchange_password
-from ...paper_exchange import access, authenticator
+from ...paper_exchange import access, account_lifecycle, authenticator
 from ...paper_exchange.access import Login, Recovery, SecurityEvent
 from ...persistence.models import User
 from ..errors import APIError
@@ -134,7 +134,7 @@ async def revoke_others(request: Request, db: DB, user: Owner) -> None:
 
 async def replace_password(request: Request, db: AsyncSession, user: User, password: str, event: str) -> None:
     user.password_hash = await asyncio.to_thread(hash_exchange_password, password)
-    await access.revoke_all(db, user.id, clear_recovery=True)
+    await account_lifecycle.revoke_all(db, user.id, clear_recovery=True)
     access.record(db, user, request, event)
     await db.commit()
 

@@ -49,7 +49,8 @@ export function PositionDialog({ id, initial, close, suggested }: {
   const row = portfolio?.active.find(item => item.id === id && item.status === "ACTIVE");
   const m = snapshot?.markets.find(market => market.symbol === row?.symbol);
   const [action, setAction] = useState(initial);
-  const [qty, setQty] = useState(() => row ? new Decimal(row.quantity).toFixed() : "");
+  const [editedSize, setQty] = useState<string>();
+  const qty = editedSize ?? (row ? new Decimal(row.quantity).toFixed() : "");
   const [margin, setMargin] = useState("");
   const [risk, setRisk] = useState<Protection>(() => ({
     take_profit: row?.plan?.take_profit, stop_loss: row?.plan?.stop_loss, trail_pct: row?.plan?.trail_pct,
@@ -68,9 +69,9 @@ export function PositionDialog({ id, initial, close, suggested }: {
         protectionError(risk, m, row.mark, row.side === "LONG", t);
     if (invalid) { setError(invalid); return; }
     const common = { id, quoted_at: snapshot.time };
-    const ok = await run(action === "close" ? { ...common, action, quantity: qty } :
+    const outcome = await run(action === "close" ? { ...common, action, quantity: qty } :
       action === "margin" ? { ...common, action, amount: margin } : { ...common, action, ...risk });
-    if (ok) dialog.current?.close();
+    if (outcome !== "rejected") dialog.current?.close();
     else setError(t("请求未完成，请关闭弹窗查看提示和最新流水。", "Close the dialog to check the notice and ledger."));
   }
 

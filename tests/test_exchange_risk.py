@@ -14,7 +14,7 @@ from fd_paper_trading.paper_exchange.market import first_crossing
 from fd_paper_trading.paper_exchange.rules import FUNDING_RATE
 from fd_paper_trading.paper_exchange.service import Exchange
 from fd_paper_trading.paper_exchange.tape import Frame
-from test_paper_exchange import BASE, BTC, NOW, command, manage, order, submit, venue, wallet
+from test_paper_exchange import BASE, BTC, DAY, MONDAY, NOW, command, mailbox, manage, order, submit, venue, wallet
 
 
 class Samples:
@@ -226,6 +226,61 @@ async def test_cross_liquidation_replays_first_breach_and_waits_for_depth(venue)
     assert [e["time"] for e in exits] == [NOW + 3, NOW + 2, NOW + 1]
     assert Decimal(state["pnl"]) == sum(Decimal(e["realized_pnl"]) for e in exits)
     assert history[0]["kind"] == "LIQUIDATED" and any(e["kind"] == "CANCEL" for e in history)
+    notices = (await mailbox(v, category="risk"))["items"]
+    assert [e["kind"] for e in notices] == ["LIQUIDATED", "LIQUIDATION_PARTIAL", "LIQUIDATION_PARTIAL"]
+    assert [Decimal(e["remaining"]) for e in notices] == [0, 5, 15]
+
+
+async def test_liquidation_without_depth_is_announced_once_then_reports_fills(venue):
+    tape = Samples(venue)
+    tape.publish(0, 1000)
+    opened = await submit(venue, future(quantity="2", margin_mode="isolated"))
+    for elapsed in (1, 2):
+        tape.publish(elapsed, 800, depth=0)
+        await tape.settle()
+    waiting, = (await mailbox(venue, category="risk"))["items"]
+    assert waiting["kind"] == "LIQUIDATION_WAITING" and waiting["time"] == NOW + 1
+    assert waiting["trade_id"] == opened["id"] and Decimal(waiting["remaining"]) == 2
+    for elapsed in (3, 4):
+        tape.publish(elapsed, 800, depth=1)
+        await tape.settle()
+        await tape.settle()
+    done, part, original = (await mailbox(venue, category="risk"))["items"]
+    assert original == waiting
+    assert done["kind"] == "LIQUIDATED" and part["kind"] == "LIQUIDATION_PARTIAL"
+    assert part["reason"] == "LIQUIDATED" and Decimal(part["quantity"]) == Decimal(part["remaining"]) == 1
+    assert Decimal(done["remaining"]) == 0
+
+
+async def test_exit_after_friday_partial_fill_skips_frozen_weekend_book(venue, monkeypatch):
+    v = venue
+    saturday = MONDAY + 5 * DAY
+    v.clock.now = saturday - 10
+    opened = await submit(v, future(symbol="AAPLUSD", quantity="150", margin_mode="isolated", quoted_at=v.clock.now))
+    v.clock.advance(6)
+    await submit(v, manage(take_profit="326.81", quoted_at=v.clock.now), f"/{opened['id']}/protect")
+    v.clock.advance(2)
+    await v.app.state.exchange_sweeper.sweep()
+    row, = (await wallet(v))["active"]
+    assert row["plan"]["exit"] == "TAKE_PROFIT" and Decimal(row["quantity"]) == Decimal("38.657873")
+    event = Exchange._event
+    calls = []
+
+    async def timed(self, book, trade, frame, reason):
+        calls.append(frame.at)
+        assert len(calls) <= 2
+        return await event(self, book, trade, frame, reason)
+
+    monkeypatch.setattr(Exchange, "_event", timed)
+    v.clock.advance(2 * DAY)
+    await v.app.state.exchange_sweeper.sweep()
+    assert not calls and (await wallet(v))["active"][0]["quantity"] == row["quantity"]
+    v.clock.advance(2)
+    await v.app.state.exchange_sweeper.sweep()
+    final = await wallet(v)
+    assert calls == [saturday + 2 * DAY] and not final["active"]
+    exits = [e for e in final["history"]["entries"] if e.get("reason") == "TAKE_PROFIT"]
+    assert len(exits) == 2 and sum(Decimal(e["quantity"]) for e in exits) == 150
 
 
 async def test_stale_pool_freezes_new_spending_but_allows_risk_reduction(venue):
@@ -259,6 +314,9 @@ async def test_cross_gap_only_caps_the_combined_book_once(venue):
     assert Decimal(pending["available"]) == 0
     assert Decimal(pending["risk"]["cross_offset"]) > 0
     assert pending["active"][0]["plan"]["exit"] == "LIQUIDATED"
+    assert (await v.client.get(BASE + "/accounting", headers=v.auth)).json()["ok"]
+    [deferred] = [e for e in (await mailbox(v, category="risk"))["items"] if e["symbol"] == "ETHUSDT"]
+    assert deferred["kind"] == "LIQUIDATION_WAITING" and deferred["time"] == NOW + 1
     tape.publish(2, 1000, "ETHUSDT")
     await tape.settle()
     final = await wallet(v)
@@ -266,6 +324,8 @@ async def test_cross_gap_only_caps_the_combined_book_once(venue):
     assert Decimal(final["available"]) == 0
     assert Decimal(final["history"]["entries"][0]["fee"]) == 0
     assert sum(Decimal(row["realized_pnl"]) for row in final["history"]["entries"][:2]) == -10000
+    assert (await v.client.get(BASE + "/accounting", headers=v.auth)).json()["ok"]
+    assert (await v.client.post(BASE + "/accounting/reconcile", headers=v.auth)).json()["ok"]
 
 
 async def test_profitable_hedge_backs_a_realized_loss_until_both_lots_are_closed(venue):

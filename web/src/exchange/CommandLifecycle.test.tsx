@@ -1,0 +1,240 @@
+import { useState, type ReactNode } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { useAuth } from "../store/auth";
+import { useSessionMutation } from "./sessionMutation";
+import { ExchangeProvider, latestMarket, useExchange } from "./data";
+import { AssetActions } from "./AssetActions";
+import { PositionDialog, type PositionAction } from "./Protection";
+import { btc, quotes, wallet } from "./fixtures.testdata";
+import Activities from "./Activities";
+import type { Portfolio } from "./types";
+
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock("../api/client", () => ({ api }));
+const account: Portfolio = { ...wallet, sequence: 4, active: [{
+  id: "position", product: "futures", symbol: btc.symbol, status: "ACTIVE", side: "LONG",
+  mark: btc.price, entry_price: btc.price, quantity: "0.2", leverage: 5, collateral: "2000",
+  created_at: quotes.time, fee: "4", liquidation_price: null, strike: null,
+  limit_price: null, expires_at: null, unrealized_pnl: "0",
+}] };
+const owner = account.user.id;
+const { showModal, close } = HTMLDialogElement.prototype;
+let client: QueryClient;
+let socket: { onmessage?: (event: { data: string }) => void };
+
+function Form({ initial }: { initial: PositionAction | "deposit" }) {
+  const { portfolio, snapshot, busy, stale, streaming } = useExchange();
+  const [open, setOpen] = useState(true);
+  if (!portfolio || !snapshot) return null;
+  return <>
+    <output>{[snapshot.time, snapshot.revision, streaming, stale, busy].join("/")}</output>
+    {initial === "deposit" ? <AssetActions wallet={portfolio} />
+      : open && <PositionDialog id="position" initial={initial} close={() => setOpen(false)} />}
+  </>;
+}
+
+function mount(children: ReactNode) {
+  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/trade/BTCUSDT"]}
+    future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <ExchangeProvider>{children}</ExchangeProvider>
+  </MemoryRouter></QueryClientProvider>);
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  useAuth.getState().setToken("A");
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  vi.stubGlobal("WebSocket", class {
+    onmessage = undefined;
+    constructor() { socket = this; }
+    close() {}
+  });
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event("close")); };
+  api.post.mockReset();
+  api.get.mockClear();
+  api.get.mockImplementation(async (path: string) => {
+    if (path.endsWith("/portfolio")) return { data: account };
+    if (path.endsWith("/markets")) return { data: quotes };
+    if (path.endsWith("/portal")) return { data: { activities: [], announcements: [],
+      settings: { enrollment_open: true, claims_open: true } } };
+    if (path.endsWith("/contest")) return { data: { week: 42, end: quotes.time, participants: 0, leaders: [] } };
+    if (path.endsWith("/community")) return { data: { tasks: [] } };
+    return { data: { owner_id: owner, request_id: path.split("/").at(-1),
+      result: { event: "DEPOSIT", replayed: true, id: "committed" } } };
+  });
+});
+afterEach(() => {
+  cleanup();
+  client.clear();
+  onlineManager.setOnline(true);
+  useAuth.getState().logout();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  Object.assign(HTMLDialogElement.prototype, { showModal, close });
+});
+
+it.each(["deposit", "close", "margin"] as const)("retires a %s form after a lost response", async initial => {
+  api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 408 } });
+  mount(<Form initial={initial} />);
+  if (initial === "deposit") fireEvent.click(await screen.findByText("模拟充值"));
+  fireEvent.change(await screen.findByRole("textbox"), { target: { value: initial === "close" ? "0.1" : "10" } });
+  fireEvent.click(screen.getByRole("button", { name: /^确认/ }));
+  await screen.findByText("已核实原记录");
+  const id = api.post.mock.calls[0][1].request_id;
+  expect(api.get).toHaveBeenCalledWith("/exchange/commands/" + id, expect.anything());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  if (initial === "deposit") {
+    fireEvent.click(screen.getByText("模拟充值"));
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(screen.getByRole("button", { name: /^确认/ })).toBeDisabled();
+  }
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])("waits for the confirmed ledger before the next action (replayed %s)", async replayed => {
+  const result = { id: "position", sequence: 5, event: "PARTIAL_CLOSE", replayed };
+  const get = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (path: string) => path.includes("/commands/")
+    ? { data: { owner_id: owner, request_id: path.split("/").at(-1), result } } : get(path));
+  if (replayed) api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 408 } });
+  else api.post.mockResolvedValueOnce({ data: result });
+  mount(<Form initial="close" />);
+  fireEvent.click(await screen.findByText("50%"));
+  fireEvent.click(screen.getByText("确认平仓"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(api.get.mock.calls.filter(([path]) => path.endsWith("/portfolio")).length).toBeGreaterThan(1));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  const update = (sequence: number) => act(() => socket.onmessage!({ data: JSON.stringify({
+    market: { ...quotes, revision: 10 }, account: { ...account, sequence, time: account.time + 1 },
+  }) }));
+  update(4);
+  await screen.findByText(quotes.time + "/10/true/false/true");
+  update(5);
+  await screen.findByText(quotes.time + "/10/true/false/false");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+it("tracks a changed position until the user types their own close quantity", async () => {
+  mount(<Form initial="close" />);
+  const quantity = await screen.findByRole("textbox");
+  const refresh = (sequence: number, size: string) => act(() => socket.onmessage!({
+    data: JSON.stringify({ market: quotes, account: { ...account, sequence, active: [{ ...account.active[0], quantity: size }] } }),
+  }));
+  refresh(5, "0.1");
+  await waitFor(() => expect(quantity).toHaveValue("0.1"));
+  fireEvent.change(quantity, { target: { value: "0.02" } });
+  refresh(6, "0.05");
+  await screen.findByText("0.03 BTC");
+  expect(quantity).toHaveValue("0.02");
+});
+
+it("keeps a definitively rejected form editable", async () => {
+  api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 400 } });
+  mount(<Form initial="deposit" />);
+  fireEvent.click(await screen.findByText("模拟充值"));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "10" } });
+  const submit = screen.getByRole("button", { name: /^确认/ });
+  fireEvent.click(submit);
+  await waitFor(() => expect(screen.getAllByRole("alert").length).toBeGreaterThan(0));
+  expect(submit).toBeEnabled();
+  expect(screen.getByRole("textbox")).toHaveValue("10");
+});
+
+it.each([[100, 9], [108, 1]])("ignores late HTTP time %i revision %i after a newer push", async (time, revision) => {
+  let resolve!: (value: unknown) => void;
+  const delayed = new Promise(r => { resolve = r; });
+  api.get.mockImplementation(async (url: string) => url.endsWith("/markets") ? delayed : { data: account });
+  mount(<Form initial="deposit" />);
+  await waitFor(() => expect(socket.onmessage).toBeDefined());
+  const push = (time: number, revision: number) => act(() => socket.onmessage!({
+    data: JSON.stringify({ market: { ...quotes, time, revision }, account }),
+  }));
+  push(108, 2);
+  await screen.findByText("108/2/true/false/false");
+  await act(async () => resolve({ data: { ...quotes, time, revision } }));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  push(107, 3);
+  expect(screen.getByText("108/2/true/false/false")).toBeVisible();
+  push(110, 3);
+  await screen.findByText("110/3/true/false/false");
+});
+
+it("keeps the pushed book while cancelling a suspended poll and refreshing in the foreground", async () => {
+  let resume!: (value: unknown) => void;
+  const response = new Promise(r => { resume = r; });
+  api.get.mockImplementation(async (url: string) => url.endsWith("/markets") ? response : { data: account });
+  mount(<Form initial="deposit" />);
+  await waitFor(() => expect(socket.onmessage).toBeDefined());
+  act(() => socket.onmessage!({ data: JSON.stringify({ market: { ...quotes, time: 120, revision: 7 }, account }) }));
+  await screen.findByText("120/7/true/false/false");
+  act(() => window.dispatchEvent(new Event("online")));
+  await waitFor(() => expect(api.get.mock.calls.filter(([path]) => path.endsWith("/markets"))).toHaveLength(2));
+  await act(async () => resume({ data: { ...quotes, time: 119, revision: 6 } }));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  await screen.findByText("120/7/false/false/false");
+});
+
+it("does not compare timestamps across symbols, intervals or sources", () => {
+  const first = { ...quotes, time: 120, revision: 7 };
+  for (const next of [
+    { ...quotes, time: 110, detail: { ...quotes.detail, symbol: "ETHUSDT" } },
+    { ...quotes, time: 110, detail: { ...quotes.detail, timeframe: "5m" } },
+    { ...quotes, time: 110, source: "recorded" },
+  ]) expect(latestMarket(first, next)).toEqual(next);
+});
+
+it("never replays a paused contest write after sign-out and a switch of owner", async () => {
+  const view = mount(<Activities />);
+  const submit = await screen.findByText("报名参赛");
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  onlineManager.setOnline(false);
+  fireEvent.click(submit);
+  await screen.findByRole("alert");
+  expect(client.getMutationCache().getAll().some(m => m.state.isPaused)).toBe(false);
+  view.unmount();
+  client.removeQueries();
+  useAuth.getState().setToken("B");
+  onlineManager.setOnline(true);
+  await client.resumePausedMutations();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("retains the submitting session even if the observer rerenders before dispatch", async () => {
+  let resume!: () => void;
+  const waiting = new Promise<void>(resolve => { resume = resolve; });
+  const started = vi.fn();
+  const settled = vi.fn();
+  function TestButton() {
+    const write = useSessionMutation<void, void>({
+      onMutate: async () => { started(); await waiting; },
+      mutationFn: () => api.post("/fixture"), onSettled: settled,
+    });
+    return <button onClick={() => write.mutate()}>Submit</button>;
+  }
+  mount(<TestButton />);
+  fireEvent.click(screen.getByText("Submit"));
+  await waitFor(() => expect(started).toHaveBeenCalledOnce());
+  act(() => useAuth.getState().setToken("B"));
+  await act(async () => resume());
+  expect(api.post).not.toHaveBeenCalled();
+  expect(settled).not.toHaveBeenCalled();
+});
+
+it("does not queue USB-forwarded writes behind external connectivity", async () => {
+  vi.stubGlobal("fdPaperDevice", {});
+  const view = mount(<Activities />);
+  const submit = await screen.findByText("报名参赛");
+  onlineManager.setOnline(false);
+  fireEvent.click(submit);
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  view.unmount();
+  useAuth.getState().setToken("B");
+  onlineManager.setOnline(true);
+  await client.resumePausedMutations();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});

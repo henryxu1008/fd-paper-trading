@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import delete, func, select, update
 
 from fd_paper_trading.paper_exchange import accounting
@@ -253,8 +254,61 @@ async def test_v1_completed_spot_execution_without_detail_uses_original_trade(ve
     uid = UUID((await wallet(v))["user"]["id"])
     async with v.app.state.db.session_factory.begin() as db:
         await db.execute(update(Entry).where(Entry.user_id == uid).values(detail=None))
-    snapshot = (await read(v, force=True))["snapshot"]
+    legacy = await read(v, force=True)
+    assert legacy["unverified_pnl"] == 2
+    snapshot = legacy["snapshot"]
     assert snapshot["holdings"][0]["quantity"] == "0.007"
+
+
+@pytest.mark.parametrize("product,field,code", [
+    ("spot", "realized_pnl", "realized_pnl"),
+    ("copy", "realized_pnl", "realized_pnl"),
+    ("liquidation", "realized_pnl", "realized_pnl"),
+    ("futures", "realized_pnl", "realized_pnl"),
+    ("futures", "funding", "funding_allocated"),
+    ("options", "realized_pnl", "realized_pnl"),
+])
+async def test_full_audit_recalculates_fill_even_when_statement_and_cash_match(venue, product, field, code):
+    v = venue
+    if product != "copy":  # The copy leader also needs the synthetic bar history.
+        tape = Samples(v)
+        tape.publish(0, 1000)
+    if product == "spot":
+        await submit(v, order())
+        await submit(v, order(side="SELL", quantity="0.003"))
+    elif product == "copy":
+        plan = await command(v, "/copies", leader="kai", budget="1000", fixed="200", mirror=True, quoted_at=NOW)
+        await command(v, "/copies/" + plan["id"], operation="stop")
+    elif product == "liquidation":
+        await submit(v, order(product="futures", side="LONG", leverage=10, quantity="2", margin_mode="isolated"))
+        tape.publish(1, 800)
+        await tape.settle()
+    elif product == "futures":
+        opened = await submit(v, order(product=product, side="SHORT", leverage=2))
+        due = (await wallet(v))["active"][0]["plan"]["next_funding"]
+        tape.publish(due - NOW, 1001)
+        await tape.settle()
+        await read(v)  # save a checkpoint with accrued funding
+        path = "/" + opened["id"] + "/close"
+        await submit(v, manage(quantity="0.003", quoted_at=due), path)
+        await read(v)
+        await submit(v, manage(quoted_at=due), path)
+    else:
+        await submit(v, order(product=product, side="CALL", duration=60, quantity="1"))
+        tape.publish(60, 1020)
+        await tape.settle()
+    good = await read(v, force=True)
+    assert good["unverified_pnl"] is None and "settlement" not in good
+    async with v.app.state.db.session_factory.begin() as db:
+        kinds = ["SELL", "COPY_SELL", "LIQUIDATED", "PARTIAL_CLOSE", "EXPIRED"]
+        entry = (await db.scalars(select(Entry).where(Entry.kind.in_(kinds)))).one()
+        original, seq = Decimal(entry.detail[field]), entry.sequence
+        entry.detail = {**entry.detail, field: str(original + 1)}
+    bad = await read(v, force=True, ok=False)
+    assert bad["days"] == good["days"] and bad["snapshot"] == good["snapshot"]
+    [issue] = bad["issues"]
+    assert (issue["code"], issue["sequence"]) == (code, seq)
+    assert Decimal(issue["expected"]) == original and Decimal(issue["actual"]) == original + 1
 
 
 async def test_multibatch_replay_cursor_and_periodic_full_history_check(venue):

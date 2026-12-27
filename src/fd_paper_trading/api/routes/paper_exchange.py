@@ -29,6 +29,7 @@ from .ws import stream_identity
 router = APIRouter(prefix="/exchange", tags=["local paper exchange"])
 
 _Amount = Annotated[str, StringConstraints(strict=True, pattern=r"^(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,6})?$")]
+_OrderId = Annotated[str, Field(pattern=r"^(?:copy-[1-9][0-9]{0,18}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$")]
 _Symbol = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Z]{5,12}$")]
 _Asset = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Z]{2,8}$")]
 _Section = Literal["all", "assets", "trading", "copy"]

@@ -3,6 +3,29 @@ root_package = "fd_paper_trading"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
+name = "Read projections and session checks cannot import command orchestration"
+type = "forbidden"
+source_modules = [
+    "fd_paper_trading.paper_exchange.recovery_hold",
+    "fd_paper_trading.paper_exchange.account_context",
+    "fd_paper_trading.paper_exchange.review",
+    "fd_paper_trading.paper_exchange.valuation",
+    "fd_paper_trading.paper_exchange.portfolio",
+    "fd_paper_trading.paper_exchange.discipline",
+    "fd_paper_trading.paper_exchange.access",
+    "fd_paper_trading.paper_exchange.work_queue",
+    "fd_paper_trading.paper_exchange.supervision",
+]
+forbidden_modules = [
+    "fd_paper_trading.paper_exchange.recovery_gate",
+    "fd_paper_trading.paper_exchange.account_lifecycle",
+    "fd_paper_trading.paper_exchange.accounting",
+    "fd_paper_trading.paper_exchange.service",
+    "fd_paper_trading.paper_exchange.venue_orders",
+    "fd_paper_trading.paper_exchange.venue_client",
+]
+
+[[tool.importlinter.contracts]]
 name = "Exchange services must not depend on HTTP routes or response handlers"
 type = "forbidden"
 source_modules = ["fd_paper_trading.paper_exchange"]

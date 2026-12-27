@@ -1,13 +1,13 @@
 """Opt-in copy trading. Cash, fills and signal cursors commit under the same wallet lock."""
 
 from decimal import Decimal
-from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from sqlalchemy import select
 
 from ..errors import APIError
 from . import bots, plan_diagnostics, strategies, strategy_decisions as decisions
+from .account_context import AccountContext, LedgerWriter
 from .catalogue import GRANT, PAIRS, QUANTITY_STEP
 from .leaders import EXAMPLES, STEP, example
 from .matching import arrival, buy_size, fill_facts, settle_spot, template_buy, walk
@@ -15,11 +15,9 @@ from .models import CopyPlan, Wallet
 from .rules import ZERO, cash, number
 from .tape import Frame, after_close, close_wait
 
-if TYPE_CHECKING:
-    from .service import Exchange
 
 
-async def active(exchange: "Exchange") -> list[CopyPlan]:
+async def active(exchange: AccountContext) -> list[CopyPlan]:
     return list(await exchange.session.scalars(
         select(CopyPlan).where(CopyPlan.user_id == exchange.user_id, CopyPlan.status != "STOPPED")
         .order_by(CopyPlan.started_at, CopyPlan.leader)
@@ -62,7 +60,7 @@ def summary(plan: CopyPlan, frame: Frame) -> dict:
 
 
 class Copier:
-    def __init__(self, exchange: "Exchange", wallet: Wallet, now: int):
+    def __init__(self, exchange: LedgerWriter, wallet: Wallet, now: int):
         self.exchange = exchange
         self.wallet = wallet
         self.now = now

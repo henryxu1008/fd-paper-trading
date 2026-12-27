@@ -89,6 +89,7 @@ export interface Detail {
 }
 export interface Snapshot {
   time: number;
+  revision?: number;
   source: "local_synthetic" | "public";
   markets: Market[];
   detail?: Detail;
@@ -315,4 +316,4 @@ export type Action =
   | { action: "close"; id: string; quoted_at: number; quantity?: string }
   | { action: "margin"; id: string; quoted_at: number; amount: string }
   | (Protection & { action: "protect"; id: string; quoted_at: number });
-export type Result = { replayed: boolean; id: string; event: EventKind; execution?: Execution };
+export type Result = { replayed: boolean; id: string; sequence?: number; event: EventKind; execution?: Execution };

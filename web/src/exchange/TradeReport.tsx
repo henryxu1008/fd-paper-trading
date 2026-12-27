@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { CsvButton } from "./CsvButton";
 import { useExchange } from "./data";
+import { OrderViews } from "./OrderViews";
 import { amount, pairName, tone, utc } from "./format";
 import { productLabel, useT } from "./language";
 import type { Portfolio } from "./types";
@@ -89,13 +90,13 @@ export function TradeReport({ report, wallet, children }: {
   return <div className="wallet trade-report">
     <header className="page-top"><h1>{titles[report]}</h1>
       <div className="wallet-links">
-        {orders && <Link className="outline" to="/order-center">{t("统一订单", "Unified orders")}</Link>}
         <Link className="outline" to={{ pathname: "/journal", search: journal.toString() }}>{t("交易日志", "Trading journal")}</Link>
         <Link className="outline" to={{ pathname: "/" + other, search: common.toString() }}>
           {titles[other]}<IconArrowRight size={15} />
         </Link>
       </div>
     </header>
+    {orders && <OrderViews local symbol={common.get("symbol") ?? undefined} />}
     <div className="panel report-controls">
       <div className="report-filters">
         <label>{t("交易对筛选", "Market filter")}

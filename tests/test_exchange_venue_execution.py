@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from fd_paper_trading.execution.service import RateLimiter
-from fd_paper_trading.paper_exchange import access, venue_plans
+from fd_paper_trading.paper_exchange import access, account_lifecycle, venue_plans
 from fd_paper_trading.paper_exchange.connections import SandboxOrder
 from fd_paper_trading.paper_exchange.demo_records import DemoRun
 from fd_paper_trading.paper_exchange.models import Entry, Wallet
@@ -442,7 +442,7 @@ async def test_account_revocation_clears_authorization(armed):
     v = armed
     async with v.state.db.session_factory() as db:
         await access.locked_user(db, v.uid)
-        await access.revoke_all(db, v.uid)
+        await account_lifecycle.revoke_all(db, v.uid)
         await db.commit()
     assert (await v.client.get(PATH, headers=v.auth)).status_code == 401
     from sqlalchemy import select
@@ -459,7 +459,7 @@ async def test_operator_stop_can_finish_for_a_frozen_login_without_rearming(arme
     async with v.state.db.session_factory() as db:
         owner = await access.locked_user(db, v.uid)
         owner.is_active = False
-        await access.revoke_all(db, v.uid)
+        await account_lifecycle.revoke_all(db, v.uid)
         await db.commit()
     await venue_plans.sweep(v.state)
     v.client_stub.cancel.assert_not_called()

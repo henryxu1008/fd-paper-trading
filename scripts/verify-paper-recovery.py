@@ -146,6 +146,8 @@ async def check_external(url, seeded, *, legacy=False):
             recovery = await recovery_gate.status(session, account)
             if not legacy:
                 assert recovery["missing_orders"] == 1
+                assert len(recovery["gap_requests"]) == 1
+                assert not recovery["orders_verified"] and not recovery["unidentified_orders"]
             assert recovery["pending"] == len(orders) and not recovery["can_confirm"]
             assert stored.cursor == snapshot.cursor and stored.data["balances"] == snapshot.data["balances"]
             assert not stored.data["complete"] and not stored.data["matched"]

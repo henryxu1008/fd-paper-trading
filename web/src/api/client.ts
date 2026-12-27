@@ -4,14 +4,14 @@ import { PAPER_EXCHANGE } from "../lib/localPaper";
 
 export const api = axios.create({ baseURL: "/api/v1" });
 
-// Attach the JWT to every request.
+// Capture the submitting session in the same turn as the guarded request.
 api.interceptors.request.use((config) => {
   const token = useAuth.getState().token;
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
-});
+}, undefined, { synchronous: true });
 
 // Local logout stays available offline. Capture the original bearer explicitly so a
 // slow revocation cannot invalidate a subsequent sign-in on the same tab.

@@ -26,6 +26,10 @@ def depth_usage(wallet: Wallet, frame: Frame, buy: bool):
     return key, dict(usage["sizes"]) if at == frame.depth_at else {}
 
 
+def average_price(cost: Decimal, amount: Decimal) -> Decimal:
+    return (cost / amount).quantize(PRICE_STEP)
+
+
 def quote_depth(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: Decimal | None = None):
     """Stage a depth change. Rejecting a fill never requires reversing consumption."""
     key, consumed = depth_usage(wallet, frame, buy)
@@ -51,7 +55,7 @@ def quote_depth(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: D
     if not amount:
         return FillResult("OPEN", [], ZERO, None), wallet.liquidity
     liquidity = {**(wallet.liquidity or {}), key: {"at": frame.depth_at, "sizes": consumed}}
-    avg = (cost / amount).quantize(PRICE_STEP)
+    avg = average_price(cost, amount)
     return FillResult("FILLED" if amount == size else "PARTIALLY_FILLED", fills, amount, avg), liquidity
 
 

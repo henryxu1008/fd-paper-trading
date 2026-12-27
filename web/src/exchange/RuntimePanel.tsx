@@ -14,6 +14,7 @@ export interface Platform {
   jobs: Record<string, Job>; alerts: string[];
   services?: {
     external: boolean; api_age: number | null; worker_age: number | null;
+    due: number; unqueued: number; overdue: number;
     depth: number; oldest: number; processed: number; failed: number; alerts: string[];
   };
   compute: Record<string, { busy: number; capacity: number }>;
@@ -115,6 +116,9 @@ export function RuntimePanel({ platform, admin, status }: {
           <div><dt>{t("对账心跳", "Worker heartbeat age")}</dt><dd>{age(services.worker_age)}</dd></div></dl>
       </section>
       <section><h2>{labels.queue}</h2><dl>
+        <div><dt>{t("到期钱包", "Wallets due")}</dt><dd>{services.due}</dd></div>
+        <div><dt>{t("到期未入队", "Due but unqueued")}</dt><dd>{services.unqueued}</dd></div>
+        <div><dt>{t("最长超期", "Longest overdue")}</dt><dd>{age(services.overdue)}</dd></div>
         <div><dt>{t("排队任务", "Queued jobs")}</dt><dd>{services.depth}</dd></div>
         <div><dt>{t("最长等待", "Oldest job")}</dt><dd>{age(services.oldest)}</dd></div>
         <div><dt>{t("处理次数", "Attempts")}</dt><dd>{services.processed}</dd></div>

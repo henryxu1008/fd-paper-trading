@@ -10,6 +10,15 @@ CREATE TABLE IF NOT EXISTS exchange_work.recovery (
 )
 """
 
+# Preserve references across multiple restores, never the order body or authority.
+GAP_TABLE = """
+CREATE TABLE IF NOT EXISTS exchange_work.recovery_gaps (
+    owner UUID NOT NULL, binding VARCHAR(64) NOT NULL, recovery_id UUID NOT NULL,
+    request_id UUID NOT NULL, evidence VARCHAR(48), outcome VARCHAR(16), reviewed_at BIGINT, revision BIGINT,
+    PRIMARY KEY (owner, binding, recovery_id, request_id)
+)
+"""
+
 # Run only inside the staging transaction. No worker may process a claim
 # copied from an earlier timeline. The next elected scheduler rebuilds due
 # accounting work from wallet sequence numbers and reconciliation cursors.
@@ -19,13 +28,27 @@ BEGIN
     IF to_regclass('exchange_work.pulse') IS NOT NULL THEN
         DELETE FROM exchange_work.pulse;
     END IF;
+    IF to_regclass('exchange_work.audit_totals') IS NOT NULL THEN
+        DELETE FROM exchange_work.audit_totals;
+    END IF;
     IF to_regclass('exchange_work.fd_pgqueuer') IS NOT NULL THEN
         DELETE FROM exchange_work.fd_pgqueuer;
         DELETE FROM exchange_work.fd_pgqueuer_log;
     END IF;
     CREATE SCHEMA IF NOT EXISTS exchange_work;
     {RECOVERY_TABLE};
-    UPDATE exchange_work.recovery SET recovery_id=gen_random_uuid(), started_at=extract(epoch FROM now())::bigint;
+    {GAP_TABLE};
+    -- A second restore carries forward only the unresolved identifiers.
+    -- Prior acknowledgements belong to a different snapshot and recovery id.
+    CREATE TEMP TABLE rotated ON COMMIT DROP AS
+        SELECT owner, binding, recovery_id AS previous, gen_random_uuid() AS current_id
+        FROM exchange_work.recovery;
+    INSERT INTO exchange_work.recovery_gaps(owner,binding,recovery_id,request_id)
+        SELECT g.owner,g.binding,r.current_id,g.request_id FROM exchange_work.recovery_gaps g
+        JOIN rotated r ON (g.owner,g.binding,g.recovery_id)=(r.owner,r.binding,r.previous);
+    UPDATE exchange_work.recovery h SET recovery_id=r.current_id, started_at=extract(epoch FROM now())::bigint
+        FROM rotated r WHERE (h.owner,h.binding)=(r.owner,r.binding);
+    DROP TABLE rotated;
     IF to_regclass('exchange_venue_controls') IS NOT NULL THEN
         INSERT INTO exchange_work.recovery
         SELECT owner,binding,gen_random_uuid(),extract(epoch FROM now())::bigint,ARRAY[]::uuid[],0

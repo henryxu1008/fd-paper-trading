@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST
 from sqlalchemy import func, select
 
-from ...paper_exchange import access, supervision
+from ...paper_exchange import access, account_lifecycle, supervision
 from ...paper_exchange.access import AdminAudit, Login
 from ...paper_exchange.models import Wallet
 from ...paper_exchange.governance import clear_assignment
@@ -93,10 +93,10 @@ async def manage(user_id: UUID, data: Operation, request: Request, db: DB, admin
         target.is_active = active
     if data.action == "disable":
         removed_role = await clear_assignment(db, admin, target, data.reason)
-        await access.revoke_all(db, target.id, clear_recovery=removed_role)
+        await account_lifecycle.revoke_all(db, target.id, clear_recovery=removed_role)
         await withdraw_all(db, target.id)
     elif data.action == "revoke":
-        await access.revoke_all(db, target.id)
+        await account_lifecycle.revoke_all(db, target.id)
     if money:
         state = request.app.state
         exchange = Exchange(db, target.id, state.exchange_clock, state.exchange_tape)

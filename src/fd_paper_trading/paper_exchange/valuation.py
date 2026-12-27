@@ -11,7 +11,7 @@ from . import assets, copying
 from .catalogue import PAIRS
 from .models import CopyPlan, Holding, Trade, Wallet
 from .rules import ACTIVE, ZERO, cash, futures_value, option_payout
-from .service import Exchange
+from .account_context import AccountContext
 from .tape import Frame
 
 
@@ -25,14 +25,14 @@ class Snapshot:
     frames: dict[str, Frame]
 
 
-async def read_wallet(exchange: Exchange) -> Wallet | None:
+async def read_wallet(exchange: AccountContext) -> Wallet | None:
     """The matching worker and commands take an exclusive lock on the same row."""
     return await exchange.session.get(
         Wallet, exchange.user_id, with_for_update={"read": True}, populate_existing=True,
     )
 
 
-async def snapshot(exchange: Exchange, wallet: Wallet, now: int) -> Snapshot:
+async def snapshot(exchange: AccountContext, wallet: Wallet, now: int) -> Snapshot:
     """Call with the wallet locked. Capture all marks together after the last await."""
     trades = list(await exchange.session.scalars(
         select(Trade).where(Trade.user_id == exchange.user_id, Trade.status.in_(ACTIVE))

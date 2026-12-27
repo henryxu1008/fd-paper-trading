@@ -5,9 +5,10 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException
 
 from .catalogue import GRANT, PAIRS
-from .matching import COPY_FILLS, FILLS, settle_spot
+from .ledger_facts import COPY_FILLS, FILLS
+from .matching import average_price, settle_spot
 from .models import Entry, Trade
-from .rules import ZERO, number, order_reserve
+from .rules import ZERO, close_amounts, is_cross, margin_cost, number, option_payout, order_reserve
 
 
 def _amount(raw) -> Decimal:
@@ -40,6 +41,10 @@ class Lot:
     product: str
     quantity: Decimal
     collateral: Decimal
+    opening_fee: Decimal = ZERO
+    funding: Decimal = ZERO
+    realized: Decimal = ZERO
+    cross: bool = False
 
 
 @dataclass
@@ -52,6 +57,25 @@ class Books:
     plans: dict[str, Inventory] = field(default_factory=dict)
     orders: dict[str, Lot] = field(default_factory=dict)
     positions: dict[str, Lot] = field(default_factory=dict)
+    cross_debt: Decimal = ZERO
+
+    def checkpoint(self):
+        # Kept on the last verified report only. Historical UTC statements
+        # retain their original, immutable balance format.
+        return dict(cross_debt=_decimal(self.cross_debt), lots={
+            key: dict(fee=_decimal(lot.opening_fee), funding=_decimal(lot.funding),
+                      realized=_decimal(lot.realized), cross=lot.cross)
+            for key, lot in self.positions.items()
+        })
+
+    def resume(self, checkpoint):
+        self.cross_debt = _amount(checkpoint["cross_debt"])
+        for key, lot in self.positions.items():
+            values = checkpoint["lots"][key]
+            lot.opening_fee = _amount(values["fee"])
+            lot.funding = _amount(values["funding"])
+            lot.realized = _amount(values["realized"])
+            lot.cross = values["cross"]
 
     def locks(self):
         locked = {}
@@ -103,8 +127,12 @@ class Books:
 
 
 class Replay:
-    def __init__(self, prior=None, verified_sequence=0):
+    def __init__(self, prior=None, verified_sequence=0, report=None):
         self.book = Books.restore(prior["snapshot"]) if prior else Books()
+        self.unverified = None
+        if prior:
+            self.book.resume(report["settlement"])
+            self.unverified = report["unverified_pnl"]
         self.days: dict[date, dict] = {}
         self.current = date.fromisoformat(prior["day"]) if prior else None
         self.sequence = prior["last_sequence"] if prior else 0
@@ -214,21 +242,43 @@ class Replay:
         else:
             self.check("entry", 1, 0)
 
-    def _fill(self, e: Entry, data: dict, inventory: Inventory, side: str, key: str):
-        if not data.get("fills"):
-            if "booked_at" in data:
-                self.check("entry", 1, 0, key)
-            # V1 spot executions may have NULL detail and no depth levels.
-            return None
-        qty = _amount(data["quantity"])
-        if side == "SELL" and qty > inventory.quantity:
+    def _missing(self, e, key):
+        if "booked_at" in (e.detail or {}):
             self.check("entry", 1, 0, key)
-        self.check("entry", qty, sum(_amount(f["quantity"]) for f in data["fills"]), key)
-        for f in data["fills"]:
-            if _amount(f["price"]) <= 0 or _amount(f["quantity"]) <= 0:
-                raise ValueError("Invalid fill")
-        delta, fee, _ = settle_spot(inventory, PAIRS[inventory.symbol], side, data)
-        self.check("fee", fee, e.fee or ZERO, key)
+        elif self.unverified is None:
+            self.unverified = e.sequence
+
+    def _realized(self, e, expected, key):
+        value = (e.detail or {}).get("realized_pnl")
+        if value is None:
+            self._missing(e, key)
+        else:
+            self.check("realized_pnl", expected, _amount(value), key)
+
+    def _execution_price(self, e, data, key):
+        if not data.get("fills"):
+            self._missing(e, key)
+            return None
+        levels = [(_amount(f["price"]), _amount(f["quantity"])) for f in data["fills"]]
+        if any(px <= 0 or size <= 0 for px, size in levels):
+            raise ValueError("Invalid fill")
+        quantity = sum(size for _, size in levels)
+        self.check("entry", _amount(data["quantity"]), quantity, key)
+        price = average_price(sum(px * size for px, size in levels), quantity)
+        self.check("fill_price", price, _amount(data["price"]), key)
+        return price
+
+    def _fill(self, e: Entry, data: dict, inventory: Inventory, side: str, key: str, trade=None):
+        if self._execution_price(e, data, key) is None:
+            return None
+        if side == "SELL" and _amount(data["quantity"]) > inventory.quantity:
+            self.check("entry", 1, 0, key)
+        delta, fee, realized = settle_spot(inventory, PAIRS[inventory.symbol], side, data)
+        self.check("fee", fee, e.fee, key)
+        if side == "SELL":
+            self._realized(e, realized, key)
+            if trade is not None:
+                self.check("trade_pnl", realized, trade.realized_pnl, str(trade.id))
         return delta
 
     def _copy(self, e, data):
@@ -298,7 +348,7 @@ class Replay:
                 release = order.collateral if order else ZERO
             if kind in ("BUY", "SELL"):
                 holding = book.holdings.setdefault(symbol, Inventory(symbol))
-                delta = self._fill(e, data, holding, kind, symbol)
+                delta = self._fill(e, data, holding, kind, symbol, trade)
                 if delta is None:
                     # Older spot entries use the signed cash change and realized P&L.
                     delta = e.amount - release
@@ -308,24 +358,88 @@ class Replay:
             else:
                 margin = _amount(data.get("collateral", release - e.amount - (e.fee or ZERO)))
                 self.check("balance", release - margin - (e.fee or ZERO), e.amount, key)
-                book.positions[key] = Lot(symbol, trade.side, trade.product, qty, margin)
+                opening_fee = e.fee or ZERO
+                if kind == "OPEN" and (price := self._execution_price(e, data, key)) is not None:
+                    self.check("entry_price", price, trade.entry_price, key)
+                    margin, opening_fee = margin_cost(trade, qty)
+                    self.check("margin", margin, _amount(data["collateral"]), key)
+                    self.check("fee", opening_fee, e.fee, key)
+                book.positions[key] = Lot(symbol, trade.side, trade.product, qty, margin,
+                                          opening_fee, cross=is_cross(trade))
         elif kind in ("FUNDING", "MARGIN", "PROTECT"):
             position = book.positions[key]
             if kind == "FUNDING":
-                position.collateral = max(ZERO, position.collateral + _amount(data["funding"]))
+                delta = _amount(data["funding"])
+                position.funding += delta
+                if position.cross:
+                    book.cross_debt += max(ZERO, -position.collateral - delta)
+                position.collateral = max(ZERO, position.collateral + delta)
             elif kind == "MARGIN":
                 position.collateral -= e.amount
             self.check("margin", position.collateral, _amount(data["collateral"]), key)
         elif kind in FILLS:
             lot = book.positions[key]
             self.check("position", lot.quantity - qty, _amount(data.get("remaining", 0)), key)
-            if kind == "PARTIAL_CLOSE":
-                lot.quantity -= qty
-                lot.collateral -= _amount(data["collateral"])
+            if kind == "EXPIRED":
+                if data.get("price") is None or trade.strike is None:
+                    self._missing(e, key)
+                else:
+                    payout = option_payout(trade, _amount(data["price"]))
+                    self.check("balance", payout, e.amount, key)
+                    self.check("fee", ZERO, e.fee, key)
+                    lot.realized = payout - lot.collateral
+                    self._realized(e, lot.realized, key)
             else:
+                self._close(e, trade, data, key, lot, qty)
+            if kind != "PARTIAL_CLOSE":
+                if data.get("price") is not None:
+                    self.check("trade_pnl", lot.realized, trade.realized_pnl, key)
                 del book.positions[key]
         else:
             self.check("entry", 1, 0, key)
+
+    def _close(self, e, trade, data, key, lot, qty):
+        price = self._execution_price(e, data, key)
+        if price is None:
+            lot.realized += _amount(data.get("realized_pnl", 0))
+            lot.quantity -= qty
+            lot.collateral -= _amount(data.get("collateral", lot.collateral))
+            return
+        margin, opened, allocated, payout, fee, realized = close_amounts(
+            trade, price, qty, quantity=lot.quantity, collateral=lot.collateral,
+            opening_fee=lot.opening_fee, funding=lot.funding,
+        )
+        self.check("margin", margin, _amount(data["collateral"]), key)
+        self.check("funding_allocated", allocated, _amount(data["funding"]), key)
+        lot.quantity -= qty
+        lot.collateral -= margin
+        lot.opening_fee -= opened
+        lot.funding -= allocated
+        if lot.cross:
+            # Bridged losses change cash, not P&L. Track the pool as a whole
+            # so replay does not depend on which sibling received the offset.
+            book = self.book
+            final = not any(other.cross and other.quantity for other in book.positions.values())
+            available = book.available - e.amount
+            if final:
+                payout -= book.cross_debt
+                relief = max(ZERO, -available - payout)
+                realized += relief
+                fee = max(ZERO, fee - relief)
+                payout += relief
+                book.cross_debt = ZERO
+            else:
+                # A non-final close can repay only a share of the existing
+                # offsets. Any new shortfall must exhaust available cash first.
+                lower = max(-available, payout - book.cross_debt)
+                upper = max(-available, payout)
+                expected = min(upper, max(lower, e.amount))
+                book.cross_debt += expected - payout
+                payout = expected
+        self.check("balance", payout, e.amount, key)
+        self.check("fee", fee, e.fee, key)
+        self._realized(e, realized, key)
+        lot.realized += realized
 
     def apply(self, rows):
         for entry, trade in rows:
@@ -338,7 +452,7 @@ class Replay:
                 self._post(entry, trade)
                 if self.sequence == self.verified_sequence:
                     self.verified_tail = dict(self.days[self.current], snapshot=self.book.snapshot())
-            except (KeyError, ValueError, TypeError, DecimalException, OverflowError, OSError, AttributeError):
+            except (KeyError, ValueError, TypeError, DecimalException, OverflowError, OSError, AttributeError, AssertionError):
                 self.check("entry", 1, 0)
 
     def compare(self, wallet, actual: Books, locks):
@@ -351,6 +465,7 @@ class Replay:
         for asset in sorted(wanted.currencies.keys() | actual.currencies.keys()):
             self.check("currency", wanted.currencies.get(asset, ZERO), actual.currencies.get(asset, ZERO),
                        asset, current=True)
+        self.check("cross_debt", wanted.cross_debt, actual.cross_debt)
         expected_locks = wanted.locks()
         for symbol in sorted(wanted.holdings.keys() | actual.holdings.keys() | expected_locks.keys()):
             h, a = wanted.holdings.get(symbol), actual.holdings.get(symbol)
@@ -367,7 +482,8 @@ class Replay:
                 elif collection == "orders":
                     keys = {"quantity": "order_quantity", "collateral": "reserved"}
                 else:
-                    keys = {"quantity": "position", "collateral": "margin" if item.product == "futures" else "premium"}
+                    keys = {"quantity": "position", "collateral": "margin" if item.product == "futures" else "premium",
+                            "realized": "trade_pnl", "opening_fee": "fee", "funding": "funding_allocated"}
                 if not (expected and row and row.symbol == expected.symbol):
                     self.check("entry", 1, 0, key, current=True)
                 elif collection != "plans" and (row.side, row.product) != (expected.side, expected.product):
@@ -375,4 +491,5 @@ class Replay:
                 for attr, code in keys.items():
                     self.check(code, getattr(expected, attr, ZERO), getattr(row, attr, ZERO), key, current=True)
         return dict(ok=not self.issue_count, issue_count=self.issue_count, checks=self.checks,
+                    settlement=wanted.checkpoint(), unverified_pnl=self.unverified,
                     issues=self.issues, sequence=wallet.sequence, snapshot=actual.snapshot(locks))

@@ -26,7 +26,7 @@ const today = Math.floor(wallet.time / day) * day;
 const order = {
   id: "parent", sequence: 10, created_at: today, symbol: btc.symbol, product: "spot", side: "BUY",
   status: "PARTIAL", source: "manual", quantity: "0.06", filled: "0.02", remaining: "0.04",
-  price: "49000", fee: "0.98", realized_pnl: null, entries: [{ kind: "BUY", id: "child", sequence: 11 }],
+  price: "49000", fee: "0.98", realized_pnl: null, entries: [{ kind: "BUY", id: "child", sequence: 11, time: today, amount: "-980.98" }],
 };
 const totals = { realized_pnl: "-3.4", fees: "0.5", fills: 4, closed: 3, wins: 1, losses: 2 };
 const report = {
@@ -56,6 +56,7 @@ function renderPage(path: string) {
 }
 
 beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   useAuth.getState().setToken("local-fixture");
   cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   api.get.mockImplementation(async (path: string, { params }) => {
@@ -63,6 +64,7 @@ beforeEach(() => {
     if (path.endsWith("/markets")) return { data: quotes };
     if (path.endsWith("/portfolio")) return { data: wallet };
     if (path.endsWith("/review")) return { data: report };
+    if (params.order_id) return { data: { items: [{ ...order, id: "copy-5", sequence: 5 }], before: null } };
     return { data: params.before ? { items: [], before: null } : { items: [order], before: 10 } };
   });
   api.post.mockResolvedValue({ data: { event: "CANCEL", id: order.id, replayed: false } });
@@ -80,6 +82,20 @@ it.each(["/orders?status=PARTIAL", "/review?source=copy"])("protects %s and pres
   renderPage(path);
   expect(await screen.findByText(path)).toBeVisible();
   expect(api.get.mock.calls.every(([url]) => url.endsWith("/markets"))).toBe(true);
+});
+
+it("opens an off-page order by exact id without replacing the original filters or export", async () => {
+  renderPage("/orders?symbol=BTCUSDT&order_id=copy-5");
+  expect(await screen.findByText("copy-5")).toBeVisible();
+  const detail = screen.getByRole("dialog");
+  expect(api.get).toHaveBeenCalledWith("/exchange/orders", expect.objectContaining({ params: { order_id: "copy-5" } }));
+  fireEvent(detail, new Event("close"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByRole("link", { name: "统一订单" })).toHaveAttribute("href", "/order-center?symbol=BTCUSDT");
+  fireEvent.click(screen.getByRole("button", { name: "导出 CSV" }));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/exchange/orders.csv", expect.objectContaining({
+    params: { symbol: "BTCUSDT" }, responseType: "blob",
+  })));
 });
 
 it("exports the full filtered range, clears the cursor on filter change and cancels the parent of a partial fill", async () => {
@@ -122,7 +138,6 @@ it("applies queue updates from the same account sequence to the order center", a
 });
 
 it("keeps historical slice progress and delayed booking time without advertising a cancelled release", async () => {
-  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   const get = api.get.getMockImplementation()!;
   const plan = { time_in_force: "GTC", twap_slices: 5, twap_interval: 30, released_slices: 2, next_at: today + 60 };
   const event = { kind: "CANCEL", sequence: 12, plan, time: today + 35, booked_at: today + 48, amount: "2", balance: "650" };

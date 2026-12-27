@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSessionMutation } from "./sessionMutation";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { CopyPlans, CopySetup, displayName } from "./CopyPlans";
 import { EquityCurve } from "./EquityCurve";
@@ -55,7 +56,7 @@ export default function Leaders() {
     queryKey: key, enabled: !!owner,
     queryFn: async ({ signal }) => (await api.get<string[]>("/exchange/following", { signal, timeout: 10000 })).data,
   });
-  const change = useMutation({
+  const change = useSessionMutation({
     mutationFn: async ({ id, enabled }: { id: string; enabled: boolean }) =>
       api.put("/exchange/following/" + id, { enabled }, { timeout: 10000 }),
     onSettled: () => client.invalidateQueries({ queryKey: key }),

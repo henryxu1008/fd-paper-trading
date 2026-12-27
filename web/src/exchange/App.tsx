@@ -44,7 +44,7 @@ const screens = [
   [pages.discipline, lazy(() => import("./Discipline"))],
 ] as const;
 const cache = new QueryClient({
-  defaultOptions: { queries: {
+  defaultOptions: { mutations: { networkMode: "always", retry: false }, queries: {
     networkMode: window.fdPaperDevice ? "always" : "online",
     retry: (count, err) => count < 1 && !(isAxiosError(err) && err.response && err.response.status < 500),
     refetchOnWindowFocus: true,

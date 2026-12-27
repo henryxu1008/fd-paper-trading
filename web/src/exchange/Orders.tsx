@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
 import { useExchange } from "./data";
 import { Dialog } from "./Dialog";
@@ -69,11 +70,30 @@ function OrderDetail({ order, close }: { order: Order; close: () => void }) {
   </>;
 }
 
+function LinkedOrder({ wallet, id, close }: { wallet: Portfolio; id: string; close: () => void }) {
+  const t = useT();
+  const exact = useReport<Page>("orders", wallet, { order_id: id });
+  const row = exact.data?.items.find(item => item.id === id);
+  if (row) return <OrderDetail order={{ ...row, plan: wallet.active.find(x => x.id === id)?.plan ?? row.plan }} close={close} />;
+  return <Dialog title={t("订单详情", "Order details")} close={close}>
+    {exact.isPending && !exact.isPaused ? <Loading /> : <p role="alert">
+      {t("无法打开这笔订单，请检查单号和当前账户。", "Could not open this order. Check the ID and your account.")}
+    </p>}
+  </Dialog>;
+}
+
 function OrderList({ wallet, params, write }: { wallet: Portfolio; params: ReportParams; write: (id: string) => void }) {
   const t = useT(), w = journalText(t);
   const { run, busy, unavailable } = useExchange();
   const [pages, setPages] = useState<number[]>([]);
-  const [selected, setSelected] = useState<string>();
+  const [search, setSearch] = useSearchParams();
+  const selected = search.get("order_id");
+  const setSelected = (id?: string) => {
+    const next = new URLSearchParams(search);
+    if (id) next.set("order_id", id);
+    else next.delete("order_id");
+    setSearch(next, { replace: true });
+  };
   const page = useReport<Page>("orders", wallet, { ...params, before: pages[pages.length - 1] });
   const { data } = page;
   if (!data) return <Loading retry={page.isError ? () => void page.refetch() : undefined} />;
@@ -118,7 +138,8 @@ function OrderList({ wallet, params, write }: { wallet: Portfolio; params: Repor
       {before != null && <button className="outline" onClick={() => setPages([...pages, before])}>
         {t("下一页", "Older")}<IconChevronRight size={15} /></button>}
     </div>
-    {current && <OrderDetail order={current} close={() => setSelected(undefined)} />}
+    {current ? <OrderDetail order={current} close={() => setSelected()} />
+      : selected && <LinkedOrder key={selected} wallet={wallet} id={selected} close={() => setSelected()} />}
   </section>;
 }
 

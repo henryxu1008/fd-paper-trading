@@ -52,6 +52,14 @@ async def test_soak_reads_only_the_current_venue_in_read_only_snapshots(
         assert site_review.soak(record, site) == (False, report["summary"], report["at"])
         assert "leader" not in report and "leader" not in report["summary"]
         assert "postgres" not in capsys.readouterr().out + str(report)
+        # Changing the CLI environment cannot relabel the elected service.
+        monkeypatch.setenv("FD_EXCHANGE_TARGET", "practice-b")
+        wrong_target = tmp_path / "wrong-target.json"
+        assert await asyncio.to_thread(ops_cli.main, [*args[:-1], str(wrong_target)]) == 2
+        switched = json.loads(wrong_target.read_text())
+        assert switched["summary"]["verified_samples"] == 0
+        assert switched["alert_samples"]["identity_mismatch"] == switched["summary"]["samples"]
+        assert "practice-a" not in str(switched)
         # An incorrect source must not count as an observation of this venue.
         other = tmp_path / "wrong.json"
         assert await asyncio.to_thread(ops_cli.main, [*args[:-1], str(other), "--public-quotes"]) == 2
@@ -62,8 +70,9 @@ async def test_soak_reads_only_the_current_venue_in_read_only_snapshots(
 
 
 def test_sampling_distinguishes_failed_work_leadership_and_lost_counter_history():
-    series = soak.Samples()
-    view = dict(leader=130001, depth=7, oldest=3, processed=980, failed=25, alerts=[])
+    series = soak.Samples("practice-a", "a" * 40)
+    view = dict(leader=130001, depth=7, oldest=3, processed=980, failed=25, alerts=[],
+                target="practice-a", release="a" * 40, due=20, unqueued=13, overdue=15)
     series.record(view, 0, 100)
     series.record(dict(view, depth=4, processed=989, failed=26), 5.1, 105.1)
     series.record(dict(alerts=["database"]), 11, 111)
@@ -72,7 +81,8 @@ def test_sampling_distinguishes_failed_work_leadership_and_lost_counter_history(
     series.record(dict(view, leader=130002, processed=3, failed=0), 28, 128)
     assert series.summary == dict(duration_seconds=28, samples=6, max_gap_seconds=7, errors=4,
                                   processed_checks=18, failed_checks=1, leader_changes=1,
-                                  peak_depth=7, oldest_seconds=3)
+                                  peak_depth=7, oldest_seconds=3, peak_due=20, peak_unqueued=13,
+                                  max_overdue_seconds=15, verified_samples=5, identity_changes=0)
     assert series.counts["database"] == series.counts["recovery"] == series.counts["queue"] == 1
     assert series.counts["check_failed"] == series.counts["counter_reset"] == 1
     assert series.changes[-1] == dict(elapsed_seconds=28, alerts=())
@@ -80,6 +90,21 @@ def test_sampling_distinguishes_failed_work_leadership_and_lost_counter_history(
     series.record(view, 33, 200)
     assert series.summary["duration_seconds"] == 33 and series.summary["max_gap_seconds"] == 72
     assert series.counts["clock"] == 1
+
+
+def test_soak_checks_every_identity_including_same_leader_build_switch():
+    series = soak.Samples("practice-a", "a" * 40)
+    view = dict(leader=1, target="practice-a", release="a" * 40, depth=0, oldest=0, processed=1,
+                failed=0, alerts=[], due=0, unqueued=0, overdue=0)
+    series.record(view, 0, 100)
+    series.record(dict(view, target="private-b"), 5, 105)
+    series.record(dict(view, release="b" * 40), 10, 110)
+    series.record(dict(view, release=None), 15, 115)
+    series.record(dict(view, leader=2), 20, 120)
+    assert series.summary["verified_samples"] == 2 and series.summary["errors"] == 3
+    assert series.summary["identity_changes"] == 3 and series.summary["leader_changes"] == 1
+    assert series.counts["identity_missing"] == 1 and series.counts["identity_mismatch"] == 2
+    assert "private-b" not in str(series.changes)
 
 
 async def test_interruption_preserves_redacted_incomplete_evidence_without_overwriting(monkeypatch, tmp_path):
@@ -107,7 +132,7 @@ async def test_interruption_preserves_redacted_incomplete_evidence_without_overw
 
 
 def test_sampling_bounds_repeated_alerts():
-    series = soak.Samples()
+    series = soak.Samples("practice-a", "a" * 40)
     for i in range(100):
         series.record(dict(alerts=["database"] if i % 2 else ["database", "scheduler"]), i, i)
     assert len(series.changes) == 64 and series.omitted == 36

@@ -22,7 +22,7 @@ from .events import PROTECTION, check, synthetic_event
 from .matching import arrival, fill_facts, quote_depth, settle_spot, walk
 from .models import Entry, Holding, Trade, Wallet
 from .rules import (
-    ACTIVE, FUNDING_INTERVAL, ZERO, cash, futures_payout, is_cross, margin_cost, number,
+    ACTIVE, FUNDING_INTERVAL, ZERO, cash, close_amounts, is_cross, margin_cost, number,
     option_payout, option_terms, order_reserve, spot_amount,
 )
 from .tape import SYNTHETIC, Frame, Tape, session_open
@@ -388,24 +388,24 @@ class Exchange:
         if not ZERO < size <= trade.quantity:
             raise APIError("invalid_quantity", "Close size must not exceed the open position")
         plan = trade.plan or {}
+        starting_liquidation = reason == "LIQUIDATED" and plan.get("exit") != reason
         if automatic:
             trade.plan = plan = {**plan, "exit": reason}
         result = walk(wallet, frame, trade.side == "SHORT", size)
         if not result.filled_quantity:
+            if starting_liquidation:
+                inbox.liquidation_waiting(self, trade, ts)
             if automatic:
                 return None
             raise APIError("no_depth", "No executable depth", 409)
         closed, price = result.filled_quantity, result.avg_fill_price
         rest = trade.quantity - closed
 
-        def share(total):
-            return cash(total * closed / trade.quantity) if rest else total
-
-        margin, open_fee = share(trade.collateral), share(trade.fee)
         funding = Decimal(plan.get("funding", "0"))
-        allocated = share(funding)
-        payout, fee = futures_payout(trade, price, closed, margin)
-        realized = payout - margin - open_fee + allocated
+        margin, open_fee, allocated, payout, fee, realized = close_amounts(
+            trade, price, closed, quantity=trade.quantity, collateral=trade.collateral,
+            opening_fee=trade.fee, funding=funding,
+        )
         if is_cross(trade):
             payout, relief = risk.settle(wallet, trade, self.trades, payout, rest)
             plan = trade.plan
@@ -479,10 +479,12 @@ class Exchange:
         # the trigger tick. Missing depth is retried at the next actual quote.
         lots = risk.cross_lots(self.trades)
         for t in lots:
-            t.plan = {**t.plan, "exit": "LIQUIDATED"}
             t.checked_at = ts
             if t.symbol in frames:
                 self._close(wallet, t, frames[t.symbol], ts, "LIQUIDATED")
+            elif t.plan.get("exit") != "LIQUIDATED":
+                t.plan = {**t.plan, "exit": "LIQUIDATED"}
+                inbox.liquidation_waiting(self, t, ts)
         for t in self.trades:
             if t.status == "PENDING" and is_cross(t):
                 await self._cancel(wallet, t, ts, "cross_margin")

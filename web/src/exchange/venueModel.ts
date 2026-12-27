@@ -44,6 +44,7 @@ export type DetachedReview = {
 };
 export type RestoreReview = {
   recovery_id: string; started_at: number; snapshot_revision: number; pending: number;
+  restored_orders_verified?: boolean; unidentified_orders?: number; reviewed_gaps?: number; gap_requests?: string[];
   orders_verified: boolean; funds_verified: boolean; can_confirm: boolean; missing_orders?: number;
 };
 type SiteCheck = { id: string; status: "passed" | "failed" | "missing" | "expired" | "invalid";
@@ -99,6 +100,7 @@ export interface Overview {
 export type Action = { kind: "arm" | "halt" | "check_keys" | "disarm" }
   | { kind: "submit"; order: Request; contractSize: string; value: string }
   | { kind: "recovery"; review: RestoreReview }
+  | { kind: "gapReview"; review: RestoreReview; request_id: string }
   | { kind: "cancel"; order: LiveOrder }
   | { kind: "amend"; order: LiveOrder; request_id: string; revision: number; price: string; quantity: string }
   | { kind: "authorize"; request_id: string; source: Source; budget: string }
@@ -118,6 +120,10 @@ export const challenge = (action: Action) => ["arm", "submit", "amend", "authori
 export function command(action: Action) {
   switch (action.kind) {
     case "check_keys": return { path: "check-keys" };
+    case "gapReview": return { path: "recovery/gap", data: {
+      recovery_id: action.review.recovery_id, snapshot_revision: action.review.snapshot_revision, reviewed: true,
+      request_id: action.request_id,
+    } };
     case "recovery": return { path: "recovery", data: {
       recovery_id: action.review.recovery_id, snapshot_revision: action.review.snapshot_revision, reviewed: true,
     } };

@@ -12,15 +12,18 @@ from .site_review import VERSION
 class Samples:
     """Keep only aggregate counters and bounded transitions, never raw samples."""
 
-    def __init__(self):
+    def __init__(self, target, release):
+        self.identity = target, release
         self.summary = dict(duration_seconds=0, samples=0, max_gap_seconds=0, errors=0,
                             peak_depth=0, oldest_seconds=0, processed_checks=0, failed_checks=0,
-                            leader_changes=0)
+                            peak_due=0, peak_unqueued=0, max_overdue_seconds=0,
+                            leader_changes=0, verified_samples=0, identity_changes=0)
         self.counts = dict.fromkeys(ALERTS, 0)
         self.changes = []
         self.omitted = 0
         self._alerts = ()
         self._leader = None
+        self._identity = None
         self._checks = None
         self._last = None
 
@@ -41,6 +44,20 @@ class Samples:
         if "database" not in alerts:
             out["peak_depth"] = max(out["peak_depth"], view["depth"])
             out["oldest_seconds"] = max(out["oldest_seconds"], view["oldest"])
+            out["peak_due"] = max(out["peak_due"], view["due"])
+            out["peak_unqueued"] = max(out["peak_unqueued"], view["unqueued"])
+            out["max_overdue_seconds"] = max(out["max_overdue_seconds"], view["overdue"])
+            identity = view.get("target"), view.get("release")
+            if not all(identity) or view["leader"] is None:
+                alerts.add("identity_missing")
+            else:
+                if self._identity is not None and self._identity != identity:
+                    out["identity_changes"] += 1
+                self._identity = identity
+                if identity == self.identity:
+                    out["verified_samples"] += 1
+                else:
+                    alerts.add("identity_mismatch")
             if view["leader"] is not None:
                 if self._leader is not None and self._leader != view["leader"]:
                     out["leader_changes"] += 1
@@ -76,7 +93,7 @@ class Samples:
 async def observe(database, source, *, target, release, path, duration, interval):
     """An observation spans completed samples. Never invent missed polls."""
     loop = asyncio.get_running_loop()
-    samples = Samples()
+    samples = Samples(target, release)
     with path.open("x", encoding="utf-8") as stream:
         start = None
         started_at = int(time.time())

@@ -111,6 +111,42 @@ async def test_shared_order_api_serializes_duplicate_and_competing_replacements(
     assert {r["id"] for r in book.json() if r["status"] == "OPEN"} == {winner["id"], same[0].json()["id"]}
 
 
+@pytest.mark.parametrize("target", migrate.ROLLBACK_TARGETS)
+async def test_operator_rollback_is_the_rehearsed_schema_and_keeps_receipts(venue, target, capsys):
+    db = venue.app.state.db
+    body = order()
+    result = await submit(venue, body)
+    async with db.engine.begin() as conn:
+        await conn.execute(text("INSERT INTO exchange_notification_preferences(user_id, revision, categories) "
+                                "SELECT user_id, 4, '{}' FROM exchange_wallets"))
+        with pytest.raises(ValueError, match="Unsupported rollback"):
+            await migrate.rollback(conn, db.exchange_source, "venue_54")
+    for operation, expected in (("rehearse", migrate.HEAD), ("rollback", target), ("upgrade", migrate.HEAD)):
+        args = SimpleNamespace(operation=operation, target=target)
+        assert await ops_cli.run(db, db.exchange_source, args) == 0
+        lines = capsys.readouterr().out.strip().splitlines()
+        assert json.loads(lines[-1])["revision"] == expected
+        if operation != "upgrade":
+            plan = json.loads(lines[-2])["preflight"]
+            assert plan["current"] == migrate.HEAD and plan["target"] == target
+            assert (plan["permissions"] == "preserve") == (target != migrate.BASE)
+            assert (plan["queue"] == "preserve") == (target != migrate.BASE)
+        async with db.engine.connect() as conn:
+            assert await migrate.current(conn) == expected
+            assert await conn.scalar(text("SELECT count(*) FROM exchange_entries")) == 2
+            assert await conn.scalar(text("SELECT revision=4 AND cardinality(categories)=0 "
+                                          "FROM exchange_notification_preferences"))
+    replay = await submit(venue, body)
+    assert replay["replayed"] and replay["id"] == result["id"] and (await wallet(venue))["sequence"] == 2
+
+
+@pytest.mark.parametrize("args", [["rollback", "--confirm-rollback"], ["rehearse", "--target", "venue_54"],
+                                  ["rollback", "--target", migrate.BASE], ["upgrade", "--target", migrate.BASE]])
+def test_operator_refuses_ambiguous_rollback(args):
+    with pytest.raises(SystemExit, match="2"):
+        ops_cli.main(args)
+
+
 async def test_concurrent_boot_venue_revisions_rollback_and_guards(venue):
     state = venue.app.state
     db = state.db
@@ -173,6 +209,89 @@ async def test_job_crash_rolls_back_claim_and_checkpoint_then_only_one_worker_co
         record = await db.get(Reconciliation, uid)
         assert record.report["ok"] and record.sequence == 2  # initial funding and deposit
         assert (await supervision.summary(db))["depth"] == 0
+
+
+async def test_receipt_counters_survive_interrupted_batch_retry_and_rollback(venue, monkeypatch):
+    state = venue.app.state
+    uid = UUID((await wallet(venue))["user"]["id"])
+    await enqueue(state, uid)
+    record = supervision.record_attempt
+
+    async def abort(*args):
+        await record(*args)
+        raise RuntimeError("abort before commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(supervision, "record_attempt", abort)
+        with pytest.raises(RuntimeError, match="abort before commit"):
+            await work_queue.consume(state, uuid4())
+    async with state.db.session_factory() as db:
+        before = await supervision.summary(db)
+        assert (before["processed"], before["failed"], before["depth"]) == (0, 0, 1)
+
+    consume = work_queue.consume
+    calls = 0
+
+    async def interrupted(*args):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("stopped between tasks")
+        return await consume(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state.exchange_accounting, "reconcile", AsyncMock(side_effect=ValueError("retry")))
+        patch.setattr(work_queue, "consume", interrupted)
+        with pytest.raises(RuntimeError, match="between tasks"):
+            await work_queue.drain(state)
+    async with state.db.session_factory.begin() as db:
+        retry = await supervision.summary(db)
+        assert (retry["processed"], retry["failed"], retry["depth"]) == (1, 1, 1)
+        await db.execute(text("UPDATE exchange_work.fd_pgqueuer SET execute_after=now()"))
+    assert await work_queue.drain(state, uuid4()) == (1, 0)
+    async with state.db.session_factory.begin() as db:
+        await db.execute(text("UPDATE exchange_work.audit_totals SET updated_at=now()-interval '2 days'"))
+        await supervision.prune(db)
+        after = await supervision.summary(db)
+        assert (after["processed"], after["failed"], after["depth"]) == (2, 1, 0)
+        assert not await db.scalar(text("SELECT count(*) FROM exchange_work.audit_totals"))
+
+
+async def test_fast_consumers_cannot_conceal_overdue_unqueued_wallets(venue, monkeypatch):
+    state = venue.app.state
+    state.accounting_worker = True
+    async with state.db.session_factory.begin() as db:
+        venue.clock.now = await db.scalar(text("SELECT floor(extract(epoch FROM now()))::bigint"))
+        await db.execute(text("""
+            WITH people AS (
+                INSERT INTO users(id,email,password_hash,is_active,is_admin,created_at)
+                SELECT gen_random_uuid(), n::text || '@fixture.invalid', 'fixture', true, false, now()
+                FROM generate_series(1,600) n RETURNING id
+            ), wallets AS (
+                INSERT INTO exchange_wallets(user_id,available,sequence)
+                SELECT id,10000,1 FROM people RETURNING user_id
+            )
+            INSERT INTO exchange_reconciliations(user_id,sequence,checked_at,full_at,verified_sequence,verified_at,report)
+            SELECT user_id,1,:now-180,:now-180,1,:now-180,'{}'::jsonb FROM wallets
+        """), {"now": venue.clock.now})
+    with monkeypatch.context() as patch:
+        patch.setattr(work_queue, "PUBLISH_SECONDS", 0)
+        assert await work_queue.publish(state) == work_queue.PUBLISH_PAGE
+    assert await work_queue.publish(state) == work_queue.MAX_BACKLOG - work_queue.PUBLISH_PAGE
+    assert await work_queue.publish(state) == 0
+    async with state.db.session_factory.begin() as db:
+        full = await supervision.summary(db)
+        assert (full["due"], full["depth"], full["unqueued"]) == (600, 512, 88)
+        # Simulate immediate completion of all claimed work in one transaction.
+        await db.execute(text("""
+            WITH completed AS (DELETE FROM exchange_work.fd_pgqueuer RETURNING dedupe_key)
+            UPDATE exchange_reconciliations SET checked_at=:now
+            WHERE user_id IN (SELECT dedupe_key::uuid FROM completed)
+        """), {"now": venue.clock.now})
+        empty = await supervision.summary(db)
+        assert (empty["due"], empty["depth"], empty["unqueued"]) == (88, 0, 88)
+        assert empty["overdue"] >= 120 and "queue" in empty["alerts"]
+    assert await state.exchange_accounting.sweep() == 88
 
 
 async def test_worker_retry_is_redacted_linked_to_producer_and_persists_on_restart(venue, monkeypatch, caplog):

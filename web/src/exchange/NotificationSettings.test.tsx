@@ -63,6 +63,23 @@ it("will not silently replace another device's version", async () => {
   expect(api.put).toHaveBeenCalledOnce();
 });
 
+it.each([
+  [375, "/messages?symbol=BTCUSDT", true], [375, "/messages?symbol=BTCUSDT&tab=inbox", false],
+  [375, "/messages", false], [1280, "/messages?symbol=BTCUSDT", false], [1280, "/messages", false],
+] as const)("notifies only when the feed is hidden (%i, %s)", (width, path, expected) => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 760px)" && width <= 760 }));
+  const postMessage = vi.fn();
+  vi.stubGlobal("fdPaperDevice", { postMessage });
+  const node = () => <MemoryRouter initialEntries={[path]}><NewMessage /></MemoryRouter>;
+  const view = render(node());
+  for (const update of [snapshot(20, null), snapshot(21, 21), snapshot(21, 21)]) {
+    portfolio = update;
+    view.rerender(node());
+  }
+  expect(!!screen.queryByRole("status")).toBe(expected);
+  expect(postMessage).toHaveBeenCalledTimes(expected ? 1 : 0);
+});
+
 it("uses eligible arrivals, advances past muted events, and ignores initial and stale frames", () => {
   const postMessage = vi.fn();
   vi.stubGlobal("fdPaperDevice", { postMessage });

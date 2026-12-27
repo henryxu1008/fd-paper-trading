@@ -30,9 +30,8 @@ async def _downgrade(url):
         async with db.engine.begin() as conn:
             if await migrate.current(conn) != migrate.HEAD:
                 raise RuntimeError("Candidate did not reach the current schema")
-            # Run the normal migration path even when both binaries share
-            # a schema. Rolling back to BASE here would test the wrong release.
-            await migrate.migrate(conn, VENUE, ADJACENT_SCHEMA)
+            await migrate.rehearse(conn, VENUE, ADJACENT_SCHEMA)
+            await migrate.rollback(conn, VENUE, ADJACENT_SCHEMA)
     finally:
         await db.engine.dispose()
 

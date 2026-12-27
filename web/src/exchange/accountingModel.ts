@@ -25,6 +25,7 @@ export interface Check {
   code: string; key: string | null; expected: string; actual: string; sequence: number | null; ok: boolean;
 }
 export interface Report {
+  unverified_pnl?: number | null;
   checked_at: number; sequence: number; source: string; ok: boolean; issue_count: number;
   checks: Check[]; issues: Check[]; days: Closing[]; snapshot: Book;
 }
@@ -45,6 +46,11 @@ const checks: Record<string, [string, string]> = {
   cost_basis: ["现货持仓成本", "Spot cost basis"],
   copy_basis: ["计划持仓成本", "Plan cost basis"],
   fee: ["手续费", "Fee"],
+  fill_price: ["成交均价", "Average fill price"],
+  realized_pnl: ["单笔已实现盈亏", "Realized P&L per fill"],
+  trade_pnl: ["订单累计盈亏", "Order P&L"],
+  funding_allocated: ["资金费分摊", "Funding allocation"],
+  cross_debt: ["全仓垫付", "Cross margin offsets"],
   statement: ["日结一致性", "Statement integrity"],
   copy_cash: ["计划现金", "Plan cash"],
   copy_quantity: ["计划持仓", "Plan positions"],

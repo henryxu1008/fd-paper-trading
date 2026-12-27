@@ -16,8 +16,10 @@ export function useVenueConnection() {
       const resumed = Date.now();
       setLink({ offline: false, resumed });
       // Do not let an in-flight poll from before suspension bless stale data.
-      void client.cancelQueries({ queryKey: ["exchange", "markets"], type: "active" });
-      void client.cancelQueries({ queryKey: ["exchange", "portfolio"], exact: true, type: "active" });
+      // Reverting to the pre-fetch state would discard newer socket frames
+      // written while the request was in flight.
+      void client.cancelQueries({ queryKey: ["exchange", "markets"], type: "active" }, { revert: false });
+      void client.cancelQueries({ queryKey: ["exchange", "portfolio"], exact: true, type: "active" }, { revert: false });
       void client.refetchQueries({ queryKey: ["exchange", "markets"], type: "active" });
       void client.refetchQueries({ queryKey: ["exchange", "portfolio"], exact: true, type: "active" });
     }

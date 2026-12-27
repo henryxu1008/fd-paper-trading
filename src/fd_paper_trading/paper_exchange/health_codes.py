@@ -2,4 +2,4 @@
 
 LAG = 60
 REASONS = ("database", "scheduler", "worker", "queue", "reconciliation", "recovery")
-ALERTS = (*REASONS, "check_failed", "counter_reset", "clock")
+ALERTS = (*REASONS, "check_failed", "counter_reset", "clock", "identity_missing", "identity_mismatch")

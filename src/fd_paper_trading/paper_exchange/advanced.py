@@ -7,7 +7,7 @@ and is persisted by the same transaction as the wallet and its depth cursor.
 from decimal import Decimal
 
 from ..errors import APIError
-from .catalogue import DAY, PAIRS, QUANTITY_STEP, TICK
+from .catalogue import PAIRS, QUANTITY_STEP, TICK
 from .matching import depth_usage, walk
 from .models import Trade, Wallet
 from .rules import ZERO, number
@@ -93,10 +93,7 @@ def next_release(trade: Trade, now: int) -> int | None:
     due = (trade.plan or {}).get("next_at")
     if due is None:
         return None
-    due = max(trade.checked_at + TICK, due + (-due % TICK))
-    while due <= now and not PAIRS[trade.symbol].is_open(due):
-        due = (due // DAY + 1) * DAY
-    return due if due <= now else None
+    return PAIRS[trade.symbol].open_tick(max(trade.checked_at + TICK, due), now)
 
 
 def release(trade: Trade, ts: int):

@@ -1,4 +1,5 @@
 """Durable service health for the elected producer, competing workers and a read-only observer."""
+import os
 import re
 
 from sqlalchemy import text
@@ -14,14 +15,20 @@ TIMEOUT = 30
 
 
 async def elect(connection, lease, external):
+    from .acceptance import valid_identity
+
+    target, build = os.getenv("FD_EXCHANGE_TARGET"), os.getenv("FD_EXCHANGE_RELEASE")
+    if not valid_identity(target, build):
+        target = build = None
     # This statement must run on the session actually holding the advisory lock.
     if not await connection.fetchval(f"""
-        INSERT INTO exchange_work.pulse(service, lease, seen, healthy, external)
-        SELECT 'api', $1, clock_timestamp(), TRUE, $2
+        INSERT INTO exchange_work.pulse(service, lease, seen, healthy, external, deployment, build, scheduler_pid)
+        SELECT 'api', $1, clock_timestamp(), TRUE, $2, $3, $4, pg_backend_pid()
         WHERE EXISTS (SELECT FROM pg_locks WHERE {_LOCK} AND pid=pg_backend_pid())
         ON CONFLICT (service) DO UPDATE SET lease=EXCLUDED.lease, seen=EXCLUDED.seen,
-            healthy=TRUE, external=EXCLUDED.external RETURNING TRUE
-    """, lease, external):
+            healthy=TRUE, external=EXCLUDED.external, deployment=EXCLUDED.deployment, build=EXCLUDED.build,
+            scheduler_pid=EXCLUDED.scheduler_pid RETURNING TRUE
+    """, lease, external, target, build):
         raise RuntimeError("Scheduler lock required")
 
 
@@ -34,6 +41,16 @@ async def heartbeat(connection, lease, healthy):
     """, lease, healthy)
 
 
+async def record_attempt(db, worker, failed):
+    # A separate row per worker avoids a shared write hotspot in repeatable
+    # read. Both the retry and the final acknowledgement use this transaction.
+    await db.execute(text("""
+        INSERT INTO exchange_work.audit_totals AS t (worker, processed, failed)
+        VALUES (:worker, 1, :failed) ON CONFLICT (worker) DO UPDATE
+        SET processed=t.processed+1, failed=t.failed+EXCLUDED.failed, updated_at=clock_timestamp()
+    """), {"worker": worker, "failed": int(failed)})
+
+
 async def worker_pulse(state, worker, processed, failed, sample):
     # A clean idle poll does not erase the last failure or replace the last
     # completed trace. Fixed-size fields only, irrespective of wallet count.
@@ -43,24 +60,36 @@ async def worker_pulse(state, worker, processed, failed, sample):
     async with state.db.session_factory.begin() as db:
         await db.execute(text("""
             INSERT INTO exchange_work.pulse AS p
-                (service, lease, seen, healthy, external, processed, failed, trace, span, parent, duration_ms,
+                (service, lease, seen, healthy, external, trace, span, parent, duration_ms,
                  completed_at, trace_ok)
-            VALUES ('worker', :worker, clock_timestamp(), :ok, :external, :processed, :failed,
+            VALUES ('worker', :worker, clock_timestamp(), :ok, :external,
                     :trace, :span, :parent, :duration_ms, clock_timestamp(), :trace_ok)
             ON CONFLICT (service) DO UPDATE SET seen=EXCLUDED.seen, lease=EXCLUDED.lease,
-                healthy=CASE WHEN EXCLUDED.processed=0 THEN p.healthy ELSE EXCLUDED.healthy END,
-                external=EXCLUDED.external, processed=p.processed+EXCLUDED.processed,
-                failed=p.failed+EXCLUDED.failed, trace=coalesce(EXCLUDED.trace,p.trace),
+                healthy=CASE WHEN :idle THEN p.healthy ELSE EXCLUDED.healthy END,
+                external=EXCLUDED.external, trace=coalesce(EXCLUDED.trace,p.trace),
                 span=coalesce(EXCLUDED.span,p.span), parent=coalesce(EXCLUDED.parent,p.parent),
                 duration_ms=coalesce(EXCLUDED.duration_ms,p.duration_ms),
                 completed_at=CASE WHEN EXCLUDED.trace IS NULL THEN p.completed_at ELSE EXCLUDED.completed_at END,
                 trace_ok=coalesce(EXCLUDED.trace_ok,p.trace_ok)
-        """), dict(fields, worker=worker, ok=not failed, processed=processed,
-                   failed=failed, external=state.accounting_worker,
+        """), dict(fields, worker=worker, ok=not failed, idle=not processed,
+                   external=state.accounting_worker,
                    trace_ok=None if not sample else not sample["failed"]))
 
 
 async def prune(db):
+    # Compact retired workers into the legacy base counters atomically.
+    await db.execute(text("""
+        WITH retired AS (
+            DELETE FROM exchange_work.audit_totals WHERE worker IN (
+                SELECT worker FROM exchange_work.audit_totals
+                WHERE updated_at < now() - interval '1 day' ORDER BY updated_at LIMIT 2000
+            ) AND EXISTS (SELECT FROM exchange_work.pulse WHERE service='worker')
+            RETURNING processed, failed
+        )
+        UPDATE exchange_work.pulse SET processed=processed+t.n, failed=failed+t.f
+        FROM (SELECT sum(processed) AS n, sum(failed) AS f FROM retired) t
+        WHERE service='worker' AND t.n IS NOT NULL
+    """))
     # PgQueuer log entries have no payloads or exception text. Keep a bounded
     # cleanup transaction even after an outage.
     await db.execute(text("""
@@ -72,26 +101,24 @@ async def prune(db):
 
 
 async def summary(db, *, include_leader=False):
-    # The observer can see the lock holder, but cannot read the private pulse
-    # table. The identifier is for comparing samples in memory only.
-    leader = f", (SELECT pid FROM pg_locks WHERE {_LOCK} LIMIT 1) AS leader" if include_leader else ""
-    row = (await db.execute(text(f"SELECT *{leader} FROM exchange_work.health"))).mappings().one()
+    row = (await db.execute(text("SELECT * FROM exchange_work.service_health"))).mappings().one()
     alerts = []
     if not row.elected or not row.api_ok or row.api_age is None or not 0 <= row.api_age <= TIMEOUT:
         alerts.append("scheduler")
     if (not row.worker_ok or row.worker_age is None or not 0 <= row.worker_age <= TIMEOUT
             or (row.elected and row.external is not None and row.external != row.separate)):
         alerts.append("worker")
-    if row.age > LAG or row.age < 0:
+    if row.age > LAG or row.age < 0 or row.overdue > LAG:
         alerts.append("queue")
     if row.difference:
         alerts.append("reconciliation")
     if row.recovery:
         alerts.append("recovery")
     result = dict(external=bool(row.external if row.elected else row.separate), api_age=row.api_age, worker_age=row.worker_age,
-                  depth=row.depth, oldest=row.age, processed=row.processed or 0, failed=row.failed or 0, alerts=alerts)
+                  depth=row.depth, oldest=row.age, due=row.due, unqueued=row.unqueued, overdue=row.overdue,
+                  processed=(row.processed or 0) + row.attempts, failed=(row.failed or 0) + row.errors, alerts=alerts)
     if include_leader:
-        result["leader"] = row.leader
+        result.update(leader=row.scheduler_pid, target=row.deployment, release=row.build)
     return result
 
 

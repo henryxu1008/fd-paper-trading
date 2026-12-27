@@ -126,7 +126,7 @@ export function VenueChecks({ checks, account, acceptance, checkKeys, disabled }
   }
   const audit = (action: string) => {
     const code = action.replace(/^plan_(?!blocked$)/, "");
-    if (code === "restore_review" || code === "restore_archive") return w(code);
+    if (code === "restore_gap" || code === "restore_review" || code === "restore_archive") return w(code);
     if (code === "fetch") return w("checkOrder");
     if (code === "revoke") return w("revoke");
     if (code === "place") return w("submit");

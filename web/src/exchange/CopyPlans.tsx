@@ -47,10 +47,10 @@ export function CopySetup(props: Setup) {
     e.preventDefault();
     if (!valid || !snapshot || busy || unavailable || stale || !market?.open) return;
     const common = { budget, quoted_at: snapshot.time, mirror, stop_pct: stop || undefined, take_pct: take || undefined };
-    const ok = await run(own ? { action: "strategy_start", ...props.spec, ...common }
+    const outcome = await run(own ? { action: "strategy_start", ...props.spec, ...common }
       : trader ? { action: "trader_copy", id: props.id, fixed, ...common }
       : { action: "copy_start", leader: props.leader, fixed: capped ? fixed : undefined, ...common });
-    if (ok) props.close(true);
+    if (outcome !== "rejected") props.close(outcome === "confirmed");
     else setFailed(true);
   }
   const title = own ? t("启动策略", "Start strategy") : t("自动跟单", "Auto copy");
@@ -119,10 +119,10 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
     event.preventDefault();
     if (!valid || busy || unavailable) return;
     const id = plan.id;
-    const ok = await run(operation === "publish" ? { action: "strategy_publish", id, alias, share_performance: performance }
+    const outcome = await run(operation === "publish" ? { action: "strategy_publish", id, alias, share_performance: performance }
       : operation === "unpublish" ? { action: "strategy_unpublish", id }
       : { action: "copy_control", id, operation });
-    if (ok) close();
+    if (outcome !== "rejected") close();
     else setFailed(true);
   }
   return <Dialog title={titles[operation] + " · " + (plan.alias || (own ? plan.symbol : displayName(plan.leader)))}

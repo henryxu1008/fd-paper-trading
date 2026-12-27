@@ -11,7 +11,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
-from . import acceptance, access, recovery_gate, venue_accounts
+from . import acceptance, access, recovery_hold, venue_accounts
 from .connections import SandboxOrder
 from .demo_records import latest as demo_result
 from .execution import TERMINAL
@@ -294,7 +294,7 @@ def require_fresh_stream(state, a):
 
 
 async def ready(db, state, a, *, reduce=False):
-    if await recovery_gate.held(db, a):
+    if await recovery_hold.held(db, a):
         raise VenueError("unconfirmed")
     if not a.can_write or not operator(state) or not state.public_quotes:
         raise VenueError("disabled")

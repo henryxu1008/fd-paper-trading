@@ -220,7 +220,7 @@ function Workspace(props: Props & { directory: Directory }) {
         } : undefined} />}
       </div>
     </div>
-    {signedIn && paper && <Activity key={hash} product={product} />}
+    {signedIn && paper && <Activity key={hash} product={product} symbol={market.symbol} />}
   </div>;
 }
 

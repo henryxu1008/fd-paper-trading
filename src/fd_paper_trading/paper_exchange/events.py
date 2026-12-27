@@ -96,7 +96,10 @@ def synthetic_event(trade: Trade, now: int) -> tuple[int, str] | None:
     if trade.product == "options":
         return (trade.expires_at, "EXPIRED") if trade.expires_at <= now else None
     if plan.get("exit"):
-        return after + TICK, plan["exit"]
+        # Closed sessions carry Friday's already consumed book. Scheduling
+        # every clock tick cannot uncover any new depth.
+        due = pair.open_tick(after + TICK, now)
+        return (due, plan["exit"]) if due is not None else None
     candidate = None
     if trade.status == "PENDING" and plan.get("oco_limit"):
         buy = trade.side == "BUY"
@@ -118,7 +121,8 @@ def synthetic_event(trade: Trade, now: int) -> tuple[int, str] | None:
         stop = plan.get("stop_price") and not plan.get("triggered_at")
         price = Decimal(plan["stop_price"]) if stop else trade.limit_price
         if price is None:
-            return after + TICK, "MATCH"
+            when = pair.open_tick(after + TICK, now)
+            return (when, "MATCH") if when is not None else release
         edge = price + pair.price(pair.spread_ticks) * (-1 if buy else 1)
         when = market.first_crossing(pair, after, due or now, edge, below=not buy if stop else buy)
         return (when, "TRIGGER" if stop else "MATCH") if when else release

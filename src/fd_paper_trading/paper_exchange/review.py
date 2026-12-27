@@ -14,7 +14,7 @@ from .ledger_facts import COPY_FILLS, FILLS, ORDER_FILLS, PRICE_STEP
 from .models import Entry, Trade, Wallet
 from .portfolio import entry_record
 from .rules import ZERO, number
-from .service import Exchange
+from .account_context import AccountContext
 
 PAGE_SIZE = 30
 ORDER_COLUMNS = (
@@ -24,7 +24,7 @@ ORDER_COLUMNS = (
 DAY_COLUMNS = ("time", "fills", "closed", "wins", "losses", "fees", "realized_pnl", "cumulative_pnl")
 
 
-def ledger_events(exchange: Exchange, *columns, symbol, product, source):
+def ledger_events(exchange: AccountContext, *columns, symbol, product, source):
     # A copy plan is a cash sleeve. Only individual buy/sell executions represent orders.
     manual = Trade.id.is_not(None)
     copy = Entry.kind.in_(COPY_FILLS)
@@ -177,13 +177,13 @@ async def selected_orders(exchange, ids):
     return {order["id"]: order async for order in _orders(exchange, filters)}
 
 
-async def orders(exchange: Exchange, filters: dict) -> dict:
+async def orders(exchange: AccountContext, filters: dict) -> dict:
     items = [row async for row in _orders(exchange, filters, PAGE_SIZE + 1)]
     before = items[PAGE_SIZE - 1]["sequence"] if len(items) > PAGE_SIZE else None
     return {"items": items[:PAGE_SIZE], "before": before}
 
 
-async def orders_csv(exchange: Exchange, filters: dict):
+async def orders_csv(exchange: AccountContext, filters: dict):
     output = io.StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=ORDER_COLUMNS, extrasaction="ignore")
     writer.writeheader()
@@ -233,7 +233,7 @@ def _metrics(row):
     return {**row, "fees": number(row["fees"]), "realized_pnl": number(row["realized_pnl"])}
 
 
-async def review(exchange: Exchange, *, start, end, **filters) -> dict:
+async def review(exchange: AccountContext, *, start, end, **filters) -> dict:
     tomorrow = (exchange.clock() // DAY + 1) * DAY
     end = min(end, tomorrow) if end is not None else tomorrow
     start = max(0, end - 30 * DAY) if start is None else start

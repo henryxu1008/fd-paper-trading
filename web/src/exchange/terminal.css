@@ -10,6 +10,8 @@
 .mobile-trade-tabs, .choose-market { display: none; }
 .market-rail, .trade-right { position: sticky; top: 14px; }
 .market-rail { overflow: hidden; }
+.order-views a { display: inline-flex; min-height: 44px; align-items: center; padding-inline: 14px; color: var(--sub); }
+.order-views a[aria-current=page] { color: var(--gold); box-shadow: inset 0 -2px currentColor; }
 .market-rail .category-tabs { justify-content: space-evenly; gap: 0; padding: 0; font-size: 12px; }
 .market-rail .category-tabs button { flex: 1 0 auto; padding: 10px 6px 8px; border-bottom-width: 2px; min-height: 40px; }
 .pair-list { max-height: calc(100dvh - 72px); overflow-y: auto; }

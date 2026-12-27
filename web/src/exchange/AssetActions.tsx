@@ -65,7 +65,7 @@ function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; 
       { operation: "convert", from_asset: src, to_asset: dst, amount: input, quoted_at: snapshot!.time } :
       sheet === "reset" ? { operation: "reset", expected_sequence: sequence!, confirm: "RESET" } :
       { operation: sheet === "transfer" ? out ? "transfer_out" : "transfer_in" : sheet, amount: input };
-    if (await run({ action: "asset", ...request })) close();
+    if (await run({ action: "asset", ...request }) !== "rejected") close();
     else setFailed(true);
   }
   const trading = t("交易账户", "Trading");

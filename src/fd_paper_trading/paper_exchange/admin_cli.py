@@ -7,7 +7,7 @@ import os
 from sqlalchemy import select
 
 from ..persistence.base import create_database, is_local_paper_database
-from .access import set_admin
+from .account_lifecycle import set_admin
 from .models import VenueConfig
 
 

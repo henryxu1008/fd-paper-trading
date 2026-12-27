@@ -1,5 +1,7 @@
 """Coalesced public snapshots and private valuations, scoped to a single venue."""
 
+from functools import lru_cache
+
 from async_lru import alru_cache
 
 from ..errors import APIError
@@ -20,10 +22,14 @@ class ExchangeFeed:
         # Each venue owns both caches. Only immutable response data is shared.
         self._snapshots = alru_cache(maxsize=128, ttl=state.exchange_tape.tick)(self._market)
         self.account = alru_cache(maxsize=256, ttl=1)(self._account)
+        # A cache slot holds a committed history page, never a connection,
+        # session or mutable ORM object. Each venue owns its eviction policy.
+        self._history = lru_cache(maxsize=256)(lambda owner, reset, sequence: {})
 
     async def close(self):
         await self._snapshots.cache_close()
         await self.account.cache_close()
+        self._history.cache_clear()
 
     def stats(self):
         details = {}
@@ -41,14 +47,15 @@ class ExchangeFeed:
 
     async def _market(self, now, symbol, timeframe, limit, revision):
         with self.state.telemetry.operation("feed.market"):
-            return await _market_data(self.state, now, symbol, timeframe, limit)
+            data = await _market_data(self.state, now, symbol, timeframe, limit)
+            return {**data, "revision": revision}
 
     async def _account(self, owner, second):
         state = self.state
         async with state.db.session_factory() as session:
             exchange = Exchange(session, owner, lambda: second, state.exchange_tape)
             with state.telemetry.operation("feed.account"):
-                result = await observed_portfolio(exchange)
+                result = await observed_portfolio(exchange, history_slot=self._history)
             user = await session.get(User, owner)
             result["user"] = {"is_admin": user.is_admin, "id": str(user.id),
                               "email": user.email, "created_at": user.created_at.isoformat()}

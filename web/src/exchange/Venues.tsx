@@ -184,9 +184,23 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
           </p>}
           <dl className="live-checks">
             <div><dt>{w("lookupCount")}</dt><dd>{current.recovery.pending}</dd></div>
+            {!!current.recovery.missing_orders && <>
+              <div><dt>{w("restoredOrders")}</dt><dd>{w(current.recovery.restored_orders_verified ? "passed" : "unchecked")}</dd></div>
+              <div><dt>{w("gapProgress")}</dt><dd>{current.recovery.reviewed_gaps ?? 0} / {current.recovery.missing_orders}</dd></div>
+            </>}
             <div><dt>{w("holdOrders")}</dt><dd>{w(current.recovery.orders_verified ? "passed" : "unchecked")}</dd></div>
             <div><dt>{w("holdFunds")}</dt><dd>{w(current.recovery.funds_verified ? "passed" : "unchecked")}</dd></div>
           </dl>
+          {!!current.recovery.unidentified_orders && <p className="down">{w("gapLegacy")} · {current.recovery.unidentified_orders}</p>}
+          {!!current.recovery.gap_requests?.length && <p>{w("gapHint")}</p>}
+          {current.recovery.gap_requests?.map(id => <div className="restore-gap" key={id}>
+            <code>{id}</code>
+            <button className="outline" disabled={!current.recovery?.funds_verified || locked}
+              aria-label={w("gapReview") + " " + id}
+              onClick={() => current.recovery && confirm({ kind: "gapReview", review: current.recovery, request_id: id })}>
+              {w("gapReview")}
+            </button>
+          </div>)}
           <button className="outline" disabled={!current.recovery.can_confirm || locked}
             onClick={() => current.recovery && confirm({ kind: "recovery", review: current.recovery })}>
             {w("recovery")}

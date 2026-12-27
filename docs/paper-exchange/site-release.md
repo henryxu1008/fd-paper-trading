@@ -16,6 +16,8 @@
 uv run --locked python -m fd_paper_trading.paper_exchange.ops_cli soak --duration-seconds 86400 --interval-seconds 5 --report "$env:TEMP/fd-soak.json"
 ```
 
+API 进程和采样进程都要设置 `FD_EXCHANGE_TARGET`、`FD_EXCHANGE_RELEASE`。用部署系统提供的实际构建提交号启动 API。当选实例在持有主锁的连接上登记部署代号和构建版本。每次采样比对这两个值，并核对当前锁的持有者。报告保留匹配次数、切换次数、队列和未入队积压峰值以及最长超期时间。缺失、错连或换版都会使本次记录无法通过验收。旧观测文件若没有这些字段，应重新采集。同一部署、同一版本的主备切换单独计数。运维仍需核对镜像与部署配置，进程自报的版本不能独立证明镜像来源。
+
 默认读合成行情库，公开行情库加 `--public-quotes`。仅查询本地心跳、队列、对账计数和主锁，复用现有独立监控器，不制造交易负载。运行时长按单调时钟计算，最大采样间隔也考虑壁钟跳跃。报告只写新文件，包含聚合计数和最多 64 次告警状态变化。主锁持有者变化次数只反映采样时看到的变化。对账尝试数包含失败尝试。
 
 - 将生成的完整 JSON 对象放入 `acceptance.checks.soak.observation`，核对无误再填写该项的人工记录。观测作用域固定为 `observation`，单独的观测文件没有放行效力。

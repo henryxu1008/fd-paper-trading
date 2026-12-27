@@ -9,7 +9,8 @@ import pytest
 from sqlalchemy import select
 
 from fd_paper_trading.api.routes.ws import stream_identity
-from fd_paper_trading.paper_exchange.access import AdminAudit, Recovery, set_admin
+from fd_paper_trading.paper_exchange.access import AdminAudit, Recovery
+from fd_paper_trading.paper_exchange.account_lifecycle import set_admin
 from fd_paper_trading.paper_exchange.admin_cli import change
 from test_paper_exchange import BASE, user, venue, wallet
 

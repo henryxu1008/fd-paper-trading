@@ -94,22 +94,49 @@ class Instance:
         inventory = "SELECT user_id,NULL::text,NULL::uuid,sequence::bigint FROM exchange_wallets"
         if self.sql("SELECT to_regclass('exchange_venue_orders') IS NOT NULL") == "t":
             inventory += " UNION ALL SELECT owner,binding::text,request_id,NULL::bigint FROM exchange_venue_orders"
-        missing = "p.binding IS NOT NULL"
+        if self.sql("SELECT to_regclass('exchange_work.recovery') IS NOT NULL") == "t":
+            known = "0"
+            if self.sql("SELECT to_regclass('exchange_work.recovery_gaps') IS NOT NULL") == "t":
+                inventory += """ UNION ALL SELECT g.owner,g.binding::text,g.request_id,NULL::bigint
+                    FROM exchange_work.recovery_gaps g JOIN exchange_work.recovery r
+                    USING (owner,binding,recovery_id)"""
+                known = """(SELECT count(*) FROM exchange_work.recovery_gaps g
+                    WHERE (g.owner,g.binding,g.recovery_id)=(r.owner,r.binding,r.recovery_id))"""
+            # A count-only legacy hold must not become a verified empty list.
+            inventory += f""" UNION ALL SELECT r.owner,r.binding::text,NULL::uuid,r.missing_orders-{known}
+                FROM exchange_work.recovery r WHERE r.missing_orders>{known}"""
+        missing = "p.binding IS NOT NULL AND p.request_id IS NOT NULL"
         if self.sql("SELECT to_regclass('exchange_venue_orders') IS NOT NULL", staged) == "t":
             missing += """ AND NOT EXISTS (SELECT FROM exchange_venue_orders o
                 WHERE (o.owner,o.binding,o.request_id)=(p.owner,p.binding,p.request_id))"""
         compare = f"""
-            CREATE TEMP TABLE absent AS SELECT p.owner,p.binding,count(*) AS n
-                FROM prior p WHERE {missing} GROUP BY p.owner,p.binding;
+            CREATE TEMP TABLE missing_ids AS SELECT DISTINCT p.owner,p.binding,p.request_id
+                FROM prior p WHERE {missing};
+            CREATE TEMP TABLE absent AS
+                SELECT owner,binding,sum(n)::bigint AS n, sum(unidentified)::bigint AS unidentified FROM (
+                    SELECT owner,binding,count(*) AS n,0 AS unidentified FROM missing_ids GROUP BY owner,binding
+                    UNION ALL
+                    SELECT owner,binding,seq,seq FROM prior WHERE binding IS NOT NULL AND request_id IS NULL
+                ) a GROUP BY owner,binding;
             INSERT INTO exchange_work.recovery AS r
                 (owner,binding,recovery_id,started_at,pending,after_revision,missing_orders)
-            SELECT a.owner,a.binding,gen_random_uuid(),extract(epoch FROM now())::bigint,ARRAY[]::uuid[],0,a.n
-                FROM absent a JOIN users u ON u.id=a.owner
-            ON CONFLICT (owner,binding) DO UPDATE
-                SET missing_orders=greatest(r.missing_orders, EXCLUDED.missing_orders);
+            SELECT a.owner,a.binding,gen_random_uuid(),extract(epoch FROM now())::bigint,ARRAY[]::uuid[],0,0
+                FROM absent a JOIN users u ON u.id=a.owner ON CONFLICT DO NOTHING;
+            CREATE TEMP TABLE unknown_gaps AS
+                SELECT r.owner,r.binding,greatest(a.unidentified,r.missing_orders-count(g.request_id)) AS n
+                FROM absent a JOIN exchange_work.recovery r USING (owner,binding)
+                LEFT JOIN exchange_work.recovery_gaps g USING (owner,binding,recovery_id)
+                GROUP BY r.owner,r.binding,a.unidentified,r.missing_orders;
+            INSERT INTO exchange_work.recovery_gaps(owner,binding,recovery_id,request_id)
+                SELECT m.owner,m.binding,r.recovery_id,m.request_id FROM missing_ids m
+                JOIN exchange_work.recovery r USING (owner,binding) ON CONFLICT DO NOTHING;
+            UPDATE exchange_work.recovery r SET missing_orders=u.n + (
+                SELECT count(*) FROM exchange_work.recovery_gaps g
+                WHERE (g.owner,g.binding,g.recovery_id)=(r.owner,r.binding,r.recovery_id))
+                FROM unknown_gaps u WHERE (r.owner,r.binding)=(u.owner,u.binding);
             SELECT json_build_object(
                 'missing_entries', (SELECT coalesce(sum(greatest(p.seq-coalesce(w.sequence,0),0)),0)
-                    FROM prior p LEFT JOIN exchange_wallets w ON p.owner=w.user_id WHERE p.seq IS NOT NULL),
+                    FROM prior p LEFT JOIN exchange_wallets w ON p.owner=w.user_id WHERE p.binding IS NULL AND p.seq IS NOT NULL),
                 'missing_orders', (SELECT coalesce(sum(n),0) FROM absent),
                 'unassigned_orders', (SELECT coalesce(sum(n),0) FROM absent a
                     WHERE NOT EXISTS (SELECT FROM users u WHERE u.id=a.owner)),

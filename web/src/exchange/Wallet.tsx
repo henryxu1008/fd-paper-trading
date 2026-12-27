@@ -189,7 +189,7 @@ function Positions({ wallet, tab }: { wallet: Portfolio; tab: Tab }) {
   }
 }
 
-export function Activity({ product }: { product?: Product }) {
+export function Activity({ product, symbol }: { product?: Product; symbol?: string }) {
   const { portfolio: wallet, placed } = useExchange();
   const last = useRef(placed);
   const t = useT();
@@ -220,7 +220,13 @@ export function Activity({ product }: { product?: Product }) {
         {label}{suffix && <span className={total === 0 ? "zero-count" : undefined}>{suffix}</span>}
       </button>;
     })}</div>
-    <Positions wallet={wallet} tab={tab} />
+    {tab === "orders" && !wallet.active.some(row => row.status === "PENDING") ?
+      <div className="empty">
+        <p>{t("没有未成交委托", "No open orders")}</p>
+        <Link className="text-action" to={symbol ? "/orders?symbol=" + encodeURIComponent(symbol) : "/orders"}>
+          {t("查看最近成交", "View recent fills")} <IconArrowRight size={15} />
+        </Link>
+      </div> : <Positions wallet={wallet} tab={tab} />}
   </section>;
 }
 

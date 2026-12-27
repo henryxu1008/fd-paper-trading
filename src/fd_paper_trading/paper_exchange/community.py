@@ -14,7 +14,7 @@ from ..persistence.base import ExchangeBase
 from ..persistence.models import User
 from . import assets
 from .catalogue import DAY
-from .governance import switches
+from .activity_settings import switches
 from .ledger_facts import FILLS
 from .models import Entry
 from .rules import ZERO, cash, number
