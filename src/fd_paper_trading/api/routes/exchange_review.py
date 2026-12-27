@@ -11,7 +11,7 @@ from ...paper_exchange.catalogue import PAIRS
 from ...paper_exchange.review import orders, orders_csv, review, review_csv
 from ...paper_exchange.service import Exchange, resolve_pair
 from ...paper_exchange.stress import stress
-from .paper_exchange import _Symbol, _exchange
+from .paper_exchange import _OrderId, _Symbol, _exchange
 
 router = APIRouter(prefix="/exchange", tags=["local paper exchange"])
 _PRIVATE = "private, no-store"
@@ -54,6 +54,7 @@ class ReviewFilters(BaseModel):
 
 
 class OrderFilters(ReviewFilters):
+    order_id: _OrderId | None = None
     status: Literal[
         "PENDING", "PARTIAL", "FILLED", "CANCELLED", "ACTIVE", "CLOSED", "LIQUIDATED", "EXPIRED"
     ] | None = None

@@ -36,6 +36,29 @@ function show() {
   </MemoryRouter></QueryClientProvider>);
 }
 
+it("opens the exact local reference and restores mobile focus to the invoking row", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  try {
+    Object.assign(row, { origin: "paper", environment: "paper", venue: null, status: "FILLED", attention: null,
+      filled: "1", active: false, recoverable: false });
+    list.items = [{ ...row, reference: "copy-3" }, row];
+    show();
+    const [first, target] = await screen.findAllByRole("button", { name: /查看该订单详情.*BTCUSDT/ });
+    expect(first).not.toHaveAttribute("aria-pressed");
+    expect(first).toHaveAttribute("aria-expanded", "false");
+    target.focus();
+    fireEvent.click(target);
+    expect(target).toHaveAttribute("aria-expanded", "true");
+    const back = screen.getByRole("button", { name: "返回订单列表" });
+    expect(back).toHaveFocus();
+    expect(await screen.findByRole("link", { name: "前往原订单页" })).toHaveAttribute("href",
+      "/orders?symbol=BTCUSDT&order_id=" + row.reference);
+    fireEvent.click(back);
+    expect(target).toHaveFocus();
+    expect(target).toHaveAttribute("aria-expanded", "false");
+  } finally { vi.unstubAllGlobals(); }
+});
+
 const qualityUrl = path + "/quality";
 function qualityFixture() {
   const unknown = { value: null, samples: 0 };
@@ -298,7 +321,7 @@ it.each([false, true])("reconciles a busy receipt once on page two, attention fi
   } else {
     await waitFor(() => expect(selected).toHaveTextContent("全部成交"));
     expect(selected).toHaveTextContent("1 / 1");
-    expect(selected).toHaveAttribute("aria-pressed", "true");
+    expect(selected).toHaveAttribute("aria-expanded", "true");
   }
   expect(receipt).toBeVisible();
   expect(screen.getByRole("button", { name: "上一页" })).toBeEnabled();
@@ -319,7 +342,7 @@ it("refreshes a stale list on the first detail even if only the cumulative fill 
   show();
   const selected = await screen.findByRole("button", { name: /BTCUSDT/ });
   await waitFor(() => expect(selected).toHaveTextContent("0.4 / 1"));
-  expect(selected).toHaveAttribute("aria-pressed", "true");
+  expect(selected).toHaveAttribute("aria-expanded", "true");
   expect(api.get).toHaveBeenCalledTimes(3);
   expect(api.post).not.toHaveBeenCalled();
 });

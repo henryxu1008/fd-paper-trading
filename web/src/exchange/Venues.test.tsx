@@ -239,6 +239,27 @@ it("keeps an unverified restore locked and shows scoped field results separately
   expect(api.post).not.toHaveBeenCalled();
 });
 
+it("reviews one missing reference with evidence without releasing the account", async () => {
+  account.armed = account.writable = false;
+  account.recovery = { recovery_id: "hold", started_at: 1800000000, snapshot_revision: 5, pending: 0,
+    orders_verified: false, restored_orders_verified: true, funds_verified: true, can_confirm: false,
+    missing_orders: 2, gap_requests: ["gap-a", "gap-b"], reviewed_gaps: 0 };
+  await show();
+  expect(button("确认恢复核验")).toBeDisabled();
+  expect(screen.getByText("0 / 2")).toBeVisible();
+  click("核销缺单 gap-b");
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.click(dialog.getByRole("checkbox"));
+  fireEvent.change(dialog.getByRole("combobox"), { target: { value: "canceled" } });
+  expect(dialog.getByRole("button", { name: /核对后确认/ })).toBeDisabled();
+  fireEvent.change(dialog.getByLabelText("核销凭据编号"), { target: { value: "CASE-105" } });
+  await confirm();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(endpoint + "/primary/recovery/gap",
+    { current_password: code, review_id: account.review_id, recovery_id: "hold", snapshot_revision: 5, reviewed: true,
+      request_id: "gap-b", outcome: "canceled", evidence_ref: "CASE-105" }, expect.anything());
+});
+
 it("requires a positive owner review and binds the restore to the displayed snapshot without arming", async () => {
   account.armed = account.writable = false;
   account.recovery = { recovery_id: "hold", started_at: 1800000000, snapshot_revision: 4, pending: 0,

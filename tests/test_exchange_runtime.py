@@ -247,10 +247,10 @@ async def test_public_cycles_backoff_and_cache_invalidation(venue, monkeypatch):
         # A reader can see a second before the market transaction commits.
         monkeypatch.setattr(tape, "snapshot", AsyncMock(side_effect=lambda *args: {"markets": [], "time": tape.revision}))
         before = await state.exchange_feed.market(NOW, None, "1m", 240)
-        assert before["time"] == 0
+        assert before["time"] == before["revision"] == 0
         tape.revision += 1
         after = await state.exchange_feed.market(NOW, None, "1m", 240)
-        assert after["time"] == 1
+        assert after["time"] == after["revision"] == 1
     finally:
         await runtime.stop()
         await state.exchange_feed.close()

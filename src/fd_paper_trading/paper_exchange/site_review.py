@@ -27,6 +27,11 @@ class Summary(Evidence):
     processed_checks: Counter
     failed_checks: Counter
     leader_changes: Counter
+    verified_samples: Counter
+    identity_changes: Counter
+    peak_due: Counter
+    peak_unqueued: Counter
+    max_overdue_seconds: Counter
 
 
 class Observation(Evidence):
@@ -62,13 +67,15 @@ def soak(item, site):
             or not 2 <= m.samples <= 2 + m.duration_seconds // record.interval_seconds
             or (m.samples - 1) * m.max_gap_seconds < m.duration_seconds
             or m.duration_seconds > record.requested_seconds + m.max_gap_seconds
-            or m.leader_changes >= m.samples
+            or m.leader_changes >= m.samples or m.identity_changes >= m.samples
+            or m.verified_samples > m.samples or m.peak_unqueued > m.peak_due
             or set(record.alert_samples) != set(ALERTS)
             or m.failed_checks > m.processed_checks):
         return None
     passed = (record.ended == "duration" and record.requested_seconds >= MIN_DURATION
               and m.duration_seconds >= record.requested_seconds and m.oldest_seconds <= LAG
               and max(m.max_gap_seconds, record.interval_seconds) <= MAX_GAP
+              and m.max_overdue_seconds <= LAG and m.verified_samples == m.samples and not m.identity_changes
               and not (m.errors or m.failed_checks or record.omitted or record.transitions
                        or any(record.alert_samples.values())))
     return passed, m.model_dump(), record.at

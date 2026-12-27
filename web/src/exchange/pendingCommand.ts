@@ -2,7 +2,8 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { Action, Result } from "./types";
 
 export function validResult(value: Result | null | undefined): value is Result {
-  return !!value && typeof value.id === "string" && !!value.id.trim() &&
+  return !!value && (value.sequence === undefined || (Number.isSafeInteger(value.sequence) && value.sequence > 0)) &&
+    typeof value.id === "string" && !!value.id.trim() &&
     typeof value.event === "string" && !!value.event.trim() && typeof value.replayed === "boolean";
 }
 

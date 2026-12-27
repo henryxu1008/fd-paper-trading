@@ -32,7 +32,8 @@ def evidence(monkeypatch, tmp_path):
         target=target, source="public", release=release, scope="observation", version="6.5",
         started_at=NOW - 86402, at=NOW - 2, ended="duration", interval_seconds=5, requested_seconds=86400,
         summary=dict(duration_seconds=86400, samples=17281, max_gap_seconds=6, errors=0, peak_depth=1,
-                     oldest_seconds=1, processed_checks=2000, failed_checks=0, leader_changes=0),
+                     oldest_seconds=1, processed_checks=2000, failed_checks=0, leader_changes=0,
+                     verified_samples=17281, identity_changes=0, peak_due=2, peak_unqueued=1, max_overdue_seconds=1),
         alert_samples=dict.fromkeys(ALERTS, 0), transitions=[], omitted=0,
     )
     for item in records["checks"].values():

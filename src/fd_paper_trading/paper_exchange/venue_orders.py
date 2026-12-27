@@ -4,7 +4,7 @@ from uuid import UUID, uuid5
 
 from sqlalchemy import String, cast, func, select
 
-from . import access, order_history, recovery_gate, venue_accounts, venue_amend, venue_linked, venue_native, venue_risk, venue_signals
+from . import access, order_history, recovery_hold, venue_accounts, venue_amend, venue_linked, venue_native, venue_risk, venue_signals
 from .execution import TERMINAL, merge_receipt
 from .venue_client_transport import GrantExpired, VenueError, require
 from .venue_inventory import inventory
@@ -301,7 +301,7 @@ async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=N
         if operation in ("fetch", "cancel"):
             confirmed = (not error and not venue_amend.pending(row)
                          and (row.status in TERMINAL or operation == "fetch" and row.status in ("open", "partial")))
-            await recovery_gate.receipt(db, a, row, confirmed=confirmed,
+            await recovery_hold.receipt(db, a, row, confirmed=confirmed,
                                         changed=previous != order_history.state_of(row))
     if error and not sent and operation == "place" and order.plan_id:
         await release_unsent(db, a, order.plan_id, request_id=order.request_id)

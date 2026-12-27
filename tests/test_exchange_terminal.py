@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import event
 
 from fd_paper_trading.api.routes import paper_exchange as routes
 from fd_paper_trading.paper_exchange import feed as snapshots
@@ -89,14 +90,16 @@ async def test_market_coalescing_and_read_only_account_frames(venue, monkeypatch
     v.clock.now += 120
     stale = await wallet(v)
     assert stale["active"] and stale["history"]["entries"][0]["kind"] == "PREMIUM"
+    direct = await snapshots._market_data(state, v.clock.now, BTC.symbol, "1m", 240)
     market = AsyncMock(wraps=snapshots._market_data)
     view = AsyncMock(wraps=snapshots.observed_portfolio)
     monkeypatch.setattr(snapshots, "_market_data", market)
     monkeypatch.setattr(snapshots, "observed_portfolio", view)
     with monkeypatch.context() as guard:
         guard.setattr(Exchange, "synchronize", AsyncMock(side_effect=AssertionError("a read advanced matching")))
-        await asyncio.gather(*(routes._snapshot(state, BTC.symbol, "1m") for _ in range(8)))
+        rows = await asyncio.gather(*(routes._snapshot(state, BTC.symbol, "1m") for _ in range(8)))
         assert market.await_count == 1
+        assert direct["revision"] == 0 and all(row == direct for row in rows)
         data = await asyncio.gather(*(feed.account(one, v.clock.now) for _ in range(8)))
         assert view.await_count == 1
         assert all(d["user"]["id"] == str(one) and d["active"] for d in data)
@@ -108,6 +111,39 @@ async def test_market_coalescing_and_read_only_account_frames(venue, monkeypatch
     after = await feed.account(one, v.clock.now)
     assert not after["active"] and after["history"]["entries"][0]["kind"] == "EXPIRED"
     await feed.close()
+
+
+async def test_history_queries_follow_committed_sequences_not_feed_frames(venue):
+    v = venue
+    state = v.app.state
+    feed = state.exchange_feed
+    first = await wallet(v)
+    other = await wallet(v, await user(v.client))
+    owner, second = (UUID(page["user"]["id"]) for page in (first, other))
+    async with state.db.session_factory() as db:
+        engine = db.bind.sync_engine
+    queries = []
+
+    def count(conn, cursor, statement, *args):
+        if "FROM exchange_entries" in statement and "LEFT OUTER JOIN exchange_trades" in statement:
+            queries.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        for offset in (0, 1, 2, 3):
+            assert (await feed.account(owner, NOW + offset))["history"] == first["history"]
+        assert len(queries) == 1
+        assert (await feed.account(second, NOW + 3))["history"] == other["history"]
+        assert len(queries) == 2  # same sequence and time, different owner
+        await submit(v, order())
+        queries.clear()
+        refreshed = await feed.account(owner, NOW + 4)
+        reconnected = await feed.account(owner, NOW + 5)
+        assert len(queries) == 1
+        assert refreshed["history"] == reconnected["history"] == (await wallet(v))["history"]
+        assert refreshed["history"]["entries"][0]["kind"] == "BUY"
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
 
 
 async def test_oco_limit_touch_without_depth_keeps_the_stop_and_original_limit(venue):

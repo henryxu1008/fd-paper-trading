@@ -247,8 +247,10 @@ async def _revision(url, downgrade):
     try:
         async with db.engine.begin() as conn:
             if downgrade:
-                assert await migrate.rehearse(conn, VENUE) == migrate.HEAD
-            await migrate.migrate(conn, VENUE, migrate.BASE if downgrade else migrate.HEAD)
+                assert await migrate.rehearse(conn, VENUE, migrate.BASE) == migrate.HEAD
+                await migrate.rollback(conn, VENUE, migrate.BASE)
+            else:
+                await migrate.migrate(conn, VENUE)
     finally:
         await db.engine.dispose()
 

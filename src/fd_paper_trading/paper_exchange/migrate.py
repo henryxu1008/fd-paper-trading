@@ -10,9 +10,10 @@ from ..persistence.base import is_local_paper_database
 from .work_store import LEADER, MIGRATE, WORKERS
 
 BASE = "venue_51"
-HEAD = "venue_64_notifications"
+HEAD = "venue_651_operations"
+ROLLBACK_TARGETS = (BASE, "venue_58_history", "venue_64_notifications")
 REVISIONS = (BASE, "venue_54", "venue_55", "venue_55_risk_quant", "venue_552_archive",
-             "venue_553_replacements", "venue_57_diagnostics", "venue_58_history", HEAD)
+             "venue_553_replacements", "venue_57_diagnostics", "venue_58_history", "venue_64_notifications", HEAD)
 # Alembic installs module proxies while a command is running. Avoid
 # overlapping commands on independent venues in the same event loop.
 _commands = asyncio.Lock()
@@ -26,6 +27,10 @@ HEALTHY_SCHEMA = """
     AND to_regclass('exchange_work.pulse') IS NOT NULL
     AND to_regclass('exchange_work.recovery') IS NOT NULL
     AND to_regclass('exchange_work.health') IS NOT NULL
+    AND to_regclass('exchange_work.service_health') IS NOT NULL
+    AND to_regclass('exchange_work.wallet_schedule') IS NOT NULL
+    AND to_regclass('exchange_work.audit_totals') IS NOT NULL
+    AND to_regclass('exchange_work.recovery_gaps') IS NOT NULL
     AND to_regclass('ix_orders_replaces_order_id') IS NOT NULL
     AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('orders')
                 AND attname='replaces_order_id' AND NOT attisdropped)
@@ -94,16 +99,42 @@ async def migrate(connection, source, target=HEAD):
     return target
 
 
-async def rehearse(connection, source):
-    """Run a real down/up cycle in a savepoint. Always undo the rehearsal."""
+async def rollback_plan(connection, source, target):
+    """The operator and the pinned CI probes admit exactly the same rollback targets."""
+    if target not in ROLLBACK_TARGETS:
+        raise ValueError("Unsupported rollback target")
     await serialize(connection)
     if await current(connection) != HEAD:
-        raise RuntimeError("Start the rollback rehearsal on the latest venue revision")
+        raise RuntimeError("Start the rollback on the latest venue revision")
+    await migrate(connection, source)
+    depth = await connection.scalar(text("SELECT count(*) FROM exchange_work.fd_pgqueuer"))
+    return dict(current=HEAD, target=target, queue_depth=depth,
+                queue="drain_then_remove" if target == BASE else "preserve",
+                permissions="pause_affected_plans_revoke_affected_permits" if target == BASE else "preserve",
+                preferences="active" if target == "venue_64_notifications" else "preserved_inactive",
+                pending_recovery=await connection.scalar(text("SELECT count(*) FROM exchange_work.recovery")),
+                missing_orders=await connection.scalar(text(
+                    "SELECT coalesce(sum(missing_orders),0)::bigint FROM exchange_work.recovery")))
+
+
+async def rollback(connection, source, target):
+    plan = await rollback_plan(connection, source, target)
+    revision = await migrate(connection, source, plan["target"])
+    installed = await connection.scalar(text("SELECT to_regclass('exchange_work.fd_pgqueuer') IS NOT NULL"))
+    if installed != (target != BASE):
+        raise RuntimeError("Unexpected task table after rollback")
+    if installed:
+        from .work_store import queries
+        await (await queries(connection)).verify_schema()
+    return revision
+
+
+async def rehearse(connection, source, target=BASE):
+    """Run the operator rollback and re-upgrade in a savepoint, then undo both."""
+    await serialize(connection)
     rehearsal = await connection.begin_nested()
     try:
-        await migrate(connection, source, BASE)
-        if await connection.scalar(text("SELECT to_regclass('exchange_work.fd_pgqueuer') IS NOT NULL")):
-            raise RuntimeError("Rollback left the task table installed")
+        await rollback(connection, source, target)
         await migrate(connection, source)
         from .work_store import queries
         await (await queries(connection)).verify_schema()

@@ -5,7 +5,7 @@ from uuid import uuid4, uuid5
 
 from sqlalchemy import select
 
-from . import access, recovery_gate, venue_accounts, venue_linked, venue_risk, venue_signals
+from . import access, recovery_hold, venue_accounts, venue_linked, venue_risk, venue_signals
 from .models import CopyPlan, Wallet
 from .strategy_decisions import approved_definition, release
 from .venue_adapter import DEFAULT_SPOT
@@ -117,7 +117,7 @@ async def _maintain(db, state, a):
     user = await access.locked_user(db, a.owner)
     ctl = await db.get(Control, (a.owner, a.binding))
     # A restored halt or exit must never replay an automatic cancellation.
-    if not user or not ctl or await recovery_gate.held(db, a):
+    if not user or not ctl or await recovery_hold.held(db, a):
         return 0, ()
     if ctl.halted or state.settings.live_kill_switch:
         if not ctl.halted:
@@ -148,7 +148,7 @@ async def _maintain(db, state, a):
 
 async def _refresh_member(db, state, a):
     """Keep every trading balance in the owner's risk calculation current."""
-    if not a.has_reader or await recovery_gate.held(db, a):
+    if not a.has_reader or await recovery_hold.held(db, a):
         return False
     if a.private_stream:
         # The stream worker owns both refreshes and receipt reconciliation.

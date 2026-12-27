@@ -99,7 +99,7 @@ export function accountName(row: CenterOrder, t: Translate) {
 }
 
 export function originalPage(row: CenterOrder) {
-  if (row.origin === "paper") return "/orders?symbol=" + encodeURIComponent(row.symbol);
+  if (row.origin === "paper") return "/orders?" + new URLSearchParams({ symbol: row.symbol, order_id: row.reference });
   if (row.origin === "demo") return row.venue && "/connections?venue=" + row.venue;
   return row.current_account && "/venues?tab=orders&account=" + encodeURIComponent(row.current_account);
 }

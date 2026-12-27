@@ -26,6 +26,12 @@ test("local wizard, real paper lifecycle and isolated original-order verificatio
   await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.0001");
   await ticket.getByRole("button", { name: "模拟买入 BTC" }).click();
   await expect(page.locator(".activity tbody")).toContainText("0.0001");
+  await page.getByRole("button", { name: "当前委托 (0)" }).click();
+  await expect(page.getByText("没有未成交委托")).toBeVisible();
+  const fills = page.getByRole("link", { name: "查看最近成交" });
+  await expect(fills).toHaveAttribute("href", "/orders?symbol=BTCUSDT");
+  await fills.click();
+  await expect(page.getByRole("combobox", { name: "交易对筛选" })).toHaveValue("BTCUSDT");
   await page.goto("/orders");
   await page.locator(".trade-report").getByRole("link", { name: "统一订单" }).click();
   const base = "/api/v1/exchange/order-center";
@@ -51,7 +57,18 @@ test("local wizard, real paper lifecycle and isolated original-order verificatio
   await expect(stats).toContainText("首笔成交用时");
   await width();
   await report.getByRole("button", { name: /执行质量分析/ }).click();
-  await center.locator(".oc-row").click();
+  const local = center.getByRole("button", { name: /查看该订单详情.*BTCUSDT/ });
+  if (info.project.use.isMobile) {
+    await expect(local).toHaveAttribute("aria-expanded", "false");
+    await expect(local).not.toHaveAttribute("aria-pressed");
+    await expect(local.locator(":scope > svg")).toBeVisible();
+    await local.press("Enter");
+    const back = detail.getByRole("button", { name: "返回订单列表" });
+    await expect(back).toBeFocused();
+    await back.press("Enter");
+    await expect(local).toBeFocused();
+  }
+  await local.click();
   await expect(detail).toContainText("0.0001");
   await expect(detail).toContainText("手续费变动");
   await expect(detail.getByRole("button", { name: "核验原单" })).toHaveCount(0);
@@ -68,6 +85,12 @@ test("local wizard, real paper lifecycle and isolated original-order verificatio
   const paper = data.items[0];
   expect(paper.environment).toBe("paper");
   expect(paper.quote).toBe("USDT");
+  const localLink = detail.getByRole("link", { name: "前往原订单页" });
+  await expect(localLink).toHaveAttribute("href", "/orders?symbol=BTCUSDT&order_id=" + paper.reference);
+  await localLink.click();
+  await expect(page.getByRole("dialog", { name: "订单详情" })).toContainText(paper.reference);
+  await page.reload();
+  await expect(page.getByRole("dialog", { name: "订单详情" })).toContainText(paper.reference);
   const rid = crypto.randomUUID();
   const original = "/api/v1/exchange/venues/qa-only/orders/" + rid + "/refresh";
   const row: CenterOrder = { ...paper, reference: rid, source: "plan", origin: "live", environment: "live",

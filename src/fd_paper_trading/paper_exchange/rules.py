@@ -1,7 +1,7 @@
 """Cash calculations for the shared practice wallet, in virtual USDT."""
 
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
-from typing import Literal, cast
+from typing import Literal, NamedTuple, cast
 
 from ..errors import APIError
 from ..isolated_contract import IsolatedPosition, closing_pnl, liquidation_price, opening_amounts, unrealized_pnl
@@ -86,9 +86,9 @@ def liquidation_preview(bid: Decimal, ask: Decimal) -> dict:
     }
 
 
-def margin_cost(trade: Trade) -> tuple[Decimal, Decimal]:
+def margin_cost(trade: Trade, size: Decimal | None = None) -> tuple[Decimal, Decimal]:
     rate = PAIRS[trade.symbol].quote_per_usdt
-    amounts = opening_amounts(contract(trade))
+    amounts = opening_amounts(contract(trade, size))
     return cash(amounts.initial_margin / rate, debit=True), cash(amounts.open_fee / rate, debit=True)
 
 
@@ -108,6 +108,26 @@ def futures_payout(trade: Trade, price: Decimal, size: Decimal, margin: Decimal)
     proceeds = max(ZERO, cash(margin + amounts.gross_pnl / rate))
     fee = min(proceeds, cash(amounts.close_fee / rate, debit=True))
     return proceeds - fee, fee
+
+
+class CloseAmounts(NamedTuple):
+    margin: Decimal
+    opening_fee: Decimal
+    funding: Decimal
+    payout: Decimal
+    fee: Decimal
+    realized: Decimal
+
+
+def close_amounts(trade: Trade, price: Decimal, size: Decimal, *, quantity: Decimal,
+                  collateral: Decimal, opening_fee: Decimal, funding: Decimal) -> CloseAmounts:
+    """Apply the same rounding and final residual allocation to execution and replay."""
+    def share(total):
+        return cash(total * size / quantity) if size != quantity else total
+
+    margin, opened, allocated = share(collateral), share(opening_fee), share(funding)
+    payout, fee = futures_payout(trade, price, size, margin)
+    return CloseAmounts(margin, opened, allocated, payout, fee, payout - margin - opened + allocated)
 
 
 def option_terms(

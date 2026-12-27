@@ -133,7 +133,7 @@ export function OrderTimeline({ owner, item, stale, back, pin }: {
       sending.current = false;
     }
   }
-  return <aside className="panel oc-detail" aria-label={w("detail")}>
+  return <aside id="order-timeline" className="panel oc-detail" aria-label={w("detail")}>
     <button className="text-action oc-back" onClick={back}><IconArrowLeft size={16} />{w("list")}</button>
     {!valid ? query.error || info ? <p role="alert" className="down">{w("stale")}</p>
       : <Loading retry={query.isPaused ? () => void query.refetch() : undefined} /> : <>

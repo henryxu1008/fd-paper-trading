@@ -47,6 +47,20 @@ async def test_reports_require_owner_and_apply_filters_to_downloads(venue):
     assert await wallet(v) == before
 
 
+async def test_exact_reference_finds_same_tick_fill_beyond_first_page_and_never_another_owner(venue):
+    v = venue
+    v.app.state.exchange_limiter = RateLimiter(rate=100, burst=100)
+    ids = [(await submit(v, order(quantity="0.0001")))["id"] for _ in range(PAGE_SIZE + 1)]
+    page = await report(v, "/orders", symbol=BTC.symbol)
+    assert ids[0] not in {row["id"] for row in page["items"]}
+    for expected in (ids[0], ids[-1]):
+        [found] = (await report(v, "/orders", order_id=expected))["items"]
+        assert found["created_at"] == NOW and found["id"] == expected
+        assert found["symbol"] == BTC.symbol and found["side"] == "BUY" and found["status"] == "FILLED"
+    assert not (await report(v, "/orders", auth=await user(v.client), order_id=ids[0]))["items"]
+    assert (await v.client.get(BASE + "/orders?order_id=bad", headers=v.auth)).status_code == 422
+
+
 async def test_order_cursor_excludes_newer_orders_and_keeps_late_events_together(venue):
     v = venue
     v.app.state.exchange_limiter = RateLimiter(rate=100, burst=100)
@@ -70,6 +84,11 @@ async def test_partial_order_owns_cancel_and_preserves_the_original_size(venue):
     child = await submit(v, order(quantity=str(size), limit_price=ask["price"]))
     [partial] = (await report(v, "/orders", status="PARTIAL"))["items"]
     assert partial["id"] == child["execution"]["parent_id"]
+    child_id = next(e["id"] for e in partial["entries"] if e["kind"] == "BUY")
+    assert child_id != partial["id"]
+    for reference in (child_id, child_id.upper(), partial["id"].upper()):
+        assert (await report(v, "/orders", order_id=reference))["items"] == [partial]
+    assert not (await report(v, "/orders", auth=await user(v.client), order_id=child_id))["items"]
     assert Decimal(partial["quantity"]) == size
     assert Decimal(partial["remaining"]) == Decimal("0.01")
     assert Decimal(partial["filled"]) == size - Decimal("0.01")

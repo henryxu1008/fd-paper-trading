@@ -17,4 +17,5 @@ def receipt(entry: Entry, *, replayed: bool) -> dict:
     reference = entry.trade_id or detail.get("copy_id") or entry.request_id
     if detail.get("parent_id") and (detail.get("plan") or {}).get("time_in_force"):
         reference = detail["parent_id"]
-    return {"replayed": replayed, "id": str(reference), "event": entry.kind, "execution": entry.detail}
+    return {"replayed": replayed, "id": str(reference), "sequence": entry.sequence,
+            "event": entry.kind, "execution": entry.detail}

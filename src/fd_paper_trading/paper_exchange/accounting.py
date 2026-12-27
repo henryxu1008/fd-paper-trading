@@ -3,7 +3,7 @@
 import asyncio
 from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException
-from uuid import UUID
+from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 
 from sqlalchemy import BigInteger, ForeignKey, or_, select
@@ -17,7 +17,8 @@ from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB
 from .ledger import Books, Inventory, Lot, Replay
 from .models import Balance, CopyPlan, Entry, Holding, Trade, Wallet
-from .rules import ACTIVE
+from .rules import ACTIVE, ZERO, is_cross
+from .work_queue import MAX_BACKLOG, drain, publish
 
 PAGE = 31
 FULL_INTERVAL = 3600
@@ -75,7 +76,13 @@ async def _actual(session, wallet):
         actual.currencies[row.asset] = row.amount
     for row in await session.scalars(select(Trade).where(Trade.user_id == uid, Trade.status.in_(ACTIVE))):
         lots = actual.orders if row.status == "PENDING" else actual.positions
-        lots[str(row.id)] = Lot(row.symbol, row.side, row.product, row.quantity, row.collateral)
+        lot = lots[str(row.id)] = Lot(row.symbol, row.side, row.product, row.quantity, row.collateral)
+        if row.status == "ACTIVE":
+            lot.opening_fee = row.fee or ZERO
+            lot.funding = Decimal((row.plan or {}).get("funding", "0"))
+            lot.realized = row.realized_pnl or ZERO
+            if is_cross(row):
+                actual.cross_debt += Decimal(row.plan.get("cross_offset", "0"))
     funded = or_(CopyPlan.status != "STOPPED", CopyPlan.cash != 0, CopyPlan.quantity != 0, CopyPlan.cost_basis != 0)
     # Select only inventory columns. Loading the plan entity would also join
     # the community publication, outside the worker's read permissions.
@@ -88,13 +95,13 @@ async def _actual(session, wallet):
 async def _inspect(session: AsyncSession, wallet: Wallet, previous=None, *, full=True):
     uid = wallet.user_id
     prior = None
-    if not full:
+    if not full and "settlement" in previous.report:
         last = await session.scalar(select(Statement).where(Statement.user_id == uid)
                                     .order_by(Statement.day.desc()).limit(1))
         if (last and _readable(last) and last.payload["last_sequence"] == previous.verified_sequence
                 and last.payload.get("snapshot") == previous.report["snapshot"]):
             prior = last.payload
-    replay = Replay(prior, previous.verified_sequence if previous else 0)
+    replay = Replay(prior, previous.verified_sequence if previous else 0, previous.report if prior else None)
     statement = (select(Entry, Trade)
                  .outerjoin(Trade, (Trade.user_id == Entry.user_id) & (Trade.id == Entry.trade_id))
                  .where(Entry.user_id == uid, Entry.sequence > replay.sequence)
@@ -122,6 +129,7 @@ async def inspect_wallet(session: AsyncSession, wallet: Wallet) -> dict:
     """Full, read-only inspection for a quiescent restored DB or a repeatable read transaction."""
     previous = await session.get(Reconciliation, wallet.user_id)
     report, _, _ = await _inspect(session, wallet, previous)
+    report.pop("settlement")
     return report
 
 
@@ -140,6 +148,7 @@ class Accounting:
 
     def __init__(self, app):
         self.app = app
+        self.worker_id = uuid4()
         self.last_failures = 0
         self._locks = WeakValueDictionary()
         self._slots = asyncio.Semaphore(2)
@@ -176,7 +185,7 @@ class Accounting:
             return dict(ok=True, issue_count=0, sequence=0, checked_at=now, checks=[], issues=[],
                         source=state.exchange_tape.name, snapshot=Books().snapshot(), days=[])
         current = await session.get(Reconciliation, owner)
-        full = (force or not current or not 0 <= now - current.full_at < FULL_INTERVAL
+        full = (force or not current or "settlement" not in current.report or not 0 <= now - current.full_at < FULL_INTERVAL
                 or _utc(current.checked_at) != _utc(now) or current.sequence > wallet.sequence)
         if full or current.sequence != wallet.sequence or now - current.checked_at >= REFRESH:
             full = full or not current.report["ok"]
@@ -201,16 +210,15 @@ class Accounting:
                         existing[day].payload = payload
                 await session.flush()
         if not background:
-            return {**current.report, "checked_at": current.checked_at, "source": state.exchange_tape.name,
+            public = {k: v for k, v in current.report.items() if k != "settlement"}
+            return {**public, "checked_at": current.checked_at, "source": state.exchange_tape.name,
                     "days": await statements(session, owner, now)}
 
     async def sweep(self):
-        from .work_queue import drain, publish
-
         state = self.app.state
         accepted = await publish(state)
         self.last_failures = 0
         if state.accounting_worker:
             return accepted
-        processed, self.last_failures = await drain(state)
+        processed, self.last_failures = await drain(state, limit=MAX_BACKLOG, seconds=5)
         return processed

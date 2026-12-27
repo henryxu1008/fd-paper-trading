@@ -43,6 +43,12 @@ class RecoveryReview(ArchiveReview, AccountReview):
     pass
 
 
+class GapReview(RecoveryReview):
+    request_id: UUID
+    outcome: Literal["not_sent", "filled", "canceled", "rejected"]
+    evidence_ref: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,47}$", repr=False)
+
+
 class Consent(AccountReview):
     confirmation: str = Field(min_length=1, max_length=40, repr=False)
 
@@ -226,6 +232,14 @@ async def archive_restore(payload: ArchiveReview, request: Request, db: DB, owne
     await access.confirm(request, owner, payload.current_password)
     with boundary():
         await recovery_gate.archive(db, owner.id, payload)
+    return {"ok": True}
+
+
+@router.post("/{name}/recovery/gap", dependencies=[Depends(_limit_orders)])
+async def review_gap(name: Name, payload: GapReview, request: Request, db: DB, owner: Owner) -> dict:
+    with boundary():
+        account = await consent(request, db, owner, name, payload)
+        await recovery_gate.review_gap(db, account, payload)
     return {"ok": True}
 
 

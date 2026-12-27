@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
+import { useAuth } from "../store/auth";
 import { wallet } from "./fixtures.testdata";
 import { portalKey, type Portal, type Publication } from "./portal";
 import Admin from "./Admin";
@@ -34,6 +35,7 @@ function open(activities = false) {
 }
 
 beforeEach(() => {
+  useAuth.getState().setToken("operator");
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   portal = {
@@ -62,6 +64,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAuth.getState().logout();
   client.clear();
   HTMLDialogElement.prototype.showModal = oldDialog;
   vi.resetAllMocks();

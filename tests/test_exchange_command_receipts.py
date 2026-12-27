@@ -28,6 +28,7 @@ async def test_missing_receipt_never_creates_a_wallet_or_reveals_a_different_own
     assert response.json()["result"] is None
     assert await counts(v) == before
     first = await submit(v, command)
+    assert first["sequence"] == 2  # grant and fill
     other = await user(v.client)
     unseen = (await v.client.get(url, headers=other)).json()
     assert unseen["result"] is None and unseen["owner_id"] != response.json()["owner_id"]

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSessionMutation } from "./sessionMutation";
 import {
   IconAlertTriangle, IconArrowRight, IconChevronLeft, IconChevronRight, IconCircleCheck,
   IconDatabase, IconDownload, IconRefresh, IconSearch,
@@ -176,12 +177,17 @@ function Results({ owner, report }: { owner: string; report: Report }) {
   return <>
     <section className="panel acct-status" aria-live="polite">
       <div className="acct-row">
-        {report.ok ? <h2 className="up"><IconCircleCheck size={23} />{t("账实相符", "Reconciled")}</h2> :
+        {report.ok && report.unverified_pnl ? <h2><IconAlertTriangle size={23} />
+          {t("余额相符，历史盈亏未完全核实", "Balances match, historical P&L partly unverified")}</h2> : report.ok ? <h2 className="up"><IconCircleCheck size={23} />{t("账实相符", "Reconciled")}</h2> :
           <h2 className="down"><IconAlertTriangle size={23} />{t("发现差异", "Discrepancies")} · {report.issue_count}</h2>}
         <span>{report.source === "public" ? t("公开行情", "Public quotes") : t("本机合成", "Synthetic")}
           {" · "}{utc(report.checked_at, true)} UTC · #{report.sequence}</span>
       </div>
       <dl>{cash.map(code => <div key={code}><dt>{checkLabel(code, t)} · USDT</dt><dd>{exact(report.snapshot[code])}</dd></div>)}</dl>
+      {report.unverified_pnl != null && <div className="acct-row">
+        <p>{t("缺少原始成交记录，首次出现于", "Missing fill records, starting at")}</p>
+        <Sequence n={report.unverified_pnl} inspect={inspect} />
+      </div>}
       {!report.ok && <div className="acct-row">
         <p>{t("请核查相关流水。重新对账不会改写资金或持仓。", "Review the linked entries. Rechecking leaves balances and positions unchanged.")}</p>
         {tab !== "issues" && <button className="outline" onClick={() => select("issues")}>{t("查看异常", "View issues")}</button>}
@@ -220,7 +226,7 @@ function Center({ wallet }: { wallet: Portfolio }) {
   const owner = wallet.user.id;
   const key = [...keyFor(owner), "report", wallet.sequence, Math.floor(wallet.time / 86400)];
   const cache = useQueryClient();
-  const refresh = useMutation({
+  const refresh = useSessionMutation({
     mutationFn: async () => (await api.post<Report>(accountingPath + "/reconcile", null, { timeout: 30000 })).data,
     retry: false, gcTime: 0,
     onSuccess: report => {

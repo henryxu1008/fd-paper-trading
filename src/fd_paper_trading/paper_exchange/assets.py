@@ -1,19 +1,17 @@
 """Funding and conversion commands for virtual balances. No payment or address fields."""
 
 from decimal import Decimal
-from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
 from ..errors import APIError
+from .account_context import AccountContext, AssetWriter
 from .catalogue import GRANT, PAIRS, QUANTITY_STEP
 from .copying import active
 from .matching import buy_size
 from .models import Balance, EquityPoint, Holding, Wallet
 from .rules import ZERO, cash, number
 
-if TYPE_CHECKING:
-    from .service import Exchange
 
 # Classroom units per USDT. Non-tradable currencies have no route to a market
 # position. Crypto always goes through the regular spot book and holdings.
@@ -26,7 +24,7 @@ CRYPTO = {p.base: p for p in PAIRS.values() if p.category == "crypto"}
 CASH_EVENTS = ("GRANT", "DEPOSIT", "WITHDRAW", "TRANSFER_IN", "TRANSFER_OUT", "CONVERT", "RESET")
 
 
-async def balances(exchange: "Exchange") -> list[dict]:
+async def balances(exchange: AccountContext) -> list[dict]:
     rows = await exchange.session.scalars(
         select(Balance).where(Balance.user_id == exchange.user_id, Balance.amount > 0).order_by(Balance.asset)
     )
@@ -34,7 +32,7 @@ async def balances(exchange: "Exchange") -> list[dict]:
             for r in rows]
 
 
-async def convert(exchange: "Exchange", wallet: Wallet, intent: dict, amount: Decimal, now: int):
+async def convert(exchange: AssetWriter, wallet: Wallet, intent: dict, amount: Decimal, now: int):
     src, dst = intent["from_asset"], intent["to_asset"]
     if src == dst:
         raise APIError("invalid_conversion", "Choose two different currencies")
@@ -95,7 +93,7 @@ async def convert(exchange: "Exchange", wallet: Wallet, intent: dict, amount: De
                           sent=number(amount), received=number(received), rate=number(RATES[dst] / RATES[src]))
 
 
-async def move(exchange: "Exchange", wallet: Wallet, intent: dict, now: int):
+async def move(exchange: AssetWriter, wallet: Wallet, intent: dict, now: int):
     operation = intent["operation"]
     if operation == "reset":
         if wallet.sequence != intent["expected_sequence"]:

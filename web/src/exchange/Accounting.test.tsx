@@ -73,6 +73,16 @@ it("guards all accounting endpoints behind the signed-in wallet", async () => {
   expect(api.post).not.toHaveBeenCalled();
 });
 
+it("links to unverifiable legacy fills without claiming a clean P&L audit", async () => {
+  report = { ...clean, unverified_pnl: 6 };
+  openPage();
+  expect(await screen.findByText(/历史盈亏未完全核实/)).toBeVisible();
+  expect(screen.queryByText("账实相符")).not.toBeInTheDocument();
+  const status = screen.getByText(/缺少原始成交记录/).parentElement!;
+  fireEvent.click(within(status).getByRole("button", { name: "#6" }));
+  expect(await screen.findByRole("dialog")).toHaveTextContent("#6");
+});
+
 it("prioritizes differences, opens the original entry and handles a missing entry", async () => {
   report = { ...clean, ok: false, source: "public", issue_count: 2, issues: [
     { ...check, actual: "9199.99999999", ok: false },

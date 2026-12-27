@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { IconX } from "@tabler/icons-react";
@@ -32,7 +32,9 @@ interface ExchangeData {
   actionError?: string;
   placed?: Result;
   lastOrderRequest?: string;
-  run: (action: Action) => Promise<boolean>;
+  // Only a rejected command may keep an editable confirmation form. An
+  // ambiguous POST hands off to PendingResult, even if another tab resolves it.
+  run: (action: Action) => Promise<"confirmed" | "pending" | "rejected">;
   refresh: () => void;
 }
 
@@ -65,6 +67,16 @@ export function latestAccount(current: Portfolio | undefined, next: Portfolio) {
   // Keep the selected arrival and unread watermark from the same projection.
   return (other.inbox?.preferences?.revision ?? -1) > (latest.inbox?.preferences?.revision ?? -1)
     ? { ...latest, inbox: other.inbox } : latest;
+}
+
+// Compare at the cache write, not when a fetch starts. The HTTP fallback and
+// socket share this query per symbol and interval. Public commits can share a tick.
+export function latestMarket(previous: unknown, incoming: unknown): Snapshot {
+  const old = previous as Snapshot | undefined, next = incoming as Snapshot;
+  if (old && old.source === next.source && old.detail?.symbol === next.detail?.symbol &&
+      old.detail?.timeframe === next.detail?.timeframe &&
+      (old.time > next.time || (old.time === next.time && (old.revision ?? 0) > (next.revision ?? 0)))) return old;
+  return replaceEqualDeep(old, next);
 }
 
 function useStream(symbol: string | undefined, timeframe: Interval, token: string | null,
@@ -114,12 +126,8 @@ function useStream(symbol: string | undefined, timeframe: Interval, token: strin
           (symbol && frame.market.detail?.timeframe !== timeframe) || (token && !frame.account)) return;
         heartbeat();
         attempts = 0;
-        cache.setQueryData<Snapshot>(["exchange", "markets", symbol, timeframe],
-          old => old && old.time > frame.market.time ? old : frame.market);
-        if (token && frame.account) {
-          const account = frame.account;
-          cache.setQueryData<Portfolio>(walletKey, old => latestAccount(old, account));
-        }
+        cache.setQueryData<Snapshot>(["exchange", "markets", symbol, timeframe], frame.market);
+        if (token && frame.account) cache.setQueryData<Portfolio>(walletKey, frame.account);
         setStreaming(true);
       };
       ws.onclose = event => {
@@ -156,6 +164,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   const streaming = useStream(symbol, timeframe, token, link);
   const market = useQuery({
     queryKey: ["exchange", "markets", symbol, timeframe],
+    structuralSharing: latestMarket,
     queryFn: async ({ signal }) => (await api.get<Snapshot>(base + "/markets", {
       signal, params: { symbol, timeframe }, timeout: 9000,
     })).data,
@@ -164,12 +173,14 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   });
   const account = useQuery({
     queryKey: walletKey, enabled: !!token, refetchInterval: streaming ? false : 3000,
-    queryFn: async ({ signal }) => {
-      const next = (await api.get<Portfolio>(base + "/portfolio", { signal, timeout: 9000 })).data;
-      return latestAccount(client.getQueryData<Portfolio>(walletKey), next);
-    },
+    structuralSharing: (old, next) => replaceEqualDeep(old, latestAccount(old as Portfolio | undefined, next as Portfolio)),
+    queryFn: async ({ signal }) => (await api.get<Portfolio>(base + "/portfolio", { signal, timeout: 9000 })).data,
   });
   const [busy, setBusy] = useState(false);
+  // A committed receipt may arrive before its wallet. Release the browser
+  // lock immediately, but do not let a stale position seed the next command.
+  const [confirmedSequence, setConfirmedSequence] = useState(0);
+  const catchingUp = confirmedSequence > (account.data?.sequence ?? 0);
   const [placed, setPlaced] = useState<Result>();
   const [lastOrderRequest, setLastOrderRequest] = useState<string>();
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
@@ -197,6 +208,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!token) client.removeQueries({ queryKey: walletKey });
     setNotice(null);
+    setConfirmedSequence(0);
     setPlaced(undefined);
     setLastOrderRequest(undefined);
     running.current = undefined;
@@ -210,6 +222,8 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
 
   function finish(row: Receipt, result: Result | null) {
     if (!sameAccount(row) || !isCurrent(row)) return;
+    const sequence = result?.sequence;
+    if (sequence) setConfirmedSequence(n => Math.max(n, sequence));
     release(row);
     if (row.kind === "place" && result) setPlaced(result);
     if (!result) {
@@ -226,18 +240,20 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     void client.invalidateQueries({ queryKey: walletKey });
   }
 
-  const run = async (action: Action) => {
+  const run: ExchangeData["run"] = async (action: Action) => {
     const needsQuote = action.action === "place" || "quoted_at" in action;
-    if (!owner || running.current || pending || unavailable || (stale && needsQuote)) return false;
+    if (!owner || running.current || pending || catchingUp || unavailable || (stale && needsQuote)) return "rejected";
     const row = { owner, request_id: crypto.randomUUID(), kind: action.action };
     running.current = row;
     setBusy(true);
     setNotice(null);
+    let unresolved = false;
     try {
-      return await exclusive(owner, async () => {
+      const confirmed = await exclusive(owner, async () => {
         if (running.current !== row || !sameAccount(row) || disconnected() || !reserve(row)) return false;
         try {
           if (row.kind === "place") setLastOrderRequest(row.request_id);
+          unresolved = true;
           const result = await send(row.request_id, action);
           if (!sameAccount(row)) return false;
           // A proxy can return 200 with an empty or truncated response.
@@ -250,6 +266,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
             // Never clear an ambiguous timeout, even if the proxy used 408.
             if (status && status >= 400 && status < 500 && status !== 408 && isCurrent(row)) {
               release(row);
+              unresolved = false;
               setNotice({ text: localError(err, t), error: true });
             }
             refresh();
@@ -257,10 +274,12 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
           return false;
         }
       });
+      return confirmed ? "confirmed" : unresolved ? "pending" : "rejected";
     } catch {
+      if (unresolved) return "pending";
       if (sameAccount(row)) setNotice({ text: t("无法记录请求编号，操作未发送。请检查浏览器存储权限。",
         "Could not save the request ID. Nothing sent. Check browser storage permissions."), error: true });
-      return false;
+      return "rejected";
     } finally {
       if (running.current === row) {
         running.current = undefined;
@@ -271,7 +290,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
 
   return <Context.Provider value={{
     snapshot: market.data, timeframe, portfolio: token ? account.data : undefined, signedIn: !!token,
-    busy: busy || !!pending, checking: !!pending && !busy, placed, lastOrderRequest, offline: link.offline,
+    busy: busy || !!pending || catchingUp, checking: !!pending && !busy, placed, lastOrderRequest, offline: link.offline,
     actionError: notice?.error ? notice.text : undefined,
     streaming, stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,
   }}>

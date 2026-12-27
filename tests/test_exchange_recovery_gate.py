@@ -128,6 +128,85 @@ async def test_removed_binding_with_execution_evidence_or_unknown_funds_requires
     assert "recovery" in rebound["risk"]["reasons"]
 
 
+async def test_missing_only_hold_needs_each_reference_against_the_current_snapshot(account):
+    v = account
+    await post(v, "sync")
+    requests = sorted(str(uuid4()) for _ in range(2))
+    async with v.state.db.session_factory.begin() as db:
+        await db.execute(text(restore_seal.SEAL))
+        await db.execute(text("UPDATE exchange_work.recovery SET missing_orders=2"))
+        for rid in requests:
+            await db.execute(text("""
+                INSERT INTO exchange_work.recovery_gaps(owner,binding,recovery_id,request_id)
+                SELECT owner,binding,recovery_id,:rid FROM exchange_work.recovery
+            """), {"rid": rid})
+    row = await desk(v)
+    gate = row["recovery"]
+    assert gate["restored_orders_verified"] and not gate["orders_verified"]
+    assert not gate["can_confirm"] and gate["gap_requests"] == requests
+    assert not next(x["passed"] for x in row["checks"] if x["id"] == "orders_checked")
+
+    def record(item, request_id):
+        return dict(confirmation(item), request_id=request_id, evidence_ref="CASE-105", outcome="canceled")
+
+    await post(v, "recovery/gap", record(row, requests[0]), 409)
+    await post(v, "sync")
+    row = await desk(v)
+    assert row["recovery"]["funds_verified"] and not row["recovery"]["orders_verified"]
+    await post(v, "recovery", confirmation(row), 409)
+    await post(v, "recovery/gap", record(row, str(uuid4())), 409)
+    await post(v, "recovery/gap", dict(record(row, requests[0]), evidence_ref=""), 422)
+    await post(v, "recovery/gap", record(row, requests[0]))
+    await post(v, "recovery/gap", record(row, requests[0]), 409)
+    partial = await desk(v)
+    assert not partial["recovery"]["orders_verified"]
+    assert partial["recovery"]["gap_requests"] == requests[1:]
+    assert partial["recovery"]["reviewed_gaps"] == 1
+    await post(v, "sync")
+    await post(v, "recovery/gap", record(partial, requests[1]), 409)
+    fresh = await desk(v)
+    assert fresh["recovery"]["gap_requests"] == requests
+    for rid in requests:
+        await post(v, "recovery/gap", record(fresh, rid))
+    done = await desk(v)
+    assert done["recovery"]["can_confirm"] and done["recovery"]["orders_verified"]
+    assert "CASE-105" not in str(done)
+    # A repeated restore keeps only the identifiers. Previously approved
+    # evidence must not be credited to this new recovery or its snapshot.
+    async with v.state.db.session_factory.begin() as db:
+        await db.execute(text(restore_seal.SEAL))
+    again = await desk(v)
+    assert again["recovery"]["recovery_id"] != done["recovery"]["recovery_id"]
+    assert again["recovery"]["gap_requests"] == requests and again["recovery"]["reviewed_gaps"] == 0
+    assert not again["recovery"]["funds_verified"] and not again["recovery"]["can_confirm"]
+    await post(v, "recovery", confirmation(done), 409)
+    await post(v, "sync")
+    again = await desk(v)
+    for rid in requests:
+        await post(v, "recovery/gap", record(again, rid))
+    await post(v, "recovery", confirmation(again))
+    final = await desk(v)
+    assert "recovery" not in final and not final["armed"] and not final["orders"]
+    v.client_stub.place.assert_not_awaited()
+    v.client_stub.cancel.assert_not_awaited()
+    v.client_stub.fetch.assert_not_awaited()
+
+
+async def test_legacy_count_only_hold_never_infers_missing_orders_verified(account):
+    v = account
+    await post(v, "sync")
+    async with v.state.db.session_factory.begin() as db:
+        await db.execute(text(restore_seal.SEAL))
+        await db.execute(text("UPDATE exchange_work.recovery SET missing_orders=1"))
+    await post(v, "sync")
+    row = await desk(v)
+    assert row["recovery"]["unidentified_orders"] == 1 and not row["recovery"]["orders_verified"]
+    await post(v, "recovery", confirmation(row), 409)
+    with pytest.raises(RuntimeError, match="pending recovery gaps"):
+        async with v.state.db.engine.begin() as conn:
+            await migrate.rollback(conn, v.state.db.exchange_source, "venue_58_history")
+
+
 async def simulate_restore(v):
     order = ticket()
     await post(v, "orders", order)

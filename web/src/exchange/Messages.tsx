@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSessionMutation } from "./sessionMutation";
 import {
   IconArrowDownRight, IconArrowUpRight, IconBell, IconCheck, IconChecks, IconChevronLeft, IconChevronRight,
   IconClock, IconInbox, IconShieldExclamation, IconSwitchHorizontal, IconTrash,
@@ -11,7 +12,7 @@ import { useExchange } from "./data";
 import { validAmount } from "./estimate";
 import { amount, fmt, pairName, routeFor, utc } from "./format";
 import { localError, productLabel, sideLabel, useT } from "./language";
-import { messageTitle, type Message } from "./messageFormat";
+import { messageTitle, showPriceAlerts, type Message } from "./messageFormat";
 import { templateName } from "./strategyLabels";
 import { AssetIcon, Change, Closed, Loading, Quote } from "./ui";
 import { Protected } from "./Wallet";
@@ -46,6 +47,7 @@ function MessageRow({ item: m, market, read, pending }: {
         {m.leader && <span>{m.origin === "bot" ? t("交易机器人", "Trading bots")
           : m.alias || (m.template ? templateName(m.template, t) : m.leader)}</span>}
         {m.quantity && <span>{t("数量", "Size")} {amount(m.quantity)}</span>}
+        {m.remaining != null && <span>{t("剩余持仓", "Remaining position")} {amount(m.remaining)}</span>}
         {m.target && <span>{t("目标价", "Target price")} {price(m.target)}</span>}
         {m.price && <span>{t("价格", "Price")} {price(m.price)}</span>}
         {m.liquidation_price && <span className="down">{t("强平价", "Liquidation price")} {price(m.liquidation_price)}</span>}
@@ -80,7 +82,7 @@ function Feed({ wallet }: { wallet: Portfolio }) {
     queryKey: [...messagesKey, wallet.user.id, filters],
     queryFn: async ({ signal }) => (await api.get<Inbox>("/exchange/messages", { params: filters, signal, timeout: 10000 })).data,
   });
-  const read = useMutation({
+  const read = useSessionMutation({
     mutationFn: (body: { id: number } | { through: number }) => api.post("/exchange/messages/read", body, { timeout: 10000 }),
     onSettled: () => client.invalidateQueries({ queryKey: walletKey }),
   });
@@ -133,7 +135,7 @@ function AlertForm({ market, markets, choose, count }: {
   const [direction, setDirection] = useState<AlertInput["direction"]>("above");
   const [target, setTarget] = useState("");
   const above = direction === "above";
-  const add = useMutation({
+  const add = useSessionMutation({
     mutationFn: (body: AlertInput) => api.post("/exchange/alerts", body, { timeout: 10000 }),
     onSuccess: () => setTarget(""),
     onSettled: () => client.invalidateQueries({ queryKey: walletKey }),
@@ -194,7 +196,7 @@ function Alerts({ wallet, symbol, choose }: { wallet: Portfolio; symbol: string 
     // A simultaneous create/delete in another tab can leave the active count unchanged.
     refetchInterval: 30_000,
   });
-  const remove = useMutation({
+  const remove = useSessionMutation({
     mutationFn: (id: string) => api.delete("/exchange/alerts/" + encodeURIComponent(id), { timeout: 10000 }),
     onSettled: () => client.invalidateQueries({ queryKey: walletKey }),
   });
@@ -228,7 +230,7 @@ function Workspace({ wallet }: { wallet: Portfolio }) {
   const t = useT();
   const [params, setParams] = useSearchParams();
   const symbol = params.get("symbol");
-  const showAlerts = !!symbol && params.get("tab") !== "inbox";
+  const showAlerts = showPriceAlerts(params);
   const client = useQueryClient();
   // Reconcile other sessions and background fills without refetching on every quote.
   const previous = useRef(wallet.inbox);

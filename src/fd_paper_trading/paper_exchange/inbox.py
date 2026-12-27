@@ -1,13 +1,13 @@
 """Private notifications. All producers serialize on the existing exchange wallet lock."""
 
 from decimal import Decimal
-from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from sqlalchemy import any_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from ..errors import APIError
+from .account_context import AccountContext, WalletObserver
 from .catalogue import PAIRS, Pair
 from .market import first_crossing
 from .ledger_facts import FILLS
@@ -15,21 +15,29 @@ from .models import Entry, Message, NotificationPreference, PriceAlert, Trade, W
 from .rules import number, threshold
 from .tape import SYNTHETIC, Frame, session_open
 
-if TYPE_CHECKING:
-    from .service import Exchange
 
 
-def _emit(exchange: "Exchange", kind: str, category: str, ts: int, **detail) -> None:
+def _emit(exchange: AccountContext, kind: str, category: str, ts: int, **detail) -> None:
     exchange.session.add(Message(user_id=exchange.user_id, kind=kind, category=category,
                                  occurred_at=ts, detail=detail))
 
 
-def on_entry(exchange: "Exchange", entry: Entry, trade: Trade | None) -> None:
+def liquidation_waiting(exchange: AccountContext, trade: Trade, ts: int) -> None:
+    """The exit is locked, but no fill exists to announce the risk yet."""
+    _emit(exchange, "LIQUIDATION_WAITING", "risk", ts, trade_id=str(trade.id),
+          symbol=trade.symbol, product=trade.product, side=trade.side,
+          reason="LIQUIDATED", remaining=number(trade.quantity))
+
+
+def on_entry(exchange: AccountContext, entry: Entry, trade: Trade | None) -> None:
     """Capture immutable fill facts in the same transaction, never on an HTTP retry."""
     if entry.kind not in FILLS:
         return
     facts = entry.detail
-    category = "risk" if entry.kind == "LIQUIDATED" else "option" if entry.kind == "EXPIRED" else "trade"
+    kind = entry.kind
+    if kind == "PARTIAL_CLOSE" and facts.get("reason") == "LIQUIDATED":
+        kind = "LIQUIDATION_PARTIAL"
+    category = "risk" if kind in ("LIQUIDATED", "LIQUIDATION_PARTIAL") else "option" if kind == "EXPIRED" else "trade"
     fields = {k: facts[k] for k in ("quantity", "price", "leader", "copy_id", "origin", "alias", "template")
               if k in facts}
     if trade:
@@ -40,10 +48,12 @@ def on_entry(exchange: "Exchange", entry: Entry, trade: Trade | None) -> None:
             fields["price"] = number(trade.entry_price)
     else:
         fields.update(symbol=facts["symbol"], product=facts["product"], side=facts["side"])
-    _emit(exchange, entry.kind, category, entry.occurred_at, sequence=entry.sequence, **fields)
+    if category == "risk":
+        fields.update(reason="LIQUIDATED", remaining=facts.get("remaining", "0"))
+    _emit(exchange, kind, category, entry.occurred_at, sequence=entry.sequence, **fields)
 
 
-def warn(exchange: "Exchange", trade: Trade, now: int, frame: Frame, *, edge=None) -> None:
+def warn(exchange: AccountContext, trade: Trade, now: int, frame: Frame, *, edge=None) -> None:
     """Warn once per live position. A settled position never gets a late warning."""
     plan = trade.plan or {}
     if trade.status != "ACTIVE" or plan.get("warned") or plan.get("exit"):
@@ -71,17 +81,17 @@ def _alert_row(alert: PriceAlert) -> dict:
             "target": number(alert.target.normalize()), "created_at": alert.created_at}
 
 
-async def active(exchange: "Exchange") -> list[PriceAlert]:
+async def active(exchange: AccountContext) -> list[PriceAlert]:
     return list(await exchange.session.scalars(select(PriceAlert).where(
         PriceAlert.user_id == exchange.user_id
     ).order_by(PriceAlert.created_at.desc(), PriceAlert.id)))
 
 
-async def alerts(exchange: "Exchange") -> list[dict]:
+async def alerts(exchange: AccountContext) -> list[dict]:
     return [_alert_row(row) for row in await active(exchange)]
 
 
-async def create(exchange: "Exchange", pair: Pair, direction: str, target: Decimal) -> dict:
+async def create(exchange: WalletObserver, pair: Pair, direction: str, target: Decimal) -> dict:
     _, now = await exchange._lock()
     frame = exchange.frame(pair.symbol, now).require()
     if not session_open(exchange.tape, pair, now):
@@ -101,7 +111,7 @@ async def create(exchange: "Exchange", pair: Pair, direction: str, target: Decim
     return _alert_row(alert)
 
 
-async def cancel(exchange: "Exchange", alert_id: UUID) -> None:
+async def cancel(exchange: WalletObserver, alert_id: UUID) -> None:
     await exchange._lock()
     row = await exchange.session.scalar(select(PriceAlert).where(
         PriceAlert.user_id == exchange.user_id, PriceAlert.id == alert_id))
@@ -111,7 +121,7 @@ async def cancel(exchange: "Exchange", alert_id: UUID) -> None:
     await exchange.session.commit()
 
 
-async def advance(exchange: "Exchange", now: int) -> None:
+async def advance(exchange: AccountContext, now: int) -> None:
     """Check the first crossing, even if quotes reversed while the worker was down."""
     rows = await active(exchange)
     samples = {}
@@ -146,7 +156,7 @@ def preferences(row: NotificationPreference | None) -> dict:
     return dict(revision=row.revision, categories=row.categories, quiet_start=row.quiet_start, quiet_end=row.quiet_end)
 
 
-async def save_preferences(exchange: "Exchange", *, owner: UUID, revision: int, categories: list[str],
+async def save_preferences(exchange: AccountContext, *, owner: UUID, revision: int, categories: list[str],
                            quiet_start: int | None, quiet_end: int | None) -> dict:
     if owner != exchange.user_id:
         raise APIError("account_changed", "Reload the active account", 409)
@@ -173,7 +183,7 @@ def _outside_quiet(minutes):
     return or_(start.is_(None), (minutes - start + 1440) % 1440 >= (end - start + 1440) % 1440)
 
 
-async def summary(exchange: "Exchange") -> dict:
+async def summary(exchange: AccountContext) -> dict:
     user = exchange.user_id
     pref = NotificationPreference
     # Select the newest eligible unread event across the entire batch. A later
@@ -208,7 +218,7 @@ async def summary(exchange: "Exchange") -> dict:
     return result
 
 
-async def messages(exchange: "Exchange", category: str, unread: bool, before: int | None) -> dict:
+async def messages(exchange: AccountContext, category: str, unread: bool, before: int | None) -> dict:
     # All producers and mark_read take the wallet's write lock. Share it for
     # this short read so the badge and the page reflect the same read state.
     # A GET must not initialize a new wallet or grant practice funds.
@@ -228,7 +238,7 @@ async def messages(exchange: "Exchange", category: str, unread: bool, before: in
     return {**info, "items": items, "before": items[-1]["id"] if len(rows) > 30 else None}
 
 
-async def mark_read(exchange: "Exchange", item: int | None, through: int | None) -> dict:
+async def mark_read(exchange: WalletObserver, item: int | None, through: int | None) -> dict:
     if (item is None) == (through is None):
         raise APIError("invalid_message", "Choose one message or a read-through cursor")
     await exchange._lock()

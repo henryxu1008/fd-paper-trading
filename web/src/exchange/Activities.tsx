@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSessionMutation } from "./sessionMutation";
 import { IconAward, IconCopy, IconFlag, IconGift, IconTrophy, IconUsers } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { amount, signed, tone, utc } from "./format";
@@ -27,7 +28,7 @@ function Contest({ uid, enrollment }: { uid: string; enrollment: boolean }) {
     queryKey: [...keys(uid), "contest", previous], refetchInterval: 15000,
     queryFn: async ({ signal }) => (await api.get<Board>(base + "/contest", { params: { previous }, signal })).data,
   });
-  const enroll = useMutation({
+  const enroll = useSessionMutation({
     mutationFn: (week: number) => api.post(base + "/contest", { week }),
     onSettled: () => void result.refetch(),
   });
@@ -75,7 +76,7 @@ function Rewards({ invites, uid, claims }: { invites: boolean; uid: string; clai
     queryKey: [...keys(uid), "rewards"], refetchInterval: 15000,
     queryFn: async ({ signal }) => (await api.get<Membership>(base, { signal })).data,
   });
-  const claim = useMutation({
+  const claim = useSessionMutation({
     mutationFn: async (reward: string) => (await api.post<{ execution: { funding_change: string } }>(
       base + "/claim", { reward, request_id: crypto.randomUUID() }, { timeout: 15000 })).data,
     onSettled: () => cache.invalidateQueries({ queryKey: ["exchange", "portfolio"] }),
@@ -144,7 +145,7 @@ function EventEntry({ uid, item }: { uid: string; item: Publication }) {
   const t = useT();
   const cache = useQueryClient();
   const [requestId] = useState(() => crypto.randomUUID());
-  const join = useMutation({
+  const join = useSessionMutation({
     mutationFn: async () => api.post(base + "/activities/" + item.id + "/join",
       { request_id: requestId, revision: item.revision }, { timeout: 10000 }),
     onSettled: () => cache.invalidateQueries({ queryKey: portalKey(uid) }),

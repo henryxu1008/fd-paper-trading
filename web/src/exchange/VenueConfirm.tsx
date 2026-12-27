@@ -12,6 +12,7 @@ import { NativeSummary } from "./VenueNative";
 function Terms({ action }: { action: Action }) {
   const t = useT(), w = liveText(t);
   switch (action.kind) {
+    case "gapReview": return <><code>{action.request_id}</code><p>{w("checkPrevious")}</p></>;
     case "recovery": return <>
       <p>{w("holdSteps")}</p>
       {!!action.review.missing_orders && <p className="down">{w("absentOrders")} · {action.review.missing_orders}</p>}
@@ -63,23 +64,28 @@ function Terms({ action }: { action: Action }) {
 
 export function VenueConfirm({ account, email, action, disabled, busy, close, submit }: {
   account: Account; email: string; action: Action; disabled: boolean; busy: boolean; close: () => void;
-  submit: (credentials: { current_password: string; confirmation?: string; review_id?: string }) => void;
+  submit: (credentials: { current_password: string; confirmation?: string; review_id?: string; outcome?: string; evidence_ref?: string }) => void;
 }) {
   const t = useT(), w = liveText(t);
   const [phrase, setPhrase] = useState("");
   const exact = "LIVE " + account.id;
   const typed = challenge(action);
   const [reviewed, setReviewed] = useState(false);
-  const restoring = action.kind === "recovery";
+  const gap = action.kind === "gapReview";
+  const [outcome, setOutcome] = useState("");
+  const [reference, setReference] = useState("");
+  const restoring = action.kind === "recovery" || gap;
   const readOnly = restoring || action.kind === "check_keys";
-  const ready = !busy && !disabled && (!restoring || reviewed) && (!typed || phrase === exact);
+  const ready = !busy && !disabled && (!restoring || reviewed) && (!typed || phrase === exact)
+    && (!gap || (!!outcome && /^[A-Za-z0-9][A-Za-z0-9_.-]{2,47}$/.test(reference)));
   function confirm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!ready) return;
     const field = event.currentTarget.elements.namedItem("current_password") as HTMLInputElement;
     const current_password = field.value;
     field.value = "";
-    if (readOnly || action.kind === "disarm") submit({ current_password, review_id: account.review_id });
+    if (gap) submit({ current_password, review_id: account.review_id, outcome, evidence_ref: reference });
+    else if (readOnly || action.kind === "disarm") submit({ current_password, review_id: account.review_id });
     else submit(typed ? { current_password, confirmation: phrase, review_id: account.review_id } : { current_password });
   }
   return <Dialog title={w(action.kind)} close={close} busy={busy}>
@@ -95,9 +101,21 @@ export function VenueConfirm({ account, email, action, disabled, busy, close, su
             value={phrase} onChange={e => setPhrase(e.target.value)} />
         </label>
       </>}
+      {gap && <>
+        <label>{w("gapOutcome")}
+          <select value={outcome} required onChange={event => setOutcome(event.target.value)}>
+            <option value="" disabled>—</option>
+            <option value="not_sent">{w("gapNotSent")}</option><option value="filled">{w("gapFilled")}</option>
+            <option value="canceled">{w("gapCanceled")}</option><option value="rejected">{w("gapRejected")}</option>
+          </select>
+        </label>
+        <label>{w("gapEvidence")}<input required autoComplete="off" maxLength={48} value={reference}
+          onChange={event => setReference(event.target.value)} /></label>
+        <p>{w("gapEvidenceHint")}</p>
+      </>}
       {restoring && <label className="restore-consent">
         <input type="checkbox" required checked={reviewed} onChange={event => setReviewed(event.target.checked)} />
-        {w("holdConfirm")}
+        {w(gap ? "gapConsent" : "holdConfirm")}
       </label>}
       <CurrentPassword email={email} />
       {disabled && !busy && <p role="alert" className="gold">{w("changed")}</p>}

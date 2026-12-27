@@ -32,6 +32,40 @@ async def read(v, path="", expected=200, headers=None, **params):
     return result.json()
 
 
+async def test_fill_between_select_and_hydration_never_mixes_snapshots(venue, monkeypatch):
+    tape = Samples(venue)
+    tape.publish(0, 1000)
+    await submit(venue, future(quantity="1", margin_mode="isolated", limit_price="990"))
+    [before] = (await read(venue))["items"]
+    assert before["status"] == "PENDING" and Decimal(before["filled"]) == 0
+    select_rows = order_center._select
+
+    async def settle_between_queries(*args, **kwargs):
+        rows = await select_rows(*args, **kwargs)
+        tape.publish(1, 980)
+        await tape.settle()  # a second transaction commits while the first is still open
+        return rows
+
+    with monkeypatch.context() as patch:
+        patch.setattr(order_center, "_select", settle_between_queries)
+        assert (await read(venue))["items"] == [before]
+    [after] = (await read(venue))["items"]
+    assert after["status"] == "ACTIVE" and Decimal(after["filled"]) == 1
+
+    checks = []
+    load = order_center.order_evidence.load
+
+    async def check_snapshot(view, *args, **kwargs):
+        checks.append((await view.session.scalar(text("SHOW transaction_isolation")),
+                       await view.session.scalar(text("SHOW transaction_read_only"))))
+        return await load(view, *args, **kwargs)
+
+    monkeypatch.setattr(order_center.order_evidence, "load", check_snapshot)
+    assert (await read(venue, "/paper/" + before["reference"]))["order"] == after
+    await read(venue, "/quality")
+    assert checks == [("repeatable read", "on")] * 2
+
+
 async def test_session_owner_and_local_order_lifecycle(venue):
     v = venue
     assert not (await read(v))["items"]

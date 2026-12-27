@@ -69,13 +69,15 @@ async def run(database, source, args):
                              duration=args.duration_seconds, interval=args.interval_seconds)
     async with database.engine.begin() as connection:
         await _source(connection, source)
-        if args.operation == "rehearse":
-            revision = await migrate.rehearse(connection, source)
+        if args.operation in ("rehearse", "rollback"):
+            plan = await migrate.rollback_plan(connection, source, args.target)
+            print(json.dumps(dict(operation=args.operation, preflight=plan)), flush=True)
+            execute = migrate.rehearse if args.operation == "rehearse" else migrate.rollback
+            revision = await execute(connection, source, args.target)
         elif args.operation == "status":
             revision = await migrate.current(connection)
         else:
-            revision = await migrate.migrate(connection, source,
-                                             migrate.BASE if args.operation == "rollback" else migrate.HEAD)
+            revision = await migrate.migrate(connection, source)
     print(json.dumps(dict(operation=args.operation, revision=revision)))
     return 0
 
@@ -95,10 +97,15 @@ def main(argv=None):
     parser.add_argument("--public-quotes", action="store_true")
     parser.add_argument("--metrics-port", type=int)
     parser.add_argument("--confirm-rollback", action="store_true")
+    parser.add_argument("--target", choices=migrate.ROLLBACK_TARGETS, help="Explicit rollback schema revision")
     parser.add_argument("--duration-seconds", type=int, help="Soak duration, default 86400")
     parser.add_argument("--interval-seconds", type=int, help="Soak interval, default 5")
     parser.add_argument("--report", type=Path, help="New file for the aggregate soak observation")
     args = parser.parse_args(argv)
+    if (args.operation in ("rollback", "rehearse")) != bool(args.target):
+        parser.error("--target is required only for rollback and rehearse")
+    if args.confirm_rollback and args.operation != "rollback":
+        parser.error("--confirm-rollback is only valid for rollback")
     if args.operation == "soak":
         from .acceptance import valid_identity
         from .site_review import MIN_DURATION

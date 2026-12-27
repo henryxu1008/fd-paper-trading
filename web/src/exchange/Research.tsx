@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { hashKey, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { hashKey, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useSessionMutation } from "./sessionMutation";
 import { IconArrowUpRight, IconChartAreaLine, IconRefresh } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { useExchange } from "./data";
@@ -117,7 +118,7 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
   });
   const result = useRef<HTMLDivElement>(null);
   const last = useRef<{ hash: string; id: string }>();
-  const run = useMutation({
+  const run = useSessionMutation({
     mutationFn: async (body: Settings & { request_id: string }) =>
       (await api.post<Report>(endpoint, body, { timeout: 120000 })).data,
     retry: false, gcTime: 0,

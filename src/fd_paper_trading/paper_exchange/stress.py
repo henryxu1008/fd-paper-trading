@@ -7,7 +7,7 @@ from ..errors import APIError
 from . import risk, valuation
 from .catalogue import PAIRS
 from .rules import ZERO, cash, is_cross, number
-from .service import Exchange
+from .account_context import AccountContext
 from .tape import SYNTHETIC, Tape, session_open
 
 
@@ -78,7 +78,7 @@ def project(book: valuation.Snapshot, now: int, shock: Decimal, overrides: dict[
     }
 
 
-async def stress(exchange: Exchange, shock: Decimal, overrides: dict[str, Decimal]) -> dict:
+async def stress(exchange: AccountContext, shock: Decimal, overrides: dict[str, Decimal]) -> dict:
     wallet = await valuation.read_wallet(exchange)
     if wallet is None:
         # The initial grant belongs only to the normal wallet / trading path.

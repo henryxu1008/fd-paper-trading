@@ -87,7 +87,9 @@ function Builder({ wallet, kind, markets, started }: {
   async function start(e: FormEvent) {
     e.preventDefault();
     if (!snapshot || blocked) return;
-    if (await run({ action: "bot_start", ...draft, quoted_at: snapshot.time })) started();
+    const outcome = await run({ action: "bot_start", ...draft, quoted_at: snapshot.time });
+    if (outcome === "confirmed") started();
+    else if (outcome === "pending") setConfirm(false);
     else setFailed(true);
   }
   const input = (label: string, value: string, set: (next: string) => void, unit = "USDT") =>

@@ -11,7 +11,7 @@ from . import assets, copying, inbox, risk, valuation
 from .catalogue import DAY, GRANT
 from .models import Entry, EquityPoint, Trade, Wallet
 from .rules import number, threshold
-from .service import Exchange
+from .account_context import AccountContext, WalletObserver
 
 
 def entry_record(entry: Entry, trade: Trade | None) -> dict:
@@ -40,7 +40,7 @@ def entry_record(entry: Entry, trade: Trade | None) -> dict:
     return record
 
 
-async def history(exchange: Exchange, before: int | None = None, section="all", leader=None, symbol=None) -> dict:
+async def history(exchange: AccountContext, before: int | None = None, section="all", leader=None, symbol=None) -> dict:
     query = (
         select(Entry, Trade)
         .outerjoin(Trade, (Trade.id == Entry.trade_id) & (Trade.user_id == Entry.user_id))
@@ -64,7 +64,7 @@ async def history(exchange: Exchange, before: int | None = None, section="all", 
     return {"entries": entries, "before": entries[-1]["sequence"] if len(rows) > 50 else None}
 
 
-async def export_csv(exchange: Exchange, section: str, leader: str | None, symbol: str | None):
+async def export_csv(exchange: AccountContext, section: str, leader: str | None, symbol: str | None):
     # Use the very same owner-scoped keyset query as the UI. The cursor excludes
     # entries appended after the first page without materializing the full ledger.
     output = io.StringIO(newline="")
@@ -87,7 +87,7 @@ async def export_csv(exchange: Exchange, section: str, leader: str | None, symbo
             break
 
 
-async def performance(exchange: Exchange) -> list[dict]:
+async def performance(exchange: AccountContext) -> list[dict]:
     wallet = await exchange.session.get(Wallet, exchange.user_id)
     if not wallet:
         return []
@@ -117,7 +117,7 @@ def _active(trade: Trade, mark: Decimal, fresh: bool, value: Decimal) -> dict:
     }
 
 
-async def observed_portfolio(exchange: Exchange, *, positions_only=False) -> dict:
+async def observed_portfolio(exchange: WalletObserver, *, positions_only=False, history_slot=None) -> dict:
     """Initialize once and record at most one observation per hour.
 
     A shared wallet lock protects a consistent view while allowing concurrent
@@ -130,17 +130,21 @@ async def observed_portfolio(exchange: Exchange, *, positions_only=False) -> dic
         await session.flush()
     now = exchange.clock()
     now -= now % exchange.tape.tick
-    result = await portfolio(exchange, wallet, now, positions_only=positions_only)
+    slot = history_slot(wallet.user_id, wallet.reset_at, wallet.sequence) if history_slot and not positions_only else None
+    result = await portfolio(exchange, wallet, now, positions_only=positions_only,
+                             history_page=slot.get("page") if slot is not None else None)
     hour = now // 3600
     if await session.get(EquityPoint, (wallet.user_id, hour)) is None:
         await session.execute(insert(EquityPoint).values(
             user_id=wallet.user_id, hour=hour, at=now, equity=Decimal(result["equity"]), pnl=Decimal(result["pnl"]),
         ).on_conflict_do_nothing())
     await session.commit()
+    if slot is not None:
+        slot.setdefault("page", result["history"])
     return result
 
 
-async def portfolio(exchange: Exchange, wallet: Wallet, now: int, *, positions_only=False) -> dict:
+async def portfolio(exchange: AccountContext, wallet: Wallet, now: int, *, positions_only=False, history_page=None) -> dict:
     """Project committed balances, positions and risk without matching or writing."""
     book = await valuation.snapshot(exchange, wallet, now)
     values = valuation.evaluate(book)
@@ -173,5 +177,5 @@ async def portfolio(exchange: Exchange, wallet: Wallet, now: int, *, positions_o
     if not positions_only:
         result["copies"] = [copying.summary(p, book.frames[p.symbol]) for p in book.plans]
         result["inbox"] = await inbox.summary(exchange)
-        result["history"] = await history(exchange)
+        result["history"] = history_page if history_page is not None else await history(exchange)
     return result

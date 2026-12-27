@@ -53,7 +53,7 @@ const click = (name: string) => fireEvent.click(screen.getByRole("button", { nam
 const showModal = HTMLDialogElement.prototype.showModal;
 beforeEach(() => {
   account = { ...wallet, risk };
-  run.mockReset().mockResolvedValue(false);
+  run.mockReset().mockResolvedValue("rejected");
   useLanguage.getState().set("zh");
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
 });

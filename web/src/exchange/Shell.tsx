@@ -83,7 +83,6 @@ function Profile() {
       <Link className="down" to={pages.venues}>{t("交易所实盘", "Live accounts")}</Link>
       {(portfolio?.user.is_admin || portal.permissions.length > 0) && <Link to="/admin">{t("管理后台", "Administration")}</Link>}
       <Link to="/assistant">{t("AI 交易助手", "AI assistant")}</Link>
-      <Link to={pages.orderCenter}>{t("统一订单", "Unified orders")}</Link>
       <Link to="/orders">{t("订单中心", "Order center")}</Link>
       <Link to="/review">{t("交易复盘", "Trade review")}</Link>
       <Link to="/journal">{t("交易日志", "Trading journal")}</Link>

@@ -13,7 +13,7 @@
 | 组件 | 负责 | 出错时 |
 | --- | --- | --- |
 | API 和 [APScheduler 3](https://apscheduler.readthedocs.io/en/3.x/faq.html) | 独立连接持有 PostgreSQL 会话锁，每次当选产生新任期。按业务游标撮合、结算和发布对账任务 | 失锁时拒绝新请求并取消在途调度。普通模式重新竞选，候选模式退出。先前任期的启用许可失效 |
-| [PgQueuer](https://github.com/janbjorge/pgqueuer) 消费者 | 只接收模拟钱包对账。每个钱包仅一个待处理任务，每轮最多 20 个，全库排队上限 512 | 取件、核对、保存检查点和确认共用一个 PostgreSQL 事务。连接中断会回滚，其他消费者可重新领取。业务异常短暂退避，耗尽后由未推进的游标重新发现 |
+| [PgQueuer](https://github.com/janbjorge/pgqueuer) 消费者 | 只接收模拟钱包对账。每个钱包仅一个待处理任务，每次最多发布 128 个，按剩余容量分批投递，全库排队上限 512。独立消费者每轮最多取 20 个 | 取件、核对、保存检查点和确认共用一个 PostgreSQL 事务。连接中断会回滚，其他消费者可重新领取。业务异常短暂退避，耗尽后由未推进的游标重新发现 |
 | 独立监控进程 | 只读查询服务汇总视图，检查数据库、调度、消费、积压、账务差异和还原待核验状态 | 每 5 秒检查，状态变化时输出固定原因的 JSON，数据库不可用也能告警。外部采集器另查监控进程存活 |
 
 [PostgreSQL 行锁及 SKIP LOCKED](https://www.postgresql.org/docs/17/sql-select.html) 允许多个消费者竞争，队列使用持久表，队列日志定期分批清理。后台对账检查允许重试。交易、改单和撤单不会放进重试队列。订单继续使用请求编号、账户锁、上游回报及原单查证。连接断开时，已发往交易所的动作可能已经生效，需要按原单核验。
@@ -36,26 +36,26 @@ uv run python -m fd_paper_trading.paper_exchange.ops_cli observe --metrics-port 
 
 ## 监控与报警
 
-管理后台的运行监控展示主进程和对账心跳、排队数、最旧任务等待时间、处理及失败次数。受监控权限保护的 `/api/v1/exchange/admin/metrics` 和 `/api/v1/exchange/admin/traces` 复用 [Prometheus](https://github.com/prometheus/client_python) 与 [OpenTelemetry](https://github.com/open-telemetry/opentelemetry-python)。生产者只向队列传递内部生成的 traceparent。管理端可查看最近一次独立消费的链路和父子关系。链路历史有上限，消费计数与心跳用于监控，审计以账本和订单记录为准。
+管理后台显示主进程和对账心跳、已排队和到期未入队的数量、最长排队和超期时间、处理及失败次数。独立监控通过 `paper_checks_due`、`paper_checks_unqueued` 和 `paper_overdue_seconds` 提供到期总数、到期未入队数和最长超期秒数。队列为空时仍需检查这三个值。每个消费者按进程累计尝试数，和重试或完成回执一起提交。心跳单独更新，失联后仍能看到已提交的失败。受监控权限保护的 `/api/v1/exchange/admin/metrics` 和 `/api/v1/exchange/admin/traces` 复用 [Prometheus](https://github.com/prometheus/client_python) 与 [OpenTelemetry](https://github.com/open-telemetry/opentelemetry-python)。生产者只向队列传递内部生成的 traceparent。管理端可查看最近一次独立消费的链路和父子关系。链路历史有上限，消费计数与心跳用于监控，审计以账本和订单记录为准。
 
 - 独立进程只在回环提供 `http://127.0.0.1:9124/metrics`，可用 `observe --once` 做一次检查。退出码 0 表示当前正常，2 表示有告警。监控输出不含订单、账户标识、凭据、异常文本和队列载荷。
-- 主锁丢失、服务心跳超过 30 秒、队列最老任务超过 60 秒、对账差异或恢复未完成都会告警。先检查进程和数据库，再检查队列及账本。恢复时输出已解除的原因。不要通过清表来消除告警。
+- 主锁丢失、服务心跳超过 30 秒、队列最老任务或钱包超期超过 60 秒、对账差异或恢复未完成都会告警。先检查进程和数据库，再检查队列及账本。恢复时输出已解除的原因。不要通过清表来消除告警。
 - 在同一网络空间用本地 Prometheus 以 `paper-observer` 作为采集任务名，每 5 秒采集。可加载[示例规则](../../docker/exchange/alerts.yml)，再按现场策略接入 Alertmanager。Compose 没有发布监控端口。独立采集端或外部存活探针负责发现监控进程自身退出。默认没有向第三方发送消息。
 
 ## 升级与发布回退
 
-[独立 Alembic 版本链](../../src/fd_paper_trading/paper_exchange/migrations) 使用 `exchange_schema_version`。未标记的 V1–V5.1 数据库首次运行兼容升级，随后使用 `venue_51 → venue_54 → venue_55 → venue_55_risk_quant → venue_552_archive → venue_553_replacements → venue_57_diagnostics → venue_58_history → venue_64_notifications`。V6.4 新增 `exchange_notification_preferences`。相邻版本回退时保留该表，旧版忽略这些过滤规则。通用服务的版本表不参与。引导和变更在事务内串行执行。标记不认识、行情来源不一致或当前版本缺失基础表时停止启动。归档版本为已停止的个人策略添加归档索引。V5.5.3 给共享的 `orders` 表补充改单关联和唯一索引。本机回退保留关联。V5.7 在计划与交易所审计表添加可空的 JSONB 诊断列，旧记录不补填，版本回退保留数据。V5.8 在 `exchange_candles` 上添加可空的 `revision` 和 `recorded_at` 以及序列版本索引。回退保留列和已有批次，旧程序追加的记录在升级后仍标记为版本未知。独立部署的通用服务使用自己的 [Alembic 迁移](../../alembic/versions/e7845639a21f_order_replacements.py)，部署时先执行 `uv run alembic upgrade head`。
+[独立 Alembic 版本链](../../src/fd_paper_trading/paper_exchange/migrations) 使用 `exchange_schema_version`。未标记的 V1–V5.1 数据库首次运行兼容升级，随后使用 `venue_51 → venue_54 → venue_55 → venue_55_risk_quant → venue_552_archive → venue_553_replacements → venue_57_diagnostics → venue_58_history → venue_64_notifications → venue_651_operations`。V6.4 新增 `exchange_notification_preferences`。相邻版本回退时保留该表，旧版忽略这些过滤规则。通用服务的版本表不参与。引导和变更在事务内串行执行。标记不认识、行情来源不一致或当前版本缺失基础表时停止启动。归档版本为已停止的个人策略添加归档索引。V5.5.3 给共享的 `orders` 表补充改单关联和唯一索引。本机回退保留关联。V5.7 在计划与交易所审计表添加可空的 JSONB 诊断列，旧记录不补填，版本回退保留数据。V5.8 在 `exchange_candles` 上添加可空的 `revision` 和 `recorded_at` 以及序列版本索引。回退保留列和已有批次，旧程序追加的记录在升级后仍标记为版本未知。独立部署的通用服务使用自己的 [Alembic 迁移](../../alembic/versions/e7845639a21f_order_replacements.py)，部署时先执行 `uv run alembic upgrade head`。
 
 [组合风控与策略版本](./risk-strategy-versions.md)在 V5.5 发布后追加迁移。升级会暂停旧版未绑定版本的个人策略交易授权。回退保留规则、峰值、决策和版本记录，撤销受影响的执行授权。旧程序不会执行这些新增检查，也不会记录新的可复算信号。回退期间保持外部执行关闭，重新升级后先核实所有持仓、未结委托与历史缺口。
 
 1. 停止 API 和所有候选进程。在停掉 worker 前排空对账任务，必要时重复运行 `worker --once`，等待退避任务到期。停止独立监控。保留已验证备份、部署版本和原配置。
-2. 使用当前版本的运维工具检查 `status` 并执行 `rehearse`。演练在保存点内实际回退、重新升级并验证队列，然后撤销演练。主锁、运行中的 worker、未完成的恢复核验或队列积压会阻止回退。
-3. 确认需要回退时再运行以下回退命令，保留业务账本，移除队列和服务监控结构。切换到已验证的 V5.1 版本和对应依赖。不要同时启动新版本，它会重新升级。回退不会还原备份之后的数据。
+2. 用当前版本检查 `status`。演练和回退都要指定同一个 `--target`。执行前会输出当前版本、目标、队列深度、恢复限制数量、缺单数以及授权和偏好的处理方式。演练在保存点内执行回退、重新升级并验证队列，然后撤销演练。主锁、运行中的 worker 或未处理的缺单都会阻止回退。
+3. 下例回到 V6.3 的 `venue_58_history`，保留队列、授权记录和通知偏好，旧版忽略偏好。V6.4 和 V6.5 使用 `venue_64_notifications`，保留队列和偏好功能。V5.1 使用 `venue_51`，必须先清空队列并完成恢复核验，回退会移除队列和服务监控结构、暂停受影响的策略并撤销相应许可。只在核对过演练输出且确需回退时执行第二条命令。切换到对应旧程序和依赖，避免新版同时启动造成自动升级。
 4. 再次前进时先停掉旧服务，用新版本运行升级并确认版本、角色权限和行情来源。若使用 Compose，重新启动一次性 `roles` 服务后再启动 worker 和 observer。确认健康、账本、订单和登录后才开放操作。
 
 ```sh
-uv run python -m fd_paper_trading.paper_exchange.ops_cli rehearse
-uv run python -m fd_paper_trading.paper_exchange.ops_cli rollback --confirm-rollback
+uv run python -m fd_paper_trading.paper_exchange.ops_cli rehearse --target venue_58_history
+uv run python -m fd_paper_trading.paper_exchange.ops_cli rollback --target venue_58_history --confirm-rollback
 ```
 
 ```sh
@@ -70,7 +70,8 @@ uv run python -m fd_paper_trading.paper_exchange.ops_cli status
 1. 保留旧库，记录备份时点、故障时点、恢复耗时、备份后新增的流水和未结订单。在资金对账中检查模拟账本。核对原库与外部原始记录，尤其注意备份后新建的订单。切换命令通过 PostgreSQL COPY 比对两个库的本机钱包序号和外部订单编号，仅输出切换耗时、流水序号缺口、缺失订单数、无法归属到还原用户的订单数和受限账户数。账户页面单独提示该绑定缺失的订单数。逐笔核实保留库和交易所的原始记录，缺失订单不会被补发。无法归属的记录须先由运维人工处理。
 2. 在“交易所账户”逐笔核对。查单失败、撤单待确认、改单待核实和未确定状态不能通过。明确的终态回报可以完成该笔查证。还原期间保留手工查单、明确撤单和紧急停止入口，暂停自动计划与自动撤单。
 3. 在最后一次有效查证后重新同步账户。快照须完整、匹配、含账单且未过期，不能有未平差异。在途同步或此前的资金快照无效。确认时再次检查最新批次和快照版本。
-4. 仅账户本人可勾选“我已核对”并使用本机密码确认。解除限制会留下审计记录。交易仍需按原有门槛分别核验、启用和授权。缺少外部证据时继续暂停，不要绕过核验。
+4. 在“备份内订单”通过且资金已核对后，逐笔对照保留库和场外留档。每笔“核销缺单”需确认原始最终状态、填写留档凭据编号并通过本机密码确认。一次显示最多 20 笔，处理后继续显示剩余项。只保留请求编号、核销状态、凭据引用、批次、时间与快照版本，禁止填入密钥或凭据正文。换快照或再次恢复后，须按新版本重新核验。旧备份若只有缺失总数，先保留现场并从含原单号的库重新比对。单凭余额匹配无法解除限制。
+5. 仅账户本人可勾选“我已核对”并使用本机密码确认。解除限制会留下审计记录。交易仍需按原有门槛分别核验、启用和授权。缺少外部证据时继续暂停，不要绕过核验。
 
 “待核验的历史账户”会列出已移出配置的绑定、恢复批次、待查单和缺单数。只有恢复前已完整对账、有只读来源证明、没有交易授权或委托记录、资金冻结、仓位、历史交易事件及其他阻断证据的记录，才显示“归档只读记录”。本人核对后勾选确认并输入本机密码。系统重新检查该批次和快照版本，单独解除这一条限制并记录审计。再次绑定后仍需重新同步。
 

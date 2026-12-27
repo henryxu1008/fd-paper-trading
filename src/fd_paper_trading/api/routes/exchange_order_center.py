@@ -1,16 +1,24 @@
 """Session-only, cross-environment order reads. No execution commands."""
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...paper_exchange import order_center
-from .exchange_connections import Account
-from .exchange_security import Owner, private
+from ...paper_exchange.account_context import ReadView
+from .exchange_security import DB, Owner, private
 
 router = APIRouter(prefix="/exchange/order-center", tags=["order center"], dependencies=[Depends(private)])
 Origin = Literal["paper", "demo", "live", "imported"]
 Reference = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+
+
+async def _reader(request: Request, db: DB, owner: Owner) -> ReadView:
+    state = request.app.state
+    return await ReadView.snapshot(db, owner.id, state.exchange_clock, state.exchange_tape)
+
+
+Reader = Annotated[ReadView, Depends(_reader)]
 
 
 class Selection(BaseModel):
@@ -34,15 +42,15 @@ class QualityFilters(Selection):
 
 
 @router.get("")
-async def orders(owner: Owner, exchange: Account, filters: Annotated[Filters, Query()]) -> dict:
+async def orders(exchange: Reader, filters: Annotated[Filters, Query()]) -> dict:
     return await order_center.page(exchange, filters)
 
 
 @router.get("/quality")
-async def quality(owner: Owner, exchange: Account, filters: Annotated[QualityFilters, Query()]) -> dict:
+async def quality(exchange: Reader, filters: Annotated[QualityFilters, Query()]) -> dict:
     return await order_center.quality(exchange, filters)
 
 
 @router.get("/{origin}/{reference}")
-async def detail(origin: Origin, reference: Reference, owner: Owner, exchange: Account) -> dict:
+async def detail(origin: Origin, reference: Reference, exchange: Reader) -> dict:
     return await order_center.detail(exchange, origin, reference)

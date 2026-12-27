@@ -1,12 +1,8 @@
 """Ground the intent in read-only venue projections, never free-form model output."""
 
 import re
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from uuid import UUID
-
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import APIError
 from . import assistant_records as records, strategy_parameters, stress, valuation
@@ -15,23 +11,6 @@ from .assistant_intent import symbols
 from .assistant_records import cite as _cite, fact as _fact
 from .catalogue import DAY, PAIRS
 from .models import Wallet
-from .tape import Tape
-
-
-@dataclass(frozen=True)
-class ReadView:
-    """A snapshot has no methods for enrollment, commands or settlement."""
-
-    session: AsyncSession
-    user_id: UUID
-    at: int
-    tape: Tape
-
-    def clock(self):
-        return self.at
-
-    def frame(self, symbol, at):
-        return self.tape.frame(symbol, at)
 
 
 async def _market(answer, feed, text):

@@ -15,7 +15,7 @@ from .ledger_facts import FILLS
 from .models import Entry, Trade
 from .review import realized_amount
 from .rules import ZERO, number
-from .service import Exchange
+from .account_context import AccountContext
 from .valuation import read_wallet
 
 
@@ -46,7 +46,7 @@ def _adds_risk(intent: dict) -> bool:
     return action in {"copy_start", "strategy_start", "trader_copy", "bot_start"}
 
 
-async def _usage(exchange: Exchange, now: int) -> tuple[int, Decimal]:
+async def _usage(exchange: AccountContext, now: int) -> tuple[int, Decimal]:
     # Only the command receipt carries request_id. In particular, neither the
     # separate initial hold of a partial fill nor its later slices count again.
     start = now - now % DAY
@@ -80,7 +80,7 @@ def _blocked(policy: Discipline, now: int, orders: int, pnl: Decimal) -> list[st
     return reasons
 
 
-async def refusal(exchange: Exchange, intent: dict, now: int) -> APIError | None:
+async def refusal(exchange: AccountContext, intent: dict, now: int) -> APIError | None:
     """Call with the wallet locked, after settlement and request replay checks."""
     if not _adds_risk(intent):
         return None
@@ -97,7 +97,7 @@ async def refusal(exchange: Exchange, intent: dict, now: int) -> APIError | None
     return None
 
 
-async def snapshot(exchange: Exchange, policy: Discipline | None = None) -> dict:
+async def snapshot(exchange: AccountContext, policy: Discipline | None = None) -> dict:
     if policy is None:
         policy = await exchange.session.get(Discipline, exchange.user_id) or Discipline(version=0)
     now = exchange.clock()
@@ -114,7 +114,7 @@ async def snapshot(exchange: Exchange, policy: Discipline | None = None) -> dict
 
 
 async def update(
-    exchange: Exchange, owner: User, request, version: int, *,
+    exchange: AccountContext, owner: User, request, version: int, *,
     max_orders: int | None = None, max_loss: Decimal | None = None, minutes: int | None = None,
 ) -> dict:
     # The interactive user lock serializes settings updates and first-wallet

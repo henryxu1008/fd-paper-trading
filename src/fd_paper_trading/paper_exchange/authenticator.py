@@ -16,7 +16,7 @@ from ..errors import APIError
 from ..auth.security import hash_api_token
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User
-from . import access
+from . import access, account_lifecycle
 
 
 class Authenticator(ExchangeBase):
@@ -121,7 +121,7 @@ async def enable(db: AsyncSession, request: Request, user: User, code: str) -> d
     _verify_totp(request, factor, code)
     factor.pending_session = factor.pending_until = None
     codes = _backups(factor)
-    await access.revoke_all(db, user.id, keep_session=request.state.exchange_session_id)
+    await account_lifecycle.revoke_all(db, user.id, keep_session=request.state.exchange_session_id)
     access.record(db, user, request, "authenticator_enabled")
     await db.commit()
     return {"codes": codes}
@@ -137,7 +137,7 @@ async def manage(db: AsyncSession, request: Request, user: User, code: str, *, d
         result = {}
     else:
         result = {"codes": _backups(factor)}
-    await access.revoke_all(db, user.id, keep_session=request.state.exchange_session_id)
+    await account_lifecycle.revoke_all(db, user.id, keep_session=request.state.exchange_session_id)
     access.record(db, user, request, "authenticator_disabled" if disable else "backups_replaced")
     await db.commit()
     return result

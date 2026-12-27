@@ -14,6 +14,9 @@ class ServiceMetrics:
     def __init__(self, registry):
         self.alert = Gauge("paper_service_alert", "Current service alarm", ("reason",), registry=registry)
         self.depth = Gauge("paper_queued_checks", "Outstanding wallet checks", registry=registry)
+        self.due = Gauge("paper_checks_due", "Wallets currently due", registry=registry)
+        self.unqueued = Gauge("paper_checks_unqueued", "Due wallets without a queued check", registry=registry)
+        self.overdue = Gauge("paper_overdue_seconds", "Longest wait since a wallet became due", registry=registry)
         self.age = Gauge("paper_oldest_check_seconds", "Oldest outstanding check", registry=registry)
         self.seen = Gauge("paper_service_poll_seconds", "Last service check (Unix time)", registry=registry)
         self.jobs = Gauge("paper_checks", "Cumulative check attempts", ("outcome",), registry=registry)
@@ -24,6 +27,8 @@ class ServiceMetrics:
             self.alert.labels(code).set(int(code in view["alerts"]))
         self.depth.set(view.get("depth", float("nan")))
         self.age.set(view.get("oldest", float("nan")))
+        for field in ("due", "unqueued", "overdue"):
+            getattr(self, field).set(view.get(field, float("nan")))
         self.seen.set(time.time())
         self.jobs.labels("processed").set(view.get("processed", float("nan")))
         self.jobs.labels("failed").set(view.get("failed", float("nan")))

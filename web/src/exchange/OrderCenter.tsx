@@ -1,10 +1,11 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconAdjustmentsHorizontal, IconAlertTriangle, IconChevronLeft, IconChevronRight, IconRefresh, IconSearch } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { Protected } from "./Wallet";
 import { useExchange } from "./data";
+import { useMedia } from "./useMedia";
 import { useT, sideLabel } from "./language";
 import { orderText } from "./locales/orderCenter";
 import { connectionText } from "./locales/connections";
@@ -13,12 +14,17 @@ import { utc } from "./format";
 import { Loading } from "./ui";
 import { accountName, environments, orderDetails, orderLists, path, rowKey, sources, status, views, type Page, type CenterOrder, type Filters } from "./orderCenterModel";
 import { ExecutionReport } from "./ExecutionQuality";
+import { OrderViews } from "./OrderViews";
 import { OrderTimeline } from "./OrderTimeline";
 import "./order-center.css";
 
-function OrderRow({ row, current, select }: { row: CenterOrder; current: boolean; select: () => void }) {
+function OrderRow({ row, current, select }: {
+  row: CenterOrder; current: boolean; select: (button: HTMLButtonElement) => void;
+}) {
   const t = useT(), w = orderText(t);
-  return <button className="oc-row" aria-pressed={current} onClick={select}>
+  return <button className="oc-row" aria-expanded={current} aria-controls="order-timeline"
+    onClick={event => select(event.currentTarget)}>
+    <span className="sr-only">{t("查看该订单详情", "View order details")} </span>
     <span className="oc-market">
       <b>{row.symbol}</b>
       <span className={"oc-env " + row.environment}>{w(row.environment)}</span>
@@ -62,6 +68,8 @@ function Center({ owner }: { owner: string }) {
   const [symbol, setSymbol] = useState(filters.symbol ?? "");
   const [id, setId] = useState(filters.q ?? "");
   const region = useRef<HTMLDivElement>(null);
+  const compact = useMedia("(max-width: 860px)");
+  const opener = useRef<HTMLButtonElement>();
   const cache = useQueryClient();
   const { walletFailed } = useExchange();
   const query = useQuery({
@@ -91,9 +99,18 @@ function Center({ owner }: { owner: string }) {
   };
   const stale = query.isError || query.isPaused || walletFailed || !!query.data && !data;
   useLayoutEffect(() => {
-    if (selected && window.matchMedia?.("(max-width: 860px)").matches)
-      region.current?.scrollIntoView({ block: "start" });
-  }, [selected]);
+    if (compact && selected) {
+      region.current?.querySelector<HTMLButtonElement>(".oc-back")?.focus({ preventScroll: true });
+      region.current?.scrollIntoView?.({ block: "start" });
+    } else if (!selected && opener.current) {
+      const previous = opener.current;
+      opener.current = undefined;
+      if (compact) {
+        const target = previous.isConnected ? previous : region.current?.querySelector<HTMLButtonElement>(".oc-row");
+        (target ?? region.current)?.focus();
+      }
+    }
+  }, [selected, compact]);
   function select(key: string) {
     setSelected(key);
     setPinned(undefined);
@@ -102,11 +119,11 @@ function Center({ owner }: { owner: string }) {
     <header className="page-top">
       <h1>{w("title")}</h1>
       <div className="wallet-links">
-        <Link className="outline" to="/orders">{connectionText(t)("local")}</Link>
         <button className="outline" onClick={reload} disabled={query.isFetching}>
           <IconRefresh size={16} />{t("刷新", "Refresh")}</button>
       </div>
     </header>
+    <OrderViews local={false} symbol={filters.symbol} />
     <p className="oc-hint">{w("hint")}</p>
     <button className="outline oc-expand" aria-controls="oc-filters" aria-expanded={expanded}
       onClick={() => setExpanded(value => !value)}>
@@ -159,11 +176,12 @@ function Center({ owner }: { owner: string }) {
       onClick={() => choose("view", v)}>{w(v)}</button>)}</div>
     <ExecutionReport owner={owner} filters={filters} stale={stale} />
     {stale && <p role="alert" className="down">{w("stale")}</p>}
-    {!data ? !stale && <Loading /> : <div ref={region} className={"oc-layout" + (selected && item ? " is-focused" : "")}>
+    {!data ? !stale && <Loading /> : <div ref={region} tabIndex={-1} className={"oc-layout" + (selected && item ? " is-focused" : "")}>
       <section className="panel oc-list">
         <div className="oc-head"><span>{w("recent")}</span><span>{t("成交 / 委托量", "Filled / Ordered")}</span>
           <span>{connectionText(t)("updated")}</span></div>
-        {rows.map(r => <OrderRow key={rowKey(r)} row={r} current={r === item} select={() => select(rowKey(r))} />)}
+        {rows.map(r => <OrderRow key={rowKey(r)} row={r} current={r === item && (!compact || !!selected)}
+          select={button => { opener.current = button; select(rowKey(r)); }} />)}
         {!rows.length && <p className="empty">{w("noRecords")}</p>}
         {(pages.length > 0 || data.before) && <div className="oc-pages">
           <button className="outline" disabled={!pages.length} onClick={() => resetPage(pages.slice(0, -1))}>

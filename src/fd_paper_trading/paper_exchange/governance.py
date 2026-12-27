@@ -10,18 +10,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 from ..errors import APIError
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User
-from . import access, permissions
+from . import access, account_lifecycle, permissions
 from .access import AdminAudit
+from .activity_settings import Settings
 from .permissions import Assignment
-
-
-class Settings(ExchangeBase):
-    __tablename__ = "exchange_operations"
-    __table_args__ = (CheckConstraint("id = 1"),)
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
-    enrollment_open: Mapped[bool]
-    claims_open: Mapped[bool]
-    revision: Mapped[int] = mapped_column(BigInteger)
 
 
 class Bulletin(ExchangeBase):
@@ -47,12 +39,6 @@ class Participation(ExchangeBase):
     joined: Mapped[int] = mapped_column(BigInteger, index=True)
 
 
-async def switches(db):
-    # A claim or enrollment that observed the old switch must commit before an
-    # operator can close it. Multiple readers can proceed in parallel.
-    return await db.get(Settings, 1, with_for_update={"read": True}, populate_existing=True)
-
-
 def _check_revision(current, expected):
     if current != expected:
         raise APIError("revision_changed", "Refresh the current version before retrying", 409)
@@ -76,7 +62,7 @@ async def _assign(db, target_id, fields):
     else:
         await db.merge(Assignment(user_id=target.id, role=new_role))
     # Never promote an existing browser, API credential, or recovery code.
-    await access.revoke_all(db, target.id, clear_recovery=True)
+    await account_lifecycle.revoke_all(db, target.id, clear_recovery=True)
     return target.email
 
 

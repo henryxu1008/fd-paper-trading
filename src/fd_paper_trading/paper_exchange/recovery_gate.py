@@ -9,46 +9,18 @@ from uuid import UUID
 
 from sqlalchemy import text
 
-from . import venue_accounts
+from . import access, venue_accounts
+from .recovery_hold import SCOPE, binding_key
 from .venue_client import VenueError
-
-
-def _key(account):
-    return {"owner": account.owner, "binding": account.binding}
-
-
-_WHERE = "owner=:owner AND binding=:binding"
-
-
-async def held(db, account):
-    return await db.scalar(text(f"SELECT EXISTS (SELECT FROM exchange_work.recovery WHERE {_WHERE})"),
-                           _key(account))
-
-
-async def receipt(db, account, order, *, confirmed, changed):
-    """Consume a pending lookup only with an authoritative receipt.
-
-    A state change (including a cancel) invalidates any earlier or in-flight
-    statement. An unchanged repeat poll must not invalidate a later sync.
-    """
-    await db.execute(text(f"""
-        UPDATE exchange_work.recovery
-        SET pending=CASE WHEN :confirmed THEN array_remove(pending, CAST(:rid AS uuid)) ELSE pending END,
-            after_revision=greatest(after_revision, coalesce((
-                SELECT revision FROM exchange_venue_snapshots WHERE user_id=:owner AND binding=:binding
-            ), 0))
-        WHERE {_WHERE} AND (:changed OR (:confirmed AND CAST(:rid AS uuid)=ANY(pending)))
-    """), dict(_key(account), rid=order.request_id, confirmed=confirmed, changed=changed))
+from .venue_control import UNCERTAIN, Control, VenueOrder, audit, fresh, revoke, scoped
+from .venue_statement import VenueDay
 
 
 async def status(db, account):
-    from .venue_control import UNCERTAIN, VenueOrder, fresh, scoped
-    from .venue_statement import VenueDay
-
     row = (await db.execute(text(f"""
         SELECT recovery_id, started_at, cardinality(pending) AS pending, after_revision, missing_orders
-        FROM exchange_work.recovery WHERE {_WHERE}
-    """), _key(account))).mappings().one_or_none()
+        FROM exchange_work.recovery WHERE {SCOPE}
+    """), binding_key(account))).mappings().one_or_none()
     if row is None:
         return None
     unresolved = scoped(VenueOrder, account).where(
@@ -60,15 +32,50 @@ async def status(db, account):
     revision = snapshot.revision if snapshot else 0
     funds = bool(checked and revision > row.after_revision and fresh(await venue_accounts.latest(db, account))
                  and not await db.scalar(scoped(VenueDay, account).where(VenueDay.blocked).limit(1)))
+    # The original lookup list and references absent from the dump are
+    # independent. A fresh balance cannot prove what happened to a missing order.
+    params = dict(binding_key(account), rid=row.recovery_id, revision=revision)
+    gaps = (await db.execute(text(f"""
+        WITH known AS (
+            SELECT request_id, coalesce(revision=:revision AND reviewed_at IS NOT NULL
+                   AND evidence IS NOT NULL AND outcome IS NOT NULL, false) AS verified
+            FROM exchange_work.recovery_gaps WHERE {SCOPE} AND recovery_id=:rid
+        )
+        SELECT count(*) AS known, count(*) FILTER (WHERE verified) AS reviewed,
+               ARRAY(SELECT request_id FROM known WHERE NOT verified ORDER BY request_id LIMIT 20) AS next_ids
+        FROM known
+    """), params)).mappings().one()
+    verified = checked and row.missing_orders == gaps.known == gaps.reviewed
     return dict(recovery_id=row.recovery_id, started_at=row.started_at, pending=row.pending,
-                orders_verified=checked, funds_verified=funds, snapshot_revision=revision,
-                missing_orders=row.missing_orders,
-                can_confirm=checked and funds)
+                restored_orders_verified=checked, orders_verified=verified, funds_verified=funds,
+                snapshot_revision=revision, missing_orders=row.missing_orders,
+                unidentified_orders=abs(row.missing_orders - gaps.known),
+                reviewed_gaps=gaps.reviewed, gap_requests=gaps.next_ids, can_confirm=verified and funds)
+
+
+async def review_gap(db, account, payload):
+    review = await status(db, account)
+    if (not review or payload.recovery_id != review["recovery_id"]
+            or payload.snapshot_revision != review["snapshot_revision"]
+            or payload.request_id not in review["gap_requests"]):
+        raise VenueError("conflict")
+    if not payload.reviewed or not review["funds_verified"]:
+        raise VenueError("unconfirmed")
+    recorded = await db.scalar(text(f"""
+        UPDATE exchange_work.recovery_gaps SET evidence=:reference, outcome=:outcome,
+            reviewed_at=:now, revision=:revision
+        WHERE {SCOPE} AND recovery_id=:rid AND request_id=:request
+          AND revision IS DISTINCT FROM :revision RETURNING true
+    """), dict(binding_key(account), reference=payload.evidence_ref, outcome=payload.outcome,
+               now=access.now(), revision=payload.snapshot_revision, rid=payload.recovery_id,
+               request=payload.request_id))
+    if not recorded:
+        raise VenueError("conflict")
+    audit(db, account, "restore_gap", payload.request_id)
+    await db.commit()
 
 
 async def confirm(db, account, payload):
-    from .venue_control import Control, audit, revoke
-
     review = await status(db, account)
     if not review or (payload.recovery_id, payload.snapshot_revision) != (
         review["recovery_id"], review["snapshot_revision"]
@@ -86,8 +93,8 @@ async def confirm(db, account, payload):
 
 async def _release(db, account, recovery_id):
     deleted = await db.scalar(text(f"""
-        DELETE FROM exchange_work.recovery WHERE {_WHERE} AND recovery_id=:rid RETURNING true
-    """), dict(_key(account), rid=recovery_id))
+        DELETE FROM exchange_work.recovery WHERE {SCOPE} AND recovery_id=:rid RETURNING true
+    """), dict(binding_key(account), rid=recovery_id))
     if not deleted:
         raise VenueError("conflict")
 
@@ -146,8 +153,6 @@ async def detached_reviews(db, owner, configured):
 
 
 async def archive(db, owner, payload):
-    from .venue_control import audit
-
     # The interactive owner lock also serializes configuration changes and
     # order receipts. Recompute eligibility instead of trusting the browser.
     records = await detached_reviews(db, owner, venue_accounts.accounts(owner))
