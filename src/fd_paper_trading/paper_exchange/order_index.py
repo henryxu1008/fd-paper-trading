@@ -211,6 +211,16 @@ def index(exchange, accounts):
     """Only the internal columns used for joins contain bindings. Callers must whitelist the result."""
     owner = exchange.user_id
     source = union_all(_paper(exchange), _demo(owner), *_external(owner)).cte()
+    return _project(owner, source, accounts)
+
+
+def delegated(owner):
+    """The same import conflicts and observation state for strategy attribution."""
+    live, _ = _external(owner)
+    return _project(owner, live.cte(), [])
+
+
+def _project(owner, source, accounts):
     changes, fills = _changes(owner), _fills(owner)
     # A missing or revoked binding leaves historical orders visible but
     # removes the lookup action. No native credentials enter this query.
@@ -239,6 +249,7 @@ def index(exchange, accounts):
         func.greatest(r.at, c.at, f.at).label("updated_at"), reason.label("attention"),
         and_(r.origin.in_(("live", "demo")), r.active, ready).label("recoverable"),
         r.binding, r.imported, r.ambiguous, f.opening_unitemized,
+        r.conflict, func.coalesce(discrepancy, False).label("fill_conflict"),
     ).select_from(source).outerjoin(changes, and_(
         c.origin == r.origin, c.reference == r.reference,
     )).outerjoin(directory, and_(

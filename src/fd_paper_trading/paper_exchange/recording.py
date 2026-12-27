@@ -17,21 +17,35 @@ from .sessions import public_session, warm_sessions
 from .tape import Frame
 
 log = logging.getLogger(__name__)
+RETENTION_SECONDS = 900
 
 
 def executable(symbol: str, data: dict, now: int) -> bool:
     if symbol in CRYPTO:
-        return data["source"] == "binance_spot" and 0 <= now - data["received_at"] <= 5
-    ts = data["observed_at"]
-    return (0 <= now - ts <= 180 and public_session(symbol, now)["open"]
+        ts = data.get("received_at")
+        return data["source"] == "binance_spot" and type(ts) is int and 0 <= now - ts <= 5
+    ts = data.get("observed_at")
+    return (type(ts) is int and 0 <= now - ts <= 180 and public_session(symbol, now)["open"]
             and public_session(symbol, ts)["open"])
+
+
+def replayable(symbol: str, at: int, data: dict) -> bool:
+    """Evaluate the stored decision and freshness at publication, never at query time."""
+    return data.get("executable") is True and executable(symbol, data, at)
+
+
+def depth_event(symbol: str, data: dict) -> int:
+    # Legacy crypto rows only recorded a clock-adjusted receipt. They can
+    # still replay manual fills, but cannot authorize a closed-bar decision.
+    if symbol not in CRYPTO:
+        return data["observed_at"]
+    event = data.get("depth_event_ms")
+    return event // 1000 if type(event) is int and event > 0 else 0
 
 
 def unpack(symbol: str, at: int, data: dict, tradable: bool) -> Frame:
     book = data["book"]
-    # Legacy crypto rows only recorded a clock-adjusted receipt. They can
-    # still replay manual fills, but cannot authorize a closed-bar decision.
-    event = (data.get("depth_event_ms") or 0) // 1000 if symbol in CRYPTO else data["observed_at"]
+    event = depth_event(symbol, data)
     received = data.get("depth_received_ms")
     quote = Quote(symbol, Decimal(book["bids"][0]["price"]), Decimal(book["asks"][0]["price"]), event)
     return Frame(at, Decimal(data["price"]), quote, book, data["source"], tradable,
@@ -128,7 +142,7 @@ class RecordedTape:
                      .where(PriceAlert.symbol == symbol).scalar_subquery())
             await session.execute(delete(RecordedQuote).where(
                 RecordedQuote.symbol == symbol,
-                RecordedQuote.at < func.least(min(at, now - 900), oldest, alert),
+                RecordedQuote.at < func.least(min(at, now - RETENTION_SECONDS), oldest, alert),
             ).execution_options(synchronize_session=False))
 
     def _quality(self, symbol: str, data: dict, now: int) -> tuple[str, bool]:
@@ -154,7 +168,7 @@ class RecordedTape:
             RecordedQuote.symbol == symbol, RecordedQuote.at > after, RecordedQuote.at <= until,
         ).order_by(RecordedQuote.at))
         return [unpack(symbol, row.at, row.data, True) for row in rows
-                if row.data["executable"] and executable(symbol, row.data, row.at)]
+                if replayable(symbol, row.at, row.data)]
 
     def _summary(self, pair, now: int):
         symbol = pair.symbol

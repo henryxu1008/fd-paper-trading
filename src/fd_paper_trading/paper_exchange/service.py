@@ -19,7 +19,7 @@ from .copying import Copier
 from .cross_replay import CrossReplay
 from .catalogue import GRANT, LEVERAGES, PAIRS, Pair
 from .events import PROTECTION, check, synthetic_event
-from .matching import fill_facts, quote_depth, settle_spot, walk
+from .matching import arrival, fill_facts, quote_depth, settle_spot, walk
 from .models import Entry, Holding, Trade, Wallet
 from .rules import (
     ACTIVE, FUNDING_INTERVAL, ZERO, cash, futures_payout, is_cross, margin_cost, number,
@@ -166,7 +166,7 @@ class Exchange:
         return self._book(wallet, trade, trade.side, release + change, ts, fee=trade.fee,
                           realized_pnl=number(trade.realized_pnl) if not buy else None, **facts)
 
-    async def _hold(self, wallet, trade, ts):
+    async def _hold(self, wallet, trade, ts, frame):
         if self.active_count >= MAX_ACTIVE:
             raise APIError("too_many_active", "Cancel a pending order first", 409)
         self.active_count += 1
@@ -184,7 +184,7 @@ class Exchange:
                 price = max(price, Decimal(trade.plan["stop_price"]))
             trade.collateral = order_reserve(trade, price, trade.quantity)
         return self._book(wallet, trade, "HOLD", -trade.collateral, ts, price=number(trade.limit_price),
-                          reserved=number(trade.collateral))
+                          reserved=number(trade.collateral), **arrival(frame, trade.side))
 
     async def _cancel(self, wallet, trade, now, reason=None):
         if trade.status != "PENDING":
@@ -221,7 +221,7 @@ class Exchange:
                     return await self._cancel(wallet, trade, ts, "no_depth")
                 return None
             if trade.limit_price and tif != "IOC":
-                return await self._hold(wallet, trade, ts)
+                return await self._hold(wallet, trade, ts, frame)
             raise APIError("no_depth", "No remaining quantity at the displayed prices", 409)
         filled = result.filled_quantity
         remaining = trade.quantity - filled
@@ -262,6 +262,8 @@ class Exchange:
             trade.plan = {**plan, "oco_leg": "limit", "triggered_at": ts}
         facts = dict(fill_facts(result), remaining=number(remaining), resting=keep,
                      reserved=number(reserve), sample=frame.at)
+        if not pending and not keep:
+            facts.update(arrival(frame, trade.side))
         if keep:
             # A partial perpetual entry creates its own lot. Its parent
             # keeps the original id so cancellation affects only the unfilled size.
@@ -277,7 +279,7 @@ class Exchange:
                 parent.collateral = reserve
                 release -= reserve
             else:
-                await self._hold(wallet, parent, ts)
+                await self._hold(wallet, parent, ts, frame)
             await self.session.flush()
         elif pending:
             self.active_count -= 1
@@ -374,7 +376,7 @@ class Exchange:
             return self._book(wallet, trade, "PREMIUM", -trade.collateral, now, fee=ZERO, price=number(basis))
         await self.session.flush()
         if trade.plan.get("stop_price") or trade.plan.get("oco"):
-            return await self._hold(wallet, trade, now)
+            return await self._hold(wallet, trade, now, frame)
         return await self._match(wallet, trade, frame, now)
 
     def _close(self, wallet, trade, frame, ts, reason, size=None):

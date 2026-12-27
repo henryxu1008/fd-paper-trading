@@ -108,14 +108,16 @@ async def test_validated_page_survives_later_outage_or_bad_page(interrupted):
 
 async def test_outage_keeps_cached_data_and_marks_the_gap_without_synthetic_fill():
     store = remote()
-    store._stored = AsyncMock(return_value={START: VALUES})
+    store._stored = AsyncMock(return_value={START: (VALUES, archive.Batch(0, None))})
     store.tape.data._get.side_effect = httpx.ReadTimeout("offline")
     result = await store.load(BTC, "1h", START, START + DAY)
     payload = result.export()
     assert payload["source"] == "binance_spot"
     assert payload["expected"] == 24 and payload["cached"] == 1
     assert payload["missing"] == list(range(START + HOUR, START + DAY, HOUR))
-    assert payload["rows"] == [{"time": START, **dict(zip(archive.FIELDS, VALUES))}]
+    assert payload["rows"] == [{"time": START, "revision": 0, **dict(zip(archive.FIELDS, VALUES))}]
+    assert payload["batches"] == [dict(revision=0, recorded_at=None, count=1)]
+    assert payload["gaps"] == [dict(start=START + HOUR, stop=START + DAY, count=23)]
     assert payload["fingerprint"] == archive.fingerprint([result])
 
 

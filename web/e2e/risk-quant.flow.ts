@@ -41,6 +41,9 @@ test("backtest an edit, shadow and replay a closed bar, then promote and roll ba
   await expect(dialog.getByLabel("当前密码")).toHaveCount(0);
   await click("确认 · 开始影子运行");
   const shadow = page.locator(".signal-observation").filter({ hasText: "影子运行 · v2" });
+  await expect(shadow).toContainText("收盘至首次决策");
+  await expect(shadow).toContainText("影子相对模拟滑点");
+  await expect(shadow).toContainText("影子量 − 模拟量");
   await shadow.getByRole("button", { name: "复算信号" }).click();
   await expect(shadow).toContainText("复算一致");
   await page.getByText("执行诊断").click();

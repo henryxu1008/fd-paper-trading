@@ -10,11 +10,12 @@ import { CurrentPassword } from "./PasswordForm";
 import type { LiveOrder } from "./venueModel";
 import { connectionText } from "./locales/connections";
 import { Loading } from "./ui";
-import { amount, signed, utc } from "./format";
+import { amount, seconds, slippage, utc } from "./format";
 import { copyReason, localError, useT } from "./language";
 import { strategySummary, templateName } from "./strategyLabels";
 import { automationText } from "./locales/automation";
 import { diagnosticText } from "./locales/diagnostics";
+import { qualityText } from "./locales/executionQuality";
 import { PlanDiagnostics } from "./PlanDiagnostics";
 import type { CopyPlan, Portfolio, StrategySpec, Template } from "./types";
 import "./strategyVersions.css";
@@ -24,12 +25,13 @@ type Operation = "shadow" | "stop" | "promote" | "rollback";
 type Review = { operation: Operation; target: Version; review_id: string; current: number };
 type Fill = {
   request_id: string; status: LiveOrder["status"]; matched: boolean; no_fill: boolean; price: string | null; quantity: string | null;
-  slippage_bps: string | null; quantity_gap: string | null; delay_seconds: number; fees: Record<string, string>;
+  slippage_bps: string | null; quantity_gap: string | null; delay_seconds: number | null; fees: Record<string, string>;
 };
 type Observation = {
   version: number; bar_end: number; release: string; shadow: boolean; digest: string; source: string; outcome: string;
   signal: string; close: string; backtest_qty: string; quantity: string; quantity_gap: string;
   price: string | null; slippage_bps: string | null; fee: string | null; live: Fill[];
+  quality?: { signal_seconds: number | null; shadow_gap_bps: string | null; shadow_quantity_gap: string | null };
 };
 type History = {
   diagnostics?: CopyPlan["diagnostics"];
@@ -81,7 +83,7 @@ function ConfirmRelease({ review, close, email, submit, disabled }: {
 }
 
 function Signal({ row, url }: { row: Observation; url: string }) {
-  const t = useT(), w = automationText(t);
+  const t = useT(), w = automationText(t), q = qualityText(t);
   const [replay, setReplay] = useState<Replay>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -109,8 +111,13 @@ function Signal({ row, url }: { row: Observation; url: string }) {
       <div><dt>{w(row.shadow ? "trialFill" : "filled")}</dt>
         <dd>{amount(row.quantity)}{row.price && " @ " + amount(row.price)}</dd></div>
       <div><dt>{w("delta")}</dt><dd>{amount(row.quantity_gap)}</dd></div>
-      <div><dt>{w("paperSlip")}</dt><dd>{row.slippage_bps === null ? "—" : signed(row.slippage_bps, 4) + " bp"}</dd></div>
+      <div><dt>{w("paperSlip")}</dt><dd>{slippage(row.slippage_bps)}</dd></div>
       <div><dt>{t("手续费", "Fee")}</dt><dd>{row.fee === null ? "—" : amount(row.fee) + " USDT"}</dd></div>
+      {row.quality && <div><dt>{q("decision")}</dt><dd>{seconds(row.quality.signal_seconds)}</dd></div>}
+      {row.shadow && row.quality && <>
+        <div><dt>{q("shadowPrice")}</dt><dd>{slippage(row.quality.shadow_gap_bps)}</dd></div>
+        <div><dt>{q("shadowSize")}</dt><dd>{amount(row.quality.shadow_quantity_gap)}</dd></div>
+      </>}
     </dl>
     {row.outcome === "partial" && <p className="gold">{connectionText(t)("partial")}</p>}
     {copyReason[row.outcome] && <p className="gold">{t(...copyReason[row.outcome])}</p>}
@@ -123,9 +130,9 @@ function Signal({ row, url }: { row: Observation; url: string }) {
         {diagnosticText(t)("liveOrder")} → <code>{fill.request_id}</code>
       </Link>
       <dl>
-        <div><dt>{w("liveSlip")}</dt><dd>{fill.slippage_bps === null ? "—" : signed(fill.slippage_bps, 4) + " bp"}</dd></div>
-        <div><dt>{w("delta")}</dt><dd>{fill.quantity_gap === null ? "—" : amount(fill.quantity_gap)}</dd></div>
-        <div><dt>{w("actualDelay")}</dt><dd>{fill.delay_seconds} s</dd></div>
+        <div><dt>{w("liveSlip")}</dt><dd>{slippage(fill.slippage_bps)}</dd></div>
+        <div><dt>{q("liveSize")}</dt><dd>{amount(fill.quantity_gap)}</dd></div>
+        <div><dt>{w("actualDelay")}</dt><dd>{seconds(fill.delay_seconds)}</dd></div>
         {Object.entries(fill.fees).map(([asset, fee]) =>
           <div key={asset}><dt>{t("手续费", "Fee")}</dt><dd>{amount(fee)} {asset}</dd></div>)}
       </dl>
@@ -287,6 +294,7 @@ function StrategyHistory({ id, user, editor }: VersionProps & { id: string }) {
     <section className="panel">
       <header><h2>{w("timeline")}</h2><span>4h · UTC</span></header>
       <p>{w("methodology")}</p>
+      {data.observations.some(r => r.quality) && <small>{qualityText(t)("comparison")}</small>}
       {!data.observations.length && <p>{w(archived ? "noSignals" : "waiting")}</p>}
       {data.observations.map(row => <Signal key={row.release + row.bar_end} row={row} url={url} />)}
       <header>

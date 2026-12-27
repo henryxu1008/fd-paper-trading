@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { wallet } from "./fixtures.testdata";
 import OrderCenter from "./OrderCenter";
-import { lookup, path, rowKey, type CenterOrder, type Detail, type Page } from "./orderCenterModel";
+import { lookup, path, rowKey, type CenterOrder, type Detail, type Page, type QualityReport } from "./orderCenterModel";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../api/client", () => ({ api }));
@@ -35,6 +35,102 @@ function show() {
     <OrderCenter />
   </MemoryRouter></QueryClientProvider>);
 }
+
+const qualityUrl = path + "/quality";
+function qualityFixture() {
+  const unknown = { value: null, samples: 0 };
+  const report: QualityReport = {
+    owner_id: wallet.user.id, as_of: row.updated_at, limit: 200, truncated: true, groups: [{
+      origin: "live", orders: 200, fill_pct: { value: "62.5000", samples: 197 }, ack_seconds: unknown,
+      first_fill_seconds: { value: "0", samples: 21 }, cancel_seconds: { value: "1.5", samples: 2 },
+      cancel_pct: { value: "50", samples: 4 }, cancel_attempts: 6, cancel_pending: 2, cancel_lost: 2,
+      slippage: [
+        { benchmark: "signal_close", bps: { value: "2.3", samples: 7 } },
+        { benchmark: "paper_fill", bps: { value: "-0.25", samples: 5 } },
+      ],
+    }],
+  };
+  const fallback = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (url, options) => url === qualityUrl
+    ? { data: structuredClone(report) } : fallback(url, options));
+  return report;
+}
+
+it("keeps cross-page quality scoped to the applied filters, window and account, with separate benchmark samples", async () => {
+  list.before = "1800000000.demo." + row.reference;
+  const report = qualityFixture();
+  const reads = () => api.get.mock.calls.filter(([url]) => url === qualityUrl);
+  show();
+  await screen.findByRole("option", { name: "desk" });
+  fireEvent.change(screen.getByRole("combobox", { name: "外部账户" }), { target: { value: "desk" } });
+  fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+  expect(reads()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: /执行质量分析/ }));
+  const group = within(await screen.findByRole("article", { name: "交易所实盘" }));
+  expect(screen.getByText(/只统计最近更新的订单/)).toHaveTextContent("200");
+  expect(group.getByText("成交比例").nextElementSibling).toHaveTextContent("62.5% n = 197");
+  expect(group.getByText("下单确认用时").nextElementSibling).toHaveTextContent("— n = 0");
+  expect(group.getByText("首笔成交用时").nextElementSibling).toHaveTextContent("0 s n = 21");
+  expect(group.getByText("撤单成功率").nextElementSibling).toHaveTextContent("50% n = 4");
+  expect(group.getByText(/成交滑点 · 信号收盘价/).nextElementSibling).toHaveTextContent("+2.3000 bp n = 7");
+  expect(group.getByText(/成交滑点 · 来源模拟单成交价/).nextElementSibling).toHaveTextContent("-0.2500 bp n = 5");
+  expect(reads()[0][1].params).toEqual({ account: "desk", environment: "live" });
+  expect(reads()[0][1].params).not.toHaveProperty("before");
+  fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+  await screen.findByRole("button", { name: "下一页" });
+  expect(reads()).toHaveLength(1);
+  report.groups = [];
+  report.truncated = false;
+  fireEvent.change(screen.getByLabelText("订单更新时间"), { target: { value: "7" } });
+  expect(await screen.findByText("所选时段内没有匹配的订单")).toBeVisible();
+  expect(screen.queryByText("62.5%")).toBeNull();
+  fireEvent.change(screen.getByLabelText("交易对代码"), { target: { value: "ethusdt" } });
+  expect(reads()).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "筛选订单" }));
+  await waitFor(() => expect(reads().at(-1)?.[1].params).toEqual({
+    environment: "live", account: "desk", symbol: "ETHUSDT", window_days: 7,
+  }));
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("hides report data from another owner and revalidates it with the list on refresh", async () => {
+  const report = qualityFixture();
+  report.owner_id = "other-owner";
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: /执行质量分析/ }));
+  await screen.findByRole("button", { name: /连接失败/ });
+  expect(screen.queryByText("62.5%")).toBeNull();
+  report.owner_id = wallet.user.id;
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  expect(await screen.findByText("62.5%")).toBeVisible();
+  report.owner_id = "other-owner";
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  await screen.findByRole("button", { name: /连接失败/ });
+  expect(screen.queryByText("62.5%")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("shows a partial order's price evidence in its own quote asset, including unknown versus measured zero delays", async () => {
+  Object.assign(row, { quote: "JPY", filled: "0.25", status: "canceled", active: false, recoverable: false, attention: null });
+  response.quality = {
+    benchmark: "paper_fill", benchmark_price: "50000", average_price: "49999.75", slippage_bps: "-0.05",
+    fill_pct: "25", signal_seconds: null, ack_seconds: 0, first_fill_seconds: 13,
+    cancel_outcome: "canceled", cancel_seconds: null,
+  };
+  show();
+  const title = await screen.findByText("单笔执行质量");
+  expect(title.closest("summary")).toHaveTextContent("成交比例 25%");
+  expect(title.closest("summary")).toHaveTextContent("成交滑点 -0.0500 bp");
+  fireEvent.click(title);
+  const metrics = within(title.closest("details")!);
+  expect(metrics.getByText("成交均价").nextElementSibling).toHaveTextContent("49999.75 JPY");
+  expect(metrics.getByText("来源模拟单成交价").nextElementSibling).toHaveTextContent("50000 JPY");
+  expect(metrics.getByText("撤单成功")).toBeVisible();
+  expect(metrics.getByText("下单确认用时").nextElementSibling).toHaveTextContent("0 s");
+  expect(metrics.getByText("撤单确认用时").nextElementSibling).toHaveTextContent("—");
+  expect(metrics.getByText("首笔成交用时").nextElementSibling).toHaveTextContent("13 s");
+  expect(api.post).not.toHaveBeenCalled();
+});
 
 it("distinguishes an initial risk check and local intent from missing execution and accounting evidence", async () => {
   Object.assign(row, { origin: "live", environment: "live", account: "desk", current_account: "desk" });

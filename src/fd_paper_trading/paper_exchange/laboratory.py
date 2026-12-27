@@ -13,10 +13,11 @@ from ..persistence.models import User
 from . import research
 from .archive import Archive, DAY, EPOCH, fingerprint, period
 from .catalogue import TIMEFRAMES
+from .data_quality import recording_quality
+from .jobs import BoundedJobs
 from .matching import COPY_FILLS
 from .models import CandleRecord, Entry, ResearchReport, Trade
 from .review import ledger_events
-from .jobs import BoundedJobs
 
 
 def _calculate(settings, series):
@@ -45,18 +46,25 @@ class Laboratory:
     def __init__(self, sessions, tape, telemetry=None):
         self.sessions = sessions
         self.reads = BoundedJobs("archive", telemetry)
+        # Inspecting local recording metadata must not compete with a long-running download
+        # for the same owner's archive slot.
+        self.recordings = BoundedJobs("recording_quality", telemetry, rate=2, burst=8)
         self.runs = BoundedJobs("research", telemetry)
         # Spawn avoids inheriting PostgreSQL sockets and the live market cache on Linux.
         self.workers = ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn"))
         self.archive = Archive(sessions, tape, self.workers)
 
     async def close(self):
-        await asyncio.gather(self.reads.drain(), self.runs.drain())
+        await asyncio.gather(self.reads.drain(), self.recordings.drain(), self.runs.drain())
         await asyncio.to_thread(self.workers.shutdown)
 
-    async def export(self, symbol, timeframe, start, stop):
-        history = await self.archive.load(symbol, timeframe, start, stop)
+    async def export(self, symbol, timeframe, start, stop, cached_only=False):
+        history = await self.archive.load(symbol, timeframe, start, stop, cached_only=cached_only)
         return await asyncio.to_thread(history.export)
+
+    async def recording(self, owner, symbol, minutes, now, until):
+        return await self.recordings.submit(owner, recording_quality, self.sessions, self.archive.tape,
+                                            symbol, minutes, now, until)
 
     async def run(self, owner: UUID, request_id: UUID, now: int, settings: dict):
         async with self.sessions() as session:

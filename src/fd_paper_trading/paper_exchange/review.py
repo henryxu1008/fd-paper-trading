@@ -2,7 +2,7 @@
 
 import csv
 import io
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from uuid import UUID
 
 from sqlalchemy import Numeric, String, case, cast, func, literal, or_, select
@@ -114,6 +114,12 @@ def _order_query(exchange, limit, *, start, end, before, status, **filters):
 
 
 def _order(order_id, status, entries):
+    with localcontext() as ctx:
+        ctx.prec = 110
+        return _lifecycle(order_id, status, entries)
+
+
+def _lifecycle(order_id, status, entries):
     first = entries[0]
     fills = [e for e in entries if e["kind"] in ORDER_FILLS]
     filled = sum((Decimal(e["quantity"]) for e in fills), ZERO)

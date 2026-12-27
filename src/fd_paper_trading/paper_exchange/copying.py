@@ -10,7 +10,7 @@ from ..api.errors import APIError
 from . import bots, plan_diagnostics, strategies, strategy_decisions as decisions
 from .catalogue import GRANT, PAIRS, QUANTITY_STEP
 from .leaders import EXAMPLES, STEP, example
-from .matching import buy_size, fill_facts, settle_spot, template_buy, walk
+from .matching import arrival, buy_size, fill_facts, settle_spot, template_buy, walk
 from .models import CopyPlan, Wallet
 from .rules import ZERO, cash, number
 from .tape import Frame, after_close, close_wait
@@ -135,7 +135,7 @@ class Copier:
             partial = result.filled_quantity < size
         if not result.filled_quantity:
             return unavailable("NO_DEPTH")
-        facts = fill_facts(result)
+        facts = dict(fill_facts(result), **arrival(frame, side))
         if limit is not None:
             facts["limit_price"] = number(limit)
             if not buy:

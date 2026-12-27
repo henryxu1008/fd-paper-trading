@@ -11,11 +11,11 @@ import { connectionText } from "./locales/connections";
 import { labels } from "./venueModel";
 import { utc } from "./format";
 import { Loading } from "./ui";
-import { accountName, environments, orderDetails, orderLists, path, rowKey, sources, status, views, type Page, type CenterOrder } from "./orderCenterModel";
+import { accountName, environments, orderDetails, orderLists, path, rowKey, sources, status, views, type Page, type CenterOrder, type Filters } from "./orderCenterModel";
+import { ExecutionReport } from "./ExecutionQuality";
 import { OrderTimeline } from "./OrderTimeline";
 import "./order-center.css";
 
-type Filters = Partial<Record<"environment" | "source" | "venue" | "account" | "view" | "q" | "symbol", string>>;
 function OrderRow({ row, current, select }: { row: CenterOrder; current: boolean; select: () => void }) {
   const t = useT(), w = orderText(t);
   return <button className="oc-row" aria-pressed={current} onClick={select}>
@@ -84,7 +84,7 @@ function Center({ owner }: { owner: string }) {
     change(next);
   }
   const reload = () => {
-    void query.refetch();
+    void cache.invalidateQueries({ queryKey: orderLists(owner) });
     void cache.invalidateQueries({ queryKey: orderDetails(owner) });
   };
   const stale = query.isError || query.isPaused || walletFailed || !!query.data && !data;
@@ -155,6 +155,7 @@ function Center({ owner }: { owner: string }) {
     </form>
     <div className="oc-tabs">{views.map(v => <button key={v} aria-pressed={(filters.view ?? "all") === v}
       onClick={() => choose("view", v)}>{w(v)}</button>)}</div>
+    <ExecutionReport owner={owner} filters={filters} stale={stale} />
     {stale && <p role="alert" className="down">{w("stale")}</p>}
     {!data ? !stale && <Loading /> : <div ref={region} className={"oc-layout" + (selected && item ? " is-focused" : "")}>
       <section className="panel oc-list">
