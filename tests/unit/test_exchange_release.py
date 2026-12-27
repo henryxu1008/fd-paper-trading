@@ -1,0 +1,259 @@
+"""No Docker or market connection. The complete workload runs in the CI recovery job."""
+
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+SHA = "d" * 40
+NOW = 1_797_840_082
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    spec = importlib.util.spec_from_file_location("load_probe", SCRIPTS / "check-exchange-load.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "checkout_revision", lambda: SHA)
+    monkeypatch.setattr(mod, "time", lambda: NOW)
+    return mod
+
+
+@pytest.fixture
+def drill(gate):
+    from exchange_release import ADJACENT, ADJACENT_SCHEMA, BASELINE, HEAD
+
+    return dict(
+        version="6.0", scope="offline", source="local_synthetic", at=NOW - 10, release=SHA,
+        rollback=dict(previous=BASELINE, duration_ms=2000, total_ms=2300, disposition="rolled_back"),
+        adjacent=dict(previous=ADJACENT, previous_schema=ADJACENT_SCHEMA, current_schema=HEAD, seed_ms=5000,
+                      upgrade_ms=3700, rollback_ms=3700, reupgrade_ms=3700, ledger_checks=4, entries=5,
+                      disposition="verified"),
+        peak=dict(requests=96, concurrency=48, errors=0, ledger_effects=12, p50_ms=530, p95_ms=700, p99_ms=920),
+        failover=dict(nodes=2, duration_ms=128, duplicates=0, previous_http=503, process_restart_ms=2500,
+                      disposition="taken_over"),
+        restore=dict(rto_ms=1800, gap_seconds=9, activation_ms=880, missing_entries=16, retained_entries=19,
+                     missing_orders=1, unassigned_orders=0, held_accounts=1, pending_orders=3,
+                     disposition="held_for_review"),
+    )
+
+
+@pytest.fixture
+def trials():
+    return [[dict(symbols=n, concurrent=32, direct=dict(requests=256, snapshots=256, p95_ms=64),
+                  coalesced=dict(requests=256, snapshots=8 * n, p95_ms=n * 3))
+             for n in (1, 4)] for _ in range(3)]
+
+
+def test_median_absorbs_one_pause_and_fails_consistent_slowdown(gate, drill, trials):
+    trials[0][0]["coalesced"]["p95_ms"] = 350
+    evidence = gate.Drill.model_validate(drill)
+    result = gate.evaluate(evidence, trials, SHA, NOW)
+    assert result["metrics"]["single_coalesced_p95"]["measured_ms"] == 3
+    assert len(result["metrics"]) == 9 and not result["failures"]
+    trials[1][0]["coalesced"]["p95_ms"] = 100
+    assert set(gate.evaluate(evidence, trials, SHA, NOW)["failures"]) == {
+        "single_coalesced_fraction", "single_coalesced_p95",
+    }
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("scope", "target"), ("version", "5.5"), ("release", "f" * 40), ("source", "public"),
+    ("at", NOW + 1), ("at", NOW - 3600),
+    ("adjacent.entries", 4), ("adjacent.ledger_checks", 2), ("adjacent.previous_schema", "unknown"),
+    ("adjacent.previous", SHA), ("adjacent.current_schema", "unknown"), ("rollback.previous", None),
+    ("rollback.disposition", "schema_only"), ("peak.errors", False), ("peak.p95_ms", "700"),
+    ("peak.p95_ms", float("nan")), ("peak.p50_ms", 720), ("peak.requests", 48), ("peak.ledger_effects", 13),
+    ("failover.duplicates", 1), ("failover.previous_http", 200), ("restore.missing_entries", 0),
+    ("restore.unassigned_orders", 1), ("restore.held_accounts", 0), ("restore.retained_entries", 18),
+])
+def test_refuse_mismatched_ledger_scope_clock_or_release(gate, drill, field, value, tmp_path, monkeypatch):
+    target, _, key = field.rpartition(".")
+    (drill[target] if target else drill)[key] = value
+    path = tmp_path / "drill.json"
+    path.write_text(json.dumps(drill), encoding="utf-8")
+    monkeypatch.setattr(gate, "measure", lambda _: pytest.fail("rejected evidence must not start a load test"))
+    result = gate.release_report(path)
+    assert result["passed"] is False and result["failures"] and "drill" not in result
+
+
+def test_missing_duplicated_or_private_evidence_fails_without_copying_content(gate, drill, tmp_path):
+    path = tmp_path / "drill.json"
+    assert gate.release_report(path)["failures"] == ["drill_unavailable"]
+    path.write_text('{"at": 0, ' + json.dumps(drill)[1:], encoding="utf-8")
+    assert gate.release_report(path)["failures"] == ["duplicate_evidence_fields"]
+    del drill["adjacent"]
+    drill["debug"] = "never publish this"
+    path.write_text(json.dumps(drill), encoding="utf-8")
+    result = gate.release_report(path)
+    assert not result["passed"] and drill["debug"] not in json.dumps(result)
+
+
+def test_partial_workload_and_missing_budget_cannot_pass(gate, drill, trials, tmp_path, monkeypatch):
+    import exchange_release
+
+    evidence = gate.Drill.model_validate(drill)
+    with pytest.raises(gate.GateError, match="incomplete_samples"):
+        gate.evaluate(evidence, trials[:1], SHA, NOW)
+    trials[1][1]["coalesced"]["snapshots"] = 8
+    with pytest.raises(gate.GateError, match="snapshot_counts"):
+        gate.evaluate(evidence, trials, SHA, NOW)
+    trials[1][1]["coalesced"]["snapshots"] = 32
+    budget = tmp_path / "budget.toml"
+    budget.write_text(exchange_release.BUDGETS.read_text(encoding="utf-8").replace("order_p95", "unused"),
+                      encoding="utf-8")
+    monkeypatch.setattr(exchange_release, "BUDGETS", budget)
+    with pytest.raises(gate.GateError, match="budget_keys"):
+        gate.evaluate(evidence, trials, SHA, NOW)
+
+
+def test_cli_checks_checkout_and_writes_new_report_even_when_over_budget(gate, drill, trials, tmp_path, monkeypatch):
+    async def local_samples(n):
+        assert n == 3
+        return trials
+
+    monkeypatch.setattr(gate, "measure", local_samples)
+    source, target = tmp_path / "drill.json", tmp_path / "release.json"
+    monkeypatch.setattr(sys, "argv", ["probe", "--drill", str(source), "--report", str(target)])
+    drill["peak"].update(p95_ms=6000, p99_ms=6600)
+    source.write_text(json.dumps(drill), encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        gate.main()
+    assert exc.value.code == 1
+    result = json.loads(target.read_text(encoding="utf-8"))
+    assert not result["passed"] and result["failures"] == ["order_p95"]
+    assert result["scope"] == "offline" and result["release"] == SHA
+    with pytest.raises(FileExistsError):
+        gate.main()
+
+    revisions = iter([SHA, "b" * 40])
+    monkeypatch.setattr(gate, "checkout_revision", lambda: next(revisions))
+    assert gate.release_report(source)["failures"] == ["checkout_changed"]
+
+
+async def test_price_match_alone_cannot_hide_a_corrupted_book(gate, monkeypatch):
+    async def probe(state, symbols, cached):
+        return {}, [dict(asks=[{"price": "10"}], bids=[{"price": "9" if cached else "8"}])]
+
+    monkeypatch.setattr(gate, "probe", probe)
+    with pytest.raises(gate.GateError, match="snapshot_mismatch"):
+        await gate.measure(1)
+
+
+async def test_inconsistent_hit_count_is_rejected(gate, monkeypatch):
+    class Miscount(gate.ExchangeFeed):
+        def stats(self):
+            result = super().stats()
+            result["market"]["hits"] -= 1
+            return result
+
+    monkeypatch.setattr(gate, "ExchangeFeed", Miscount)
+    monkeypatch.setattr(gate, "ROUNDS", 1)
+    monkeypatch.setattr(gate, "FANOUT", 2)
+    with pytest.raises(gate.GateError, match="cache_hits"):
+        await gate.measure(1)
+
+
+@pytest.mark.parametrize("pin", ["previous", "adjacent"])
+def test_release_must_differ_from_both_old_releases(gate, drill, pin):
+    from exchange_resilience import ADJACENT, BASELINE
+
+    drill["release"] = ADJACENT if pin == "adjacent" else BASELINE
+    with pytest.raises(gate.GateError, match="candidate_matches_previous_release"):
+        gate.Drill.model_validate(drill).verify(drill["release"], NOW)
+
+
+@pytest.fixture
+def candidate(gate, tmp_path, monkeypatch):
+    from fd_paper_trading.paper_exchange import migrate
+    import exchange_resilience
+
+    root = tmp_path / "source"
+    root.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "core.autocrlf=false", *args], cwd=root, text=True).strip()
+
+    git("init", "-q")
+    app = root / "src/fd_paper_trading/paper_exchange/migrate.py"
+    app.parent.mkdir(parents=True)
+    app.write_bytes(b"original = 1\n")
+    (root / "scripts").mkdir()
+    (root / "scripts/exchange-budgets.toml").write_bytes(b"budget = 1\n")
+    (root / "uv.lock").write_bytes(b"version = 1\n")
+    git("add", ".")
+    git("-c", "user.name=Test", "-c", "user.email=offline@example.invalid", "commit", "-qm", "Candidate")
+    monkeypatch.setattr(exchange_resilience, "ROOT", root)
+    monkeypatch.setattr(migrate, "__file__", str(app))
+    monkeypatch.setattr(gate, "checkout_revision", exchange_resilience.checkout_revision)
+    return root, app, git
+
+
+def test_candidate_cleanliness_is_scoped_and_portable(gate, candidate, monkeypatch):
+    import exchange_resilience
+
+    root, app, git = candidate
+    (root / "fd-quant").mkdir()
+    (root / "fd-quant/external.py").write_bytes(b"unrelated\n")
+    (root / "notes.md").write_bytes(b"unrelated\n")
+    app.write_bytes(b"original = 1\r\n")
+    assert gate.checkout_revision() == git("rev-parse", "HEAD")
+    monkeypatch.setattr(exchange_resilience, "ADJACENT", gate.checkout_revision())
+    with pytest.raises(gate.CheckoutError, match="candidate_matches_previous_release"):
+        gate.checkout_revision()
+
+
+@pytest.fixture
+def recovery(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    spec = importlib.util.spec_from_file_location("recovery_probe", SCRIPTS / "verify-paper-recovery.py")
+    recovery = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(recovery)
+    return recovery
+
+
+def test_drill_preserves_empty_git_environment_entries(recovery):
+    # Rebuilding os.environ can silently delete empty values from the OS
+    # even when Python's mapping still shows them on Windows.
+    with patch("os.putenv") as put, patch("os.unsetenv") as unset:
+        assert recovery._fixture_account(uuid4()).can_write
+    put.assert_not_called()
+    unset.assert_not_called()
+
+
+def test_formal_drill_checks_sources_before_starting_docker(candidate, monkeypatch, recovery):
+    _, app, _ = candidate
+    app.write_bytes(b"changed = True\n")
+    monkeypatch.setattr(recovery, "pin_local_docker", lambda: pytest.fail("dirty checkout started a drill"))
+    with pytest.raises(RuntimeError, match="uncommitted_release_inputs"):
+        recovery.drill(app.parent, previous_release=True, adjacent_release=True)
+
+
+@pytest.mark.parametrize("path", [
+    "scripts/exchange-budgets.toml", "uv.lock", "src/fd_paper_trading/new_module.py",
+])
+def test_release_refuses_uncommitted_changes_before_and_after_load(
+    gate, drill, trials, candidate, path, monkeypatch,
+):
+    root, _, git = candidate
+    drill["release"] = gate.checkout_revision()
+    source = root / "test.json"
+    source.write_text(json.dumps(drill), encoding="utf-8")
+
+    async def edit_during_measurement(_):
+        (root / path).write_bytes(b"changed = 2\n")
+        return trials
+
+    monkeypatch.setattr(gate, "measure", edit_during_measurement)
+    result = gate.release_report(source)
+    assert result["failures"] == ["uncommitted_release_inputs"] and not result["passed"]
+    git("add", path)
+    monkeypatch.setattr(gate, "measure", lambda _: pytest.fail("dirty checkout ran load test"))
+    assert gate.release_report(source)["failures"] == ["uncommitted_release_inputs"]

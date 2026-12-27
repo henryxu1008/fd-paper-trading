@@ -3,7 +3,7 @@
 from decimal import Decimal
 from uuid import UUID
 
-from ..api.errors import APIError
+from ..errors import APIError
 from .jobs import BoundedJobs
 from ..strategy.walk_forward import expand_grid, grid_size, sort_matrix
 from . import strategies

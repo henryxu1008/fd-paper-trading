@@ -8,13 +8,15 @@ import { intervals, type Detail, type Interval, type Market, type Product } from
 import { calculate, oscillators, overlays, studies, type Study, type StudyLine } from "./indicators";
 import Replay from "./Replay";
 import { DrawingPane } from "./DrawingPane";
+import type { PickChart } from "./ticketDraft";
 
 type ChartProps = {
-  detail: Detail; market: Market; option?: boolean; product?: Product;
-  choose?: (price: string) => void; group?: ChartGroup; compact?: boolean; onInterval?: (tf: Interval) => void;
+  detail: Detail; market: Market; option?: boolean; product?: Product; draftRevision?: number;
+  choose?: PickChart; group?: ChartGroup; compact?: boolean; onInterval?: (tf: Interval) => void; paper?: boolean;
 };
 
-export default function TradingChart({ detail, market, option = false, group: shared, compact, choose, product, onInterval }: ChartProps) {
+export default function TradingChart({ detail, market, option = false, group: shared, compact, choose, product,
+  onInterval, paper, draftRevision }: ChartProps) {
   const t = useT();
   const { portfolio, signedIn } = useExchange();
   const [params, setParams] = useSearchParams();
@@ -47,7 +49,7 @@ export default function TradingChart({ detail, market, option = false, group: sh
   </div>;
   const owner = signedIn ? portfolio?.user.id : "guest";
   const scope = ["fd-paper-lines-v1", owner, product, detail.symbol, detail.timeframe].join(":");
-  const active = product === "futures" && signedIn ? portfolio?.active.filter(p =>
+  const active = paper && product === "futures" && signedIn ? portfolio?.active.filter(p =>
     p.product === product && p.symbol === market.symbol && p.status === "ACTIVE" && !p.plan?.exit) ?? [] : [];
   return <div className={"charts" + (expanded ? " expanded" : "")}>
     <div className="chart-tools">
@@ -70,9 +72,12 @@ export default function TradingChart({ detail, market, option = false, group: sh
       </div>
     </div>
     {replay && <Replay market={market} close={() => setReplay(false)} />}
-    {owner ? <DrawingPane key={scope} scope={scope} detail={detail} market={market} positions={active}
-      mode={area ? "area" : "candles"} lines={lines} group={group}
-      choose={choose && !option ? price => { setExpanded(false); choose(price); } : undefined} />
+    {owner ? <DrawingPane key={scope + (paper ? ":paper" : ":view")} scope={scope} detail={detail} market={market} positions={active}
+      mode={area ? "area" : "candles"} lines={lines} group={group} draftRevision={draftRevision}
+      choose={paper && signedIn && choose && !option ? (price, mode) => {
+        setExpanded(false);
+        choose(price, mode);
+      } : undefined} />
       : <Pane mode={area ? "area" : "candles"} lines={lines} {...common} />}
     <div className="indicator-tools">
       <span>{t("技术指标", "Indicators")}</span>

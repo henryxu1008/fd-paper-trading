@@ -1,37 +1,39 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { create } from "zustand";
-import { persist } from "zustand/middleware";
 import Split from "split-grid";
 import { useHotkeys } from "react-hotkeys-hook";
-import { IconLayoutGrid, IconLayoutColumns, IconSquare, IconAdjustmentsHorizontal, IconKeyboard, IconArrowUpRight } from "@tabler/icons-react";
+import { IconLayoutGrid, IconLayoutColumns, IconSquare, IconAdjustmentsHorizontal, IconKeyboard, IconArrowUpRight, IconFolders, IconTrash } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { Dialog } from "./Dialog";
-import { useT } from "./language";
+import { productLabel, useT } from "./language";
+import { initial, usePreferences, validName, maxWorkspaces } from "./workspaceStore";
+import { workspaceText } from "./locales/workspace";
+import { shortcutBlocked } from "./ticketDraft";
+import "./workspaces.css";
 import { useFavorites, Change, Loading, Quote } from "./ui";
 import { pairName, routeFor } from "./format";
 import type { Detail, Market, Product, Snapshot } from "./types";
 import type { ChartGroup } from "./ChartPane";
 import TradingChart from "./TradingChart";
 
-const initial = { count: 1, rail: true, tape: true, left: 0, right: 0, peers: [] as string[] };
-type Layout = typeof initial;
-const useLayout = create<Layout & { patch: (next: Partial<Layout>) => void }>()(
-  persist(set => ({ ...initial, patch: next => set(next) }), { name: "fd-paper-terminal-v1" })
-);
+type Context = {
+  owner?: string; product: Product; markets: Market[]; timeframe: Detail["timeframe"];
+  paper: boolean; onRestore: () => void;
+};
 
-export function useDesk(market: Market, tab: (v: "markets" | "chart" | "order") => void) {
-  const layout = useLayout();
-  const { patch, left, right, rail, count } = layout;
+export function useDesk(market: Market, tab: (v: "markets" | "chart" | "order") => void, context: Context) {
+  const preferences = usePreferences(context.owner);
+  const { current, patch } = preferences;
+  const { left, right, rail, count } = current;
   const grid = useRef<HTMLDivElement>(null);
-  const [dialog, setDialog] = useState<"keys" | "layout">();
+  const [dialog, setDialog] = useState<"keys" | "layout" | "workspace">();
   const panels = (next: number) => {
     patch({ count: next, ...(next > 1 ? { rail: false } : {}) });
     tab("chart");
   };
   useHotkeys("shift+k,shift+o,shift+m,shift+f,shift+l,shift+h", event => {
-    if (event.repeat || document.querySelector("dialog[open],.charts.expanded")) return;
+    if (shortcutBlocked(event)) return;
     switch (event.code) {
       case "KeyK": panels(count === 1 ? 2 : count === 2 ? 4 : 1); break;
       case "KeyO":
@@ -43,7 +45,7 @@ export function useDesk(market: Market, tab: (v: "markets" | "chart" | "order") 
       case "KeyL": setDialog("layout"); break;
       case "KeyH": setDialog("keys"); break;
     }
-  }, [market.symbol, count]);
+  });
 
   useEffect(() => {
     const el = grid.current;
@@ -78,12 +80,56 @@ export function useDesk(market: Market, tab: (v: "markets" | "chart" | "order") 
     desktop.addEventListener("change", attach);
     return () => { split?.destroy(); desktop.removeEventListener("change", attach); el.style.removeProperty("grid-template-columns"); };
   }, [left, right, rail, patch]);
-  return { ...layout, grid, panels, dialog, setDialog };
+  return { ...current, ...preferences, grid, panels, dialog, setDialog, context, symbol: market.symbol };
 }
 
 type Desk = ReturnType<typeof useDesk>;
+
+function Workspaces({ desk }: { desk: Desk }) {
+  const t = useT(), w = workspaceText(t);
+  const navigate = useNavigate();
+  const { saved, replace, symbol, current, context: { product, timeframe, markets, onRestore } } = desk;
+  const [text, setText] = useState("");
+  const name = text.trim();
+  const update = saved.some(row => row.name === name);
+  const full = !update && saved.length >= maxWorkspaces;
+  return <div className="workspace-presets">
+    <p>{w("scope")}</p>
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (!validName(name) || full) return;
+      replace([{ name, symbol, product, timeframe, layout: current }, ...saved.filter(row => row.name !== name)]);
+      setText("");
+    }}>
+      <label>{w("name")}<input value={text} maxLength={24} onChange={e => setText(e.target.value)} /></label>
+      <button className="primary" disabled={!validName(name) || full}>{w(update ? "update" : "add")}</button>
+    </form>
+    {full && <p>{w("full")}</p>}
+    {desk.failed() && <p role="alert">{w("storage")}</p>}
+    {saved.map(row => {
+      const present = markets.some(m => m.symbol === row.symbol && m.source !== "unavailable");
+      return <div className="workspace-preset" key={row.name}>
+        <div><strong>{row.name}</strong>
+          <small>{row.symbol} · {t(...productLabel[row.product])} · {row.timeframe} · ×{row.layout.count}</small>
+          {!present && <small>{w("gone")}</small>}
+        </div>
+        <button type="button" className="outline" disabled={!present} aria-label={w("restore") + " " + row.name}
+          onClick={() => {
+            onRestore();
+            desk.patch(row.layout);
+            desk.setDialog(undefined);
+            navigate(routeFor(row.product, row.symbol) + "?tf=" + row.timeframe);
+          }}>{w("restore")}</button>
+        <button type="button" aria-label={w("remove") + " " + row.name}
+          onClick={() => replace(saved.filter(p => p.name !== row.name))}><IconTrash size={16} /></button>
+      </div>;
+    })}
+  </div>;
+}
+
 export function TerminalTools({ desk, options }: { desk: Desk; options: boolean }) {
   const t = useT();
+  const w = workspaceText(t);
   const keys = t("终端快捷键", "Terminal shortcuts");
   const layout = t("自定义布局", "Customize layout");
   const close = () => desk.setDialog(undefined);
@@ -92,6 +138,9 @@ export function TerminalTools({ desk, options }: { desk: Desk; options: boolean 
     ["K", t("切换图表数量", "Cycle chart count")], ["M", t("显示市场列表", "Show markets")],
     ["O", t("定位下单面板", "Go to order panel")], ["F", t("加入或移出自选", "Toggle favorite")],
     ["L", layout], ["H", keys],
+    ...(desk.context.owner && desk.context.paper ? [
+      ...(!options ? [["B", w("bid")], ["A", w("ask")]] : []), ["P", w("preview")],
+    ] : []),
   ];
   return <div className="terminal-tools">
     <div>
@@ -103,11 +152,17 @@ export function TerminalTools({ desk, options }: { desk: Desk; options: boolean 
       })}
     </div>
     {desk.count > 1 && <small>{t("周期与缩放联动", "Linked interval and zoom")}</small>}
+    {desk.context.owner && <button type="button" className="workspace-open" onClick={() => desk.setDialog("workspace")}>
+      <IconFolders size={16} />{w("title")}
+    </button>}
     <div className="desktop-prefs">
       <button title={keys} aria-label={keys} onClick={() => desk.setDialog("keys")}><IconKeyboard size={18}/></button>
       <button title={layout} aria-label={layout} onClick={() => desk.setDialog("layout")}><IconAdjustmentsHorizontal size={17}/>{t("布局", "Layout")}</button>
     </div>
-    {desk.dialog && <Dialog title={desk.dialog === "keys" ? keys : layout} close={close}>
+    {desk.dialog === "workspace" && desk.context.owner && <Dialog title={w("title")} close={close}>
+      <Workspaces key={desk.context.owner} desk={desk} />
+    </Dialog>}
+    {desk.dialog && desk.dialog !== "workspace" && <Dialog title={desk.dialog === "keys" ? keys : layout} close={close}>
       <div className="desk-prefs">
         {desk.dialog === "keys" ? shortcuts.map(([key, label]) => <div key={key}>{label}<kbd>Shift + {key}</kbd></div>) : <>
           <label>{markets}<input type="checkbox" checked={desk.rail} onChange={e => desk.patch({ rail: e.target.checked })} /></label>

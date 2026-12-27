@@ -8,7 +8,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..persistence.models import User
 from ..strategy.ctx import StrategyContext
 from ..strategy.spec import TemplateSpec

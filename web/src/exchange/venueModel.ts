@@ -103,6 +103,9 @@ export type Confirm = (action: Action) => void;
 export const accountName = (a: Account) =>
   [labels[a.venue], a.adapter?.rest_host, a.id].filter(Boolean).join(" · ");
 export const active = (a: Account) => a.writable && a.armed && !a.halted;
+export const instrumentId = (i: Instrument) => [i.product, i.symbol, i.margin_mode].join("-");
+export const tradingInstruments = (a: Account) => a.instruments.filter(i =>
+  i.position_mode === "net" && (i.product === "spot" || (a.venue === "okx" && a.allow_swap)));
 export function reducibleQuantity(a: Account, { symbol, margin_mode, side }: Pick<Request, "symbol" | "margin_mode" | "side">) {
   const opposite = side === "BUY" ? "SHORT" : "LONG";
   return a.positions.find(p => p.symbol === symbol && p.margin_mode === margin_mode && p.side === opposite)?.quantity ?? "0";

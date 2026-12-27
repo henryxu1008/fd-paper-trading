@@ -7,7 +7,7 @@ all cross lots with unreserved trading cash, never other assets or plan budgets.
 from collections import defaultdict
 from decimal import Decimal
 
-from ..api.errors import APIError
+from ..errors import APIError
 from .catalogue import MAINTENANCE, PAIRS
 from .models import Trade
 from .rules import CASH_STEP, FUNDING_RATE, ZERO, cash, futures_value, is_cross, number, threshold

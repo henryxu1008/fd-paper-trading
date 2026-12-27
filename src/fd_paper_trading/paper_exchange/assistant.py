@@ -4,7 +4,7 @@ import re
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from ..api.errors import APIError
+from ..errors import APIError
 from . import strategies, stress, valuation
 from .assistant_draft import draft, template_of
 from .assistant_intent import symbols

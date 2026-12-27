@@ -44,7 +44,12 @@ export function Preview({ value, now, close, confirm }: {
   const [expired, setExpired] = useState(false);
   const sent = useRef(false);
   const order = value.command.order;
-  const valid = !expired && now >= order.quoted_at && now - order.quoted_at <= 12;
+  const inWindow = now >= order.quoted_at && now - order.quoted_at <= 12;
+  const valid = !expired && inWindow;
+  useEffect(() => {
+    // A later clock correction must not revive a preview already seen to expire.
+    if (!inWindow) setExpired(true);
+  }, [inWindow]);
   useEffect(() => {
     const expire = () => setExpired(true);
     const timer = window.setTimeout(expire, 12000);

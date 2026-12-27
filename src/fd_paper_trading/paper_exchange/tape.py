@@ -8,7 +8,7 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..marketdata.provider import Quote
 from . import market
 from .catalogue import PAIRS, TICK, Pair

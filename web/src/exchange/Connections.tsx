@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconArrowRight, IconPlugConnected, IconRefresh } from "@tabler/icons-react";
 import { Link, useSearchParams } from "react-router-dom";
+import { demoOverview } from "./accountQueries";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { Protected, Table } from "./Wallet";
@@ -92,17 +93,12 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
   const t = useT(), w = connectionText(t);
   const { walletFailed } = useExchange();
   const cache = useQueryClient();
-  const queryKey = ["exchange", "portfolio", "connections", user.id];
-  const query = useQuery<Snapshot>({
-    queryKey, gcTime: 0, retry: false,
-    refetchInterval: result => result.state.data?.connections.some(c => c.stream) ? 3000
-      : result.state.data?.connections.some(c => c.credential?.source === "system") ? 5000
-      : result.state.data?.okx_rehearsal?.result === "pending" ? 15000 : false,
-    queryFn: async ({ signal }) => (await api.get<Snapshot>(endpoint, { signal, timeout: 10000 })).data,
-  });
-  const [params] = useSearchParams();
-  const [selected, setSelected] = useState<Connection["venue"] | undefined>(
-    (["okx", "binance"] as const).find(venue => venue === params.get("venue")));
+  const options = demoOverview(user.id);
+  const { queryKey } = options;
+  const query = useQuery(options);
+  const [params, setParams] = useSearchParams();
+  const selected = params.get("venue");
+  const requested = params.get("symbol");
   const [intent, setIntent] = useState<Intent>();
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState("");
@@ -112,13 +108,17 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
   const [revision, setRevision] = useState(0);
   const state = query.data;
   const connections = state?.connections ?? [];
-  const current = connections.find(c => c.venue === selected) ?? connections.find(c => c.enabled && c.configured)
+  const current = selected !== null ? connections.find(c => c.venue === selected) : connections.find(c => c.enabled && c.configured)
     ?? connections.find(c => c.configured) ?? connections[0];
+  // History navigation can change the ticket without clicking the venue switch.
+  useLayoutEffect(() => setIntent(undefined), [current?.venue, requested]);
   const stale = query.isError || query.isPaused;
   const clear = () => { setNotice(""); setError(""); };
   const reload = () => { clear(); void query.refetch(); };
+  if (state?.owner_id === user.id && selected !== null && !current)
+    return <button className="outline" onClick={() => setParams({}, { replace: true })}>{w("venue")}</button>;
   if (!state || state.owner_id !== user.id || !current) return <Loading retry={stale || state ? reload : undefined} />;
-  const { configured, enabled, venue } = current;
+  const { configured, enabled, venue, review_id } = current;
   const orders = state.orders.filter(o => o.venue === venue);
   const adapterKey = JSON.stringify([venue, current.adapter, current.review_id]);
   const rules = markets?.key === adapterKey ? markets.rules : undefined;
@@ -153,7 +153,7 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
         const { data } = await api.post<{ ok: true; adapter?: Adapter; instruments?: Rules[] }>(
           endpoint + "/" + venue + "/check", {}, { timeout: 20000 });
         if (token === useAuth.getState().token && data.ok) {
-          if (data.instruments) setMarkets({ key: JSON.stringify([venue, data.adapter, current.review_id]), rules: data.instruments });
+          if (data.instruments) setMarkets({ key: JSON.stringify([venue, data.adapter, review_id]), rules: data.instruments });
           setNotice(venues[venue] + " · " + w("passed"));
         }
       }
@@ -190,7 +190,7 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
       <div className="panel venue-list">
         <h2><IconPlugConnected size={20} />{w("venue")}</h2>
         {connections.map(c => <button key={c.venue} aria-pressed={c.venue === venue} disabled={checking}
-          onClick={() => { clear(); setSelected(c.venue); }}>
+          onClick={() => { clear(); setIntent(undefined); setParams({ venue: c.venue }, { replace: true }); }}>
           <strong>{venues[c.venue]}</strong>
           <span className={c.configured ? c.enabled ? "up" : "gold" : "neutral"}>
             {w(c.configured ? c.enabled ? "ready" : "disabled" : "missing")}
@@ -198,8 +198,11 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
         </button>)}
         {configured && <button className="outline" onClick={() => void check()} disabled={locked}>{w("check")}</button>}
       </div>
-      {configured && enabled ? (symbols.length ?
-        <ConnectionTicket key={adapterKey + revision + JSON.stringify(symbols)} venue={venue} disabled={locked}
+      {configured && enabled ? (requested !== null && !symbols.includes(requested) ?
+        <div className="panel"><p role="status" className="gold">{w("noMarkets")}</p>
+          <button className="outline" onClick={() => setParams({ venue }, { replace: true })}>{t("交易对", "Pair")}</button>
+        </div> : symbols.length ?
+        <ConnectionTicket key={JSON.stringify([adapterKey, revision, symbols, requested])} venue={venue} initial={requested} disabled={locked}
           symbols={symbols} rules={rules} preview={preview} /> :
         <div className="panel"><p role="status" className="gold">{w("noMarkets")}</p></div>) :
         <Setup connection={current} owner={state.owner_id} site={state.okx_site} />}
@@ -213,7 +216,7 @@ function Dashboard({ user }: { user: Portfolio["user"] }) {
       <button className="outline" disabled={checking} onClick={() => void check(ticket)}>{w("sync")}</button>
     </div>)}
     <History orders={orders} unknown={unknown} configured={configured} disabled={locked} refresh={check} preview={preview} />
-    {intent && <ConfirmOrder email={user.email} intent={intent} close={() => setIntent(undefined)} done={done}
+    {intent && intent.order.venue === venue && <ConfirmOrder email={user.email} intent={intent} close={() => setIntent(undefined)} done={done}
       reload={reload} disabled={locked || intent.adapterKey !== adapterKey || intent.reviewId !== current.review_id
         || !configured || venue !== intent.order.venue || (intent.kind === "place"
         ? !enabled || !symbols.includes(intent.order.symbol) : !orders.some(o => o.request_id === intent.order.request_id && resting(o)))} />}

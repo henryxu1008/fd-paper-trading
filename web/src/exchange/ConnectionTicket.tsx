@@ -12,12 +12,12 @@ export type Intent = ({ kind: "place"; order: Ticket } | { kind: "cancel"; order
   adapterKey?: string; reviewId?: string | null; host?: string;
 };
 
-export function ConnectionTicket({ venue, symbols, rules, disabled, preview }: {
-  symbols: string[]; rules?: Rules[];
+export function ConnectionTicket({ venue, symbols, rules, disabled, preview, initial }: {
+  symbols: string[]; rules?: Rules[]; initial?: string | null;
   venue: Venue; disabled: boolean; preview: (intent: Intent) => void;
 }) {
   const t = useT(), w = connectionText(t);
-  const [symbol, setSymbol] = useState(symbols[0] ?? "");
+  const [symbol, setSymbol] = useState(initial ?? symbols[0] ?? "");
   const [side, setSide] = useState<Ticket["side"]>("BUY");
   const [price, setPrice] = useState("");
   const [quantity, setQuantity] = useState("");

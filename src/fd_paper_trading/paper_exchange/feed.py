@@ -2,7 +2,7 @@
 
 from async_lru import alru_cache
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..persistence.models import User
 from . import risk
 from .assets import RATES

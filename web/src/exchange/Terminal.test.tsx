@@ -89,6 +89,50 @@ afterEach(() => {
 });
 
 describe("local trading experience", () => {
+  it("isolates account snapshots, clears drafts and never substitutes a changed account", async () => {
+    const proto = HTMLDialogElement.prototype, original = proto.showModal;
+    proto.showModal = function () { this.open = true; };
+    const owner_id = account.user.id;
+    const live = { owner_id, accounts: [{
+      id: "primary", venue: "okx", review_id: "first", synced_at: 1000, total_usdt: "423",
+      balances: [{ asset: "BTC", free: "0.002" }], positions: [], orders: [],
+      instruments: [{ product: "spot", symbol: "BTCUSDT", margin_mode: "cash", position_mode: "net" }],
+    }] };
+    const demo = { owner_id, orders: [], connections: [{ venue: "okx", configured: true, enabled: true }] };
+    const previous = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (path: string) => path === "/exchange/venues" ? { data: structuredClone(live) }
+      : path === "/exchange/connections" ? { data: demo } : previous(path));
+    try {
+      app();
+      await screen.findByRole("button", { name: "模拟买入 BTC" });
+      expect(mock.get.mock.calls.some(([path]) => path === "/exchange/venues")).toBe(false);
+      enter("数量 BTC", "0.001");
+      click("切换交易账户");
+      fireEvent.click(await screen.findByRole("button", { name: /OKX Demo/ }));
+      expect(screen.queryByRole("textbox", { name: "数量 BTC" })).toBeNull();
+      expect(screen.getByRole("link", { name: /打开账户委托页/ })).toHaveAttribute("href",
+        "/connections?venue=okx&symbol=BTCUSDT");
+      expect(screen.getByRole("link", { name: "查看该品种订单" })).toHaveAttribute("href",
+        "/order-center?environment=demo&venue=okx&symbol=BTCUSDT");
+      click("切换交易账户");
+      fireEvent.click(await screen.findByRole("button", { name: /OKX · primary/ }));
+      expect(await screen.findByText("0.002 BTC")).toBeVisible();
+      expect(screen.getByRole("link", { name: /打开账户委托页/ })).toHaveAttribute("href",
+        "/venues?account=primary&tab=orders&instrument=spot-BTCUSDT-cash");
+      for (const code of ["KeyP", "KeyA"]) fireEvent.keyDown(document, { key: code.at(-1), code, shiftKey: true });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      live.accounts[0].review_id = "rebound";
+      await cache.invalidateQueries({ queryKey: ["exchange", "portfolio", "venues"] });
+      await waitFor(() => expect(screen.queryByRole("link", { name: /打开账户委托页/ })).toBeNull());
+      expect(screen.queryByText("0.002 BTC")).toBeNull();
+      expect(screen.queryByRole("button", { name: "模拟买入 BTC" })).toBeNull();
+      click("切换交易账户");
+      fireEvent.click(await screen.findByRole("button", { name: /本机模拟账户/ }));
+      expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("");
+      expect(mock.post).not.toHaveBeenCalled();
+    } finally { proto.showModal = original; }
+  });
+
   it("keeps the chosen return route on login and rejects external, recursive and invalid paths", () => {
     for (const url of ["/journal", "/discipline", "/copy-trading?tab=mine", "/wallet?tab=history", "/options/ETHUSDT?tf=1h", "/trade/AAPLUSD?side=sell#order"])
       expect(afterLogin(url)).toBe(url);

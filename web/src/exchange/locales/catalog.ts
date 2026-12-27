@@ -23,8 +23,10 @@ import { orderCenterJa } from "./orderCenter";
 import { rehearsalJa } from "./rehearsal";
 import { diagnosticsJa } from "./diagnostics";
 import { executionQualityJa } from "./executionQuality";
+import { workspaceJa } from "./workspace";
+import { tradingAccountsJa } from "./tradingAccounts";
 
 export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
   ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa,
-  ...diagnosticsJa, ...executionQualityJa };
+  ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa };

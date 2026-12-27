@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, Decimal
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..execution.costs import BPS, CostModel, CostTotals, accumulate, apply_costs
 from ..execution.positions import apply_average_fill
 from ..marketdata.provider import Bar

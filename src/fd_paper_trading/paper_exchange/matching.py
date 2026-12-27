@@ -6,19 +6,12 @@ from ..execution.fill_engine import FillResult, SimFillEngine
 from ..execution.positions import apply_average_fill
 from ..marketdata.provider import Quote
 from .catalogue import PAIRS, QUANTITY_STEP, Pair
+from .ledger_facts import COPY_FILLS, FILLS, ORDER_FILLS, PRICE_STEP
 from .models import CopyPlan, Holding, Wallet
 from .rules import ZERO, cash, number, spot_amount
 from .tape import SYNTHETIC, Frame
 
 ENGINE = SimFillEngine()
-PRICE_STEP = Decimal("0.000000000001")
-
-# Shared ledger event categories for execution notices and realized results.
-COPY_FILLS = ("COPY_BUY", "COPY_SELL")
-ORDER_FILLS = ("BUY", "SELL", "OPEN", "PREMIUM", *COPY_FILLS)
-FILLS = {
-    *ORDER_FILLS, "CLOSED", "PARTIAL_CLOSE", "TAKE_PROFIT", "STOP_LOSS", "TRAILING", "EXPIRED", "LIQUIDATED",
-}
 
 
 def depth_usage(wallet: Wallet, frame: Frame, buy: bool):

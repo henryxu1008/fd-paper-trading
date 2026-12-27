@@ -14,6 +14,8 @@ import { TerminalTools, Comparison, useDesk } from "./Desk";
 import TradingChart from "./TradingChart";
 import { ticketSide } from "./routes";
 import OrderTicket from "./OrderTicket";
+import { useTicketDraft } from "./ticketDraft";
+import { AccountSwitch, ExternalAccount, useTradingAccount, type Directory } from "./TradingAccounts";
 import { useDiscipline } from "./disciplineState";
 import { Activity } from "./Wallet";
 import type { Category, Detail, Level, Market, Product, Snapshot } from "./types";
@@ -137,35 +139,39 @@ function OrderBook({ market, detail, choose }: { market: Market; detail: Detail;
   </div>;
 }
 
-function Workspace(props: Props) {
+function Workspace(props: Props & { directory: Directory }) {
   const { product, snapshot, market, detail } = props;
   const t = useT();
   const { hash, search } = useLocation();
-  const { signedIn, portfolio } = useExchange();
-  const discipline = useDiscipline(signedIn ? portfolio?.user.id : undefined);
+  const { signedIn, portfolio, busy, checking, walletFailed } = useExchange();
+  const { directory } = props;
+  const paper = directory.choice.kind === "paper";
+  const owner = signedIn ? portfolio?.user.id : undefined;
+  const discipline = useDiscipline(paper ? owner : undefined);
   const [current, setCurrent] = useState<Tab>("order");
-  const desk = useDesk(market, setCurrent);
+  const { limit, setLimit, chartDraft, pickChart, resetDraft, revision } = useTicketDraft();
+  const desk = useDesk(market, setCurrent, { owner, product, markets: snapshot.markets,
+    timeframe: detail.timeframe, paper, onRestore: resetDraft });
   const group = useMemo(() => new ChartGroup(), [detail.timeframe, market.symbol]);
   const options = product === "options";
-  const [limit, setLimit] = useState<string>();
   const side = ticketSide(product, search);
   useLayoutEffect(() => {
-    setLimit(undefined);
+    resetDraft();
     if (hash === "#order") {
       setCurrent("order");
       const frame = requestAnimationFrame(() => document.getElementById("order")?.scrollIntoView({ block: "nearest" }));
       return () => cancelAnimationFrame(frame);
     }
-  }, [product, market.symbol, side, hash, signedIn, portfolio?.user.id]);
+  }, [side, hash, resetDraft, detail.timeframe]);
   const tabs: { id: Tab; text: string }[] = [
     { id: "order", text: t("交易", "Trade") }, { id: "chart", text: t("图表", "Chart") },
     { id: "book", text: t("盘口", "Book") }, { id: "markets", text: t("市场", "Markets") },
   ];
-  const ticket = <OrderTicket key={product} product={product} snapshot={snapshot} market={market} limit={limit} setLimit={setLimit}
-    blocked={discipline.isError ? undefined : discipline.data?.blocked[0]} />;
+  const ticket = paper ? <OrderTicket draftRevision={revision} chartDraft={chartDraft} product={product} snapshot={snapshot}
+    market={market} limit={limit} setLimit={setLimit} blocked={discipline.isError ? undefined : discipline.data?.blocked[0]} />
+    : <ExternalAccount directory={directory} product={product} market={market} stale={walletFailed} />;
   const sideTicket = options || signedIn;
-  const pickPrice = (price: string) => {
-    setLimit(price);
+  const focusTicket = () => {
     setCurrent("order");
     requestAnimationFrame(() => document.getElementById("order")?.scrollIntoView({ block: "nearest" }));
   };
@@ -195,23 +201,37 @@ function Workspace(props: Props) {
         {snapshot.source === "public" && !detail.candles.length ? <p className="empty">
           {market.source === "unavailable" ? t("此指数仅在离线练习场提供。", "Index available in offline mode only.") :
             t("等待外部行情，暂不显示 K 线。", "Waiting for public candles.")}
-        </p> : <TradingChart detail={detail} market={market} option={options} product={product}
-          group={group} choose={signedIn && !options ? pickPrice : undefined} />}
+        </p> : <TradingChart draftRevision={revision} detail={detail} market={market} option={options} product={product}
+          group={group} paper={paper} choose={paper && signedIn && !options ? (price, mode) => {
+            pickChart(price, mode); focusTicket();
+          } : undefined} />}
         <Comparison desk={desk} markets={snapshot.markets} detail={detail} group={group} product={product} />
         </div>
         {!sideTicket && ticket}
       </div>
       <div className="desk-gutter ticket-divider" />
       <div className="trade-right">
+        {signedIn && portfolio && <AccountSwitch directory={directory} wallet={portfolio} busy={busy || checking} />}
         {sideTicket && ticket}
-        {!options && <OrderBook market={market} detail={detail} choose={signedIn ? pickPrice : undefined} />}
+        {!options && <OrderBook market={market} detail={detail} choose={paper && signedIn ? price => {
+          if (chartDraft) pickChart(price, "limit");
+          else setLimit(price);
+          focusTicket();
+        } : undefined} />}
       </div>
     </div>
-    {signedIn && <Activity key={hash} product={product} />}
+    {signedIn && paper && <Activity key={hash} product={product} />}
   </div>;
 }
 
 export default function Terminal({ product }: { product: Product }) {
+  const { signedIn, portfolio } = useExchange();
+  const owner = signedIn && portfolio ? portfolio.user.id : "";
+  return <SessionDesk key={owner} owner={owner} product={product} />;
+}
+
+function SessionDesk({ owner, product }: { owner: string; product: Product }) {
+  const directory = useTradingAccount(owner);
   const t = useT();
   const symbol = useParams().symbol?.toUpperCase();
   const { snapshot, missingPair, marketFailed, refresh } = useExchange();
@@ -223,5 +243,6 @@ export default function Terminal({ product }: { product: Product }) {
   }
   if (!snapshot?.detail || !market || snapshot.detail.symbol !== symbol)
     return <Loading retry={marketFailed ? refresh : undefined} />;
-  return <Workspace key={symbol} product={product} market={market} snapshot={snapshot} detail={snapshot.detail} />;
+  return <Workspace key={JSON.stringify([symbol, product, directory.choice])} directory={directory}
+    product={product} market={market} snapshot={snapshot} detail={snapshot.detail} />;
 }

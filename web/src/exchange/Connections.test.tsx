@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter } from "react-router-dom";
 import { wallet } from "./fixtures.testdata";
 import { endpoint, orderValue, type Order, type Snapshot } from "./connectionOrders";
 import Connections from "./Connections";
@@ -34,8 +34,9 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function show() {
-  render(<QueryClientProvider client={cache}><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+function show(route = "/connections") {
+  render(<QueryClientProvider client={cache}><MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <Link to="/connections?venue=binance&symbol=ETHUSDT">ETH ticket</Link>
     <Connections />
   </MemoryRouter></QueryClientProvider>);
 }
@@ -49,6 +50,28 @@ async function preview() {
   fireEvent.click(button("核对模拟委托"));
   type("当前密码", "test-fixture-only");
 }
+
+it("drops the previous confirmation when navigation changes the selected market", async () => {
+  await preview();
+  fireEvent.click(screen.getByText("ETH ticket"));
+  expect(await screen.findByLabelText("数量 (ETH)")).toHaveValue("");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("takes only a supported market from the terminal and no draft terms", async () => {
+  show("/connections?venue=binance&symbol=ETHUSDT&quantity=2&price=3");
+  expect(await screen.findByLabelText("数量 (ETH)")).toHaveValue("");
+  expect(screen.getByLabelText("委托价格 (USDT)")).toHaveValue("");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("does not silently switch a stale market link to the first pair", async () => {
+  show("/connections?venue=binance&symbol=UNSUPPORTED");
+  await screen.findByText("Binance Spot Testnet");
+  expect(screen.queryByLabelText("数量 (BTC)")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
 
 it("filters configured symbols with venue rules while retaining old order display", async () => {
   const adapter = state.connections[0].adapter = {

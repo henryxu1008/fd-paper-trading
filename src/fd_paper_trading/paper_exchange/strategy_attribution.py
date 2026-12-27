@@ -5,7 +5,7 @@ from decimal import Decimal, localcontext
 from sqlalchemy import BigInteger, String, cast, select, tuple_
 
 from . import order_index
-from .matching import COPY_FILLS, PRICE_STEP
+from .ledger_facts import COPY_FILLS, PRICE_STEP
 from .models import Entry
 from .quant_models import Decision
 from .rules import ZERO, number

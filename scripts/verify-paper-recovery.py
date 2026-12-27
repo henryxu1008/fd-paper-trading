@@ -16,12 +16,15 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import httpx
-from exchange_resilience import burst_and_failover, elapsed, process_failover, rollback, unpack_previous
+from exchange_adjacent import adjacent_roundtrip
+from exchange_resilience import (
+    burst_and_failover, checkout_revision, elapsed, process_failover, rollback, unpack_previous,
+)
 from cryptography.fernet import Fernet
 from sqlalchemy import select, text
 
 from fd_paper_trading.api.app import create_app
-from fd_paper_trading.paper_exchange import order_history, venue_accounts, venue_book, venue_control, venue_orders, venue_statement
+from fd_paper_trading.paper_exchange import order_history, venue_accounts, venue_book, venue_config, venue_control, venue_orders, venue_statement
 from fd_paper_trading.paper_exchange.access import Recovery
 from fd_paper_trading.paper_exchange.authenticator import Authenticator
 from fd_paper_trading.paper_exchange.demo_records import DemoRun
@@ -35,18 +38,23 @@ from fd_paper_trading.persistence.models import ApiToken
 VENUE = "local_synthetic"
 
 
-def seed_external(session, uid, instance, now):
-    """Offline records only. No operator configuration, network client or actual grants."""
-    # Use the validated account schema so the drill follows changes to the
-    # execution policy. No daemon or connection is created from this fixture.
-    with patch.dict("os.environ", {
+def _fixture_account(uid):
+    # Never rewrite the process environment. Restoring empty variables via
+    # putenv on Windows can remove Git's empty config entries for child processes.
+    fixture = {
         "FD_DRILL_READ_KEY": "fixture-read", "FD_DRILL_READ_SECRET": "fixture-read-only",
         "FD_DRILL_WRITE_KEY": "fixture-write", "FD_DRILL_WRITE_SECRET": "fixture-write-only",
-    }):
-        account = venue_accounts.Account(
+    }
+    with patch.object(venue_config, "os", SimpleNamespace(getenv=fixture.get)):
+        return venue_config.Account(
             owner=uid, id="drill", venue="binance", uid="4242", read_env="FD_DRILL_READ",
             write_env="FD_DRILL_WRITE", max_order="100", max_daily="300", allow_auto=True, private_stream=True,
         )
+
+
+def seed_external(session, uid, instance, now):
+    """Offline records only. No operator configuration, network client or actual grants."""
+    account = _fixture_account(uid)
     assert account.can_write
     scope = dict(owner=uid, binding=account.binding)
     state = SimpleNamespace(exchange_instance=instance)
@@ -258,10 +266,17 @@ async def check_offline_guards(sandbox, url):
         await db.engine.dispose()
 
 
-def drill(directory, previous_release=False):
+def drill(directory, previous_release=False, adjacent_release=False):
+    if not __debug__:
+        raise RuntimeError("Recovery checks require Python assertions enabled")
+    revision = checkout_revision() if adjacent_release else None
     pin_local_docker()
     if previous_release:
         unpack_previous(directory)
+    report = dict(scope="offline", source=VENUE, version="6.0", at=int(time.time()))
+    if adjacent_release:
+        report["release"] = revision
+        report["adjacent"] = adjacent_roundtrip(directory / "adjacent")
     box = Fernet(Fernet.generate_key())
     factor_key = Fernet.generate_key()
     file = directory / "recovery.fdbackup"
@@ -269,8 +284,7 @@ def drill(directory, previous_release=False):
         switch_ms = asyncio.run(process_failover(directory, url, factor_key))
         external = asyncio.run(seed(url, factor_key))
         asyncio.run(check_offline_guards(sandbox, url))
-        report = dict(scope="offline", source=VENUE, version="5.5", at=int(time.time()),
-                      rollback=rollback(directory, url, factor_key, previous_release))
+        report["rollback"] = rollback(directory, url, factor_key, previous_release)
         backup_point = time.perf_counter()
         save(sandbox, file, box)
         must_reject(lambda: read(file, box, "public"))
@@ -365,17 +379,21 @@ def drill(directory, previous_release=False):
         sandbox.activate(legacy)
         assert sandbox.sql("SELECT to_regclass('exchange_venue_controls') IS NULL") == "t"
         assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
-        print("Recovery drill passed. Verified local and external records, revoked grants and retained database.")
-        return report
+    if adjacent_release and checkout_revision() != revision:
+        raise RuntimeError("Checkout changed during release checks")
+    print("Recovery drill passed. Verified local and external records, revoked grants and retained database.")
+    return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, help="Create an aggregate offline rehearsal JSON file")
     parser.add_argument("--previous-release", action="store_true", help="Smoke the pinned V5.1 Git revision")
+    parser.add_argument("--adjacent-release", action="store_true",
+                        help="Upgrade from V5.9, roll back and upgrade again")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        results = drill(Path(tmp), args.previous_release)
+        results = drill(Path(tmp), args.previous_release, args.adjacent_release)
     print(json.dumps(results))
     if args.report:
         with args.report.open("x", encoding="utf-8") as stream:

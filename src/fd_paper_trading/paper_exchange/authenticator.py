@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..auth.security import hash_api_token
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User

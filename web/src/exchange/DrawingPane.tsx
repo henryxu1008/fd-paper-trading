@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconChartDots, IconChevronDown, IconLine, IconList, IconMinus, IconTrash, IconArrowBackUp, IconX } from "@tabler/icons-react";
 import { ChartGroup, Pane } from "./ChartPane";
 import { maxDrawings, readDrawings, type Drawing, type Point, type Target } from "./chartDrawings";
@@ -7,15 +7,18 @@ import { useT } from "./language";
 import type { StudyLine } from "./indicators";
 import type { Detail, Market, OpenTrade, Protection } from "./types";
 import { amount } from "./format";
+import { workspaceText } from "./locales/workspace";
+import type { PickChart } from "./ticketDraft";
 import "./chartTools.css";
 
-type Tool = Drawing["kind"] | Target | "order";
+type Tool = Drawing["kind"] | Target | "order" | "stop";
 
-export function DrawingPane({ market, detail, group, lines, mode, scope, choose, positions }: {
+export function DrawingPane({ market, detail, group, lines, mode, scope, choose, positions, draftRevision }: {
   market: Market; detail: Detail; group: ChartGroup; lines: StudyLine[]; mode: "area" | "candles";
-  scope: string; choose?: (price: string) => void; positions: OpenTrade[];
+  scope: string; choose?: PickChart; positions: OpenTrade[]; draftRevision?: number;
 }) {
   const t = useT();
+  const w = workspaceText(t);
   const [drawings, setDrawings] = useState(() => readDrawings(scope));
   const [tool, setTool] = useState<Tool>();
   const [start, setStart] = useState<Point>();
@@ -63,10 +66,10 @@ export function DrawingPane({ market, detail, group, lines, mode, scope, choose,
     document.addEventListener("keydown", cancel, true);
     return () => document.removeEventListener("keydown", cancel, true);
   }, [tool]);
-  useEffect(() => {
-    // If the selected position settles, never carry an armed price picker over to another trade.
+  useLayoutEffect(() => {
+    // Disarm the picker on a new ticket or position without remounting the chart.
     reset();
-  }, [position?.id]);
+  }, [position?.id, draftRevision]);
 
   function change(target: Target, price: number) {
     reset();
@@ -74,8 +77,8 @@ export function DrawingPane({ market, detail, group, lines, mode, scope, choose,
   }
   function pick(point: Point) {
     if (!tool) return;
-    if (tool === "order") {
-      choose?.(point.price.toFixed(market.precision));
+    if (tool === "order" || tool === "stop") {
+      choose?.(point.price.toFixed(market.precision), tool === "stop" ? "stop" : "limit");
       reset();
     } else if (tool === "take_profit" || tool === "stop_loss") change(tool, point.price);
     else if (drawings.length >= maxDrawings) {
@@ -108,6 +111,7 @@ export function DrawingPane({ market, detail, group, lines, mode, scope, choose,
         </div>
       </details>
       {choose && <button className="order-picker" aria-pressed={tool === "order"} onClick={() => select("order")}>{labels.order}</button>}
+      {choose && <button aria-pressed={tool === "stop"} onClick={() => select("stop")}>{w("pick")}</button>}
     </div>
     {position && <div className="sketch-tools position-tools">
       <select aria-label={t("图表持仓", "Chart position")} value={position.id} onChange={e => setSelected(e.target.value)}>
@@ -120,6 +124,7 @@ export function DrawingPane({ market, detail, group, lines, mode, scope, choose,
     </div>}
     {(tool || error) && <div className="sketch-hint" role="status">
       {error || (tool === "order" ? t("点选价格填入限价，需在交易面板确认下单。", "Pick a limit price. Confirm the order in the ticket.") :
+        tool === "stop" ? w("choose") :
         tool === "trend" || tool === "fib" ? (start ? t("点选终点", "Pick the endpoint") : t("点选起点", "Pick the starting point")) :
           t("点选图表上的价格", "Pick a price on the chart"))}
       <button aria-label={t("取消选取", "Cancel selection")} onClick={reset}><IconX size={16} /></button>

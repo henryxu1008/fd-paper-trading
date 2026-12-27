@@ -9,7 +9,7 @@ import json
 from decimal import Decimal, localcontext
 from uuid import UUID
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..marketdata.provider import Bar
 from ..strategy.spec import TemplateSpec
 from . import plan_diagnostics, strategies

@@ -12,7 +12,7 @@ import httpx
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..marketdata.provider import Bar
 from .catalogue import DAY, PAIRS, TICK, TIMEFRAMES
 from .data_quality import gaps

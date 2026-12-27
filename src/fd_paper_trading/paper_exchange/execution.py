@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Literal, Protocol
 from uuid import UUID
 
-from ..api.errors import APIError
+from ..errors import APIError
 from .review import orders
 from .service import Exchange
 

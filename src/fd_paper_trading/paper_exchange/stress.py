@@ -3,7 +3,7 @@
 from collections import defaultdict
 from decimal import Decimal
 
-from ..api.errors import APIError
+from ..errors import APIError
 from . import risk, valuation
 from .catalogue import PAIRS
 from .rules import ZERO, cash, is_cross, number

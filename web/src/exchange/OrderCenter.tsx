@@ -47,6 +47,8 @@ function Center({ owner }: { owner: string }) {
     const account = params.get("account") ?? "", symbol = params.get("symbol") ?? "", q = params.get("q") ?? "";
     return {
       environment,
+      venue: environment !== "paper" && ["binance", "okx"].includes(params.get("venue") ?? "")
+        ? params.get("venue")! : undefined,
       account: environment === "live" && /^[a-z][a-z0-9_-]{0,31}$/.test(account) ? account : undefined,
       symbol: /^[A-Z0-9_.-]{1,16}$/.test(symbol) ? symbol : undefined, q: /^[A-Za-z0-9_.:-]{1,64}$/.test(q) ? q : undefined,
     };

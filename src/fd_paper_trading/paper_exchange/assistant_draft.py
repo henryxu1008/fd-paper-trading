@@ -3,7 +3,7 @@
 import re
 from decimal import ROUND_DOWN, Decimal
 
-from ..api.errors import APIError
+from ..errors import APIError
 from . import strategies
 from .catalogue import PAIRS, QUANTITY_STEP
 from .rules import number, spot_cost

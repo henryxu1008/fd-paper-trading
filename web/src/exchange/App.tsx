@@ -80,7 +80,7 @@ export default function ExchangeApp() {
               return <Route key={product} path={path}>
                 <Route index element={<Navigate to={product === "spot" ? "BTCUSDT" : "XAUUSD"} replace />} />
                 <Route path=":symbol" element={<Suspense fallback={<Loading />}>
-                  <Terminal key={product} product={product} />
+                  <Terminal product={product} />
                 </Suspense>} />
               </Route>;
             })}

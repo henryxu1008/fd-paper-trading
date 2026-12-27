@@ -89,7 +89,9 @@ jobs:
       - name: Set up Python
         run: uv python install 3.12
       - name: Sync dependencies
-        run: uv sync
+        run: uv sync --locked
+      - name: Enforce exchange module boundaries
+        run: uv run --locked lint-imports --no-cache importlinter.toml
       # The fixture refuses to skip when the compute plane is missing, so CI must
       # supply a runnable one: fd-quant's server entry point needs its optional
       # `server` extra (fastmcp), and the fixture prefers `<checkout>/.venv/bin/python`.
@@ -110,16 +112,20 @@ jobs:
       - name: Verify isolated exchange backup and restore
         run: |
           git fetch --no-tags --depth=1 origin 940205e2d1093bad5a8b625e175f2dd61c5d3e65
-          uv run python scripts/verify-paper-recovery.py --previous-release --report "$RUNNER_TEMP/exchange-drill.json"
+          git fetch --no-tags --depth=1 origin c77481809328879e9ec90728039b226a527ca7fc
+          uv run --locked python scripts/verify-paper-recovery.py --previous-release --adjacent-release --report "$RUNNER_TEMP/exchange-drill.json"
+      - name: Check ledger evidence and performance budgets
+        run: uv run --locked python scripts/check-exchange-load.py --drill "$RUNNER_TEMP/exchange-drill.json" --report "$RUNNER_TEMP/exchange-release.json"
       - name: Preserve aggregate offline measurements
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: exchange-drill-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/exchange-drill.json
+          path: |
+            ${{ runner.temp }}/exchange-drill.json
+            ${{ runner.temp }}/exchange-release.json
           if-no-files-found: error
           retention-days: 14
-      - name: Compare coalesced and direct market snapshots
-        run: uv run python scripts/check-exchange-load.py
       # Keep the optional framework out of the base suite and verify its sandbox node separately.
       - name: Build the optional NautilusTrader sandbox node
         run: uv run --locked --extra live pytest -ra tests/unit/test_live_runtime_nautilus.py

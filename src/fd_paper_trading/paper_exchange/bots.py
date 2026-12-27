@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ..api.errors import APIError
+from ..errors import APIError
 from ..strategy.templates import DcaEvaluator
 from .catalogue import PAIRS, QUANTITY_STEP, SPOT_FEE
 from .leaders import STEP
