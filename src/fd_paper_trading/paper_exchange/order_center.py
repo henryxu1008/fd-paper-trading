@@ -6,13 +6,14 @@ from uuid import UUID
 from sqlalchemy import String, and_, cast, func, or_, select, tuple_
 
 from ..errors import APIError
-from . import access, connections, execution_diagnostics, execution_quality, order_evidence, order_index, review, venue_book
+from . import (
+    access, demo_config, execution_diagnostics, execution_quality, order_evidence, order_index,
+    review, venue_bindings, venue_book,
+)
 from .catalogue import DAY, PAIRS
 from .ledger_facts import FILLS
-from .venue_amend import Amendment
-from .venue_control import VenueOrder
+from .venue_models import Amendment, VenueOrder
 from .venue_errors import VenueError
-from .venue_config import accounts
 
 PUBLIC = (
     "origin", "reference", "environment", "venue", "site", "account", "current_account",
@@ -23,15 +24,13 @@ PUBLIC = (
 
 def _directory(owner):
     try:
-        live = accounts(owner)
+        live = venue_bindings.bindings(owner)
     except VenueError:
         # Broken operator configuration cannot strand the paper ledger or
         # grant a lookup to a different live account.
         live = []
-    rows = [(False, a.binding, a.venue, a.site, a.id, a.has_reader) for a in live]
-    for venue in ("okx", "binance"):
-        if conn := connections._connection(owner, venue):
-            rows.append((True, conn.binding, venue, conn.client.adapter.site, None, True))
+    rows = [(False, *item) for item in live]
+    rows.extend((True, binding, venue, site, None, True) for binding, venue, site in demo_config.bindings(owner))
     return rows
 
 

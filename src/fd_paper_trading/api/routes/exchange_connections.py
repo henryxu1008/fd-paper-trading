@@ -7,9 +7,9 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ...paper_exchange import access, connections, demo_rehearsal
-from ...paper_exchange.execution import Venue, orders_for
+from ...paper_exchange.execution import orders_for
 from ...paper_exchange.service import Exchange
-from ...paper_exchange.venue_adapter import Symbol
+from ...paper_exchange.venue_adapter import Symbol, Venue
 from .exchange_security import DB, Owner, Verify, private
 from .paper_exchange import _exchange, _limit_orders
 

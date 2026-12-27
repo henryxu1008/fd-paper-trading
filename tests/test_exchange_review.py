@@ -97,6 +97,11 @@ async def test_partial_order_owns_cancel_and_preserves_the_original_size(venue):
     [cancelled] = (await report(v, "/orders"))["items"]
     assert cancelled["status"] == "CANCELLED" and cancelled["quantity"] == partial["quantity"]
     assert [e["kind"] for e in cancelled["entries"]] == ["HOLD", "BUY", "CANCEL"]
+    # Order grouping and wallet history must project identical execution facts,
+    # including the child fill and the original residual after cancellation.
+    history = (await wallet(v))["history"]["entries"]
+    assert cancelled["entries"] == list(reversed(history[:3]))
+    assert cancelled["entries"][1] == partial["entries"][1]
     assert (await report(v, "/review"))["summary"]["fills"] == 1
 
 

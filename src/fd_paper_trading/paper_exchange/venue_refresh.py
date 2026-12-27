@@ -1,36 +1,30 @@
 """Credential-free subscription identities and read-only reconciliation of account notifications."""
 from dataclasses import dataclass
-from uuid import UUID
 
 from sqlalchemy import select
 
 from ..errors import APIError
 from ..persistence.models import User
 from . import access, connections, venue_accounts, vault_runtime as vault
-from .execution import TERMINAL
-from .venue_adapter import Adapter
-from .venue_client_transport import VenueError, require
-from .venue_config import configured_accounts
-from .venue_control import VenueOrder, guard_identity, scoped
+from .demo_records import SandboxOrder
+from .order_receipts import TERMINAL
+from .venue_config import accounts, configured_accounts
+from .venue_control import guard_identity
+from .venue_errors import VenueError, require
 from .venue_linked import outstanding
+from .venue_models import VenueOrder, scoped
 from .venue_orders import manage
+from .venue_snapshots import latest
 from .venue_socket import Observation
+from .venue_subscription import Subscription
 
 
 @dataclass(frozen=True, repr=False)
-class Source:
-    owner: UUID
-    binding: str
-    adapter: Adapter
-    read_key: str
-
-    @classmethod
-    def live(cls, account):
-        return cls(account.owner, account.binding, account.adapter, account.key_id())
-
-    @classmethod
-    def sandbox(cls, owner, conn):
-        return cls(owner, conn.binding, conn.client.adapter, conn.client.stream_key())
+class Source(Subscription):
+    """Reconciliation worker for one immutable subscription identity."""
+    @property
+    def subscription(self):
+        return Subscription(self.owner, self.binding, self.adapter, self.read_key)
 
     def resolve(self):
         if self.adapter.demo:
@@ -38,7 +32,7 @@ class Source:
             conn = connections._connection(self.owner, venue)
             require(conn and conn.private_stream and Source.sandbox(self.owner, conn) == self, "configuration")
             return conn.client
-        for a in venue_accounts.accounts(self.owner):
+        for a in accounts(self.owner):
             if a.private_stream and Source.live(a) == self:
                 return a
         raise VenueError("configuration")
@@ -70,7 +64,7 @@ class Source:
             # Follow the same original-ID and revision checks as manual lookup.
             settled = not orders or await self._orders(db, state, target)
             await venue_accounts.sync(db, target, expected=pending)
-            snapshot = await venue_accounts.latest(db, target)
+            snapshot = await latest(db, target)
             return (settled and snapshot and snapshot.get("complete") and snapshot.get("matched")
                     and await self._confirmed(db, pending))
 
@@ -79,7 +73,7 @@ class Source:
             return True
         ids = [p.order_id for p in pending]
         if self.adapter.demo:
-            model = connections.SandboxOrder
+            model = SandboxOrder
             rows = await db.scalars(select(model).where(
                 model.user_id == self.owner, model.binding == self.binding, model.venue == self.adapter.venue,
                 model.venue_order_id.in_(ids),
@@ -112,7 +106,7 @@ class Source:
         return settled
 
     async def _demo_orders(self, db, state):
-        model = connections.SandboxOrder
+        model = SandboxOrder
         ids = list(await db.scalars(select(model.request_id).where(
             model.user_id == self.owner, model.binding == self.binding, model.venue == self.adapter.venue,
             model.status.not_in(TERMINAL),

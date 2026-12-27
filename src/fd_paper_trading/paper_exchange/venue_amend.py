@@ -1,45 +1,13 @@
 """Crash-safe amendments to a single manual, ordinary spot limit."""
 from decimal import Decimal, localcontext
-from uuid import UUID
 
-from sqlalchemy import BigInteger, ForeignKey, Index, String
-from sqlalchemy.orm import Mapped, mapped_column
-
-from ..persistence.base import ExchangeBase
-from ..persistence.models import JSONB, User
 from . import access, venue_native, venue_risk
-from .execution import TERMINAL, merge_receipt
-from .venue_client_transport import require
-from .venue_control import Control, VenueOrder, armed, guard_identity, ready, require_fresh_stream, verify
-from .venue_native_wire import LimitReport
+from .venue_amendment import candidate, pending
+from .venue_control import armed, guard_identity, ready, relock, require_fresh_stream, verify
+from .venue_errors import require
+from .venue_models import Amendment, Control, VenueOrder
+from .venue_orders import transmit
 from .venue_terms import amount, instrument, same_terms, valuation
-
-
-class Amendment(ExchangeBase):
-    __tablename__ = "exchange_venue_amendments"
-    __table_args__ = (Index("ix_venue_amendment_history", "owner", "target", "revision"),)
-
-    owner: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
-    request_id: Mapped[UUID] = mapped_column(primary_key=True)
-    target: Mapped[UUID]
-    revision: Mapped[int] = mapped_column(BigInteger)
-    previous: Mapped[dict] = mapped_column(JSONB)
-    proposed: Mapped[dict] = mapped_column(JSONB)
-    at: Mapped[int] = mapped_column(BigInteger)
-    status: Mapped[str] = mapped_column(String(16))
-    resolved_at: Mapped[int | None] = mapped_column(BigInteger)
-
-    def public(self):
-        return dict(request_id=self.request_id, previous=self.previous, proposed=self.proposed, at=self.at,
-                    status=self.status, resolved_at=self.resolved_at)
-
-
-def pending(order):
-    return (order.routing or {}).get("pending")
-
-
-def candidate(order, params):
-    return dict(order.fields, price=params["price"], quantity=params["quantity"])
 
 
 def _check(order, account, revision, params, snapshot):
@@ -68,8 +36,6 @@ def _check(order, account, revision, params, snapshot):
 
 
 async def submit(db, state, account, target, request_id, revision, params, session_id):
-    from .venue_orders import relock, transmit
-
     require(session_id, "permissions")
     epoch = None
     for step in range(2):
@@ -105,51 +71,3 @@ async def submit(db, state, account, target, request_id, revision, params, sessi
                      previous=previous, proposed=params, at=access.now(), status="pending"))
     order.routing = {**(order.routing or {}), "pending": dict(params, request_id=str(request_id))}
     await transmit(db, state, account, order, client, "amend", epoch=epoch, session_id=session_id)
-
-
-async def send(client, order):
-    update = pending(order)
-    return await client.amend(order.client_id, order.venue_order_id, UUID(update["request_id"]).hex,
-                              candidate(order, update), order.fields)
-
-
-async def _attempt(db, order):
-    update = pending(order)
-    require(update, "conflict")
-    attempt = await db.get(Amendment, (order.owner, UUID(update["request_id"])), with_for_update=True)
-    require(attempt and attempt.status == "pending" and attempt.target == order.request_id, "conflict")
-    return attempt
-
-
-async def not_sent(db, order):
-    """Resolve only a local refusal. A failed read after a write must remain pending."""
-    attempt = await _attempt(db, order)
-    attempt.status, attempt.resolved_at = "not_sent", access.now()
-    order.routing = {key: value for key, value in order.routing.items() if key != "pending"} or None
-
-
-async def settle(db, order, reply: LimitReport):
-    """Only an observed effective size or a terminal original can resolve an ambiguous amendment."""
-    route = dict(order.routing)
-    attempt = await _attempt(db, order)
-    require(isinstance(reply, LimitReport), "unconfirmed")
-
-    def matches(terms):
-        return Decimal(reply.price) == Decimal(terms["price"]) and Decimal(reply.quantity) == Decimal(terms["quantity"])
-
-    applied = matches(attempt.proposed)
-    require(applied or matches(attempt.previous), "unconfirmed")
-    # Validate the fill and original native ID before changing either the
-    # effective terms or the amendment journal.
-    merge_receipt(order, reply.order, reply.quantity)
-    if not applied and order.status not in TERMINAL:
-        order.status = "unknown"
-        return
-    if applied:
-        route.setdefault("original", order.fields)
-        order.fields = candidate(order, attempt.proposed)
-        route["amended"] = True
-    del route["pending"]
-    order.routing = route or None
-    attempt.status = "confirmed" if applied else "superseded"
-    attempt.resolved_at = access.now()

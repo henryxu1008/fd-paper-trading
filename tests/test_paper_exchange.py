@@ -23,23 +23,24 @@ BASE = "/api/v1/exchange"
 
 
 @pytest.mark.parametrize("leader", [True, False], ids=["client-disconnect", "scheduler-lock-lost"])
-async def test_stream_stops_on_disconnect_or_lost_scheduler_lock(monkeypatch, leader):
+async def test_stream_stops_on_disconnect_or_lost_scheduler_lock(leader):
     from unittest.mock import AsyncMock
 
     from starlette.websockets import WebSocket
 
     from fd_paper_trading.api.routes import paper_exchange
+    from fd_paper_trading.paper_exchange.feed import MarketSnapshot
 
     # Some transports accept buffered sends even after the disconnect event.
-    updates = AsyncMock(side_effect=[{"time": NOW}, AssertionError("refreshed a closed subscription")])
-    monkeypatch.setattr(paper_exchange, "_snapshot", updates)
+    updates = AsyncMock(side_effect=[MarketSnapshot({"time": NOW}), AssertionError("refreshed a closed subscription")])
     receive = AsyncMock(side_effect=[
         {"type": "websocket.connect"},
         {"type": "websocket.receive", "text": '{"type":"subscribe"}'},
         {"type": "websocket.disconnect", "code": 1001},
     ])
     send = AsyncMock()
-    state = SimpleNamespace(exchange_runtime=SimpleNamespace(scheduler=object(), leader=leader))
+    state = SimpleNamespace(exchange_runtime=SimpleNamespace(scheduler=object(), leader=leader),
+                            exchange_feed=SimpleNamespace(market_snapshot=updates), exchange_clock=lambda: NOW)
     socket = WebSocket({"type": "websocket", "app": SimpleNamespace(state=state)}, receive, send)
     await paper_exchange.stream(socket)
     assert send.await_count == 2

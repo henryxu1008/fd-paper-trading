@@ -9,11 +9,14 @@ from . import access, recovery_hold, venue_accounts, venue_linked, venue_risk, v
 from .models import CopyPlan, Wallet
 from .strategy_decisions import approved_definition, release
 from .venue_adapter import DEFAULT_SPOT
-from .venue_client_transport import VenueError, require
 from .venue_config import configured_accounts
+from .venue_control import MAX_AGE, armed, fresh, ready, set_control
+from .venue_errors import VenueError, require
 from .venue_inventory import inventory
-from .venue_control import MAX_AGE, Control, Plan, VenueAudit, VenueOrder, armed, audit, fresh, ready, scoped
+from .venue_models import Control, Plan, VenueAudit, VenueOrder, audit, scoped
 from .venue_orders import drain, manage, release_unsent, submit
+from .venue_snapshots import latest
+from .venue_subscription import live_status
 
 
 async def last_blocks(db, account, paused_ids):
@@ -109,7 +112,7 @@ async def _process(db, state, a, pid, grant_id):
     await submit(db, state, a, uuid5(pid, str(entry.sequence)), fields, plan_id=pid, sequence=entry.sequence)
     # An immediate fill invalidates the balance of this member. Let the next
     # sweep reconcile it before admitting another grant against the same funds.
-    return not fresh(await venue_accounts.latest(db, a))
+    return not fresh(await latest(db, a))
 
 
 async def _maintain(db, state, a):
@@ -121,7 +124,6 @@ async def _maintain(db, state, a):
         return 0, ()
     if ctl.halted or state.settings.live_kill_switch:
         if not ctl.halted:
-            from .venue_control import set_control
             await set_control(db, state, a, False)
         return await drain(db, state, a), ()
     if not user.is_active:
@@ -152,11 +154,9 @@ async def _refresh_member(db, state, a):
         return False
     if a.private_stream:
         # The stream worker owns both refreshes and receipt reconciliation.
-        from .venue_streams import live_status
-
         if live_status(state, a)["phase"] != "live":
             return False
-    snapshot = await venue_accounts.latest(db, a)
+    snapshot = await latest(db, a)
     if snapshot and "syncing" in snapshot.get("changes", ()):
         return False
     if a.private_stream:
@@ -165,7 +165,7 @@ async def _refresh_member(db, state, a):
     changes = (snapshot or {}).get("changes", ())
     if not snapshot or age >= MAX_AGE // 2 or "sync_failed" in changes or "resync_fill" in changes:
         await venue_accounts.sync(db, a)
-        snapshot = await venue_accounts.latest(db, a)
+        snapshot = await latest(db, a)
     # Catch-up can commit a valid prefix without reaching the latest balance.
     # A real discrepancy still goes through the plan's normal blocking checks.
     return bool(snapshot and snapshot.get("changes") != ["incomplete"])

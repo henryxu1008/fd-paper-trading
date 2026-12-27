@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from ...paper_exchange.accounting import Accounting, statements
 from ...paper_exchange.models import Entry, Trade
-from ...paper_exchange.portfolio import entry_record
+from ...paper_exchange.ledger_projection import entry_record
 from ..errors import APIError
 from .exchange_security import private
 from .exchange_strategies import Venue

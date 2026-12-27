@@ -17,10 +17,13 @@ from .tape import Frame, after_close, close_wait
 
 
 
+def active_query(owner):
+    return select(CopyPlan).where(CopyPlan.user_id == owner, CopyPlan.status != "STOPPED")
+
+
 async def active(exchange: AccountContext) -> list[CopyPlan]:
     return list(await exchange.session.scalars(
-        select(CopyPlan).where(CopyPlan.user_id == exchange.user_id, CopyPlan.status != "STOPPED")
-        .order_by(CopyPlan.started_at, CopyPlan.leader)
+        active_query(exchange.user_id).order_by(CopyPlan.started_at, CopyPlan.leader)
     ))
 
 

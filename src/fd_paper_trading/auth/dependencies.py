@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload, raiseload
 from starlette.requests import HTTPConnection
 
 from ..config import get_settings
@@ -82,6 +83,9 @@ async def user_from_jwt(session: AsyncSession, token: str, connection: HTTPConne
         if not await valid(session, instance, user_id, sid, touch=True):
             return None
         connection.state.exchange_session_id = sid
+        # Local exchange HTTP and WebSocket requests need group limits, but
+        # never the user's classic accounts, strategies or API token collection.
+        return await session.get(User, user_id, options=[joinedload(User.group), raiseload("*")])
     return await UserRepository(session).get_by_id(user_id)
 
 

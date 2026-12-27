@@ -12,16 +12,17 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import func, or_, select, text
 
-from . import access, venue_accounts
-from .execution import TERMINAL
+from . import access
+from .order_receipts import TERMINAL
 from .portfolio_risk import CENT_FRACTION, ZERO, Limits, Portfolio
 from .quant_models import PortfolioPolicy
-from .venue_accounts import VenueEvent, VenueSnapshot
 from .venue_book import money
-from .venue_client_transport import VenueError, require
-from .venue_control import (
-    MAX_AGE, UNCERTAIN, Control, Plan, VenueOrder, armed, audit, fresh, permit, require_fresh_stream, revoke_authorizations,
-)
+from .venue_config import accounts
+from .venue_control import MAX_AGE, UNCERTAIN, armed, fresh, permit, require_fresh_stream, revoke_authorizations
+from .venue_errors import VenueError, require
+from .venue_models import Control, Plan, VenueOrder, audit
+from .venue_snapshots import VenueEvent, VenueSnapshot, snapshot_view, unresolved as imported_unresolved
+from .venue_subscription import live_status
 
 # A single bad sample already closes admission. Sustained failure requires
 # owner review even after connectivity returns.
@@ -44,7 +45,7 @@ class Admission:
         now = access.now()
         require(now // 86400 == self.day and (created_at is None or created_at // 86400 == self.day), "stale")
         require(all(0 <= now - stamp <= MAX_AGE for stamp in self.timestamps), "stale")
-        active = members(venue_accounts.accounts(self.owner))
+        active = members(accounts(self.owner))
         require(self.permits == {key: permit(state, a) for key, a in active.items()}, "conflict")
         for a in active.values():
             require_fresh_stream(state, a)
@@ -99,7 +100,7 @@ async def _commitments(db, uid, bindings, book, dispatch):
     # Include orders created outside this application. Only a scoped native
     # order number or an already verified import link can suppress a duplicate.
     pending = select(VenueEvent.binding, VenueEvent.data).where(
-        VenueEvent.user_id == uid, VenueEvent.binding.in_(bindings), venue_accounts._unresolved(),
+        VenueEvent.user_id == uid, VenueEvent.binding.in_(bindings), imported_unresolved(),
     )
     for binding, event in await db.execute(pending):
         local = originals.get(_key(binding, event, event["id"]))
@@ -142,17 +143,16 @@ async def _marks(db, uid, bindings, book, state=None):
         VenueSnapshot.user_id == uid, VenueSnapshot.binding.in_(bindings),
     ).execution_options(populate_existing=True))}
     for binding, a in bindings.items():
-        snapshot = venue_accounts.snapshot_view(a, rows.get(binding))
+        snapshot = snapshot_view(a, rows.get(binding))
         book.mark(binding, snapshot, current=fresh(snapshot))
         if state and a.private_stream:
-            from .venue_streams import live_status
             if live_status(state, a)["phase"] != "live":
                 book.reasons.add("stale")
     return sorted((key, row.revision, row.synced_at or 0) for key, row in rows.items())
 
 
 async def assess(db, state, uid, *, configured=None, dispatch=(), ignore_plan=None):
-    bindings = members(venue_accounts.accounts(uid) if configured is None else configured)
+    bindings = members(accounts(uid) if configured is None else configured)
     policy = await db.get(PortfolioPolicy, uid, populate_existing=True)
     cap = Limits.model_validate(policy.limits) if policy else None
     with localcontext() as ctx:
@@ -229,7 +229,7 @@ async def observe(db, account, *, outcome: Literal["fault", "progress", "current
     else:
         counts.pop(account.binding, None)
     if outcome == "current":
-        bindings = members(venue_accounts.accounts(account.owner))
+        bindings = members(accounts(account.owner))
         if sorted(bindings) == policy.members:
             with localcontext() as ctx:
                 ctx.prec = 110
@@ -249,7 +249,7 @@ async def unresolved(db, account):
 
 
 async def configure(db, state, uid, payload):
-    configured = venue_accounts.accounts(uid)
+    configured = accounts(uid)
     bindings = members(configured)
     book, _, policy, review, scope = await assess(db, state, uid, configured=configured)
     require(review == payload.review_id, "conflict")

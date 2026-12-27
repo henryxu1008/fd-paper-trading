@@ -3,55 +3,18 @@ from bisect import bisect_left
 from datetime import UTC, datetime
 from decimal import Decimal
 from itertools import pairwise
-from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, ForeignKey, Index, String, select
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import select
 
-from ..persistence.base import ExchangeBase
-from ..persistence.models import JSONB, User
+from .venue_models import VenueDay, VenuePosting
 from . import venue_book as book
-from .venue_client_transport import VenueError
+from .order_index import receipt_gap
+from .venue_errors import VenueError
+from .venue_snapshots import anchor_partial_orders
 
 DAY = 86_400
 PENDING = -1
 OPENING = -2
-
-
-class VenueDay(ExchangeBase):
-    __tablename__ = "exchange_venue_days"
-
-    owner: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
-    binding: Mapped[str] = mapped_column(String(64), primary_key=True)
-    day: Mapped[int] = mapped_column(primary_key=True)
-    reference: Mapped[UUID] = mapped_column(default=uuid4, unique=True)
-    opened_at: Mapped[int] = mapped_column(BigInteger)
-    through: Mapped[int] = mapped_column(BigInteger)
-    observed_from: Mapped[int | None] = mapped_column(BigInteger)
-    cash_through: Mapped[int | None] = mapped_column(BigInteger)
-    opening: Mapped[dict] = mapped_column(JSONB)
-    boundary: Mapped[dict | None] = mapped_column(JSONB)
-    closing: Mapped[dict] = mapped_column(JSONB)
-    lines: Mapped[list] = mapped_column(JSONB)
-    points: Mapped[list] = mapped_column(JSONB)
-    gaps: Mapped[list] = mapped_column(JSONB, default=list)
-    count: Mapped[int]
-    blocked: Mapped[bool]
-    issues: Mapped[list] = mapped_column(JSONB)
-    ticket_id: Mapped[int | None]
-
-
-class VenuePosting(ExchangeBase):
-    __tablename__ = "exchange_venue_postings"
-    __table_args__ = (Index("ix_venue_posting_day", "owner", "binding", "day", "at", "event_key"),)
-
-    owner: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
-    binding: Mapped[str] = mapped_column(String(64), primary_key=True)
-    event_key: Mapped[str] = mapped_column(String(112), primary_key=True)
-    at: Mapped[int] = mapped_column(BigInteger)
-    # NULL = included in the opening. Negative values await settlement evidence.
-    day: Mapped[int | None]
-    data: Mapped[dict] = mapped_column(JSONB)
 
 
 def _query(model, account):
@@ -328,9 +291,6 @@ async def _sum(db, account, day, previous, observed_from, cash_through):
 async def reconcile(db, account, previous, data, accepted, movements, observed_at, changes, *,
                     observed_from=None, cash_through=None):
     """A fresh balance can never replace the opening of an unresolved statement."""
-    from .order_index import receipt_gap
-    from .venue_accounts import anchor_partial_orders
-
     days = _query(VenueDay, account)
     first = await db.scalar(days.order_by(VenueDay.day).limit(1))
     latest = await db.scalar(days.order_by(VenueDay.day.desc()).limit(1)) if first else None

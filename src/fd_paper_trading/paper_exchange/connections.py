@@ -1,61 +1,22 @@
 """Owner-bound, durable orders on third-party spot simulation accounts only."""
 
 import hashlib
-import os
 from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column
 
 from ..errors import APIError
-from ..persistence.base import ExchangeBase
-from ..persistence.models import User
-from . import access, order_history, vault_runtime as vault
-from .demo_records import DemoRun, latest
-from .venue_adapter import Adapter, Site
-from .venue_profile import credentials
-from .vault_store import VaultError
-from .execution import TERMINAL, Venue, merge_receipt
+from . import access, demo_config, order_history, vault_runtime as vault
+from .demo_records import DemoRun, SandboxOrder, latest, public_orders
+from .order_receipts import TERMINAL, merge_receipt
 from .sandbox import Sandbox, SandboxError, sandbox_adapter
+from .vault_store import VaultError
+from .venue_adapter import Adapter, Site, Venue
+from .venue_subscription import sandbox_status
 
 Operation = Literal["place", "fetch", "cancel"]
-
-
-class SandboxOrder(ExchangeBase):
-    __tablename__ = "exchange_sandbox_orders"
-    __table_args__ = (
-        CheckConstraint("venue IN ('binance','okx')"),
-        CheckConstraint("status IN ('submitting','unknown','open','partial','cancel_pending',"
-                        "'canceled','filled','rejected')"),
-        Index("ix_exchange_sandbox_owner_time", "user_id", "created_at"),
-    )
-
-    user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
-    request_id: Mapped[UUID] = mapped_column(primary_key=True)
-    venue: Mapped[str] = mapped_column(String(8))
-    binding: Mapped[str] = mapped_column(String(64))
-    client_id: Mapped[str] = mapped_column(String(32), unique=True)
-    venue_order_id: Mapped[str | None] = mapped_column(String(64))
-    symbol: Mapped[str] = mapped_column(String(12))
-    side: Mapped[str] = mapped_column(String(4))
-    quantity: Mapped[str] = mapped_column(String(19))
-    price: Mapped[str] = mapped_column(String(19))
-    filled: Mapped[str | None] = mapped_column(String(40))
-    status: Mapped[str] = mapped_column(String(16))
-    created_at: Mapped[int] = mapped_column(BigInteger)
-    updated_at: Mapped[int] = mapped_column(BigInteger)
-    # A late response may not overwrite a newer reconciliation after a restart.
-    revision: Mapped[int] = mapped_column(BigInteger, default=0)
-    busy_until: Mapped[int | None] = mapped_column(BigInteger)
-
-    def public(self) -> dict:
-        return {name: getattr(self, name) for name in (
-            "request_id", "venue", "client_id", "venue_order_id", "symbol", "side",
-            "quantity", "price", "filled", "status", "created_at", "updated_at",
-        )}
 
 
 @dataclass(frozen=True, repr=False)
@@ -77,31 +38,14 @@ def demo_adapter(uid, venue):
 
 
 def _connection(uid: UUID, venue: Venue) -> Connection | None:
-    prefix = f"FD_SANDBOX_{venue.upper()}_"
-    try:
-        if vault.enabled():
-            item = vault.demo(uid, venue)
-            if not item or not item.values:
-                return None
-            client = Sandbox(venue, *item.values[0], adapter=item.profile.adapter, generation=item.generation)
-            key = item.values[0][0]
-            stream = item.profile.private_stream
-        else:
-            if os.getenv(prefix + "OWNER") != str(uid):
-                return None
-            fields = ["KEY", "SECRET"] + (["PASSPHRASE"] if venue == "okx" else [])
-            parts = credentials(venue, [os.getenv(prefix + name, "") for name in fields])
-            if not parts:
-                return None
-            key = parts[0]
-            client = Sandbox(venue, *parts)
-            stream = os.getenv(prefix + "STREAM") == "1"
-    except (SandboxError, VaultError):
+    account = demo_config.resolve(uid, venue)
+    if not account:
         return None
-    # Preserve legacy Global and Binance bindings so outstanding orders remain
-    # recoverable. A regional credential must never manage another site's order.
-    identity = key if client.site in (None, Site.GLOBAL) else f"okx-demo:{client.site}\0{key}"
-    return Connection(client, hashlib.sha256(identity.encode()).hexdigest(), os.getenv(prefix + "ENABLED") == "1", stream)
+    try:
+        client = Sandbox(venue, *account.values, adapter=account.adapter, generation=account.generation)
+    except SandboxError:
+        return None
+    return Connection(client, account.binding, account.enabled, account.private_stream)
 
 
 def _require(uid: UUID, venue: Venue) -> Connection:
@@ -136,8 +80,6 @@ def _failure(code: str | None) -> APIError:
 
 
 async def overview(db: AsyncSession, uid: UUID, state=None) -> dict:
-    from .venue_streams import sandbox_status
-
     connections = []
     for venue in ("binance", "okx"):
         conn = _connection(uid, venue)
@@ -154,16 +96,10 @@ async def overview(db: AsyncSession, uid: UUID, state=None) -> dict:
         connections.append({"venue": venue, "configured": bool(conn), "enabled": bool(conn and conn.enabled),
                             "review_id": review_id(state, uid, conn) if conn and state else None,
                             "adapter": adapter, "credential": status, "stream": sandbox_status(state, uid, conn)})
-    # Never page an outstanding order out of reach of the cancel control.
-    query = select(SandboxOrder).where(SandboxOrder.user_id == uid).order_by(
-        SandboxOrder.created_at.desc(), SandboxOrder.request_id.desc()
-    )
-    active = await db.scalars(query.where(SandboxOrder.status.not_in(TERMINAL)))
-    recent = await db.scalars(query.where(SandboxOrder.status.in_(TERMINAL)).limit(30))
     site = next((c["adapter"]["site"] for c in connections if c["venue"] == "okx" and c["adapter"]), None)
     return {"owner_id": uid, "connections": connections, "okx_site": site,
             "public_quotes": bool(state and state.public_quotes),
-            "orders": [row.public() for row in (*active, *recent)],
+            "orders": await public_orders(db, uid),
             "okx_rehearsal": await latest(db, uid)}
 
 

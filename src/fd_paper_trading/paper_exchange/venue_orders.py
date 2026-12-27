@@ -4,15 +4,19 @@ from uuid import UUID, uuid5
 
 from sqlalchemy import String, cast, func, select
 
-from . import access, order_history, recovery_hold, venue_accounts, venue_amend, venue_linked, venue_native, venue_risk, venue_signals
-from .execution import TERMINAL, merge_receipt
-from .venue_client_transport import GrantExpired, VenueError, require
-from .venue_inventory import inventory
-from .venue_terms import amount, instrument, same_terms, valuation
-from .venue_control import (
-    DENIED, Control, Plan, VenueOrder, armed, audit, execution_enabled, guard_identity, invalidate_access,
-    fresh, operator, permit, ready, require_fresh_stream, scoped, target, verify,
+from . import (
+    access, order_history, venue_amendment, venue_lifecycle, venue_linked, venue_native, venue_risk, venue_signals,
 )
+from .order_receipts import TERMINAL
+from .venue_control import (
+    armed, execution_enabled, fresh, guard_identity, invalidate_access, operator, permit, ready,
+    relock, require_fresh_stream, target, verify,
+)
+from .venue_errors import DENIED, GrantExpired, VenueError, require
+from .venue_inventory import inventory
+from .venue_models import Amendment, Control, Plan, VenueOrder, audit, scoped
+from .venue_snapshots import latest
+from .venue_terms import amount, instrument, same_terms, valuation
 
 
 async def reserve(db, state, a, fields, snapshot, plan):
@@ -54,27 +58,10 @@ async def release_unsent(db, a, plan_id, *, request_id=None):
         audit(db, a, "plan_release", order.request_id)
 
 
-async def relock(db, state, a, session_id, *, managing=False):
-    # A remote permission lookup may have taken seconds. Recheck revocation,
-    # configuration, account activation and the caller after reacquiring the lock.
-    user = await access.locked_user(db, a.owner)
-    require(user, "disabled")
-    if not user.is_active:
-        # A frozen login must not prevent a previously requested emergency
-        # stop. Only the elected worker can finish that specific operation.
-        ctl = await db.get(Control, (a.owner, a.binding), populate_existing=True)
-        require(managing and session_id is None and ctl and ctl.halted, "disabled")
-    if session_id is not None:
-        require(await access.valid(db, state.exchange_instance, a.owner, session_id), "disabled")
-    else:
-        require(state.exchange_runtime.leader, "disabled")
-    require(permit(state, target(a.owner, a.id)) == permit(state, a), "conflict")
-
-
 async def duplicate(db, a, rid, fields, plan_id):
     order = await db.get(VenueOrder, (a.owner, rid))
     if not order:
-        require(not await db.get(venue_amend.Amendment, (a.owner, rid)), "conflict")
+        require(not await db.get(Amendment, (a.owner, rid)), "conflict")
         return False
     route = order.routing or {}
     require(not (route.get("peer") and route.get("member") == "stop_loss"), "conflict")
@@ -139,7 +126,7 @@ async def manage(db, state, a, rid: UUID, *, cancel=False, session_id=None):
     require(order.busy_until <= access.now(), "busy")
     revision = order.revision
     identified = order.venue_order_id or (order.routing or {}).get("group_id")
-    cancelable = ("open", "partial", "unknown") if venue_amend.pending(order) else ("open", "partial")
+    cancelable = ("open", "partial", "unknown") if venue_amendment.pending(order) else ("open", "partial")
     require(not cancel or identified and order.status in cancelable, "unconfirmed")
     require(not cancel or execution_enabled(state), "disabled")
     await db.commit()
@@ -173,7 +160,7 @@ async def _dispatch_check(db, state, a, order, epoch, session_id):
     # reduce-only path, which intentionally omits new-risk admission.
     require(not order.plan_id or not order.fields["reduce_only"], "conflict")
     if not order.fields["reduce_only"]:
-        snapshot = await venue_accounts.latest(db, a)
+        snapshot = await latest(db, a)
         require(fresh(snapshot), "stale")
         if order.plan_id:
             signal = await venue_signals.dispatch_signal(db, a, ctl, order, snapshot)
@@ -185,30 +172,39 @@ async def _dispatch_check(db, state, a, order, epoch, session_id):
     require(operator(state) and order.busy_until > access.now(), "disabled")
     if not order.fields["reduce_only"]:
         # An amendment retains the original order's daily charge.
-        admission.verify(state, created_at=None if venue_amend.pending(order) else order.created_at)
+        admission.verify(state, created_at=None if venue_amendment.pending(order) else order.created_at)
     return signal
+
+
+def _request(client, operation, order, peer):
+    """Build exactly one client call without yielding after the final dispatch check."""
+    if operation == "place":
+        return client.place(order.client_id, order.fields)
+    if operation == "amend":
+        update = venue_amendment.pending(order)
+        return client.amend(order.client_id, order.venue_order_id, UUID(update["request_id"]).hex,
+                            venue_amendment.candidate(order, update), order.fields)
+    if operation == "fetch" and venue_amendment.pending(order):
+        return client.amendment_status(order.fields, order.venue_order_id)
+    if "native" in order.fields:
+        route = order.routing or {}
+        original = route.get("original", order.fields)
+        return client.manage_native(
+            operation, order.client_id, dict(original, created_at=order.created_at),
+            oid=order.venue_order_id, group=route.get("group_id"),
+            peer=peer.venue_order_id if peer else None, member=route.get("member"),
+        )
+    args = (order.client_id, order.fields["product"], order.fields["symbol"], order.venue_order_id)
+    if operation == "cancel":
+        return client.cancel(*args)
+    return client.fetch(*args, expected={**order.fields, "created_at": order.created_at})
 
 
 async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=None, session_id=None):
     runtime = state.exchange_runtime
     lease = runtime.lease
     rows = (order, peer) if peer else (order,)
-    initial = {row.request_id: row.status for row in rows}
-    revisions, before = {}, {}
-    for row in rows:
-        row.busy_until = access.now() + 45
-        reviewed = row.terms_version
-        row.revision = (row.revision or 0) + 1
-        row.review_revision = reviewed if operation == "fetch" and reviewed else row.revision
-        revisions[row.request_id] = row.revision
-        audit(db, a, operation, row.request_id)
-        if operation != "fetch" and row.status not in TERMINAL:
-            if operation == "cancel":
-                row.status = "cancel_pending"
-            elif operation == "amend":
-                row.status = "unknown"
-            order_history.record(db, row, a.adapter, operation + "_intent", a.id)
-        before[row.request_id] = order_history.state_of(row)
+    attempts = venue_lifecycle.stage(db, a, operation, rows)
     await db.commit()
     error = None
     reply = None
@@ -224,23 +220,12 @@ async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=N
         require(permit(state, target(a.owner, a.id)) == permit(state, a), "conflict")
         require(not runtime.retired and runtime.lease == lease and (not runtime.scheduler or runtime.leader), "disabled")
         # Reading the final configuration can cross a clock boundary too.
-        # No further lookup or await may intervene before invoking place().
+        # No further lookup or suspension may intervene before invoking place().
         if operation == "place" and order.plan_id:
             require(signal is not None, "conflict")
             venue_signals.check_age(signal)
         sent = True
-        if operation == "place":
-            reply = await client.place(order.client_id, order.fields)
-        elif operation == "amend":
-            reply = await venue_amend.send(client, order)
-        elif operation == "fetch" and venue_amend.pending(order):
-            reply = await client.amendment_status(order.fields, order.venue_order_id)
-        elif "native" in order.fields:
-            reply = await venue_linked.manage(client, operation, order, peer)
-        else:
-            args = (order.client_id, order.fields["product"], order.fields["symbol"], order.venue_order_id)
-            reply = (await client.cancel(*args) if operation == "cancel"
-                     else await client.fetch(*args, expected={**order.fields, "created_at": order.created_at}))
+        reply = await _request(client, operation, order, peer)
     except GrantExpired as exc:
         error, sent = exc, False
     except VenueError as exc:
@@ -248,61 +233,7 @@ async def transmit(db, state, a, order, client, operation, *, peer=None, epoch=N
     await access.locked_user(db, a.owner)
     if error and error.code in DENIED:
         await invalidate_access(db, a)
-    for row in rows:
-        await db.refresh(row, with_for_update=True)
-        require(row.revision == revisions[row.request_id], "conflict")
-        row.busy_until = 0
-    if error and not sent and operation in ("amend", "cancel"):
-        if operation == "amend":
-            await venue_amend.not_sent(db, order)
-        for row in rows:
-            row.status = initial[row.request_id]
-    if reply:
-        try:
-            if venue_amend.pending(order):
-                if operation == "cancel":
-                    # A cancellation can race an amendment. Acknowledge the
-                    # request but read back the final size before settlement.
-                    require(reply.venue_order_id == order.venue_order_id, "unconfirmed")
-                else:
-                    await venue_amend.settle(db, order, reply)
-            elif "native" in order.fields:
-                venue_linked.merge(rows, reply)
-            else:
-                merge_receipt(order, reply, order.fields["quantity"])
-        except (VenueError, ArithmeticError, ValueError):
-            error = VenueError("unconfirmed")
-    elif not error:
-        error = VenueError("unconfirmed")
-    for row in rows:
-        if row.status in TERMINAL:
-            continue
-        if error and operation == "place":
-            definite = not sent or error.code in (*DENIED, "rejected")
-            row.status = "rejected" if definite else "unknown"
-        elif error and operation == "fetch" and row.status != "cancel_pending":
-            # A failed lookup must not leave a stale open order eligible for new risk.
-            row.status = "unknown"
-    if any(row.status in ("submitting", "unknown") for row in rows):
-        error = VenueError("unconfirmed")
-    for row in rows:
-        previous = before[row.request_id]
-        if previous != order_history.state_of(row):
-            row.review_revision = row.revision
-        refused = error and not sent and operation != "fetch"
-        await order_history.reconcile(
-            db, row, a.adapter, "not_sent" if refused else operation, previous, account=a.id,
-            failed=bool(error and not refused and row.status not in TERMINAL),
-        )
-        if Decimal(row.filled or "0") > (previous[1] or 0):
-            await venue_accounts.invalidate_fill(db, a)
-        audit(db, a, row.status, row.request_id,
-              refusal=error if operation == "place" and row.status == "rejected" else None)
-        if operation in ("fetch", "cancel"):
-            confirmed = (not error and not venue_amend.pending(row)
-                         and (row.status in TERMINAL or operation == "fetch" and row.status in ("open", "partial")))
-            await recovery_hold.receipt(db, a, row, confirmed=confirmed,
-                                        changed=previous != order_history.state_of(row))
+    error = await venue_lifecycle.settle(db, a, operation, attempts, reply=reply, error=error, sent=sent)
     if error and not sent and operation == "place" and order.plan_id:
         await release_unsent(db, a, order.plan_id, request_id=order.request_id)
     if any(row.status == "unknown" for row in rows):
@@ -322,10 +253,10 @@ async def drain(db, state, a, session_id=None, plan_id=None):
     for rid, _, status in work:
         try:
             order = await db.get(VenueOrder, (a.owner, rid), populate_existing=True)
-            if status not in ("open", "partial") and not (status == "unknown" and venue_amend.pending(order)):
+            if status not in ("open", "partial") and not (status == "unknown" and venue_amendment.pending(order)):
                 await manage(db, state, a, rid, session_id=session_id)
                 await db.refresh(order)
-            if order.status in ("open", "partial") or order.status == "unknown" and venue_amend.pending(order):
+            if order.status in ("open", "partial") or order.status == "unknown" and venue_amendment.pending(order):
                 await manage(db, state, a, rid, cancel=True, session_id=session_id)
         except VenueError:
             await db.rollback()

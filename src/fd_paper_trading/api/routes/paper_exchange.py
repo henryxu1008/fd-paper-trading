@@ -233,8 +233,10 @@ async def stream(socket: WebSocket, symbol: _Symbol | None = None, timeframe: st
                 await socket.close(code=1013)
                 return
             started = asyncio.get_running_loop().time()
-            message = {"market": await _snapshot(state, symbol, timeframe)}
-            if token is not None:
+            market = await state.exchange_feed.market_snapshot(state.exchange_clock(), symbol, timeframe, 240)
+            if token is None:
+                message = market.public_text
+            else:
                 identity = await stream_identity(socket, token)
                 if not identity:
                     await socket.close(code=4401)
@@ -242,12 +244,9 @@ async def stream(socket: WebSocket, symbol: _Symbol | None = None, timeframe: st
                 account = await state.exchange_feed.account(identity[0], state.exchange_clock())
                 # Existing clients continue to get full frames. A delta always
                 # refers to this socket's last full sequence, never another user.
-                if hello.get("delta") is True and previous == account["sequence"]:
-                    message["account_delta"] = {k: v for k, v in account.items() if k != "history"}
-                else:
-                    message["account"] = account
+                message = market.private_text(account, delta=hello.get("delta") is True and previous == account["sequence"])
                 previous = account["sequence"]
-            await asyncio.wait_for(socket.send_json(message), 5)
+            await asyncio.wait_for(socket.send_text(message), 5)
             # A buffered send can succeed after a tab has gone away. Consume
             # disconnects before doing more market and wallet work for it.
             delay = max(0.1, 1 - (asyncio.get_running_loop().time() - started))

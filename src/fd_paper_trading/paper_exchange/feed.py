@@ -1,17 +1,42 @@
 """Coalesced public snapshots and private valuations, scoped to a single venue."""
 
-from functools import lru_cache
+from dataclasses import dataclass
+from functools import cached_property, lru_cache
 
+import orjson
 from async_lru import alru_cache
 
 from ..errors import APIError
-from ..persistence.models import User
 from . import risk
 from .assets import RATES
 from .catalogue import FUTURES_FEE, GRANT, LEVERAGES, QUANTITY_STEP, SPOT_FEE, TICKERS, TIMEFRAMES
 from .portfolio import observed_portfolio
 from .rules import FUNDING_INTERVAL, PREMIUM_RATES, liquidation_preview, number
 from .service import Exchange, resolve_pair
+
+
+@dataclass(frozen=True)
+class MarketSnapshot:
+    """Share encoded public data for exactly the lifetime of its market snapshot."""
+
+    data: dict
+
+    @cached_property
+    def _fragment(self):
+        # Fragment accepts raw JSON, so only ever wrap our own encoder's output.
+        return orjson.Fragment(orjson.dumps(self.data))
+
+    @cached_property
+    def public_text(self) -> str:
+        return orjson.dumps({"market": self._fragment}).decode()
+
+    def private_text(self, account: dict, *, delta: bool) -> str:
+        # Private fields are assembled per socket and never stored on this object.
+        if delta:
+            message = {"account_delta": {k: v for k, v in account.items() if k != "history"}}
+        else:
+            message = {"account": account}
+        return orjson.dumps({"market": self._fragment, **message}).decode()
 
 
 class ExchangeFeed:
@@ -39,6 +64,9 @@ class ExchangeFeed:
         return details
 
     async def market(self, now, symbol, timeframe, limit):
+        return (await self.market_snapshot(now, symbol, timeframe, limit)).data
+
+    async def market_snapshot(self, now, symbol, timeframe, limit) -> MarketSnapshot:
         tape = self.state.exchange_tape
         # A synthetic frame covers both seconds. A public commit can instead
         # happen *within* a second, after a reader saw the previous book.
@@ -47,18 +75,14 @@ class ExchangeFeed:
 
     async def _market(self, now, symbol, timeframe, limit, _revision):
         with self.state.telemetry.operation("feed.market"):
-            return await _market_data(self.state, now, symbol, timeframe, limit)
+            return MarketSnapshot(await _market_data(self.state, now, symbol, timeframe, limit))
 
     async def _account(self, owner, second):
         state = self.state
         async with state.db.session_factory() as session:
             exchange = Exchange(session, owner, lambda: second, state.exchange_tape)
             with state.telemetry.operation("feed.account"):
-                result = await observed_portfolio(exchange, history_slot=self._history)
-            user = await session.get(User, owner)
-            result["user"] = {"is_admin": user.is_admin, "id": str(user.id),
-                              "email": user.email, "created_at": user.created_at.isoformat()}
-            return result
+                return await observed_portfolio(exchange, history_slot=self._history, include_user=True)
 
 
 async def _market_data(state, now, symbol, timeframe, limit):

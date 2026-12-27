@@ -3,10 +3,9 @@ from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID, uuid5
 
-from .execution import TERMINAL, merge_receipt
-from .venue_amend import Amendment
-from .venue_client_transport import require
-from .venue_control import VenueOrder
+from .order_receipts import TERMINAL, merge_receipt
+from .venue_errors import require
+from .venue_models import Amendment, VenueOrder
 from .venue_native import stop_cid
 from .venue_native_wire import NativeReport
 
@@ -57,16 +56,6 @@ async def group(db, order):
             and peer.routing.get("group_id") == route.get("group_id")
             and {route["member"], peer.routing["member"]} == {"take_profit", "stop_loss"}, "conflict")
     return (order, peer) if route["member"] == "take_profit" else (peer, order)
-
-
-async def manage(client, operation, order, peer):
-    route = order.routing or {}
-    original = route.get("original", order.fields)
-    return await client.manage_native(
-        operation, order.client_id, dict(original, created_at=order.created_at),
-        oid=order.venue_order_id, group=route.get("group_id"),
-        peer=peer.venue_order_id if peer else None, member=route.get("member"),
-    )
 
 
 def merge(rows, reply):

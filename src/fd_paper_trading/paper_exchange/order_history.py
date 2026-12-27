@@ -1,14 +1,27 @@
-"""Append-only order evidence, committed with the source order or history import."""
+"""Order history projections and append-only evidence committed with the source order."""
 from decimal import Decimal
 from hashlib import sha256
 from uuid import UUID
 
-from sqlalchemy import BigInteger, ForeignKey, Index, String, cast, func, select
+from sqlalchemy import BigInteger, ForeignKey, Index, String, cast, func, or_, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..persistence.base import ExchangeBase
 from ..persistence.models import User
 from . import access
+from .order_receipts import TERMINAL
+
+
+def visible_orders(order, scoped):
+    """Keep every outstanding order reachable before the 30 newest terminal orders."""
+    newest = (order.created_at.desc(), order.request_id.desc())
+    terminal = order.status.in_(TERMINAL)
+    recent = scoped.with_only_columns(order.request_id).where(terminal).order_by(*newest).limit(30)
+    # A cancellation can settle between two SELECTs at READ COMMITTED. Use a
+    # single snapshot so the same order cannot appear in both groups.
+    return scoped.where(or_(~terminal, order.request_id.in_(recent))).order_by(
+        terminal, *newest,
+    ).execution_options(populate_existing=True)
 
 
 class OrderChange(ExchangeBase):

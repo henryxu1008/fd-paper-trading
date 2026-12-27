@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from .ledger_facts import COPY_FILLS, FILLS
 from .models import Entry
-from .venue_control import VenueAudit
+from .venue_models import VenueAudit
 
 
 def _step(stage, state, at=None, reference=None):

@@ -9,11 +9,11 @@ from uuid import UUID
 
 from sqlalchemy import text
 
-from . import access, venue_accounts
+from . import access, venue_config, venue_snapshots
 from .recovery_hold import SCOPE, binding_key
-from .venue_client import VenueError
-from .venue_control import UNCERTAIN, Control, VenueOrder, audit, fresh, revoke, scoped
-from .venue_statement import VenueDay
+from .venue_errors import VenueError
+from .venue_control import UNCERTAIN, fresh, revoke
+from .venue_models import Control, VenueDay, VenueOrder, audit, scoped
 
 
 async def status(db, account):
@@ -28,9 +28,9 @@ async def status(db, account):
         | VenueOrder.routing["pending"].astext.is_not(None)
     )
     checked = not row.pending and not await db.scalar(unresolved.limit(1))
-    snapshot = await db.get(venue_accounts.VenueSnapshot, (account.owner, account.binding), populate_existing=True)
+    snapshot = await db.get(venue_snapshots.VenueSnapshot, (account.owner, account.binding), populate_existing=True)
     revision = snapshot.revision if snapshot else 0
-    funds = bool(checked and revision > row.after_revision and fresh(await venue_accounts.latest(db, account))
+    funds = bool(checked and revision > row.after_revision and fresh(await venue_snapshots.latest(db, account))
                  and not await db.scalar(scoped(VenueDay, account).where(VenueDay.blocked).limit(1)))
     # The original lookup list and references absent from the dump are
     # independent. A fresh balance cannot prove what happened to a missing order.
@@ -155,7 +155,7 @@ async def detached_reviews(db, owner, configured):
 async def archive(db, owner, payload):
     # The interactive owner lock also serializes configuration changes and
     # order receipts. Recompute eligibility instead of trusting the browser.
-    records = await detached_reviews(db, owner, venue_accounts.accounts(owner))
+    records = await detached_reviews(db, owner, venue_config.accounts(owner))
     record = next((r for r in records if r.recovery_id == payload.recovery_id), None)
     if not record or record.public["snapshot_revision"] != payload.snapshot_revision:
         raise VenueError("conflict")

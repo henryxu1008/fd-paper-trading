@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .venue_client_transport import require
+from .venue_errors import require
 
 
 class Movement(BaseModel):

@@ -1,19 +1,23 @@
 """OCO execution and venue-level stream isolation with disposable PostgreSQL."""
 
 import asyncio
+import json
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, text, update
+from starlette.websockets import WebSocket
 
 from fd_paper_trading.api.routes import paper_exchange as routes
 from fd_paper_trading.paper_exchange import feed as snapshots
 from fd_paper_trading.paper_exchange.market import quote_at
 from fd_paper_trading.paper_exchange.service import Exchange
+from fd_paper_trading.persistence.models import User, UserGroup
 from test_exchange_risk import Samples
-from test_paper_exchange import BASE, BTC, NOW, order, submit, user, venue, wallet
+from test_paper_exchange import BASE, BTC, NOW, command, order, submit, user, venue, wallet
 
 
 @pytest.mark.parametrize("side", ["BUY", "SELL"])
@@ -144,6 +148,118 @@ async def test_history_queries_follow_committed_sequences_not_feed_frames(venue)
         assert refreshed["history"]["entries"][0]["kind"] == "BUY"
     finally:
         event.remove(engine, "before_cursor_execute", count)
+
+
+async def test_stream_reuses_only_public_text_for_the_current_book(venue, monkeypatch):
+    v = venue
+    state = v.app.state
+    feed = state.exchange_feed
+    auth = await user(v.client)
+    await submit(v, order())
+    one, two = await wallet(v), await wallet(v, auth)
+    monkeypatch.setattr(state.exchange_tape, "revision", 1, raising=False)
+
+    async def subscribe(headers=None):
+        hello = {"type": "subscribe", "delta": True}
+        if headers:
+            hello["token"] = headers["Authorization"].split()[1]
+        receive = AsyncMock(side_effect=[
+            {"type": "websocket.connect"},
+            {"type": "websocket.receive", "text": json.dumps(hello)},
+            {"type": "websocket.disconnect", "code": 1001},
+        ])
+        send = AsyncMock()
+        await routes.stream(WebSocket({"type": "websocket", "app": v.app}, receive, send), BTC.symbol)
+        return send.await_args.args[0]["text"]
+
+    first, second, *public = await asyncio.gather(subscribe(v.auth), subscribe(auth),
+                                                 *(subscribe() for _ in range(16)))
+    # The very same encoded public string can be sent to every anonymous socket.
+    assert all(frame is public[0] for frame in public)
+    assert feed.stats()["market"]["misses"] == 1
+    market = json.loads(public[0])["market"]
+    assert market["revision"] == 1 and len(market["detail"]["candles"]) == 240
+    assert json.loads(first) == {"market": market, "account": one}
+    assert json.loads(second) == {"market": market, "account": two}
+    assert json.loads(public[0]) == {"market": market}
+    frame = await feed.market_snapshot(NOW, BTC.symbol, "1m", 240)
+    assert json.loads(frame.private_text(one, delta=True)) == {
+        "market": market, "account_delta": {k: v for k, v in one.items() if k != "history"},
+    }
+    assert json.loads(frame.public_text) == {"market": market}
+    state.exchange_tape.revision = 2
+    assert json.loads(await subscribe())["market"]["revision"] == 2
+    other = await feed.market_snapshot(NOW, "ETHUSDT", "1m", 240)
+    assert json.loads(other.public_text)["market"]["detail"]["symbol"] == "ETHUSDT"
+
+
+async def test_account_queries_are_bounded_by_populated_sections(venue, monkeypatch):
+    v = venue
+    v.clock.freeze_access(monkeypatch)
+    state = v.app.state
+    feed = state.exchange_feed
+    first = await wallet(v)
+    owner = UUID(first["user"]["id"])
+    async with state.db.session_factory.begin() as db:
+        group = UserGroup(name="feed", config={"max_subscriptions": 17})
+        db.add(group)
+        await db.flush()
+        await db.execute(update(User).where(User.id == owner).values(group_id=group.id))
+    await feed.account(owner, NOW)
+    engine = state.db.engine.sync_engine
+    queries = []
+
+    def count(conn, cursor, statement, *args):
+        queries.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        assert await feed.account(owner, NOW + 1) == first
+        assert len(queries) <= 3  # shared lock, section checks + profile, inbox
+        assert all("password_hash" not in statement for statement in queries)
+        queries.clear()
+        socket = SimpleNamespace(app=v.app, state=SimpleNamespace())
+        assert await routes.stream_identity(socket, v.auth["Authorization"].split()[1]) == (owner, 17)
+        assert len(queries) <= 2  # live session, active owner + group limits
+        queries.clear()
+        assert await wallet(v) == first
+        assert len(queries) <= 6  # authentication + empty projection + history
+        await submit(v, order())
+        queries.clear()
+        changed = await feed.account(owner, NOW + 2)
+        assert changed["holdings"] and changed["history"]["entries"][0]["kind"] == "BUY"
+        assert len(queries) <= 5
+        await submit(v, order(limit_price="12000"))
+        await command(v, "/copies", leader="kai", budget="1000", quoted_at=NOW)
+        await command(v, "/assets", operation="convert", from_asset="USDT", to_asset="EUR",
+                      amount="100", quoted_at=NOW)
+        v.clock.advance(4)
+        queries.clear()
+        full = await feed.account(owner, v.clock.now)
+        assert len(queries) <= 8  # all four detail reads and a refreshed history
+        assert full["holdings"] and full["active"] and full["copies"] and full["currencies"]
+        assert full == await wallet(v)
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+
+
+async def test_valuation_probes_sections_only_after_a_waiting_reader_has_the_lock(venue):
+    v = venue
+    state = v.app.state
+    owner = UUID((await wallet(v))["user"]["id"])
+    async with state.db.session_factory() as db:
+        exchange = Exchange(db, owner, v.clock, state.exchange_tape)
+        row, now, _ = await exchange.synchronize()
+        await exchange._place(row, order(), now)
+        await db.flush()
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            frame = tasks.create_task(state.exchange_feed.account(owner, now))
+            blocked = text("SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted "
+                           "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")
+            while not await db.scalar(blocked):
+                await asyncio.sleep(0.01)
+            await db.commit()
+    assert frame.result()["holdings"] and frame.result() == await wallet(v)
 
 
 async def test_oco_limit_touch_without_depth_keeps_the_stop_and_original_limit(venue):
