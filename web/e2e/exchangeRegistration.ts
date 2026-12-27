@@ -3,6 +3,10 @@ import { expect, type Page, type Response } from "@playwright/test";
 export async function registerForExchange(page: Page, path: "/venues" | "/connections" | "/register", password: string) {
   await page.goto(path);
   if (path !== "/register") await page.getByRole("link", { name: "去注册" }).click();
+  return completeRegistration(page, password, path === "/register" ? "/trade/BTCUSDT" : path);
+}
+
+export async function completeRegistration(page: Page, password: string, destination: string) {
   await expect(page).toHaveURL(/\/register$/);
   // BrowserRouter updates the URL before the transition has replaced the
   // login form. Both forms have email and password fields.
@@ -23,8 +27,8 @@ export async function registerForExchange(page: Page, path: "/venues" | "/connec
     await expect.poll(() => responses.has(route), { timeout: 12_000, message: route }).toBe(true);
     expect(responses.get(route)?.status(), route).toBe(status);
   }
-  await expect(page).toHaveURL(url => url.pathname === (path === "/register" ? "/trade/BTCUSDT" : path));
-  if (path === "/register") {
+  await expect(page).toHaveURL(url => url.pathname === destination);
+  if (destination === "/trade/BTCUSDT") {
     // The terminal starts a second request after loading the wallet. Do not
     // tear down the document while WebKit is receiving the account rules.
     const rules = "/api/v1/exchange/discipline";

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { completeRegistration } from "./exchangeRegistration";
 
 test("find markets and tools from the keyboard and compact header without submitting orders", async ({ page }, info) => {
   const placements: string[] = [];
@@ -35,8 +36,13 @@ test("find markets and tools from the keyboard and compact header without submit
   await search.fill("ETH");
   await expect(selected).toHaveAttribute("href", "/futures/ETHUSDT");
   await search.fill("数据中心");
+  await expect(selected).toHaveAttribute("href", "/data-center");
   await search.press("Enter");
-  await expect(page).toHaveURL(/\/data-center/);
+  // A guest passes through the protected URL before the login redirect.
+  await expect(page).toHaveURL(/\/login$/);
   await expect(header.getByRole("listbox")).toHaveCount(0);
+  await page.getByRole("link", { name: "去注册" }).click();
+  await completeRegistration(page, crypto.randomUUID(), "/data-center");
+  await expect(page.getByRole("heading", { name: "数据中心", exact: true })).toBeVisible();
   expect(placements).toEqual([]);
 });
