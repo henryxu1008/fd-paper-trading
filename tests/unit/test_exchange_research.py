@@ -192,3 +192,100 @@ def test_snapshot_replay_uses_supplied_dates_not_host_clock_and_rounds_lot_down(
     assert report["quantities"][ETH] == 3.333333
     assert report["trades"][1]["quantity"] == 3.333333
     assert report["monthly"][0]["month"] == "2090-01"
+
+
+def companion(weight=40):
+    return dict(weight_pct=weight, template="sma_cross", grid={"fast": [1], "slow": [2, 3], "quantity": [1]})
+
+
+def test_portfolio_partitions_cash_and_volume_recomputes_curve_and_preserves_fill_identity():
+    # Both templates issue a buy on the same bar. Sharing the full per-member
+    # market cap would overfill, and sharing cash would subsidise one template.
+    cfg = settings(6, fee_bps=10, slippage_bps=25)
+    series = {BTC: bars([100, 90, 110, 100, 120, 110], volumes=[1] * 6)}
+    combined = research.run(dict(cfg, companions=[companion()]), series)
+    primary = research.run(dict(cfg, budget="600", participation_pct=60), series)
+    partner = research.run(dict(cfg, budget="400", participation_pct=40, template="sma_cross",
+                                grid=companion()["grid"]), series)
+    assert [m["weight_pct"] for m in combined["members"]] == [60, 40]
+    assert combined["stats"]["initial"] == 1000
+    for i, single in enumerate((primary, partner)):
+        member = combined["members"][i]
+        assert Decimal(member["budget"]) == single["stats"]["initial"]
+        assert member["stats"] == single["stats"]
+        assert member["ranking"] == single["ranking"]
+        assert [t for t in combined["trades"] if t["member"] == i] == [
+            dict(trade, member=i) for trade in single["trades"]
+        ]
+    for field in ("fees", "slippage", "trade_count", "rejected", "partial", "final"):
+        assert combined["stats"][field] == pytest.approx(primary["stats"][field] + partner["stats"][field])
+    peak, max_drawdown, shared = 1000, 0, False
+    for actual, a, b in zip(combined["curve"], primary["curve"], partner["curve"], strict=True):
+        total = a["equity"] + b["equity"]
+        assert actual["equity"] == pytest.approx(total)
+        peak = max(peak, total)
+        max_drawdown = max(max_drawdown, (1 - total / peak) * 100)
+        fills = [t for t in combined["trades"] if t["ts"] == actual["ts"]]
+        assert sum(t["quantity"] for t in fills) <= 1
+        shared |= len(fills) == 2
+    assert shared
+    assert combined["stats"]["drawdown_pct"] == pytest.approx(max_drawdown)
+    assert combined["members"][1]["validation"]["flags"] == ["in_sample", "selection_bias"]
+    assert json.loads(json.dumps(combined, allow_nan=False)) == combined
+
+
+def test_holdout_never_used_for_selection_and_inactive_samples_cannot_claim_zero_drift():
+    cfg = settings(8, grid={"quantity": [1, 2], "interval_bars": [1]}, train_bars=4, test_bars=4)
+    down = research.run(cfg, {BTC: bars([100, 110, 120, 130, 100, 95, 90, 80])})
+    up = research.run(cfg, {BTC: bars([100, 110, 120, 130, 100, 110, 120, 130])})
+    assert down["ranking"] == up["ranking"] and down["params"]["quantity"] == 2
+    assert down["stats"]["final"] < 1000 < up["stats"]["final"]
+    assert down["trades"][0]["signal_ts"] == down["windows"][0]["test_start"]
+    window = down["windows"][0]
+    assert window["train_trade_count"] == window["trade_count"] == 3
+    risk = down["members"][0]["validation"]
+    assert risk["mode"] == "holdout"
+    assert risk["active_windows"] == 1
+    assert risk["mean_gap_pp"] == pytest.approx((window["train_return_pct"] - window["return_pct"]) / 4)
+    assert set(risk["flags"]) == {"few_windows", "selection_bias", "degradation"}
+    inactive = research.run(cfg, {BTC: bars([100] * 8, volumes=[1] * 4 + [0] * 4)})
+    risk = inactive["members"][0]["validation"]
+    assert risk["active_windows"] == 0 and risk["mean_gap_pp"] is None
+    assert "no_trades" in risk["flags"] and "degradation" not in risk["flags"]
+
+
+def test_walk_forward_portfolio_clips_last_test_and_never_optimizes_on_a_later_sample():
+    cfg = settings(12, train_bars=5, test_bars=3, grid={"quantity": [1, 2], "interval_bars": [1]},
+                   companions=[companion()])
+    prefix = [100, 110, 120, 130, 140, 100, 90, 80]
+    old = research.run(cfg, {BTC: bars(prefix + [70, 60, 50, 40])})
+    changed = research.run(cfg, {BTC: bars(prefix + [130, 150, 180, 210])})
+    assert old["curve"][:3] == changed["curve"][:3]
+    for a, b in zip(old["members"], changed["members"], strict=True):
+        assert a["validation"]["mode"] == "rolling"
+        assert [w["test_bars"] for w in a["windows"]] == [3, 3, 1]
+        assert all(w["train_end"] < w["test_start"] and w["train_bars"] == 5 for w in a["windows"])
+        assert a["windows"][0] == b["windows"][0]
+        assert a["windows"][1]["params"] == b["windows"][1]["params"]
+    assert old["members"][0]["validation"]["switches"] == 1
+    assert "unstable" in old["members"][0]["validation"]["flags"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"companions": [companion(10)] * 4},
+    {"companions": [companion(50)] * 2},
+    {"companions": [companion(False)]},
+    {"companions": [companion(0.5)]},
+    {"companions": [companion(0)]},
+    {"companions": [dict(companion(), objective="sharpe")]},
+    {"companions": [dict(companion(), template="custom")]},
+    {"companions": [companion(10)], "budget": "99"},
+    {"companions": [companion(95)], "budget": "100"},
+    {"companions": [companion()], "grid": {"interval_bars": [1], "quantity": list(range(1, 24))}},
+    {"companions": [companion()], "symbols": [BTC, ETH], "timeframe": "15m", "days": 100},
+    {"companions": [companion()], "timeframe": "15m", "days": 100, "train_bars": 9000, "test_bars": 100},
+])
+def test_companion_cannot_bypass_budget_work_or_template_limits(changes):
+    with pytest.raises(APIError) as exc:
+        research.validate(settings(**changes))
+    assert exc.value.code == "invalid_strategy"

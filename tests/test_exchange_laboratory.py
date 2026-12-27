@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 
 from fd_paper_trading.paper_exchange.archive import Archive
 from fd_paper_trading.paper_exchange.catalogue import DAY
-from fd_paper_trading.paper_exchange.models import ResearchReport
+from fd_paper_trading.paper_exchange.models import CandleRecord, ResearchReport
 from fd_paper_trading.paper_exchange.public_data import PublicData
 from test_paper_exchange import BASE, MONDAY, NOW, order, submit, user, venue, wallet
 
@@ -70,6 +70,111 @@ async def test_archive_cache_restart_and_private_versions(venue):
         assert (await v.client.get(path + suffix, headers=other)).status_code == 404
 
 
+async def test_portfolio_reproduction_is_private_cached_versioned_and_idempotent(venue, monkeypatch):
+    v = venue
+    member = dict(template="sma_cross", grid={"fast": [2, 3], "slow": [5], "quantity": [0.001]}, weight_pct=40)
+    original = await run(v, settings(companions=[member]))
+    result = original["result"]
+    assert result["engine"] == "6.2"
+    assert [m["template"] for m in result["members"]] == ["dca", "sma_cross"]
+    assert [m["validation"]["candidates"] for m in result["members"]] == [2, 2]
+    for entry in result["dataset"]:
+        assert entry["revision"] == 1 and entry["revisions"] == [1]
+        assert len(entry["fingerprint"]) == 64
+        assert len(entry["provenance_fingerprint"]) == 64
+    assert [row["symbol"] for row in result["dataset"]] == ["BTCUSDT", "ETHUSDT"]
+    cached = v.app.state.exchange_lab.archive
+    monkeypatch.setattr(cached, "_fill", AsyncMock(side_effect=AssertionError("Reproduction must be read-only")))
+    data = {**original["settings"], "replay_of": original["id"], "request_id": str(uuid4())}
+    other = await v.client.post(BASE + "/research", headers=await user(v.client), json=data)
+    assert other.status_code == 404
+    assert (await run(v, dict(data, fee_bps=20), 400))["error"]["code"] == "invalid_strategy"
+    replay = await run(v, data)
+    assert replay["version"] == 2 and replay["settings"]["replay_of"] == original["id"]
+    assert replay["result"] == result and replay["fingerprint"] == original["fingerprint"]
+    assert await run(v, data) == replay
+    cached._fill.assert_not_awaited()
+
+
+async def test_reproduction_rejects_replaced_batch_mutated_price_and_cache_gaps(venue, monkeypatch):
+    v = venue
+    report = await run(v, settings())
+    archive = v.app.state.exchange_lab.archive
+    monkeypatch.setattr(archive, "_fetch", AsyncMock(side_effect=AssertionError("Cannot replace missing evidence")))
+    sessions = v.app.state.db.session_factory
+    for defect in ("revision", "price", "missing"):
+        async with sessions.begin() as session:
+            candle = await session.scalar(select(CandleRecord).where(CandleRecord.symbol == "BTCUSDT").order_by(
+                CandleRecord.ts).limit(1))
+            if defect == "revision":
+                candle.revision = 2
+            elif defect == "price":
+                candle.revision = 1
+                candle.ohlcv = ["10"] * 5
+            else:
+                await session.delete(candle)
+        data = dict(report["settings"], replay_of=report["id"], request_id=str(uuid4()))
+        assert (await run(v, data, 409))["error"]["code"] == "feed_stale"
+        deviation = await v.client.get(BASE + "/research/" + report["id"] + "/deviation", headers=v.auth)
+        assert deviation.status_code == 409 and deviation.json()["error"]["code"] == "feed_stale"
+    archive._fetch.assert_not_awaited()
+    items = (await v.client.get(BASE + "/research", headers=v.auth)).json()["items"]
+    assert [item["id"] for item in items] == [report["id"]]
+
+
+async def test_per_candle_provenance_changes_even_with_the_same_batch_set_and_prices(venue, monkeypatch):
+    v = venue
+    start = int(datetime(2026, 12, 1, tzinfo=UTC).timestamp())
+    archive = v.app.state.exchange_lab.archive
+    await archive.load("BTCUSDT", "1d", start, start + 2 * DAY)
+    config = settings(timeframe="1d", symbols=["BTCUSDT"], end="2026-12-03", train_bars=0, test_bars=0,
+                      grid={"interval_bars": [2], "quantity": [0.001]})
+    report = await run(v, config)
+    [dataset] = report["result"]["dataset"]
+    assert dataset["revisions"] == [1, 2]
+    monkeypatch.setattr(archive, "_fill", AsyncMock(side_effect=AssertionError("Cache only")))
+    path = BASE + "/research/" + report["id"] + "/deviation"
+    for defect in ("revision", "recorded_at"):
+        async with v.app.state.db.session_factory.begin() as session:
+            middle = await session.scalar(select(CandleRecord).where(CandleRecord.ts == start + DAY))
+            # Change [1,1,2] to [1,2,2]. Then restore [1,1,2] but alter one timestamp.
+            middle.revision = 2 if defect == "revision" else 1
+            if defect == "recorded_at":
+                middle.recorded_at += 1
+        cached = await archive.load("BTCUSDT", "1d", start, start + 3 * DAY, cached_only=True)
+        assert cached.export()["fingerprint"] == dataset["fingerprint"]
+        assert {batch.revision for batch in cached.origins.values()} == {1, 2}
+        data = dict(config, replay_of=report["id"], request_id=str(uuid4()))
+        assert (await run(v, data, 409))["error"]["code"] == "feed_stale"
+        deviation = await v.client.get(path, headers=v.auth)
+        assert deviation.status_code == 409 and deviation.json()["error"]["code"] == "feed_stale"
+
+
+async def test_legacy_report_keeps_original_details_and_can_be_reproduced_by_content(venue):
+    v = venue
+    data = settings(symbols=["BTCUSDT"])
+    report = await run(v, data)
+    legacy = {k: val for k, val in report["result"].items() if k not in ("engine", "members", "dataset")}
+    async with v.app.state.db.session_factory.begin() as session:
+        row = await session.scalar(select(ResearchReport))
+        assert "replay_of" not in row.settings and "companions" not in row.settings
+        row.result = legacy
+    path = BASE + "/research/" + report["id"]
+    assert (await v.client.get(path, headers=v.auth)).json()["result"] == legacy
+    assert (await run(v, data))["result"] == legacy
+    again = await run(v, settings(symbols=["BTCUSDT"], replay_of=report["id"]))
+    assert again["result"] == report["result"]
+    repeated = await run(v, settings(symbols=["BTCUSDT"], replay_of=again["id"]))
+    assert repeated["result"] == again["result"]
+    assert repeated["settings"]["replay_of"] == again["id"]
+    assert (await v.client.get(path + "/deviation", headers=v.auth)).status_code == 200
+    async with v.app.state.db.session_factory.begin() as session:
+        candle = await session.scalar(select(CandleRecord).limit(1))
+        candle.ohlcv = ["10"] * 5
+    stale = await v.client.get(path + "/deviation", headers=v.auth)
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "feed_stale"
+
+
 async def test_deviation_tracks_own_fills_with_adverse_positive(venue):
     v = venue
     await submit(v, order())
@@ -87,6 +192,15 @@ async def test_deviation_tracks_own_fills_with_adverse_positive(venue):
     for row, sign in [(buy, 1), (sell, -1)]:
         assert row["bps"] == pytest.approx(sign * 10000 * (row["price"] / row["expected"] - 1))
     assert result["mean_bps"] == pytest.approx((buy["bps"] + sell["bps"]) / 2)
+    # A fill posted after the report, with an execution time inside the
+    # original bar, must be counted against the same frozen opening price.
+    v.clock.now = NOW + 60
+    await submit(v, order(quoted_at=v.clock.now))
+    v.clock.now = NOW + DAY
+    updated = (await v.client.get(path, headers=v.auth)).json()
+    assert updated["fills"] == updated["matched"] == 3
+    assert updated["rows"][0]["expected"] == buy["expected"]
+    assert updated["rows"][1:] == result["rows"]
 
 
 async def test_limits_and_missing_public_history_fail_closed(venue, monkeypatch):

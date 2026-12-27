@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from ...paper_exchange import laboratory
 from ...paper_exchange.archive import period
@@ -15,6 +15,13 @@ from .exchange_strategies import Venue, _Finite, _Series
 from .paper_exchange import Command, _Amount, _Symbol
 
 router = APIRouter(prefix="/exchange", tags=["local research"], dependencies=[Depends(private)])
+
+
+class Companion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template: str = Field(min_length=1, max_length=32)
+    grid: dict[str, _Series] = Field(min_length=1, max_length=5)
+    weight_pct: StrictInt = Field(ge=1, le=99)
 
 
 class Research(Command):
@@ -32,6 +39,8 @@ class Research(Command):
     train_bars: StrictInt
     test_bars: StrictInt
     objective: Literal["return_pct", "sharpe", "drawdown_pct"]
+    companions: list[Companion] | None = Field(None, min_length=1, max_length=3)
+    replay_of: UUID | None = None
 
 
 async def _lab(request: Request, exchange: Venue) -> laboratory.Laboratory:
@@ -59,7 +68,8 @@ async def recording_quality(exchange: Venue, lab: Lab, symbol: _Symbol,
 
 @router.post("/research")
 async def research(payload: Research, exchange: Venue, lab: Lab) -> dict:
-    settings = payload.model_dump(mode="json", exclude={"request_id"})
+    # Preserve request equality with reports created before optional fields existed.
+    settings = payload.model_dump(mode="json", exclude={"request_id"}, exclude_none=True)
     return await lab.runs.submit(exchange.user_id, lab.run, exchange.user_id,
                                  payload.request_id, exchange.clock(), settings)
 
@@ -75,5 +85,5 @@ async def report(exchange: Venue, report_id: UUID) -> dict:
 
 
 @router.get("/research/{report_id}/deviation")
-async def deviation(exchange: Venue, report_id: UUID) -> dict:
-    return await laboratory.deviation(exchange, report_id)
+async def deviation(exchange: Venue, lab: Lab, report_id: UUID) -> dict:
+    return await laboratory.deviation(exchange, report_id, lab)

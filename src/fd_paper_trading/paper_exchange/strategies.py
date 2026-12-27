@@ -12,27 +12,15 @@ from ..errors import APIError
 from ..persistence.models import User
 from ..strategy.ctx import StrategyContext
 from ..strategy.spec import TemplateSpec
-from ..strategy.templates import CATALOG, make_evaluator
-from .catalogue import DAY, PAIRS, QUANTITY_STEP, SPOT_FEE
+from ..strategy.templates import make_evaluator
+from .catalogue import DAY, SPOT_FEE
 from .leaders import STEP, WINDOW, completed_bars, replay_score, required_bars
 from .models import CopyPlan, Publication
 from .rankings import with_performance
 from .rules import ZERO, number
 from .social_models import Item, Profile
+from .strategy_parameters import PARAM_LIMITS, SCAN_LIMIT, SYMBOLS, validate
 from .tape import Tape
-
-SYMBOLS = tuple(s for s, pair in PAIRS.items() if pair.category == "crypto")
-SCAN_LIMIT = 24
-PARAM_LIMITS = {
-    name: {
-        key: {
-            **param,
-            **({"minimum": float(QUANTITY_STEP), "maximum": 999_999_999} if key == "quantity" else {}),
-            **({"maximum": 60} if param["type"] == "integer" else {}),
-        }
-        for key, param in definition.params_schema["properties"].items()
-    } for name, definition in CATALOG.items()
-}
 
 
 def catalog() -> dict:
@@ -41,22 +29,6 @@ def catalog() -> dict:
         "symbols": list(SYMBOLS), "interval": STEP, "days": WINDOW // DAY, "fee": number(SPOT_FEE),
         "scan_limit": SCAN_LIMIT,
     }
-
-
-def validate(intent: dict) -> TemplateSpec:
-    # Only the built-in interpreter is allowed here. Never accept source or a
-    # polymorphic spec from a venue client.
-    try:
-        spec = TemplateSpec(kind="template", symbol=intent["symbol"], template=intent["template"],
-                            params=intent["params"])
-    except ValueError:
-        raise APIError("invalid_strategy", "Check the template and its parameters") from None
-    limits = PARAM_LIMITS[spec.template]
-    if (spec.symbol not in SYMBOLS or Decimal(intent["budget"]) < 10
-            or any(value > limits[key]["maximum"] for key, value in spec.params.items())
-            or Decimal(str(spec.params["quantity"])) % QUANTITY_STEP):
-        raise APIError("invalid_strategy", "Check the symbol, parameters, lot size and budget")
-    return spec
 
 
 def check_size(spec: TemplateSpec, close: Decimal, budget: Decimal):

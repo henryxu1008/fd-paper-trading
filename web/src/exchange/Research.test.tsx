@@ -8,17 +8,26 @@ import { btc, quotes, wallet } from "./fixtures.testdata";
 import { translate } from "./language";
 import Research from "./Research";
 import Strategies from "./Strategies";
-import { curveCsv, dateRange, readPlan, toDraft, type Report, type Settings } from "./researchModel";
+import { curveCsv, dateRange, readPlan, suggestedWindows, toDraft, type Report, type Settings } from "./researchModel";
+import type { Definition } from "./strategyInputs";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+
+it("reserves validation windows on a short daily preset", () => {
+  expect(suggestedWindows({ start: "2026-01-01", end: "2026-01-30", timeframe: "1d" }))
+    .toEqual({ train_bars: "24", test_bars: "2" });
+});
 vi.mock("../api/client", () => ({ api }));
 vi.mock("./ResearchCurve", () => ({ ResearchCurve: () => null }));
 vi.mock("./EquityCurve", () => ({ EquityCurve: () => null }));
 
 const eth = { ...btc, symbol: "ETHUSDT", price: "2500", base: "ETH" };
-const period = { type: "integer", minimum: 1, maximum: 60, default: 10 };
-const quantity = { type: "number", minimum: 0.000001, maximum: 999999999 };
-const templates = [{ id: "sma_cross", params: { quantity, fast: period, slow: { ...period, default: 30 } } }];
+const period = { type: "integer" as const, minimum: 1, maximum: 60, default: 10 };
+const quantity = { type: "number" as const, minimum: 0.000001, maximum: 999999999 };
+const templates: Definition[] = [
+  { id: "sma_cross", params: { quantity, fast: period, slow: { ...period, default: 30 } } },
+  { id: "dca", params: { quantity, interval_bars: period } },
+];
 const settings: Settings = {
   symbols: [btc.symbol, eth.symbol], ...dateRange(quotes.time, 90), timeframe: "4h", template: "sma_cross",
   budget: "1000", grid: { quantity: [0.001], fast: [8, 10, 12], slow: [30] },
@@ -92,6 +101,22 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+it("withholds deviation when the original data version can no longer be verified", async () => {
+  reports = [saved];
+  const get = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (path: string) => {
+    if (path.endsWith("/deviation")) throw { response: { data: { error: { code: "feed_stale" } } } };
+    return get(path);
+  });
+  openPage();
+  fireEvent.click(await screen.findByRole("button", { name: "成交偏差" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法核对原始行情版本");
+  expect(screen.queryByText("+11.25")).toBeNull();
+  api.get.mockImplementation(get);
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByText("+11.25")).toBeVisible();
+});
+
 it("requests no reports before sign-in", async () => {
   useAuth.getState().logout();
   openPage();
@@ -103,9 +128,12 @@ it("uses inclusive UTC dates, validates work limits and exports numeric curves",
   const now = Date.parse("2024-03-01T00:01:00Z") / 1000;
   expect(dateRange(now, 2)).toEqual({ start: "2024-02-28", end: "2024-02-29" });
   const draft = toDraft(settings);
-  const plan = (changes: Partial<typeof draft>) => readPlan({ ...draft, ...changes }, settings.grid, 3, settings.end, translate.zh);
+  const plan = (changes: Partial<typeof draft>) => readPlan({ ...draft, ...changes }, templates, settings.end, translate.zh);
   expect(plan({})).toMatchObject({ settings, days: 90, bars: 540, windows: 4 });
-  expect(plan({ rolling: false }).settings).toMatchObject({ train_bars: 0, test_bars: 0 });
+  expect(plan({ mode: "in_sample" }).settings).toMatchObject({ train_bars: 0, test_bars: 0 });
+  expect(plan({ mode: "holdout", test_bars: "" })).toMatchObject({ windows: 1, settings: { train_bars: 180, test_bars: 360 } });
+  expect(plan({ mode: "holdout", train_bars: "539" }).error).toContain("超过延迟");
+  expect(plan({ mode: "rolling", test_bars: "360" }).error).toContain("两个窗口");
   expect(plan({ timeframe: "15m" }).error).toContain("50,000");
   expect(plan({ test_bars: "10" }).error).toContain("24");
   expect(plan({ timeframe: "1h", train_bars: "2136", test_bars: "1" }).error).toContain("重叠训练");
@@ -158,4 +186,96 @@ it("compares saved versions without rerunning them and restores only on demand",
   fireEvent.click(screen.getByRole("button", { name: "复用设置" }));
   expect(screen.getByRole("button", { name: eth.symbol })).toHaveAttribute("aria-pressed", "true");
   expect(api.post).not.toHaveBeenCalled();
+});
+
+const basket: Settings = {
+  ...settings, test_bars: 360, fee_bps: 20,
+  companions: [{ template: "dca", grid: { quantity: [0.001], interval_bars: [6, 18] }, weight_pct: 40 }],
+};
+
+it("splits weights and counts independent candidates while keeping holdout bars derived from dates", () => {
+  const draft = toDraft({ ...basket, replay_of: "saved-version" });
+  const test = () => readPlan(draft, templates, settings.end, translate.zh);
+  expect(draft.mode).toBe("holdout");
+  expect(test().settings).toEqual(basket);
+  expect(test()).toMatchObject({ count: 5, split: [{ weight: 60, budget: "600" }, { weight: 40, budget: "400" }] });
+  draft.members[1].weight = "100";
+  expect(test().error).toContain("权重");
+  draft.members[1].weight = "1.2";
+  expect(test().error).toContain("权重");
+  draft.members[1].weight = "1";
+  draft.budget = "999.999999";
+  expect(test().error).toContain("10 USDT");
+  draft.budget = "1000";
+  draft.members[1].values.interval_bars = Array.from({ length: 22 }, (_, n) => n + 1).join(",");
+  expect(test().error).toContain("总数最多为 24");
+});
+
+it("edits and submits an independently tuned portfolio without adding unrequested fields", async () => {
+  openPage();
+  await screen.findByText("回测计划");
+  fireEvent.click(screen.getByRole("button", { name: "添加策略" }));
+  const second = within(screen.getByRole("group", { name: "策略 #2" }));
+  const change = (el: HTMLElement, value: string) => fireEvent.change(el, { target: { value } });
+  change(second.getByLabelText(/权重/), "100");
+  expect(screen.getByRole("button", { name: "运行并保存" })).toBeDisabled();
+  change(second.getByLabelText(/权重/), "40");
+  change(second.getByLabelText(/买入间隔/), "6, 18");
+  change(screen.getByLabelText(/手续费/), "20");
+  fireEvent.click(screen.getByRole("button", { name: eth.symbol }));
+  fireEvent.click(screen.getByRole("button", { name: "单次样本外" }));
+  const test = screen.getByLabelText("验证窗口（根）");
+  expect(test).toHaveValue("360");
+  expect(test).toHaveAttribute("readonly");
+  expect(screen.getByText("5 / 24")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "运行并保存" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/research", {
+    ...basket, request_id: expect.any(String),
+  }, expect.anything()));
+});
+
+it("shows per-strategy risk, ranking, fill attribution and replays only the stored input", async () => {
+  const validation = { mode: "holdout" as const, candidates: 3, windows: 1, active_windows: 1, switches: 0, mean_gap_pp: 0.1234 };
+  const combined: Report = {
+    ...saved, id: "combo", settings: { ...basket, replay_of: saved.id }, version: 2,
+    result: {
+      ...result, engine: "6.2", dataset: [{ symbol: btc.symbol, revision: 3, fingerprint: "aabb", provenance_fingerprint: "7abc8" }],
+      members: [
+        { ...result, template: "sma_cross", weight_pct: 60, budget: "600",
+          validation: { ...validation, flags: ["selection_bias", "degradation"] } },
+        { ...result, template: "dca", weight_pct: 40, budget: "400",
+          ranking: [{ ...stats, params: { quantity: 0.001, interval_bars: 6 } }],
+          validation: { ...validation, active_windows: 0, mean_gap_pp: null, candidates: 2, flags: ["no_trades"] } },
+      ],
+      trades: [{ ts: 100, signal_ts: 90, member: 1, symbol: btc.symbol, side: "BUY", quantity: 0.001, requested: 0.001,
+        price: 50100, fee: 0.05, slippage: 0.1, realized: null }],
+    },
+  };
+  reports = [combined, saved];
+  openPage();
+  expect(await screen.findByText("+0.1234")).toBeVisible();
+  expect(screen.getByText("复算来源 · v1")).toBeVisible();
+  expect(screen.queryByRole("link", { name: "带入策略中心" })).toBeNull();
+  fireEvent.click(screen.getByText(/数据版本/));
+  expect(screen.getByText("BTCUSDT · v3")).toBeVisible();
+  expect(screen.getByText("7abc8")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /#2 定期买入/ }));
+  expect(screen.getByText(/没有训练和验证都发生成交/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "参数优化" }));
+  expect(screen.getByText(/买入间隔（K 线数） 6/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "回测成交" }));
+  expect(screen.getByRole("cell", { name: "#2 定期买入" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "复用设置" }));
+  expect(screen.getByRole("button", { name: "单次样本外" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByLabelText(/买入间隔/)).toHaveValue("6, 18");
+  fireEvent.change(screen.getByLabelText(/手续费/), { target: { value: "3" } });
+  expect(api.post).not.toHaveBeenCalled();
+  api.post.mockRejectedValueOnce({ response: { data: { error: { code: "feed_stale" } } } });
+  fireEvent.click(screen.getByRole("button", { name: "固定数据复算" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("缓存数据缺失");
+  expect(api.post).toHaveBeenCalledWith("/exchange/research", { ...basket, replay_of: combined.id,
+    request_id: expect.any(String) }, expect.anything());
+  fireEvent.click(screen.getByRole("button", { name: "固定数据复算" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[0][1]).toEqual(api.post.mock.calls[1][1]);
 });

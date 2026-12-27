@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
+from ..group_defaults import DEFAULT_GROUP_CONFIG
 from .ctx import StrategyContext
 
 
@@ -372,7 +373,6 @@ def weight_track_metadata() -> dict:
     limit changed in one place cannot leave a stale number in the catalog.
     """
     from .spec import _CONTRACT_MARKERS  # noqa: PLC0415 - avoids an import cycle
-    from ..persistence.models import DEFAULT_GROUP_CONFIG  # noqa: PLC0415
 
     return {
         "kind": "weight",

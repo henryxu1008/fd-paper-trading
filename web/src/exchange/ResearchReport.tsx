@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { IconArrowUpRight, IconDownload, IconRefresh } from "@tabler/icons-react";
 import { downloadBlob } from "./CsvButton";
@@ -6,7 +6,8 @@ import { amount, fmt, signed, tone, utc } from "./format";
 import { type Translate, useT } from "./language";
 import { ResearchCurve } from "./ResearchCurve";
 import { DeviationTable, Optimization, TradeHistory } from "./ResearchTables";
-import { barsPerDay, curveCsv, reportLabel, toPaper, type Report, type Settings, type Stats, type Summary } from "./researchModel";
+import { ResearchValidation } from "./ResearchValidation";
+import { barsPerDay, curveCsv, reportLabel, toPaper, validationMode, type Report, type Settings, type Stats, type Summary } from "./researchModel";
 import { templateName } from "./strategyLabels";
 import { labels } from "./strategyInputs";
 
@@ -65,10 +66,13 @@ function evaluatedFrom(s: Settings) {
 
 function description(row: Report | Summary, t: Translate) {
   const s = row.settings;
+  const mode = validationMode(s);
+  const templates = [s.template, ...(s.companions ?? []).map(m => m.template)];
   return <div className="research-description">
-    <p>{templateName(s.template, t)} · {s.symbols.join(" / ")} · {s.timeframe} · {s.start} → {s.end} UTC</p>
+    <p>{templates.map(m => templateName(m, t)).join(" + ")} · {s.symbols.join(" / ")} · {s.timeframe} · {s.start} → {s.end} UTC</p>
     {!!s.train_bars && <p>{t("样本外起点", "First test bar")} · {evaluatedFrom(s)} UTC</p>}
-    <p>{s.train_bars ? t("滚动样本外", "Walk-forward") + " " + s.train_bars + "/" + s.test_bars : t("样本内", "In-sample")}
+    <p>{s.train_bars ? (mode === "holdout" ? t("单次样本外", "Holdout") : t("滚动样本外", "Walk-forward"))
+      + " " + s.train_bars + "/" + s.test_bars : t("样本内", "In-sample")}
       {" · "}{t("手续费", "Fee")} {s.fee_bps} bp · {t("滑点", "Slippage")} {s.slippage_bps} bp · {t("成交延迟（根）", "Fill delay (bars)")} {s.delay_bars}
       {" · "}{t("成交量上限", "Volume cap")} {s.participation_pct}%</p>
     <p>{row.source === "local_synthetic" ? t("模拟行情", "Synthetic") : row.source}
@@ -94,6 +98,9 @@ function Comparison({ report, items }: { report: Report; items: Summary[] }) {
       {description(compared, t)}
       {evaluatedFrom(compared.settings) !== evaluatedFrom(report.settings) &&
         <p className="gold">{t("两份报告的评估起点不同。", "The evaluation periods start at different times.")}</p>}
+      {(["fee_bps", "slippage_bps", "delay_bars", "participation_pct"] as const)
+        .some(k => compared.settings[k] !== report.settings[k]) &&
+        <p className="gold">{t("两份报告的成交假设不同。", "The execution assumptions differ.")}</p>}
       {compared.fingerprint !== report.fingerprint && <p className="gold">{t("数据指纹不同，请核对区间和行情来源。", "Data fingerprints differ. Check dates and sources.")}</p>}
     </div>}
     <dl className="strategy-stats research-stats">
@@ -121,7 +128,7 @@ function Transfer({ report, owner }: { report: Report; owner: string }) {
     </div>
     <p>{t("选择一个品种，带入所选参数和该品种预算。策略中心会按标准成本重新回测 4 小时策略，确认后才启动。",
       "Choose one pair to transfer its budget and parameters. Strategies reruns a 4h backtest with standard costs. Starting requires confirmation.")}</p>
-    {!!report.settings.train_bars && <p>{t("滚动报告使用最后训练窗口选出的参数。", "Walk-forward reports use the final training window’s selection.")}</p>}
+    {validationMode(report.settings) === "rolling" && <p>{t("滚动报告使用最后训练窗口选出的参数。", "Walk-forward reports use the final training window’s selection.")}</p>}
     {Number(spec.budget) < 10 && <p className="gold">{t("策略预算至少为 10 USDT。", "Strategy budget must be at least 10 USDT.")}</p>}
     <dl className="strategy-stats">
       {Object.entries(spec.params).map(([k, v]) => <div key={k}><dt>{t(...labels[k])}</dt><dd>{amount(v)}</dd></div>)}
@@ -133,12 +140,16 @@ function Transfer({ report, owner }: { report: Report; owner: string }) {
   </section>;
 }
 
-export function ResearchReport({ report, owner, items, restore, pending }: {
+export function ResearchReport({ report, owner, items, restore, replay, replayError, pending }: {
   report: Report; owner: string; items: Summary[]; restore: (settings: Settings) => void; pending: boolean;
+  replay: () => void; replayError?: ReactNode;
 }) {
   const t = useT();
   const [tab, setTab] = useState(0);
-  const { stats, curve } = report.result;
+  const [active, setActive] = useState(0);
+  const { stats, curve, members, dataset, engine } = report.result;
+  const parent = report.settings.replay_of;
+  const version = parent && items.find(row => row.id === parent)?.version;
   const name = "research-" + report.id;
   return <>
     <section className="panel strategy-result">
@@ -147,7 +158,25 @@ export function ResearchReport({ report, owner, items, restore, pending }: {
         <strong className={tone(stats.return_pct)}>{signed(stats.return_pct)}%</strong>
       </div>
       {description(report, t)}
+      {parent && <p className="gold">{t("复算来源", "Replay source")} · {version ? "v" + version : parent}</p>}
+      <details className="research-data">
+        <summary>{t("数据版本", "Data version")}{engine && " · " + t("引擎", "Engine") + " " + engine}</summary>
+        <code>{report.fingerprint}</code>
+        {dataset?.map(item => <div key={item.symbol}>
+          <b>{item.symbol} · {item.revisions?.length ? item.revisions.map(v => "v" + v).join(", ")
+            : item.revision ? "v" + item.revision : t("无批次记录", "No batch recorded")}</b>
+          <code>{item.fingerprint}</code>
+          {item.provenance_fingerprint && <>
+            <small>{t("逐根采集批次与时间指纹", "Per-bar batch and collection time fingerprint")}</small>
+            <code>{item.provenance_fingerprint}</code>
+          </>}
+        </div>)}
+      </details>
+      <p>{t("固定数据复算仅使用原报告的行情缓存、参数与成本，按当前引擎生成新报告。复用设置可修改参数。",
+        "Replay saves a new report with the current engine and the original cached prices, parameters and costs. Reuse settings to make edits.")}</p>
       <div className="research-actions">
+        <button className="outline" disabled={pending} onClick={replay}>
+          <IconRefresh size={15} />{t("固定数据复算", "Replay fixed data")}</button>
         <button className="outline" disabled={pending} onClick={() => restore(report.settings)}>
           <IconRefresh size={15} />{t("复用设置", "Reuse settings")}</button>
         <button className="outline" onClick={() => downloadBlob(
@@ -157,6 +186,8 @@ export function ResearchReport({ report, owner, items, restore, pending }: {
           new Blob([curveCsv(curve)], { type: "text/csv;charset=utf-8" }), name + ".csv")}>
           <IconDownload size={15} />{t("权益曲线", "Equity curve")} CSV</button>
       </div>
+      {replayError && <p className="down" role="alert">{replayError}</p>}
+      <ResearchValidation members={members} active={active} select={setActive} />
       <div className="category-tabs">
         {[t("表现与对比", "Performance"), t("参数优化", "Optimization"), t("回测成交", "Backtest fills"), t("成交偏差", "Fill deviation")]
           .map((label, i) => <button key={label} aria-pressed={i === tab} onClick={() => setTab(i)}>{label}</button>)}
@@ -166,10 +197,10 @@ export function ResearchReport({ report, owner, items, restore, pending }: {
         <Comparison report={report} items={items} />
         <Monthly report={report} />
       </>}
-      {tab === 1 && <Optimization report={report} />}
+      {tab === 1 && <Optimization selection={members?.[active] ?? report.result} />}
       {tab === 2 && <TradeHistory report={report} />}
       {tab === 3 && <DeviationTable owner={owner} id={report.id} />}
     </section>
-    <Transfer report={report} owner={owner} />
+    {!report.settings.companions?.length && <Transfer report={report} owner={owner} />}
   </>;
 }

@@ -21,16 +21,16 @@ spec 要求"各窗测试段拼接后的整体权益曲线"。拼接时每窗的�
 """
 from __future__ import annotations
 
-import itertools
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 from ..marketdata.provider import Bar
 from . import compute_plane
 from .backtester import BacktestResult, EvaluationError, build_evaluator, replay
 from .costs import CostModel
+from .grid import expand_grid as expand_grid, grid_size as grid_size, sort_matrix as sort_matrix
 from .spec import StrategySpec
 
 
@@ -220,40 +220,6 @@ def _combined_stats(
     stats["win_rate"] = round(wins / trips, 6) if trips else None
     stats["windows"] = len(windows)
     return stats
-
-
-# ── 参数网格扫描 ─────────────────────────────────────────────────
-
-
-def expand_grid(grid: dict[str, Sequence[Any]]) -> list[dict[str, Any]]:
-    """笛卡尔积展开。空网格 → 空列表（调用方决定是否拒绝）。"""
-    if not grid:
-        return []
-    names = list(grid)
-    combos = itertools.product(*(grid[n] for n in names))
-    return [dict(zip(names, combo)) for combo in combos]
-
-
-def grid_size(grid: dict[str, Sequence[Any]]) -> int:
-    n = 1
-    for values in grid.values():
-        n *= len(values)
-    return n if grid else 0
-
-
-def sort_matrix(matrix: list[dict], by: str, descending: bool = True) -> list[dict]:
-    """按指定统计字段排序。
-
-    缺该字段（或值为 None）的组排在最后，**不论升降序**——"没算出来"不该因为
-    排序方向而被顶到前面冒充最优。
-    """
-    def key(row: dict):
-        v = (row.get("stats") or {}).get(by)
-        if v is None:
-            return (1, 0.0)
-        return (0, -float(v) if descending else float(v))
-
-    return sorted(matrix, key=key)
 
 
 async def run_walk_forward_weight(

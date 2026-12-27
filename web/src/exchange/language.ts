@@ -145,8 +145,12 @@ const errors: Record<string, readonly [string, string]> = {
   idempotency_conflict: ["请求编号已占用，请核对订单记录。", "Request ID already used. Check the ledger."],
 };
 
+export function errorCode(err: unknown) {
+  return (err as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code;
+}
+
 export function localError(err: unknown, t: Translate) {
-  const code = (err as { response?: { data?: { error?: { code: string } } } })?.response?.data?.error?.code;
+  const code = errorCode(err);
   return code && Object.hasOwnProperty.call(errors, code) ? t(...errors[code])
     : t("操作未完成，请检查连接并重试。", "Could not complete the request. Check the connection and retry.");
 }
