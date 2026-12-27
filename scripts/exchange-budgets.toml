@@ -1,0 +1,17 @@
+# In-process synthetic workload only. Reference measurements come from V5.9
+# main on ubuntu-latest, job 160976847210. Limits include room for shared
+# CI runners and Windows hosts. They do not establish a production SLO.
+reference = "https://github.com/henryxu1008/fd-paper-trading/actions/runs/52061962914"
+version = "6.0"
+max_coalesced_fraction = 0.75
+
+[metrics]
+single_direct_p95      = { reference_ms = 39.84, limit_ms = 500 }
+single_coalesced_p95   = { reference_ms = 1.95,  limit_ms = 50 }
+four_direct_p95        = { reference_ms = 34.62, limit_ms = 500 }
+four_coalesced_p95     = { reference_ms = 9.17,  limit_ms = 125 }
+order_p95              = { reference_ms = 629,   limit_ms = 5000 }
+lease_failover         = { reference_ms = 120,   limit_ms = 3000 }
+process_restart        = { reference_ms = 2480,  limit_ms = 15000 }
+restore                = { reference_ms = 1805,  limit_ms = 15000 }
+historical_round_trip  = { reference_ms = 2167,  limit_ms = 30000 }

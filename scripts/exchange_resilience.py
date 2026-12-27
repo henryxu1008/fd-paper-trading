@@ -16,12 +16,52 @@ from zipfile import ZipFile
 import httpx
 
 BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
+ADJACENT = "c77481809328879e9ec90728039b226a527ca7fc"
+ADJACENT_SCHEMA = "venue_58_history"
 VENUE = "local_synthetic"
 TICK = 1797840082
+ROOT = Path(__file__).resolve().parents[1]
+# Keep unrelated local edits and the CI sibling fd-quant checkout out of this
+# check. Include new modules as well as edits to tracked code and the budget.
+RELEASE_INPUTS = (
+    ":(glob)src/fd_paper_trading/**/*.py", ":(glob)src/fd_paper_trading/**/*.json",
+    "scripts/verify-paper-recovery.py", "scripts/exchange_resilience.py", "scripts/exchange_adjacent.py",
+    "scripts/check-exchange-load.py", "scripts/exchange_release.py", "scripts/exchange-budgets.toml",
+    "pyproject.toml", "uv.lock", ".python-version",
+)
 
 
 def elapsed(start):
     return round((perf_counter() - start) * 1000)
+
+
+class CheckoutError(RuntimeError):
+    """A formal offline report must describe the exact candidate checkout."""
+
+
+def checkout_revision():
+    from fd_paper_trading.paper_exchange import migrate
+
+    if not Path(migrate.__file__).resolve().is_relative_to(ROOT / "src"):
+        raise CheckoutError("candidate_imported_from_another_checkout")
+    try:
+        def head():
+            return subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
+
+        revision = head()
+        if revision in (BASELINE, ADJACENT):
+            raise CheckoutError("candidate_matches_previous_release")
+        diff = subprocess.run(["git", "diff", "--quiet", "--ignore-cr-at-eol", revision, "--", *RELEASE_INPUTS],
+                              cwd=ROOT)
+        if diff.returncode or subprocess.check_output(
+            ["git", "ls-files", "--others", "-z", "--", *RELEASE_INPUTS], cwd=ROOT,
+        ):
+            raise CheckoutError("uncommitted_release_inputs")
+        if head() != revision:
+            raise CheckoutError("checkout_changed")
+        return revision
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise CheckoutError("unverifiable_checkout") from exc
 
 
 @asynccontextmanager
@@ -213,13 +253,26 @@ async def _revision(url, downgrade):
         await db.engine.dispose()
 
 
-def unpack_previous(directory):
+def unpack_previous(directory, revision=BASELINE):
     # Prepare immutable code before touching the disposable environment.
+    if revision not in (BASELINE, ADJACENT):
+        raise ValueError("Release probe requires an explicitly pinned source revision")
+    directory.mkdir(exist_ok=True)
     archive = directory / "release.zip"
-    subprocess.run(["git", "archive", "--format=zip", "-o", str(archive), BASELINE, "src"],
+    subprocess.run(["git", "archive", "--format=zip", "-o", str(archive), revision, "src"],
                    cwd=Path(__file__).resolve().parents[1], check=True)
     with ZipFile(archive) as source:
         source.extractall(directory)
+
+
+def run_probe(script, directory, payload, label):
+    # A fresh interpreter prevents source and connection reuse across versions.
+    # Only stdin carries the disposable database URL and test credentials.
+    result = subprocess.run([sys.executable, "-I", "-B", str(Path(script).resolve())],
+                            input=json.dumps(payload).encode(), timeout=90, capture_output=True,
+                            cwd=directory, env=drill_env())
+    if result.returncode:
+        raise RuntimeError(f"{label} startup or ledger check failed")
 
 
 def rollback(directory, url, factor, previous):
@@ -230,13 +283,7 @@ def rollback(directory, url, factor, previous):
     start = perf_counter()
     asyncio.run(_revision(url, True))
     if previous:
-        # Only the pinned, repository-owned version is loaded. Supply the
-        # ephemeral URL and random test key over stdin, never via argv or logs.
-        payload = json.dumps([url, factor.decode(), expected]).encode()
-        result = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve())],
-                                input=payload, timeout=90, capture_output=True, cwd=directory, env=drill_env())
-        if result.returncode:
-            raise RuntimeError("Pinned V5.1 release startup or ledger check failed")
+        run_probe(__file__, directory, [url, factor.decode(), expected], "Pinned V5.1 release")
     duration = elapsed(start)
     asyncio.run(_revision(url, False))
     assert asyncio.run(audit_restored(url, VENUE, factor)) == expected
