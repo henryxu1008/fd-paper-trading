@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { isAxiosError } from "axios";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
@@ -15,29 +16,48 @@ export function Auth({ register = false }: { register?: boolean }) {
   const credentials = useAuth();
   const cache = useQueryClient();
   const [email, setEmail] = useState<string>(location.state?.email ?? "");
-  const [invite, setInvite] = useState(() => new URLSearchParams(location.search).get("ref") ?? "");
+  const [invite, setInvite] = useState(() => new URLSearchParams(location.search).get("ref")?.trim().toUpperCase() ?? "");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController>();
+  useEffect(() => () => request.current?.abort(), []);
   const factor = useLoginFactor();
   const next = afterLogin(location.state?.from);
   if (credentials.token) return <Navigate to={next} replace />;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const config = { timeout: 12000, signal: controller.signal };
+    const body = { email: email.trim(), password };
+    let created = false;
     setBusy(true);
     setError("");
     try {
-      const body = { email: email.trim(), password };
-      if (register) await api.post("/auth/register", { ...body, referral_code: invite.trim() || undefined }, { timeout: 12000 });
-      const { data } = await api.post<TokenResponse>("/auth/login", { ...body, ...factor.fields() }, { timeout: 12000 });
+      if (register) {
+        await api.post("/auth/register", { ...body, referral_code: invite.trim() || undefined }, config);
+        if (controller.signal.aborted || useAuth.getState().token) return;
+        created = true;
+      }
+      const { data } = await api.post<TokenResponse>("/auth/login", { ...body, ...factor.fields() }, config);
+      if (controller.signal.aborted || useAuth.getState().token) return;
       cache.removeQueries({ queryKey: ["exchange", "portfolio"] });
       credentials.setToken(data.access_token);
       navigate(next, { replace: true });
     } catch (err) {
-      if (register || !factor.requested(err)) setError(localError(err, t));
+      if (controller.signal.aborted || useAuth.getState().token) return;
+      if (created) {
+        // A failed sign-in must not resubmit the completed registration.
+        navigate("/login", { replace: true, state: { from: next, email: body.email, registered: true } });
+      } else if (register && isAxiosError(err) && (!err.response || err.response.status >= 500 || err.response.status === 408)) {
+        setError(t("注册结果暂时无法确认。请先尝试登录，避免重复注册。",
+          "Registration is unconfirmed. Try signing in before registering again."));
+      } else if (register || !factor.requested(err)) setError(localError(err, t));
     } finally {
+      request.current = undefined;
       setBusy(false);
     }
   }
@@ -46,17 +66,20 @@ export function Auth({ register = false }: { register?: boolean }) {
     <form className="panel auth-form" onSubmit={submit}>
       <h1>{register ? t("注册账户", "Create account") : t("登录", "Log in")}</h1>
       <p>{register ? t("注册即获 10,000 模拟 USDT，无现金价值。", "Receive 10,000 practice USDT with no cash value.")
-        : t("使用本机模拟账户登录", "Sign in with your local practice account")}</p>
+        : location.state?.registered === true ?
+          t("账户已创建，自动登录未完成。请重新输入密码登录。",
+            "Account created. Automatic sign-in failed. Enter your password to log in.") :
+          t("使用本机模拟账户登录", "Sign in with your local practice account")}</p>
       <label>{t("邮箱", "Email")}
-        <input type="email" required maxLength={320} autoComplete="email" placeholder="name@example.com"
+        <input type="email" required disabled={busy} maxLength={320} autoComplete="email" placeholder="name@example.com"
           value={email} onChange={e => { factor.reset(); setEmail(e.target.value); }} />
       </label>
       {register && <label>{t("邀请码（选填）", "Invitation code (optional)")}
-        <input autoComplete="off" maxLength={12} value={invite}
+        <input autoComplete="off" disabled={busy} maxLength={12} value={invite}
           onChange={event => setInvite(event.target.value.toUpperCase().trim())} />
       </label>}
       <label>{t("密码", "Password")}
-        <input type="password" required minLength={register ? 8 : 1} maxLength={256}
+        <input type="password" required disabled={busy} minLength={register ? 8 : 1} maxLength={256}
           autoComplete={register ? "new-password" : "current-password"}
           placeholder={register ? t("至少 8 位，请勿复用真实账户密码", "Use at least 8 unique characters") : undefined}
           value={password} onChange={e => setPassword(e.target.value)} />

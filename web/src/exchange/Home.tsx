@@ -8,6 +8,7 @@ import { useT } from "./language";
 import { fmt } from "./format";
 import { Ticker } from "./Shell";
 import { InstallButton } from "./Install";
+import { FirstTrade } from "./FirstTrade";
 import { Markets, Trending } from "./Markets";
 import { FAQ } from "./help";
 import hero from "./art/hero.webp";
@@ -56,6 +57,7 @@ export default function Home() {
           <div className="hero-actions"><Link className="primary" to="/trade/BTCUSDT">{t("进入交易", "Start trading")}</Link>
             <Link className="outline" to="/wallet">{t("我的钱包", "My wallet")}</Link></div>
           <small>{t("可用练习金", "Available")} {fmt(portfolio?.risk?.spendable ?? portfolio?.available)} USDT</small>
+          <FirstTrade />
         </> : <>
           <form className="signup" onSubmit={e => { e.preventDefault(); navigate("/register", { state: { email } }); }}>
             <input aria-label={t("邮箱", "Email")} type="email" maxLength={320} value={email} onChange={e => setEmail(e.target.value)}

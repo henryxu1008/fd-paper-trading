@@ -8,6 +8,7 @@ import { intervals, type Detail, type Interval, type Market, type Product } from
 import { calculate, oscillators, overlays, studies, type Study, type StudyLine } from "./indicators";
 import Replay from "./Replay";
 import { DrawingPane } from "./DrawingPane";
+import { orderLines } from "./chartOrders";
 import type { PickChart } from "./ticketDraft";
 
 type ChartProps = {
@@ -18,12 +19,17 @@ type ChartProps = {
 export default function TradingChart({ detail, market, option = false, group: shared, compact, choose, product,
   onInterval, paper, draftRevision }: ChartProps) {
   const t = useT();
-  const { portfolio, signedIn } = useExchange();
+  const { portfolio, signedIn, walletFailed } = useExchange();
   const [params, setParams] = useSearchParams();
   const [area, setArea] = useState(option);
   const [expanded, setExpanded] = useState(false);
   const [replay, setReplay] = useState(false);
   const [enabled, setEnabled] = useState<Study[]>(option ? [] : ["MA", "MACD", "KDJ"]);
+  const [showOrders, setShowOrders] = useState(true);
+  const canAnnotate = signedIn && paper && !compact && product;
+  const annotations = useMemo(() => canAnnotate && showOrders && !walletFailed
+    ? orderLines(portfolio, canAnnotate, market, t) : undefined,
+  [canAnnotate, showOrders, walletFailed, portfolio, market, t]);
   const group = useMemo(() => shared ?? new ChartGroup(), [detail.timeframe, detail.symbol, shared]);
   const data = useMemo(() => {
     const lines = new Map<Study, StudyLine[]>();
@@ -49,7 +55,7 @@ export default function TradingChart({ detail, market, option = false, group: sh
   </div>;
   const owner = signedIn ? portfolio?.user.id : "guest";
   const scope = ["fd-paper-lines-v1", owner, product, detail.symbol, detail.timeframe].join(":");
-  const active = paper && product === "futures" && signedIn ? portfolio?.active.filter(p =>
+  const active = paper && product === "futures" && signedIn && !walletFailed ? portfolio?.active.filter(p =>
     p.product === product && p.symbol === market.symbol && p.status === "ACTIVE" && !p.plan?.exit) ?? [] : [];
   return <div className={"charts" + (expanded ? " expanded" : "")}>
     <div className="chart-tools">
@@ -65,6 +71,9 @@ export default function TradingChart({ detail, market, option = false, group: sh
         <button aria-pressed={!area} onClick={() => setArea(false)}>{t("K线", "Candles")}</button>
         <button aria-pressed={area} onClick={() => setArea(true)}>{t("分时", "Line")}</button>
         <button onClick={() => setReplay(true)}>{t("行情回放", "Replay")}</button>
+        {canAnnotate && <button aria-pressed={showOrders} onClick={() => setShowOrders(value => !value)}>
+          {t("委托与持仓线", "Order & position lines")}
+        </button>}
         <button className="icon-button reset-chart" title={t("还原缩放", "Reset zoom")} aria-label={t("还原缩放", "Reset zoom")}
           onClick={() => group.reset()}><IconRestore size={16} /></button>
         <button className="icon-button" aria-label={expanded ? t("退出全屏", "Exit full screen") : t("全屏", "Full screen")}
@@ -73,7 +82,7 @@ export default function TradingChart({ detail, market, option = false, group: sh
     </div>
     {replay && <Replay market={market} close={() => setReplay(false)} />}
     {owner ? <DrawingPane key={scope + (paper ? ":paper" : ":view")} scope={scope} detail={detail} market={market} positions={active}
-      mode={area ? "area" : "candles"} lines={lines} group={group} draftRevision={draftRevision}
+      mode={area ? "area" : "candles"} lines={lines} group={group} draftRevision={draftRevision} annotations={annotations}
       choose={paper && signedIn && choose && !option ? (price, mode) => {
         setExpanded(false);
         choose(price, mode);

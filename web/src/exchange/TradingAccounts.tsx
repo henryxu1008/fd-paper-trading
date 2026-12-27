@@ -24,7 +24,7 @@ const liveChoice = (a: Account) => ({
 
 // The caller scopes this hook to the authenticated owner. Never restore an
 // execution target from local storage, a workspace, or an untrusted URL.
-export function useTradingAccount(owner: string) {
+export function useTradingAccount(owner: string, resetBook: () => void) {
   const [choice, choose] = useState<Choice>({ kind: "paper" });
   const [open, show] = useState(false);
   const demo = useQuery({ ...demoOverview(owner), enabled: !!owner && (open || choice.kind === "demo") });
@@ -36,6 +36,8 @@ export function useTradingAccount(owner: string) {
   const account = choice.kind === "live" && accounts?.accounts.find(a =>
     a.id === choice.id && liveChoice(a).version === choice.version);
   function select(next: Choice) {
+    if (choice.kind !== next.kind || (next.kind !== "paper" && choice.kind !== "paper" &&
+      (choice.version !== next.version || choice.id !== next.id))) resetBook();
     choose(next);
     show(false);
   }
@@ -61,7 +63,7 @@ export function AccountSwitch({ directory: d, wallet, busy }: {
       <p>{w("reset")}</p>
       <div className="trade-accounts">
         <button disabled={busy} aria-pressed={d.choice.kind === "paper"} onClick={() => d.select({ kind: "paper" })}>
-          {w("paper")}<small>{wallet.available} USDT</small></button>
+          {w("paper")}<small>{wallet.risk?.spendable ?? wallet.available} USDT</small></button>
         {d.demos?.connections.map(a => <button key={a.venue} disabled={busy}
           aria-pressed={d.connection === a} onClick={() => d.select(demoChoice(a))}>
           {venues[a.venue]}<small>{w("demo")} · {c(a.configured ? a.enabled ? "ready" : "disabled" : "missing")}</small>

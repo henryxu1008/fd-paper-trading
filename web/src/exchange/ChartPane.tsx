@@ -1,13 +1,15 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   ColorType, CrosshairMode, LineStyle, createChart, type IChartApi, type ISeriesApi,
   type MouseEventParams, type Time, type UTCTimestamp,
 } from "lightweight-charts";
 import { useT } from "./language";
-import { fmt, utc } from "./format";
+import { fmt, signed, tone, utc } from "./format";
 import type { Candle } from "./types";
 import { atPoint, cyan, type oscillators, type StudyLine } from "./indicators";
 import { renderDrawings, type ChartControls, type Target } from "./chartDrawings";
+import { renderOrderLines, type OrderLine } from "./chartOrders";
 
 type PaneMode = "candles" | "area" | typeof oscillators[number];
 type Overlay = ISeriesApi<"Line"> | ISeriesApi<"Histogram">;
@@ -39,8 +41,18 @@ export function linkedRange(range: { from: number; to: number }, source: Candle[
 export class ChartGroup {
   private charts = new Map<IChartApi, Peer>();
   private source?: IChartApi;
+  private hover?: { chart: IChartApi; time: Time };
 
   point(chart: IChartApi, time?: Time) {
+    // Zoom and hover have independent owners. A late pointer-leave on a
+    // different panel must not clear a newer crosshair.
+    const pane = this.charts.get(chart);
+    if (!pane) return;
+    if (time === undefined && this.hover?.chart !== chart) {
+      if (this.hover) pane.cursor(this.hover.time);
+      return;
+    }
+    this.hover = time === undefined ? undefined : { chart, time };
     for (const [peer, { cursor }] of this.charts) if (peer !== chart) cursor(time);
   }
 
@@ -67,7 +79,11 @@ export class ChartGroup {
       if (this.source === chart && scale.width())
         for (const other of this.charts.keys()) this.sync(other);
     };
-    const refresh = () => this.sync(chart);
+    const refresh = () => {
+      this.sync(chart);
+      // A peer may have finished loading after the cursor stopped moving.
+      if (this.hover && this.hover.chart !== chart) peer.cursor(this.hover.time);
+    };
     el.addEventListener("pointerdown", lead, true);
     el.addEventListener("wheel", lead, { capture: true, passive: true });
     scale.subscribeVisibleLogicalRangeChange(change);
@@ -80,6 +96,7 @@ export class ChartGroup {
         el.removeEventListener("wheel", lead, true);
         scale.unsubscribeVisibleLogicalRangeChange(change);
         scale.unsubscribeSizeChange(refresh);
+        if (this.hover?.chart === chart) this.point(chart);
         this.charts.delete(chart);
         if (this.source === chart) this.source = this.charts.keys().next().value;
       },
@@ -121,17 +138,30 @@ function makePane(el: HTMLDivElement, mode: PaneMode, scale: number, group: Char
   const series = candle ?? area;
   let controls: ChartControls | undefined;
   let bars: Candle[] = [];
+  let studies: StudyLine[] = [];
   const hover = (event: MouseEventParams) => {
+    if (!event.sourceEvent && event.point) return;
     onTime(event.time);
-    // Programmatic crosshairs must never be relayed back to the source.
-    if (event.sourceEvent || !event.point) group.point(chart, event.time);
+    group.point(chart, event.time);
   };
   const cursor = (time?: Time) => {
-    const bar = bars.find(b => b.time === time);
-    onTime(bar?.time as Time | undefined);
-    if (!series) return;
-    if (bar && chart.timeScale().width()) chart.setCrosshairPosition(Number(bar.close), time!, series);
-    else chart.clearCrosshairPosition();
+    onTime(time);
+    const index = bars.findIndex(b => b.time === time);
+    if (time === undefined || index < 0 || !chart.timeScale().width()) return chart.clearCrosshairPosition();
+    if (series) {
+      // A newly mounted/hidden pane may not have a price scale yet.
+      const price = Number(bars[index].close);
+      if (series.priceToCoordinate(price) === null) return chart.clearCrosshairPosition();
+      return chart.setCrosshairPosition(price, time, series);
+    }
+    // Indicators use their own scale and may have a shorter warmup history.
+    for (const study of studies) {
+      const line = overlays.get(study.label);
+      const value = atPoint(study, index, bars.length);
+      if (line && value !== undefined && Number.isFinite(value) && line.priceToCoordinate(value) !== null)
+        return chart.setCrosshairPosition(value, time, line);
+    }
+    chart.clearCrosshairPosition();
   };
   const priceAt = (y: number) => {
     const price = series?.coordinateToPrice(y);
@@ -149,8 +179,8 @@ function makePane(el: HTMLDivElement, mode: PaneMode, scale: number, group: Char
   chart.subscribeCrosshairMove(hover);
 
   function draw(data: Candle[], lines: StudyLine[]) {
-    const shifted = bars.length !== data.length || bars[0]?.time !== data[0]?.time;
     bars = data;
+    studies = lines;
     const times = data.map(bar => bar.time as UTCTimestamp);
     candle?.setData(data.map((b, i) => ({ time: times[i], open: Number(b.open), high: Number(b.high),
       low: Number(b.low), close: Number(b.close) })));
@@ -182,7 +212,7 @@ function makePane(el: HTMLDivElement, mode: PaneMode, scale: number, group: Char
       }));
     }
     if (!link) link = group.connect(chart, el, { bars: () => bars, cursor });
-    else if (shifted) link.refresh();
+    else link.refresh();
   }
 
   // Lightweight Charts asks primitives to refresh on price scale or viewport changes.
@@ -215,7 +245,16 @@ function makePane(el: HTMLDivElement, mode: PaneMode, scale: number, group: Char
     }
     handles.updateAllViews();
   }
-  return { draw, priceAt, interact, pick, destroy: () => {
+  let clearOrders: (() => void) | undefined;
+  let previousOrders: OrderLine[] | undefined;
+  function annotate(orders?: OrderLine[]) {
+    if (replaceEqualDeep(previousOrders, orders) === previousOrders) return;
+    previousOrders = orders;
+    clearOrders?.();
+    clearOrders = series && orders?.length ? renderOrderLines(series, orders) : undefined;
+  }
+  return { draw, priceAt, interact, pick, annotate, destroy: () => {
+    clearOrders?.();
     link?.detach();
     chart.unsubscribeCrosshairMove(hover);
     chart.remove();
@@ -272,9 +311,9 @@ function DragHandle({ target, price, priceAt, change }: {
   </div>;
 }
 
-export function Pane({ mode, candles, precision, lines, group, controls }: {
+export function Pane({ mode, candles, precision, lines, group, controls, annotations }: {
   mode: PaneMode; candles: Candle[]; precision: number; lines: StudyLine[]; group: ChartGroup;
-  controls?: ChartControls;
+  controls?: ChartControls; annotations?: OrderLine[];
 }) {
   const t = useT();
   const element = useRef<HTMLDivElement>(null);
@@ -291,8 +330,11 @@ export function Pane({ mode, candles, precision, lines, group, controls }: {
     instance.current?.draw(candles, lines);
   }, [candles, lines, mode, group, precision]);
   useLayoutEffect(() => { instance.current?.interact(controls); });
-  const index = time ? candles.findIndex(b => b.time === time) : candles.length - 1;
-  const selected = candles[index] || candles[candles.length - 1];
+  useLayoutEffect(() => instance.current?.annotate(annotations), [annotations, mode, precision, group]);
+  const index = time === undefined ? candles.length - 1 : candles.findIndex(b => b.time === time);
+  const selected = candles[index];
+  const change = selected && Number(selected.open) > 0
+    ? (Number(selected.close) / Number(selected.open) - 1) * 100 : undefined;
   const digits = digitsFor(mode, precision);
   return <div className={"chart-pane" + (primary ? " main-pane" : " sub-pane") + (controls?.pick ? " picking" : "")}>
     <div className="chart-target" ref={element} role="img"
@@ -320,8 +362,10 @@ export function Pane({ mode, candles, precision, lines, group, controls }: {
       {!primary && <b>{sublabels[mode]}</b>}
       {lines.map(series => <span key={series.label} style={{ color: series.color }}>
         {series.label} {fmt(atPoint(series, index, candles.length), digits)}</span>)}
-      {primary && time && selected &&
+      {primary && time !== undefined && !selected && <div className="ohlc">{t("该时刻无 K 线", "No candle at this time")}</div>}
+      {primary && time !== undefined && selected &&
         <div className="ohlc">{utc(selected.time, true).slice(5, 16)} UTC
+          {change !== undefined && <span className={tone(change)}>{signed(change, 3)}%</span>}
           <span>O {selected.open}</span><span>H {selected.high}</span>
           <span>L {selected.low}</span><span>C {selected.close}</span>
           <span>V {fmt(selected.volume, 4, true)}</span>

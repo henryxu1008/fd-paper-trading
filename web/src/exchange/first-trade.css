@@ -1,0 +1,31 @@
+.first-trade {
+  min-width: 0;
+  max-width: 460px;
+  margin: 14px 0 0;
+  padding: 3px 10px 8px;
+  color: #bdc8d5;
+  border-inline-start: 2px solid var(--gold);
+  border-radius: 0 7px 7px 0;
+  background: var(--raised);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.order-ticket .first-trade { margin: 10px 16px 0; font-size: 12px; }
+.first-trade-title, .first-trade-links { display: flex; align-items: center; gap: 6px; }
+.first-trade-title { color: var(--text); }
+.first-trade-title > svg { color: var(--gold); }
+.first-trade-title button {
+  margin-inline-start: auto;
+  margin-inline-end: -6px;
+  padding: 7px;
+  color: var(--sub);
+}
+.first-trade-title button:hover { color: var(--text); }
+.first-trade-links { flex-wrap: wrap; column-gap: 16px; }
+.first-trade-links a { color: var(--gold); padding-block: 4px; }
+.first-trade-links a:hover { text-decoration: underline; }
+@media (max-width: 760px) {
+  .first-trade-title button, .first-trade-links a { min-height: 40px; min-width: 40px; }
+  .first-trade-links a { display: inline-flex; align-items: center; }
+}

@@ -32,6 +32,11 @@ export const pages = {
 };
 export const products: Record<Product, string> = { spot: "/trade", futures: "/futures", options: "/options" };
 
+// The active pair belongs to the route even while the first snapshot is loading.
+export function tradeSymbol(pathname: string) {
+  return /^\/(?:trade|futures|options)\/([a-z]{5,12})\/?$/i.exec(pathname)?.[1].toUpperCase();
+}
+
 export const directions = {
   spot: ["buy", "sell"], futures: ["long", "short"], options: ["call", "put"],
 } as const;

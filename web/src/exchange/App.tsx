@@ -1,8 +1,9 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import { BrowserRouter, Link, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { ExchangeProvider } from "./data";
+import { useAuth } from "../store/auth";
 import { useT } from "./language";
 import { Loading } from "./ui";
 import Home from "./Home";
@@ -43,7 +44,7 @@ const screens = [
   [pages.journal, lazy(() => import("./Journal"))],
   [pages.discipline, lazy(() => import("./Discipline"))],
 ] as const;
-const cache = new QueryClient({
+const createCache = () => new QueryClient({
   defaultOptions: { mutations: { networkMode: "always", retry: false }, queries: {
     networkMode: window.fdPaperDevice ? "always" : "online",
     retry: (count, err) => count < 1 && !(isAxiosError(err) && err.response && err.response.status < 500),
@@ -58,9 +59,15 @@ function Missing() {
   </section>;
 }
 
+let nextSession = 0;
+
 export default function ExchangeApp() {
-  return <QueryClientProvider client={cache}>
-    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+  const token = useAuth(state => state.token);
+  // A new session gets new observers, stream, pending UI and forms even on a
+  // direct account switch. Keep credentials out of React keys and query keys.
+  const session = useMemo(() => ({ id: ++nextSession, cache: createCache() }), [token]);
+  return <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <QueryClientProvider key={session.id} client={session.cache}>
       <ExchangeProvider>
         <Routes>
           <Route element={<Shell />}>
@@ -89,6 +96,6 @@ export default function ExchangeApp() {
           </Route>
         </Routes>
       </ExchangeProvider>
-    </BrowserRouter>
-  </QueryClientProvider>;
+    </QueryClientProvider>
+  </BrowserRouter>;
 }

@@ -123,6 +123,26 @@ button.depth-row:hover { background: #ffffff14; }
 .prints { max-height: 260px; overflow: auto; }
 .trade-right:has(.tape) { position: static; }
 .authenticated .trade-right .depth-row { height: 19px; }
+.book-header, .pair-scope, .pair-scope label { display: flex; align-items: center; gap: 8px; }
+.book-header { justify-content: space-between; margin-bottom: 6px; flex-wrap: wrap; }
+.book-header h3 { margin: 0; }
+.book-header select { border: 1px solid var(--line); background: var(--raised); color: var(--text); padding: 5px; border-radius: 5px; font-size: 12px; }
+.order-book .depth-mark { flex-wrap: wrap; line-height: 1.4; }
+.order-book .depth-mark span { white-space: nowrap; }
+.best-prices { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
+.best-prices button { font-size: 12px; padding: 6px 3px; border: 1px solid var(--line); border-radius: 6px; color: var(--sub); min-height: 34px; font-variant-numeric: tabular-nums; }
+.best-prices button b { display: inline-block; }
+.best-prices button:enabled:hover { background: var(--raised); }
+.pair-scope { gap: 6px 20px; flex-wrap: wrap; padding: 6px 15px; font-size: 13px; border-bottom: 1px solid var(--line); }
+.pair-scope label { margin-right: auto; color: var(--sub); cursor: pointer; }
+.pair-scope input { accent-color: var(--gold); }
+.pair-scope a { display: inline-flex; color: var(--gold); align-items: center; }
+.pair-scope :is(a, label) { min-height: 32px; }
+.activity a.order-details { display: block; font-size: 12px; width: fit-content; margin-top: 4px; }
+@media (pointer: coarse) {
+  .workspace .trade-right .order-book button.depth-row { height: 34px; }
+  .best-prices button, .pair-scope :is(a, label), .book-header select { min-height: 40px; }
+}
 .authenticated .trade-right .prints { max-height: 168px; }
 
 .order-ticket { scroll-margin-top: 14px; overflow: hidden; font-size: 14px; }

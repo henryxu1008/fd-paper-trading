@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 import { useAuth } from "../store/auth";
 import { useSessionMutation } from "./sessionMutation";
 import { ExchangeProvider, latestMarket, useExchange } from "./data";
@@ -143,6 +143,50 @@ it("keeps a definitively rejected form editable", async () => {
   await waitFor(() => expect(screen.getAllByRole("alert").length).toBeGreaterThan(0));
   expect(submit).toBeEnabled();
   expect(screen.getByRole("textbox")).toHaveValue("10");
+});
+
+it("never promotes a cached, wrong-interval or previous-account frame to a new ticket", async () => {
+  function Switch() {
+    const go = useNavigate();
+    const { resetBook, snapshot, stale } = useExchange();
+    return <>
+      <button onClick={() => go("/trade/ETHUSDT")}>ETH</button>
+      <button onClick={() => go("/trade/BTCUSDT")}>BTC</button>
+      <button onClick={resetBook}>Account</button>
+      <output>{stale || !snapshot ? "waiting" : snapshot.detail!.symbol + "/" + snapshot.time}</output>
+    </>;
+  }
+  api.get.mockImplementation(async (url: string) => url.endsWith("/markets")
+    ? new Promise(() => {}) : { data: account });
+  type Socket = typeof socket;
+  const push = (ws: Socket, symbol: string, time: number, timeframe = "1m") => act(() => ws.onmessage!({
+    data: JSON.stringify({ account, market: { ...quotes, time, markets: [{ ...btc, symbol }],
+      detail: { ...quotes.detail, symbol, timeframe } } }),
+  }));
+  mount(<Switch />);
+  const first = socket;
+  push(first, btc.symbol, 100);
+  await screen.findByText("BTCUSDT/100");
+  fireEvent.click(screen.getByText("ETH"));
+  await waitFor(() => expect(socket).not.toBe(first));
+  const second = socket;
+  push(first, btc.symbol, 999);
+  push(second, "ETHUSDT", 101, "5m");
+  expect(screen.getByText("waiting")).toBeVisible();
+  push(second, "ETHUSDT", 102);
+  await screen.findByText("ETHUSDT/102");
+  fireEvent.click(screen.getByText("BTC"));
+  await waitFor(() => expect(socket).not.toBe(second));
+  const returned = socket;
+  expect(screen.getByText("waiting")).toBeVisible();
+  push(returned, btc.symbol, 103);
+  await screen.findByText("BTCUSDT/103");
+  fireEvent.click(screen.getByText("Account"));
+  await waitFor(() => expect(socket).not.toBe(returned));
+  push(returned, btc.symbol, 1000);
+  expect(screen.getByText("waiting")).toBeVisible();
+  push(socket, btc.symbol, 104);
+  await screen.findByText("BTCUSDT/104");
 });
 
 it.each([[100, 9], [108, 1]])("ignores late HTTP time %i revision %i after a newer push", async (time, revision) => {

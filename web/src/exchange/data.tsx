@@ -1,9 +1,12 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { keepPreviousData, replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { IconX } from "@tabler/icons-react";
 import { api } from "../api/client";
+import { products, tradeSymbol } from "./routes";
+import { latestMarket, matchesMarket } from "./marketSnapshot";
+export { latestMarket } from "./marketSnapshot";
 import { backoffDelay } from "../realtime/useRealtime";
 import { useAuth } from "../store/auth";
 import { localError, useT } from "./language";
@@ -16,6 +19,8 @@ import { intervals, type Action, type Interval, type Portfolio, type Result, typ
 const base = "/exchange";
 const walletKey = ["exchange", "portfolio"];
 interface ExchangeData {
+  bookVersion: number;
+  resumed: number;
   streaming: boolean;
   offline: boolean;
   snapshot?: Snapshot;
@@ -36,6 +41,7 @@ interface ExchangeData {
   // ambiguous POST hands off to PendingResult, even if another tab resolves it.
   run: (action: Action) => Promise<"confirmed" | "pending" | "rejected">;
   refresh: () => void;
+  resetBook: () => void;
 }
 
 const Context = createContext<ExchangeData | null>(null);
@@ -69,18 +75,11 @@ export function latestAccount(current: Portfolio | undefined, next: Portfolio) {
     ? { ...latest, inbox: other.inbox } : latest;
 }
 
-// Compare at the cache write, not when a fetch starts. The HTTP fallback and
-// socket share this query per symbol and interval. Public commits can share a tick.
-export function latestMarket(previous: unknown, incoming: unknown): Snapshot {
-  const old = previous as Snapshot | undefined, next = incoming as Snapshot;
-  if (old && old.source === next.source && old.detail?.symbol === next.detail?.symbol &&
-      old.detail?.timeframe === next.detail?.timeframe &&
-      (old.time > next.time || (old.time === next.time && (old.revision ?? 0) > (next.revision ?? 0)))) return old;
-  return replaceEqualDeep(old, next);
-}
+type MarketKey = readonly ["exchange", "markets", string | undefined, Interval, string, number];
 
-function useStream(symbol: string | undefined, timeframe: Interval, token: string | null,
+function useStream(key: MarketKey, token: string | null,
                    link: ReturnType<typeof useVenueConnection>) {
+  const [, , symbol, timeframe] = key;
   const [streaming, setStreaming] = useState(false);
   const cache = useQueryClient();
   useEffect(() => {
@@ -108,7 +107,7 @@ function useStream(symbol: string | undefined, timeframe: Interval, token: strin
       heartbeat();
       ws.onopen = () => ws.send(JSON.stringify({ type: "subscribe", token, delta: true }));
       ws.onmessage = ({ data }) => {
-        if (disposed || useAuth.getState().token !== token) return;
+        if (disposed || ws !== socket || useAuth.getState().token !== token) return;
         let frame: { market: Snapshot; account?: Portfolio; account_delta?: Omit<Portfolio, "history"> };
         try { frame = JSON.parse(data); } catch { ws.close(); return; }
         if (token && frame.account_delta) {
@@ -122,16 +121,15 @@ function useStream(symbol: string | undefined, timeframe: Interval, token: strin
           }
           frame.account = { ...delta, history: old.history };
         }
-        if (!frame.market || frame.market.detail?.symbol !== symbol ||
-          (symbol && frame.market.detail?.timeframe !== timeframe) || (token && !frame.account)) return;
+        if (!frame.market || !matchesMarket(frame.market, symbol, timeframe) || (token && !frame.account)) return;
         heartbeat();
         attempts = 0;
-        cache.setQueryData<Snapshot>(["exchange", "markets", symbol, timeframe], frame.market);
+        cache.setQueryData<Snapshot>(key, frame.market);
         if (token && frame.account) cache.setQueryData<Portfolio>(walletKey, frame.account);
         setStreaming(true);
       };
       ws.onclose = event => {
-        if (disposed) return;
+        if (disposed || ws !== socket) return;
         setStreaming(false);
         window.clearTimeout(watchdog);
         if (event.code === 4401) {
@@ -148,7 +146,7 @@ function useStream(symbol: string | undefined, timeframe: Interval, token: strin
       window.clearTimeout(watchdog);
       socket?.close();
     };
-  }, [cache, symbol, timeframe, token, link]);
+  }, [cache, key, symbol, timeframe, token, link]);
   return streaming;
 }
 
@@ -157,18 +155,31 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   const token = useAuth(s => s.token);
   const client = useQueryClient();
   const [params] = useSearchParams();
-  const { pathname } = useLocation();
-  const symbol = /^\/(?:trade|futures|options)\/([a-z]{5,12})\/?$/i.exec(pathname)?.[1].toUpperCase();
+  const { pathname, key: pageKey } = useLocation();
+  const symbol = tradeSymbol(pathname);
   const timeframe: Interval = intervals.find(tf => tf === params.get("tf")) ?? "1m";
   const link = useVenueConnection();
-  const streaming = useStream(symbol, timeframe, token, link);
+  const [bookVersion, setBookVersion] = useState(0);
+  const instrument = symbol ? pathname.toLowerCase().replace(/\/$/, "") : "";
+  const key = useMemo<MarketKey>(() =>
+    ["exchange", "markets", symbol, timeframe, instrument, bookVersion], [symbol, timeframe, instrument, bookVersion]);
+  const streaming = useStream(key, token, link);
   const market = useQuery({
-    queryKey: ["exchange", "markets", symbol, timeframe],
+    queryKey: key,
     structuralSharing: latestMarket,
-    queryFn: async ({ signal }) => (await api.get<Snapshot>(base + "/markets", {
-      signal, params: { symbol, timeframe }, timeout: 9000,
-    })).data,
-    placeholderData: keepPreviousData, gcTime: 60000,
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<Snapshot>(base + "/markets", {
+        signal, params: { symbol, timeframe }, timeout: 9000,
+      });
+      if (symbol && !matchesMarket(data, symbol, timeframe)) throw new Error("Unexpected market snapshot");
+      return data;
+    },
+    // Keep chart tools mounted only across interval changes. A placeholder
+    // cannot price an order or survive an instrument or account change.
+    placeholderData: (previous, query) => symbol && query?.queryKey[4] === instrument &&
+      query.queryKey[5] === bookVersion && previous?.detail?.symbol === symbol &&
+      previous.detail.timeframe !== timeframe ? previous : undefined,
+    gcTime: symbol ? 0 : 60000,
     refetchInterval: query => streaming || (isAxiosError(query.state.error) && query.state.error.response?.status === 404) ? false : 2000,
   });
   const account = useQuery({
@@ -195,6 +206,15 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   const readBlocked = walletFailed || (!!token && !account.data);
   const noLock = !!token && !canCoordinate();
   const unavailable = readBlocked || noLock;
+  // The Web Locks callback runs asynchronously. A direction change or wallet
+  // reset discards the ticket without changing the market query itself.
+  const resetAt = account.data?.reset_at;
+  const ticket = useMemo(() => ({ key, pageKey, resetAt }), [key, pageKey, resetAt]);
+  const activeTicket = useRef<typeof ticket>();
+  useLayoutEffect(() => {
+    activeTicket.current = stale || unavailable ? undefined : ticket;
+    return () => { activeTicket.current = undefined; };
+  }, [ticket, stale, unavailable]);
   const refresh = () => {
     void market.refetch();
     if (token) void client.invalidateQueries({ queryKey: walletKey });
@@ -250,6 +270,9 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     let unresolved = false;
     try {
       const confirmed = await exclusive(owner, async () => {
+        if (action.action === "place" && (activeTicket.current !== ticket ||
+            client.getQueryData<Portfolio>(walletKey)?.reset_at !== resetAt ||
+            action.order.symbol !== symbol || !instrument.startsWith(products[action.order.product] + "/"))) return false;
         if (running.current !== row || !sameAccount(row) || disconnected() || !reserve(row)) return false;
         try {
           if (row.kind === "place") setLastOrderRequest(row.request_id);
@@ -289,7 +312,10 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   };
 
   return <Context.Provider value={{
-    snapshot: market.data, timeframe, portfolio: token ? account.data : undefined, signedIn: !!token,
+    resumed: link.resumed, bookVersion,
+    resetBook: () => setBookVersion(v => v + 1),
+    snapshot: symbol && !market.isFetchedAfterMount && !market.isPlaceholderData ? undefined : market.data,
+    timeframe, portfolio: token ? account.data : undefined, signedIn: !!token,
     busy: busy || !!pending || catchingUp, checking: !!pending && !busy, placed, lastOrderRequest, offline: link.offline,
     actionError: notice?.error ? notice.text : undefined,
     streaming, stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,

@@ -47,12 +47,13 @@ export function Pair({ symbol, product = "spot" }: { symbol: string; product?: P
   </Link>;
 }
 
-function LedgerTable({ wallet }: { wallet: Portfolio }) {
+function LedgerTable({ wallet, fixed }: { wallet: Portfolio; fixed?: string }) {
   const t = useT();
   const [params] = useSearchParams();
   const [section, setSection] = useState(() => ["assets", "copy", "trading"].includes(params.get("section") ?? "") ? params.get("section")! : "all");
   const [leader, setLeader] = useState(section === "copy" ? params.get("leader") ?? undefined : undefined);
   const [symbol, setSymbol] = useState(() => {
+    if (fixed) return fixed;
     const pair = params.get("symbol") ?? "";
     return /^[A-Z]{5,12}$/.test(pair) ? pair : "";
   });
@@ -82,7 +83,7 @@ function LedgerTable({ wallet }: { wallet: Portfolio }) {
         <option value="trading">{t("自主交易", "Manual trades")}</option>
         <option value="copy">{t("策略与跟单", "Strategies & copying")}</option>
       </select>
-      <select aria-label={t("交易对筛选", "Market filter")} value={symbol} onChange={e => {
+      <select disabled={!!fixed} aria-label={t("交易对筛选", "Market filter")} value={symbol} onChange={e => {
         setSymbol(e.target.value); setPages([]);
       }}>
         <option value="">{t("全部交易对", "All markets")}</option>
@@ -117,11 +118,14 @@ function LedgerTable({ wallet }: { wallet: Portfolio }) {
   </>;
 }
 
-function Positions({ wallet, tab }: { wallet: Portfolio; tab: Tab }) {
+function Positions({ wallet, tab, fixed }: { wallet: Portfolio; tab: Tab; fixed?: string }) {
+  const [search] = useSearchParams();
   const [manage, setManage] = useState<{ id: string; initial: PositionAction }>();
   const { stale, busy, unavailable, run, snapshot } = useExchange();
   const t = useT();
   const active = wallet.active;
+  const details = (id: string) => <Link className="text-action order-details"
+    to={"/orders?order_id=" + encodeURIComponent(id)}>{t("订单详情", "Order details")}</Link>;
   const pair = t("交易对", "Pair"), quantity = t("数量", "Quantity"), action = t("操作", "Action");
   const mark = t("标记价格", "Mark"), side = t("方向", "Side"), value = t("浮动损益", "Unrealized P&L");
   const pending = busy || unavailable;
@@ -138,7 +142,7 @@ function Positions({ wallet, tab }: { wallet: Portfolio; tab: Tab }) {
     case "orders":
       return <Table columns={[pair, side, t("委托条件", "Conditions"), t("剩余数量", "Remaining"), mark, t("冻结", "Reserved"), t("委托时间 (UTC)", "Placed (UTC)"), action]}
         rows={active.filter(r => r.status === "PENDING").map(r => ({ key: r.id, cells: [
-          <Pair symbol={r.symbol} product={r.product} />, <>{t(...sideLabel[r.side])} {r.leverage && r.leverage + "×"}</>,
+          <div><Pair symbol={r.symbol} product={r.product} />{details(r.id)}</div>, <>{t(...sideLabel[r.side])} {r.leverage && r.leverage + "×"}</>,
           <div>{r.limit_price && amount(r.limit_price)}
             <SpotProgress plan={r.plan} />
             {r.plan?.oco_leg === "limit" ? <small>{t("限价生效", "Limit active")}</small> :
@@ -155,7 +159,7 @@ function Positions({ wallet, tab }: { wallet: Portfolio; tab: Tab }) {
       return <>{wallet.risk && <RiskMonitor risk={wallet.risk} stale={stale || unavailable} />}
         <Table columns={[pair, side, quantity, t("开仓价", "Entry"), mark, t("强平价", "Liquidation"), t("保证金", "Margin"), value, action]}
         rows={active.filter(r => r.product === "futures" && r.status === "ACTIVE").map(r => ({ key: r.id, cells: [
-          <Pair symbol={r.symbol} product={r.product} />,
+          <div><Pair symbol={r.symbol} product={r.product} />{details(r.id)}</div>,
           <div className="contract-detail"><span className={r.side === "LONG" ? "up" : "down"}>{t(...sideLabel[r.side])} {r.leverage}×</span>
             <small>{r.margin_mode === "cross" ? t("全仓", "Cross") : t("逐仓", "Isolated")} · {r.position_mode === "one_way" ?
               t("单向", "One-way") : t("双向", "Hedge")}</small></div>,
@@ -179,18 +183,25 @@ function Positions({ wallet, tab }: { wallet: Portfolio; tab: Tab }) {
       return <Table columns={[pair, side, quantity, t("行权价", "Strike"), mark, t("权利金", "Premium"), t("按现价到期损益", "P&L at current mark"),
         t("到期 (UTC)", "Expiry (UTC)"), t("剩余时间", "Time left")]}
         rows={active.filter(r => r.product === "options").map(r => ({ key: r.id, cells: [
-          <Pair symbol={r.symbol} product={r.product} />,
+          <div><Pair symbol={r.symbol} product={r.product} />{details(r.id)}</div>,
           <span className={r.side === "CALL" ? "up" : "down"}>{t(...sideLabel[r.side])}</span>,
           amount(r.quantity), amount(r.strike), amount(r.mark), amount(r.collateral), pnl(r.unrealized_pnl),
           r.expires_at && utc(r.expires_at, true), r.expires_at && r.expires_at > time ? (r.expires_at - time) + "s" : t("结算中", "Settling"),
         ] }))} />;
     case "history":
-      return <LedgerTable wallet={wallet} />;
+      return <LedgerTable key={JSON.stringify([fixed, search.get("section"), search.get("symbol"), search.get("leader"), wallet.reset_at])}
+        wallet={wallet} fixed={fixed} />;
   }
 }
 
 export function Activity({ product, symbol }: { product?: Product; symbol?: string }) {
-  const { portfolio: wallet, placed } = useExchange();
+  const { portfolio, placed } = useExchange();
+  const [onlyPair, setOnlyPair] = useState(false);
+  const fixed = product && onlyPair ? symbol : undefined;
+  const wallet = fixed && portfolio ? { ...portfolio,
+    active: portfolio.active.filter(r => r.symbol === fixed),
+    holdings: portfolio.holdings.filter(h => h.symbol === fixed),
+  } : portfolio;
   const last = useRef(placed);
   const t = useT();
   const [params, setParams] = useSearchParams();
@@ -198,9 +209,11 @@ export function Activity({ product, symbol }: { product?: Product; symbol?: stri
   useEffect(() => {
     if (placed && placed !== last.current && product) {
       last.current = placed;
+      if ((placed.execution?.symbol && placed.execution.symbol !== symbol) ||
+          (placed.execution?.product && placed.execution.product !== product)) return;
       setLocal(placed.event === "HOLD" || placed.execution?.resting ? "orders" : product === "spot" ? "holdings" : product);
     }
-  }, [placed, product]);
+  }, [placed, product, symbol]);
   if (!wallet) return null;
   const tab = product ? local : tabs.find(id => id === params.get("tab")) ?? "holdings";
   const count = (product: Product) => wallet.active.filter(r => r.product === product && r.status === "ACTIVE").length;
@@ -220,13 +233,19 @@ export function Activity({ product, symbol }: { product?: Product; symbol?: stri
         {label}{suffix && <span className={total === 0 ? "zero-count" : undefined}>{suffix}</span>}
       </button>;
     })}</div>
+    {product && symbol && <div className="pair-scope">
+      <label><input type="checkbox" checked={onlyPair} onChange={e => setOnlyPair(e.target.checked)} />
+        {t("仅看当前交易对", "Current pair only")} · {symbol}</label>
+      <Link to={"/orders?symbol=" + encodeURIComponent(symbol)}>{t("该交易对订单", "Pair orders")}</Link>
+      <Link to={"/review?symbol=" + encodeURIComponent(symbol)}>{t("该交易对复盘", "Pair review")}</Link>
+    </div>}
     {tab === "orders" && !wallet.active.some(row => row.status === "PENDING") ?
       <div className="empty">
         <p>{t("没有未成交委托", "No open orders")}</p>
         <Link className="text-action" to={symbol ? "/orders?symbol=" + encodeURIComponent(symbol) : "/orders"}>
           {t("查看最近成交", "View recent fills")} <IconArrowRight size={15} />
         </Link>
-      </div> : <Positions wallet={wallet} tab={tab} />}
+      </div> : <Positions wallet={wallet} tab={tab} fixed={fixed} />}
   </section>;
 }
 
