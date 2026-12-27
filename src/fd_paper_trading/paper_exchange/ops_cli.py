@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -61,6 +62,11 @@ async def run(database, source, args):
         from .observer import watch
 
         return await watch(database, source, once=args.once, port=args.metrics_port)
+    if args.operation == "soak":
+        from .soak import observe
+
+        return await observe(database, source, target=args.target, release=args.release, path=args.report,
+                             duration=args.duration_seconds, interval=args.interval_seconds)
     async with database.engine.begin() as connection:
         await _source(connection, source)
         if args.operation == "rehearse":
@@ -84,12 +90,33 @@ async def _serve(url, source, args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("worker", "observe", "status", "rehearse", "upgrade", "rollback"))
+    parser.add_argument("operation", choices=("worker", "observe", "soak", "status", "rehearse", "upgrade", "rollback"))
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--public-quotes", action="store_true")
     parser.add_argument("--metrics-port", type=int)
     parser.add_argument("--confirm-rollback", action="store_true")
+    parser.add_argument("--duration-seconds", type=int, help="Soak duration, default 86400")
+    parser.add_argument("--interval-seconds", type=int, help="Soak interval, default 5")
+    parser.add_argument("--report", type=Path, help="New file for the aggregate soak observation")
     args = parser.parse_args(argv)
+    if args.operation == "soak":
+        from .acceptance import valid_identity
+        from .site_review import MIN_DURATION
+
+        args.target = os.getenv("FD_EXCHANGE_TARGET", "")
+        args.release = os.getenv("FD_EXCHANGE_RELEASE", "")
+        if not valid_identity(args.target, args.release):
+            parser.error("Set FD_EXCHANGE_TARGET and FD_EXCHANGE_RELEASE for this deployment")
+        if not args.report or args.report.exists() or args.once or args.confirm_rollback:
+            parser.error("Use soak with --report pointing to a new file, without --once or --confirm-rollback")
+        if args.duration_seconds is None:
+            args.duration_seconds = MIN_DURATION
+        if args.interval_seconds is None:
+            args.interval_seconds = min(5, args.duration_seconds)
+        if not 1 <= args.duration_seconds <= 30 * 86400 or not 1 <= args.interval_seconds <= min(60, args.duration_seconds):
+            parser.error("Use 1–2592000 seconds and an interval of 1–60 seconds within that duration")
+    elif any(arg is not None for arg in (args.report, args.duration_seconds, args.interval_seconds)):
+        parser.error("Report and interval options require soak")
     if args.metrics_port is not None and (args.operation != "observe" or args.once or not 1 <= args.metrics_port <= 65535):
         parser.error("Use a dedicated loopback metrics port with a persistent observer")
     if args.operation == "rollback" and not args.confirm_rollback:

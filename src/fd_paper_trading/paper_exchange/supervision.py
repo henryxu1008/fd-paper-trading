@@ -3,15 +3,14 @@ import re
 
 from sqlalchemy import text
 
+from .health_codes import LAG, REASONS as REASONS
 from .work_store import LEADER
 
 # The one-key PostgreSQL advisory lock is split into two unsigned 32-bit parts.
 _LOCK = f"""locktype='advisory' AND granted AND mode='ExclusiveLock'
     AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
     AND classid={LEADER >> 32} AND objid={LEADER & 0xffffffff} AND objsubid=1"""
-REASONS = ("database", "scheduler", "worker", "queue", "reconciliation", "recovery")
 TIMEOUT = 30
-LAG = 60
 
 
 async def elect(connection, lease, external):
@@ -72,8 +71,11 @@ async def prune(db):
     """))
 
 
-async def summary(db):
-    row = (await db.execute(text("SELECT * FROM exchange_work.health"))).mappings().one()
+async def summary(db, *, include_leader=False):
+    # The observer can see the lock holder, but cannot read the private pulse
+    # table. The identifier is for comparing samples in memory only.
+    leader = f", (SELECT pid FROM pg_locks WHERE {_LOCK} LIMIT 1) AS leader" if include_leader else ""
+    row = (await db.execute(text(f"SELECT *{leader} FROM exchange_work.health"))).mappings().one()
     alerts = []
     if not row.elected or not row.api_ok or row.api_age is None or not 0 <= row.api_age <= TIMEOUT:
         alerts.append("scheduler")
@@ -86,8 +88,11 @@ async def summary(db):
         alerts.append("reconciliation")
     if row.recovery:
         alerts.append("recovery")
-    return dict(external=bool(row.external if row.elected else row.separate), api_age=row.api_age, worker_age=row.worker_age,
-                depth=row.depth, oldest=row.age, processed=row.processed or 0, failed=row.failed or 0, alerts=alerts)
+    result = dict(external=bool(row.external if row.elected else row.separate), api_age=row.api_age, worker_age=row.worker_age,
+                  depth=row.depth, oldest=row.age, processed=row.processed or 0, failed=row.failed or 0, alerts=alerts)
+    if include_leader:
+        result["leader"] = row.leader
+    return result
 
 
 async def latest_trace(db):

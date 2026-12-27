@@ -216,7 +216,9 @@ it("keeps an unverified restore locked and shows scoped field results separately
   account.armed = account.writable = false;
   account.recovery = { recovery_id: "hold", started_at: 1800000000, snapshot_revision: 2, pending: 1,
     orders_verified: false, funds_verified: false, can_confirm: false, missing_orders: 3 };
-  state.acceptance = { scope: "matched", complete: false, checks: [
+  state.acceptance = { scope: "matched", complete: false, blockers: ["restore", "retest", "hold"],
+    emulator: { id: "device", status: "passed" }, decision: "hold",
+    incidents: [{ check: "restore", at: 1799999000, disposition: "recovered", resolved_at: 1799999900 }], checks: [
     { id: "restore", status: "failed", measured_at: 1800000000, disposition: "pending",
       measures: { missing_entries: 13, gap_seconds: 17 } },
     { id: "peak", status: "expired" },
@@ -226,6 +228,11 @@ it("keeps an unverified restore locked and shows scoped field results separately
   expect(screen.getByText(/原库有记录、备份中缺失的订单 · 3/)).toBeVisible();
   click("发布验收");
   expect(screen.getByText("目标环境验收")).toBeVisible();
+  expect(screen.getByText("仍需现场核验")).toBeVisible();
+  expect(screen.getByText(/处置后需要重新验收/)).toBeVisible();
+  expect(screen.getByText(/模拟器记录/)).toBeVisible();
+  fireEvent.click(screen.getByText(/处置记录/, { selector: "summary" }));
+  expect(screen.getByText(/已恢复服务/)).toBeVisible();
   fireEvent.click(screen.getByText("备份还原", { selector: "summary" }));
   expect(screen.getByText("数据缺口 (s)")).toBeVisible();
   expect(screen.getByText("17")).toBeVisible();
@@ -324,7 +331,7 @@ it("separates permission checks from live authorization and exports only the ser
   const data = new Blob(["{}"]);
   api.get.mockResolvedValueOnce({ data });
   click("导出脱敏验收记录");
-  await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(data, "release-5.5.json"));
+  await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(data, "release-6.5.json"));
   expect(api.get).toHaveBeenLastCalledWith(endpoint + "/release-report", expect.objectContaining({ responseType: "blob" }));
 });
 
