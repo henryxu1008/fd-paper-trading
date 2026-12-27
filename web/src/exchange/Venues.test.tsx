@@ -423,6 +423,22 @@ it("keeps the historical manual risk block visible after the fresh account state
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
+it("pins the selected instrument and discards the ticket on an account rebind", async () => {
+  await show("/venues?account=primary&tab=orders&instrument=swap-BTCUSDT-isolated&quantity=42");
+  expect(screen.getByDisplayValue(/BTCUSDT · .*2×/)).toBeInTheDocument();
+  type("限价 (USDT)", "50000");
+  account.review_id = "c".repeat(64);
+  await cache.invalidateQueries({ queryKey: ["exchange", "portfolio", "venues"] });
+  await waitFor(() => expect(screen.getByLabelText("限价 (USDT)")).toHaveValue(""));
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("refuses to fall back when the linked instrument is no longer available", async () => {
+  await show("/venues?account=primary&tab=orders&instrument=swap-ETHUSDT-isolated");
+  expect(screen.queryByLabelText("限价 (USDT)")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 it("enforces price ticks, size steps, mark bands, account limits and user confirmation for live spot", async () => {
   await show();
   ticket();

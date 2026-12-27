@@ -3,6 +3,7 @@ import Decimal from "decimal.js";
 import { IconAlertTriangle, IconRefresh, IconPlayerStop } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
+import { liveOverview } from "./accountQueries";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { Protected } from "./Wallet";
@@ -10,7 +11,7 @@ import { useExchange } from "./data";
 import { Loading } from "./ui";
 import { useT } from "./language";
 import { liveText } from "./locales/venues";
-import { accountName, active, command, endpoint, reducibleQuantity, venueError, type Account, type Action, type Overview } from "./venueModel";
+import { accountName, active, command, endpoint, reducibleQuantity, venueError, type Account, type Action } from "./venueModel";
 import { DetachedRecovery } from "./DetachedRecovery";
 import { VenueConfirm } from "./VenueConfirm";
 import { VenueRisk, RiskNotice } from "./VenueRisk";
@@ -31,17 +32,11 @@ const version = (a: Account) => JSON.stringify([a.id, a.review_id, a.venue, a.ar
 function LiveAccounts({ user }: { user: Portfolio["user"] }) {
   const t = useT(), w = liveText(t);
   const { walletFailed } = useExchange();
-  const query = useQuery({
-    queryKey: ["exchange", "portfolio", "venues", user.id], retry: false, gcTime: 0,
-    queryFn: async ({ signal }) => (await api.get<Overview>(endpoint, { signal, timeout: 15000 })).data,
-    refetchInterval: result => result.state.data?.accounts.some(a => a.stream) ? 3000
-      : result.state.data?.managed ? 5000
-      : result.state.data?.detached?.length ? 15000
-      : result.state.data?.accounts.some(a => a.armed || a.writable || a.keys_checked_at || a.recovery) ? 15000 : false,
-  });
+  const query = useQuery(liveOverview(user.id));
   const [params, setParams] = useSearchParams();
   const [initial, setInitial] = useState<string>();
   const selected = params.get("account") ?? initial;
+  const requested = params.get("instrument");
   const tab = tabs.find(key => key === params.get("tab")) ?? "overview";
   const [modal, setModal] = useState<Modal>();
   const [error, setError] = useState("");
@@ -209,9 +204,10 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
       {tab === "overview" && <VenueOverview account={current} />}
       {tab === "statements" && <VenueStatements key={current.id + current.review_id}
         account={current} owner={user.id} disabled={locked} updated={query.dataUpdatedAt} />}
-      {tab === "orders" && <VenueOrders key={current.id + revision} account={current} {...shared} room={state.risk?.manual_room}
+      {tab === "orders" && <VenueOrders key={JSON.stringify([current.id, current.review_id, revision, requested])}
+        requested={requested} account={current} {...shared} room={state.risk?.manual_room}
         refresh={id => void send("orders/" + encodeURIComponent(id) + "/refresh", {}, id)} />}
-      {tab === "plans" && <LivePlans key={current.id + revision} account={current} {...shared} sources={state.sources} />}
+      {tab === "plans" && <LivePlans key={JSON.stringify([current.id, current.review_id, revision])} account={current} {...shared} sources={state.sources} />}
       {tab === "checks" && <VenueChecks acceptance={state.acceptance} checks={current.checks ?? state.checks} account={current}
         checkKeys={state.public_quotes && (current.credential?.status === "ready" || current.checks?.some(c => c.id === "credentials" && c.passed))
           ? () => confirm({ kind: "check_keys" }) : undefined}

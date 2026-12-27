@@ -30,19 +30,19 @@ afterEach(() => {
 });
 
 describe("chart interaction", () => {
-  it("picks exactly one limit price, ignoring normal cursor clicks and cancelled selections", () => {
+  it.each([["图上下单", "limit"], ["图上触发价", "stop"]])("picks exactly one %s price, ignoring cancelled selections", (button, mode) => {
     const choose = vi.fn();
     render(view(scope, choose));
     click("Test point");
-    click("图上下单");
+    click(button);
     fireEvent.keyDown(document, { key: "Escape" });
     click("Test point");
     expect(choose).not.toHaveBeenCalled();
-    click("图上下单");
+    click(button);
     click("Test point");
     click("Test point");
     expect(choose).toHaveBeenCalledTimes(1);
-    expect(choose).toHaveBeenCalledWith("49251.00");
+    expect(choose).toHaveBeenCalledWith("49251.00", mode);
     expect(localStorage.getItem(scope)).toBeNull();
   });
 

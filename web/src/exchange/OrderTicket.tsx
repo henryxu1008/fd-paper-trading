@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { IconClockPause, IconInfoCircle } from "@tabler/icons-react";
 import Decimal from "decimal.js";
+import { useHotkeys } from "react-hotkeys-hook";
 import { ContractControls, percent } from "./ContractRisk";
 import { ProtectionFields, protectionError } from "./Protection";
 import { SpotControls, SpotHint } from "./SpotControls";
@@ -15,12 +16,16 @@ import { Loading } from "./ui";
 import { Preview, SwipeRail, type Prepared } from "./SwipePreview";
 import { useDeviceSetting } from "./device";
 import { mobileText } from "./locales/mobile";
+import { workspaceText } from "./locales/workspace";
+import { shortcutBlocked, type ChartDraft } from "./ticketDraft";
 import { disciplineText } from "./locales/discipline";
 import type { Block } from "./disciplineState";
-import type { Action, MarginMode, Market, Portfolio, PositionMode, Product, Protection, Snapshot } from "./types";
+import type { MarginMode, Market, Portfolio, PositionMode, Product, Protection, Snapshot } from "./types";
 
 interface TicketProps {
+  draftRevision?: number;
   blocked?: Block;
+  chartDraft?: ChartDraft;
   product: Product;
   market: Market;
   snapshot: Snapshot;
@@ -28,7 +33,7 @@ interface TicketProps {
   setLimit: (v?: string) => void;
 }
 
-function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, points, positive, blocked }: TicketProps & {
+function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, wallet, points, positive, blocked }: TicketProps & {
   wallet: Portfolio;
   points: boolean;
   positive: boolean;
@@ -39,7 +44,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
   const { search, hash } = useLocation();
   const [input, setQty] = useState("");
   const [byCash, setByCash] = useState(false);
-  const [trigger, setTrigger] = useState<string>();
+  const [trigger, setTrigger] = useState(chartDraft?.mode === "stop" ? chartDraft.price : undefined);
+  const [quick, setQuick] = useState(!!chartDraft);
   const [bracket, setBracket] = useState(false);
   const [protect, setProtect] = useState(false);
   const [risk, setRisk] = useState<Protection>({});
@@ -134,26 +140,53 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
     navigate({ search: next.toString(), hash }, { replace: true });
   };
 
-  useEffect(() => {
-    if (disabled || !swipe) setPreview(undefined);
-  }, [disabled, swipe]);
-
-  async function submit(event?: FormEvent) {
-    event?.preventDefault();
-    setAttempt(true);
-    if (invalid || disabled) return;
-    const common = { symbol: m.symbol, quantity: qty, quoted_at: snapshot.time };
+  function prepare(quoted_at: number): Prepared["command"] {
+    const common = { symbol: m.symbol, quantity: qty, quoted_at };
     const execution = { ...(planned ? risk : {}), ...(conditional ? { stop_price: trigger } : {}),
       ...(limit !== undefined && !spotExit ? { limit_price: limit } : {}) };
-    const command: Action = { action: "place", order:
+    return { action: "place", order:
       product === "spot" ? { ...common, product, side: positive ? "BUY" : "SELL", ...(oco ? { oco: true } : {}), ...policy, ...execution } :
       product === "futures" ? { ...common, product, side: positive ? "LONG" : "SHORT", leverage,
         margin_mode: margin, position_mode: position, ...execution } :
         { ...common, product, side: positive ? "CALL" : "PUT", duration, offset_ticks: ticks } };
-    if (swipe) {
-      setPreview({ command, owner: wallet.user.id, price: m.mark_price ?? m.price, cash: amount(calc.cash.toFixed()) });
-    } else if (event) await run(command);
   }
+
+  // Quotes may advance during the review. Keep the original timestamp for
+  // expiry, but discard the review if any term or computed size changed.
+  const reviewing = !!preview && (swipe || quick) && !disabled && !checking && !invalid && preview.owner === wallet.user.id &&
+    JSON.stringify(prepare(preview.command.order.quoted_at)) === JSON.stringify(preview.command);
+  useEffect(() => {
+    if (!reviewing) setPreview(undefined);
+  }, [reviewing]);
+
+  async function submit(event?: FormEvent) {
+    event?.preventDefault();
+    setAttempt(true);
+    if (invalid || disabled || checking || preview) return;
+    const command = prepare(snapshot.time);
+    if (swipe || quick || !event) {
+      setPreview({ command, owner: wallet.user.id, price: m.mark_price ?? m.price, cash: amount(calc.cash.toFixed()) });
+    } else await run(command);
+  }
+
+  useHotkeys("shift+a,shift+b,shift+p", event => {
+    if (disabled || checking || preview || shortcutBlocked(event)) return;
+    // On small screens the ticket stays mounted behind the chart and book.
+    const panel = document.getElementById("order");
+    if (!panel || getComputedStyle(panel).display === "none") return;
+    if (event.code === "KeyP") {
+      setQuick(true);
+      void submit();
+      return;
+    }
+    if (options || conditional || spotExit || !m.open) return;
+    const price = event.code === "KeyB" ? m.bid : m.ask;
+    if (validAmount(price, m.precision)) {
+      setQuick(true);
+      setLimit(price);
+      panel.scrollIntoView({ block: "nearest" });
+    }
+  });
 
   return <form onSubmit={submit}>
     <fieldset disabled={busy}>
@@ -163,7 +196,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
       </div>
       {!options && <div className="order-kinds order-modes">
         <button type="button" aria-pressed={!spotExit && !conditional && limit === undefined} onClick={() => {
-          setLimit(); setTrigger(undefined); setDraft(standard); if (spot) setProtect(false);
+          setQuick(false); setLimit(); setTrigger(undefined); setDraft(standard); if (spot) setProtect(false);
         }}>{t("市价单", "Market")}</button>
         <button type="button" aria-pressed={!spotExit && !conditional && limit !== undefined} onClick={() => {
           setLimit(limit ?? m.price); setTrigger(undefined); setDraft(standard); if (spot) setProtect(false);
@@ -273,12 +306,13 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, wallet, poin
         <Link className="gold" to="/discipline">{disciplineText(t)("title")} →</Link>
       </p>}
       {swipe && <SwipeRail disabled={disabled} open={() => void submit()} />}
+      {quick && <p className="ticket-hint">{workspaceText(t)("hint")}</p>}
       <button type="submit" disabled={disabled} className={"place " + (positive ? "long" : "short")}>
         {checking ? t("结果待核对", "Check pending result") : busy ? t("正在提交…", "Submitting…") :
-          swipe ? mobileText(t)("preview") :
+          swipe || quick ? mobileText(t)("preview") :
           spotExit ? t("提交保护卖单", "Place protective sell") : t("模拟", "Practice ") + (oco ? "OCO " : "") + (positive ? labelUp : labelDown) + " " + m.base}
       </button>
-      {swipe && !disabled && preview?.owner === wallet.user.id && <Preview value={preview} now={snapshot.time}
+      {reviewing && preview && <Preview value={preview} now={snapshot.time}
         close={() => setPreview(undefined)} confirm={() => {
           setPreview(undefined);
           void run(preview.command);
@@ -318,7 +352,7 @@ export default function OrderTicket(props: TicketProps) {
       <p>{t("登录后即可进行模拟交易", "Log in to practice trading")}</p>
       <Link className="primary" state={state} to="/login">{t("登录", "Log in")}</Link>
       <Link className="gold" state={state} to="/register">{t("没有账户？立即注册", "New here? Sign up")}</Link>
-    </div> : portfolio ? <OrderForm key={[portfolio.user.id, product, market.symbol, side, hash].join(":")}
+    </div> : portfolio ? <OrderForm key={[portfolio.user.id, product, market.symbol, side, hash, props.draftRevision].join(":")}
       {...props} wallet={portfolio} points={points} positive={side === directions[product][0]} />
       : <Loading retry={walletFailed ? refresh : undefined} />}
   </section>;

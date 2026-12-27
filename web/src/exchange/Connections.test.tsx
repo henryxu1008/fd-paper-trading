@@ -34,8 +34,8 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function show() {
-  render(<QueryClientProvider client={cache}><MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+function show(route = "/connections") {
+  render(<QueryClientProvider client={cache}><MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <Connections />
   </MemoryRouter></QueryClientProvider>);
 }
@@ -49,6 +49,20 @@ async function preview() {
   fireEvent.click(button("核对模拟委托"));
   type("当前密码", "test-fixture-only");
 }
+
+it("takes only a supported market from the terminal and no draft terms", async () => {
+  show("/connections?venue=binance&symbol=ETHUSDT&quantity=2&price=3");
+  expect(await screen.findByLabelText("数量 (ETH)")).toHaveValue("");
+  expect(screen.getByLabelText("委托价格 (USDT)")).toHaveValue("");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("does not silently switch a stale market link to the first pair", async () => {
+  show("/connections?venue=binance&symbol=UNSUPPORTED");
+  await screen.findByText("Binance Spot Testnet");
+  expect(screen.queryByLabelText("数量 (BTC)")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
 
 it("filters configured symbols with venue rules while retaining old order display", async () => {
   const adapter = state.connections[0].adapter = {

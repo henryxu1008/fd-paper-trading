@@ -6,14 +6,14 @@ import { liveText } from "./locales/venues";
 import { automationText } from "./locales/automation";
 import { connectionText } from "./locales/connections";
 import { awaiting, orderValue, asset, resting } from "./connectionOrders";
-import { active, reducibleQuantity, type Account, type Instrument, type Confirm, type LiveOrder, type Source } from "./venueModel";
+import { active, instrumentId, reducibleQuantity, tradingInstruments,
+  type Account, type Instrument, type Confirm, type LiveOrder, type Source } from "./venueModel";
 import { AmendForm, canAmend, initialDraft, instruction, NativeFields, NativeSummary, reservation } from "./VenueNative";
 import { time } from "./VenueOverview";
 import { executionReason } from "./executionReason";
 import { diagnosticText } from "./locales/diagnostics";
 
 type Props = { account: Account; disabled: boolean; confirm: Confirm; room?: string };
-const instrumentId = (i: Instrument) => [i.product, i.symbol, i.margin_mode].join("-");
 
 function Ticket({ account: a, instrument: i, disabled, confirm, room }: Props & { instrument: Instrument }) {
   const t = useT(), w = liveText(t);
@@ -73,23 +73,29 @@ function Ticket({ account: a, instrument: i, disabled, confirm, room }: Props & 
   </form>;
 }
 
-export function VenueOrders({ refresh, ...props }: Props & { refresh: (id: string) => void }) {
+export function VenueOrders({ refresh, requested, ...props }: Props & {
+  refresh: (id: string) => void; requested?: string | null;
+}) {
   const { account: a, disabled, confirm } = props;
   const t = useT(), w = liveText(t), c = connectionText(t);
-  const [market, setMarket] = useState("");
+  const [market, setMarket] = useState<string | null>(requested ?? null);
   const [editing, setEditing] = useState<LiveOrder>();
-  const choices = a.instruments.filter(i => i.position_mode === "net" && (i.product === "spot" || (a.venue === "okx" && a.allow_swap)));
-  const selected = choices.find(i => instrumentId(i) === market) ?? choices[0];
+  const choices = tradingInstruments(a);
+  const selected = market === null ? choices[0] : choices.find(i => instrumentId(i) === market);
+  useEffect(() => {
+    if (market === null && selected) setMarket(instrumentId(selected));
+  }, [market, selected]);
   return <>
     <section className="panel">
       <h2>{w("orders")} · GTC</h2>
-      {!selected ? <p>{w("noInstrument")}</p> : <>
-        <label>{w("instrument")}<select value={instrumentId(selected)} onChange={e => setMarket(e.target.value)}>
+      {!choices.length ? <p>{w("noInstrument")}</p> : <>
+        <label>{w("instrument")}<select value={selected ? instrumentId(selected) : ""} onChange={e => setMarket(e.target.value)}>
+          {!selected && <option disabled value="">{w("noInstrument")}</option>}
           {choices.map(i => <option key={instrumentId(i)} value={instrumentId(i)}>
             {i.symbol} · {w(i.product)} {i.product === "swap" && (w(i.margin_mode) + " " + i.leverage + "×")}
           </option>)}
         </select></label>
-        <Ticket key={instrumentId(selected)} {...props} instrument={selected} />
+        {selected && <Ticket key={instrumentId(selected)} {...props} instrument={selected} />}
       </>}
     </section>
     <section className="panel">

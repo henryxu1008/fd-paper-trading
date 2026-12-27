@@ -1,0 +1,45 @@
+.trade-right .account-switch {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  margin-bottom: 8px;
+  min-height: 40px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 13px;
+  font-weight: 600;
+}
+.account-switch span, .trade-accounts button, .external-account { overflow-wrap: anywhere; }
+.account-switch svg { flex-shrink: 0; color: var(--gold); }
+.trade-accounts { display: grid; gap: 8px; margin: 16px 0; }
+.trade-accounts button {
+  display: grid;
+  justify-items: start;
+  justify-content: stretch;
+  gap: 5px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+}
+.trade-accounts button[aria-pressed="true"], .account-switch:hover { border-color: var(--gold); }
+.trade-accounts small, .external-account small, .external-account dt { color: var(--sub); }
+.order-ticket.external-account { padding: 14px; }
+.external-account header, .external-account dl div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.external-account dd { margin: 0; text-align: right; }
+.external-account p { font-size: 13px; line-height: 1.55; }
+.external-account .outline, .external-account .text-action { display: flex; margin-top: 10px; justify-content: center; }
+@media (max-width: 820px) {
+  .workspace:not([data-tab="order"]) .account-switch { display: none; }
+  .trade-right .account-switch { margin-bottom: 0; }
+}
