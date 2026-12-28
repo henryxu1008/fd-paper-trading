@@ -89,6 +89,12 @@ test("delegate event publishing, enroll a member and inspect aggregate analytics
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("analytics.png") });
   await page.getByRole("button", { name: "运行监控", exact: true }).click();
+  const release = page.locator(".site-release");
+  await release.locator("summary").first().click();
+  await expect(release.getByText("仍需现场核验", { exact: true })).toBeVisible();
+  await expect(release.getByText(/模拟器记录/)).toContainText("缺少记录");
+  await expect(release.locator(".live-line").filter({ hasText: /^真机验收/ })).toContainText("缺少记录");
+  await release.locator("summary").first().click();
   const quality = page.getByRole("region", { name: "服务质量" });
   await expect(quality).toContainText("P95 延迟");
   await quality.getByRole("button", { name: /核对请求样本/ }).click();

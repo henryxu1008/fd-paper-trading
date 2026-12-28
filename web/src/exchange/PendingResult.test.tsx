@@ -130,7 +130,7 @@ it.each(["timeout", "truncated", "event only", "no replay status"])("retains a r
   else if (failure === "no replay status") api.post.mockResolvedValueOnce({ data: { event: "BUY", id: "paper" } });
   else api.post.mockResolvedValueOnce({ data: {} });
   fireEvent.click(submit);
-  const id = (await screen.findByRole("alert")).querySelector("code")!.textContent;
+  const id = (await screen.findByRole("region", { name: "原请求核对" })).querySelector("code")!.textContent;
   expect(id).toEqual(api.post.mock.calls[0][1].request_id);
   expect(submit).toBeDisabled();
   expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ owner, request_id: id, kind: "cancel" });
@@ -154,4 +154,58 @@ it("merges ledger and inbox revisions independently without crossing accounts", 
   expect(latestAccount(later, earlier)).toEqual({ ...later, inbox: earlier.inbox });
   const other = { ...later, user: { ...wallet.user, id: "other" } };
   expect(latestAccount(earlier, other)).toEqual(other);
+});
+
+it("does not clear a selector from a final negative lookup interrupted by a page suspension", async () => {
+  reserve(original);
+  page();
+  fireEvent.click(await screen.findByText("已核对流水"));
+  let respond!: (record: unknown) => void;
+  lookup.mockImplementationOnce(() => new Promise(resolve => { respond = resolve; }));
+  fireEvent.click(screen.getByText("确认解除"));
+  await waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+  fireEvent(window, new Event("pagehide"));
+  respond({ owner_id: owner, request_id: original.request_id, result: null });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual(original);
+  lookup.mockResolvedValue({ owner_id: owner, request_id: original.request_id, result: verified });
+  fireEvent(window, Object.assign(new Event("pageshow"), { persisted: true }));
+  await screen.findByText("已核实原记录");
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("invalidates a manual release confirmation across a reconnect even with a frozen clock", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1234567890123);
+  reserve(original);
+  page();
+  fireEvent.click(await screen.findByText("已核对流水"));
+  expect(screen.getByText("确认解除")).toBeVisible();
+  fireEvent(window, new Event("offline"));
+  await screen.findByText(/等待恢复连接/);
+  fireEvent(window, new Event("online"));
+  await screen.findByText("已核对流水");
+  expect(screen.queryByText("确认解除")).toBeNull();
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual(original);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("discards a click still waiting for its Web Lock when a resume invalidates that view", async () => {
+  page();
+  const button = screen.getByText("cancel");
+  await waitFor(() => expect(button).toBeEnabled());
+  let grant!: () => void;
+  const request = vi.fn((_id, _options, work) => new Promise(resolve => {
+    grant = () => resolve(work({ mode: "exclusive" }));
+  }));
+  vi.stubGlobal("navigator", { onLine: true, locks: { request } });
+  fireEvent.click(button);
+  await waitFor(() => expect(request).toHaveBeenCalled());
+  fireEvent(window, new Event("pagehide"));
+  fireEvent(window, Object.assign(new Event("pageshow"), { persisted: true }));
+  grant();
+  await waitFor(() => expect(button).toBeEnabled());
+  expect(api.post).not.toHaveBeenCalled();
+  expect(localStorage.getItem(key)).toBeNull();
 });

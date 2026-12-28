@@ -1,5 +1,6 @@
 """Narrow administrative surface for the local practice exchange only."""
 
+import json
 from decimal import Decimal
 from hashlib import sha256
 from typing import Annotated, Literal
@@ -10,7 +11,7 @@ from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import Field, StrictInt
 from sqlalchemy import func, select
 
-from ...paper_exchange import access, account_lifecycle, incidents, supervision
+from ...paper_exchange import acceptance, access, account_lifecycle, incidents, supervision
 from ...paper_exchange.access import AdminAudit, Login
 from ...paper_exchange.models import Wallet
 from ...paper_exchange.governance import clear_assignment
@@ -115,7 +116,23 @@ async def manage(user_id: UUID, data: Operation, request: Request, db: DB, admin
 
 @router.get("/overview")
 async def monitor(db: DB, admin: Monitor, request: Request) -> dict:
-    return await overview(db, request.app.state)
+    state = request.app.state
+    page = await overview(db, state)
+    page["acceptance"] = await acceptance.current(state.exchange_tape.name, access.now())
+    if state.order_window:
+        page["order_window"] = state.order_window.status()
+    return page
+
+
+@router.get("/capacity.json", response_class=Response, dependencies=[Depends(export_slot)])
+async def capacity(db: DB, admin: MetricsExporter, request: Request) -> Response:
+    window = request.app.state.order_window
+    observation = window.observation() if window else None
+    if not observation:
+        raise APIError("conflict", "No completed order observation", 409)
+    body = json.dumps(observation, sort_keys=True).encode()
+    await record_export(db, admin, "capacity_export", "capacity.json", {"snapshot": sha256(body).hexdigest()})
+    return Response(body, media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
 class Incident(Approval):

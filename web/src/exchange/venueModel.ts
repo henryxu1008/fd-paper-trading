@@ -48,7 +48,7 @@ export type RestoreReview = {
   orders_verified: boolean; funds_verified: boolean; can_confirm: boolean; missing_orders?: number;
 };
 type SiteCheck = { id: string; status: "passed" | "failed" | "missing" | "expired" | "invalid";
-  measures?: Record<string, number>; disposition?: string; measured_at?: number };
+  measures?: Record<string, number | null>; disposition?: string; measured_at?: number; started_at?: number | null };
 export type Acceptance = {
   scope: "matched" | "missing" | "mismatch"; complete: boolean;
   checks: SiteCheck[]; emulator?: SiteCheck;

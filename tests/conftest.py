@@ -48,7 +48,9 @@ def _isolate_exchange_accounts():
 
     with pytest.MonkeyPatch.context() as env:
         for key in list(os.environ):
-            if key in ("FD_EXCHANGE_VAULT", "FD_EXCHANGE_WORKSPACE_ID") or key.startswith(("FD_SANDBOX_", "FD_VENUE_")):
+            if (key in ("FD_EXCHANGE_VAULT", "FD_EXCHANGE_WORKSPACE_ID", "FD_EXCHANGE_PEAK_SECONDS",
+                        "FD_EXCHANGE_TARGET", "FD_EXCHANGE_HOST_ID", "FD_EXCHANGE_RELEASE")
+                    or key.startswith(("FD_SANDBOX_", "FD_VENUE_"))):
                 env.delenv(key)
         yield
 

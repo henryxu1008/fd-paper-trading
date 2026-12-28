@@ -34,6 +34,9 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
     private FrameLayout host;
     private Button alerts, toggle, selector;
     private AlertDialog dialog;
+    private final StartupRetry startup = new StartupRetry();
+    private final Runnable reconnect = this::connect;
+    private int retrySeconds;
 
     private final ActivityResultLauncher<String> permission =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
@@ -65,7 +68,7 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
         selector = findViewById(R.id.venue);
         toggle.setOnClickListener(v -> authenticate());
         findViewById(R.id.unlock).setOnClickListener(v -> authenticate());
-        findViewById(R.id.retry).setOnClickListener(v -> connect());
+        findViewById(R.id.retry).setOnClickListener(v -> start());
         alerts.setOnClickListener(v -> requestAlerts());
         selector.setOnClickListener(v -> switchVenue());
         prompt = new BiometricPrompt(this, getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
@@ -83,7 +86,7 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
-                if (active() && browser != null && browser.view.canGoBack()) browser.view.goBack();
+                if (active() && host.isShown() && browser != null && browser.view.canGoBack()) browser.view.goBack();
                 else finish();
             }
         });
@@ -115,10 +118,11 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
                 .setMessage(R.string.switch_hint).setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.switch_venue, (d, which) -> {
                     if (!active()) return;
+                    Alerts.dismiss(this);
                     venue = venue == Venue.PUBLIC ? Venue.SYNTHETIC : Venue.PUBLIC;
                     getPreferences(MODE_PRIVATE).edit().putBoolean("public", venue == Venue.PUBLIC).apply();
                     syncButtons();
-                    connect();
+                    start();
                 }).show();
     }
 
@@ -156,14 +160,17 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
 
     private void syncButtons() {
         if (Alerts.enabled(this, venue) && !Alerts.allowed(this)) Alerts.toggle(this, venue, false);
-        alerts.setText(Alerts.enabled(this, venue) ? R.string.alerts_on : R.string.alerts_off);
+        boolean enabled = Alerts.enabled(this, venue);
+        alerts.setText(enabled ? R.string.alerts_on : R.string.alerts_off);
         toggle.setText(lock.enabled() ? R.string.locked_on : R.string.locked_off);
         selector.setText(venue == Venue.SYNTHETIC ? R.string.synthetic : R.string.quotes);
+        alerts.setContentDescription(getString(enabled ? R.string.stop_alerts : R.string.enable_alerts));
+        toggle.setContentDescription(getString(lock.enabled() ? R.string.disable_lock : R.string.enable_lock));
+        selector.setContentDescription(getString(venue == Venue.SYNTHETIC
+                ? R.string.to_public : R.string.to_synthetic));
     }
 
     @Override public boolean active() { return lock.visible() && !isFinishing() && !isDestroyed(); }
-
-    @Override public void notifyUser() { Alerts.post(this); }
 
     private void render() {
         if (isFinishing() || isDestroyed()) return;
@@ -172,27 +179,52 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
         findViewById(R.id.content).setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
         if (!visible) return;
         syncButtons();
-        if (browser == null) connect();
-        else browser.view.onResume();
+        if (browser == null) start();
+        else {
+            browser.view.onResume();
+            scheduleReconnect();
+        }
+    }
+
+    private void start() {
+        startup.reset();
+        connect();
     }
 
     private void connect() {
         if (!active()) return;
+        retrySeconds = 0;
         closeBrowser();
         findViewById(R.id.offline).setVisibility(View.GONE);
+        findViewById(R.id.connecting).setVisibility(View.VISIBLE);
         host.setVisibility(View.VISIBLE);
         browser = new VenueBrowser(this, venue, this);
         host.addView(browser.view);
         browser.view.loadUrl(venue.origin + "/");
     }
 
-    @Override public void offline() {
-        ((TextView) findViewById(R.id.help)).setText(getString(R.string.offline, venue.port));
+    @Override public void loaded() {
+        findViewById(R.id.connecting).setVisibility(View.GONE);
+    }
+
+    @Override public void offline(boolean transientFailure) {
+        retrySeconds = transientFailure ? startup.nextSeconds() : 0;
+        findViewById(R.id.connecting).setVisibility(View.GONE);
+        String help = getString(R.string.offline, venue.port);
+        if (retrySeconds != 0) help += "\n" + getString(R.string.reconnecting, retrySeconds);
+        ((TextView) findViewById(R.id.help)).setText(help);
         host.setVisibility(View.GONE);
         findViewById(R.id.offline).setVisibility(View.VISIBLE);
+        scheduleReconnect();
+    }
+
+    private void scheduleReconnect() {
+        host.removeCallbacks(reconnect);
+        if (retrySeconds > 0 && active()) host.postDelayed(reconnect, retrySeconds * 1000L);
     }
 
     private void closeBrowser() {
+        host.removeCallbacks(reconnect);
         if (browser == null) return;
         host.removeAllViews();
         browser.destroy();
@@ -207,6 +239,7 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
 
     @Override protected void onPause() {
         lock.pause();
+        host.removeCallbacks(reconnect);
         render();
         if (dialog != null) dialog.dismiss();
         if (browser != null) browser.view.onPause();

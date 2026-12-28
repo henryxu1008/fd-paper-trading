@@ -57,17 +57,89 @@ public class DevicePolicyTest {
         assertFalse(lock.enabled());
     }
 
+    private static final class Channel implements NoticePolicy.Channel {
+        int sends;
+        boolean consent;
+        boolean showing;
+        NoticePolicy.Result result = NoticePolicy.Result.POSTED;
+
+        @Override public boolean enabled() { return consent; }
+        @Override public boolean showing() { return showing; }
+        @Override public NoticePolicy.Result post() {
+            sends++;
+            return result;
+        }
+    }
+
     @Test public void onlyAcceptsRedactedTopFrameNoticesWhileOptedInAndVisible() {
         NoticePolicy policy = new NoticePolicy();
         Venue venue = Venue.PUBLIC;
         String origin = venue.origin;
-        assertFalse(policy.accept(venue, origin, false, "notify", true, true, 100));
-        assertFalse(policy.accept(venue, origin, true, "notify", false, true, 100));
-        assertFalse(policy.accept(venue, origin, true, "notify", true, false, 100));
-        assertFalse(policy.accept(venue, origin, true, "notify:42 BTC", true, true, 100));
-        assertFalse(policy.accept(venue, Venue.SYNTHETIC.origin, true, "notify", true, true, 100));
-        assertTrue(policy.accept(venue, origin, true, "notify", true, true, 100));
-        assertFalse(policy.accept(venue, origin, true, "notify", true, true, 101));
-        assertTrue(policy.accept(venue, origin, true, "notify", true, true, 5100));
+        Channel channel = new Channel();
+        assertNull(policy.receive(venue, origin, true, "notify", false, true, 100, channel));
+        channel.consent = true;
+        assertNull(policy.receive(venue, origin, false, "notify", false, true, 100, channel));
+        assertNull(policy.receive(venue, origin, true, "notify", false, false, 100, channel));
+        assertNull(policy.receive(venue, origin, true, "notify:42 BTC", false, true, 100, channel));
+        assertNull(policy.receive(venue, Venue.SYNTHETIC.origin, true, "notify", false, true, 100, channel));
+        assertEquals(0, channel.sends);
+        assertNull(policy.receive(venue, origin, true, "notify", false, true, 100, channel));
+        assertNull(policy.receive(venue, origin, true, "notify", false, true, 101, channel));
+        assertEquals(1, channel.sends);
+        assertNull(policy.receive(venue, origin, true, "notify", false, true, 5100, channel));
+        assertEquals(2, channel.sends);
+    }
+
+    @Test public void confirmsSubmissionOrCoalescingButDoesNotConsumeFailedDeliveries() {
+        NoticePolicy policy = new NoticePolicy();
+        Venue venue = Venue.SYNTHETIC;
+        String origin = venue.origin;
+        String nonce = ":0123456789abcdef0123456789abcdef";
+        String signal = "notify" + nonce;
+        Channel channel = new Channel();
+        assertEquals("muted" + nonce, policy.receive(venue, origin, true, signal, true, true, 100, channel));
+        channel.consent = true;
+        for (String input : new String[]{null, "notify", "notify:acct", signal + "0", signal + "\n", "order" + nonce}) {
+            assertNull(policy.receive(venue, origin, true, input, true, true, 100, channel));
+        }
+        assertNull(policy.receive(venue, origin, false, signal, true, true, 100, channel));
+        assertNull(policy.receive(venue, origin, true, signal, false, true, 100, channel));
+        assertNull(policy.receive(venue, Venue.PUBLIC.origin, true, signal, true, true, 100, channel));
+        assertEquals("retry" + nonce, policy.receive(venue, origin, true, signal, true, false, 100, channel));
+        assertEquals(0, channel.sends);
+        channel.result = NoticePolicy.Result.MUTED;
+        assertEquals("muted" + nonce, policy.receive(venue, origin, true, signal, true, true, 100, channel));
+        channel.result = NoticePolicy.Result.POSTED;
+        assertEquals("posted" + nonce, policy.receive(venue, origin, true, signal, true, true, 101, channel));
+        channel.showing = true;
+        assertEquals("posted" + nonce, policy.receive(venue, origin, true, signal, true, true, 200, channel));
+        channel.showing = false;
+        assertEquals("retry" + nonce, policy.receive(venue, origin, true, signal, true, true, 5100, channel));
+        assertEquals(2, channel.sends);
+        assertEquals("posted" + nonce, policy.receive(venue, origin, true, signal, true, true, 5101, channel));
+        assertEquals(3, channel.sends);
+    }
+
+    @Test public void reconnectsOnlyTheOriginalGetAfterTransientFailuresAndStopsAfterTwoRetries() {
+        Venue venue = Venue.SYNTHETIC;
+        String home = venue.origin + "/";
+        for (int status : new int[]{0, 408, 502, 503, 504}) {
+            assertTrue(StartupRetry.eligible(venue, true, "GET", home, status));
+            assertFalse(StartupRetry.eligible(venue, false, "GET", home, status));
+            assertFalse(StartupRetry.eligible(venue, true, "POST", home, status));
+            assertFalse(StartupRetry.eligible(venue, true, "GET", home + "orders", status));
+            assertFalse(StartupRetry.eligible(venue, true, "GET", home + "?from=order", status));
+            assertFalse(StartupRetry.eligible(Venue.PUBLIC, true, "GET", home, status));
+        }
+        for (int status : new int[]{400, 401, 403, 404, 429, 500}) {
+            assertFalse(StartupRetry.eligible(venue, true, "GET", home, status));
+        }
+        StartupRetry retry = new StartupRetry();
+        assertEquals(4, retry.nextSeconds());
+        assertEquals(12, retry.nextSeconds());
+        assertEquals(0, retry.nextSeconds());
+        assertEquals(0, retry.nextSeconds());
+        retry.reset();
+        assertEquals(4, retry.nextSeconds());
     }
 }

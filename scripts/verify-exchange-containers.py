@@ -17,7 +17,9 @@ EXCHANGE = "/api/v1/exchange"
 
 def local_env():
     # An ephemeral port bound on a remote daemon is not our local test service.
-    env = dict(os.environ, EXCHANGE_HTTP_PORT="0", EXCHANGE_QUOTE_SOURCE="synthetic", COMPOSE_DISABLE_ENV_FILE="1")
+    env = dict(os.environ, EXCHANGE_HTTP_PORT="0", EXCHANGE_QUOTE_SOURCE="synthetic", COMPOSE_DISABLE_ENV_FILE="1",
+               FD_EXCHANGE_TARGET="compose-check", FD_EXCHANGE_RELEASE="a" * 40,
+               FD_EXCHANGE_WORKSPACE_ID="", FD_EXCHANGE_PEAK_SECONDS="")
     host = env.get("DOCKER_HOST") if not env.get("DOCKER_CONTEXT") else None
     if not host:
         host = subprocess.check_output(
@@ -153,10 +155,21 @@ def main():
         assert before["ok"] and before["sequence"] == 2
 
         # Recreate every container. Only the generated volumes survive.
+        workspace = compose("exec", "-T", "db", "psql", "-U", "postgres", "-d", "paper_trading_local",
+                            "-Atc", "SELECT workspace_id FROM exchange_venue WHERE id=1", capture=True)
         compose("down")
+        env.update(FD_EXCHANGE_WORKSPACE_ID=workspace, FD_EXCHANGE_PEAK_SECONDS="30")
         base, same_key = check_stack(compose)
         service_metrics(compose)
         assert key_time == same_key
+        # Exercise the actual least-privilege observer, not a privileged SQL probe.
+        report = "/tmp/short-observation.json"
+        compose("exec", "-T", "observer", "python", "launch.py", "soak", "--duration-seconds", "2",
+                "--interval-seconds", "1", "--report", report)
+        proof = json.loads(compose("exec", "-T", "observer", "cat", report, capture=True))
+        assert proof["workspace_id"] == workspace and proof["release"] == env["FD_EXCHANGE_RELEASE"]
+        assert proof["target"] == env["FD_EXCHANGE_TARGET"] and proof["summary"]["samples"] >= 2
+        assert proof["summary"]["errors"] == 0 and proof["scope"] == "observation" and "passed" not in proof
         request(base, EXCHANGE + "/accounting", token=token, expected=401)
         token = request(base, "/api/v1/auth/login", account)["access_token"]
         retry = request(base, EXCHANGE + "/orders", order, token)

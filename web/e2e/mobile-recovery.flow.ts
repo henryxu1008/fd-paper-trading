@@ -36,7 +36,7 @@ test("recovers a committed paper order after a lost response and never sends it 
   await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.0001");
   await ticket.getByRole("button", { name: "模拟买入 BTC" }).click();
   await expect.poll(() => sent.length).toBe(1);
-  const recovery = page.locator(".command-recovery");
+  const recovery = page.getByRole("region", { name: "原请求核对" });
   await expect(recovery).toContainText("原操作不会自动重发");
   expect(sent).toHaveLength(1);
   await expect(recovery).toContainText(sent[0]);
@@ -44,7 +44,7 @@ test("recovers a committed paper order after a lost response and never sends it 
   await expect(recovery).toContainText(sent[0]);
   await expect(ticket.getByRole("button", { name: "结果待核对" })).toBeDisabled();
   await page.evaluate(() => window.dispatchEvent(new Event("offline")));
-  await expect(recovery).toContainText("等待恢复连接");
+  await expect(recovery.getByRole("status")).toContainText("等待恢复连接");
   const checked = page.waitForResponse(r => r.request().method() === "GET" && r.url().endsWith(checks + sent[0]) && r.ok());
   connected = true;
   await page.evaluate(() => window.dispatchEvent(new Event("online")));

@@ -24,7 +24,7 @@ type Action = "disable" | "enable" | "revoke" | "credit" | "debit";
 type Audit = {
   id: number; actor: string; target: string; action: Action | "grant_admin" | "revoke_admin" | "social_hide" | "social_dismiss"
     | "set_role" | "settings" | "announcement" | "activity" | "analytics_export" | "audit_export"
-    | "incident_acknowledge" | "incident_handle" | "incident_verify" | "metrics_export";
+    | "incident_acknowledge" | "incident_handle" | "incident_verify" | "metrics_export" | "capacity_export";
   reason: string; change: string; amount?: string | null; time: number;
 };
 type Users = { total: number; active: number; users: User[]; next: number | null };
@@ -41,6 +41,7 @@ function balance(value: string | null) {
 const labels: Record<Audit["action"], [string, string]> = {
   incident_acknowledge: serviceDeskLabel("incident_acknowledge"), incident_handle: serviceDeskLabel("incident_handle"),
   incident_verify: serviceDeskLabel("incident_verify"), metrics_export: serviceDeskLabel("metrics_export"),
+  capacity_export: serviceDeskLabel("capacity_export"),
   disable: ["停用账户", "Disable account"], enable: ["启用账户", "Enable account"],
   revoke: ["撤销登录与 API 令牌", "Revoke sessions and API tokens"],
   credit: ["增加练习金", "Credit practice funds"], debit: ["扣减练习金", "Debit practice funds"],

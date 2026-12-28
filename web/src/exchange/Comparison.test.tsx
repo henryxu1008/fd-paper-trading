@@ -12,7 +12,7 @@ import type { Detail, Market, Snapshot } from "./types";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("../api/client", () => ({ api: { get } }));
-const exchange = { snapshot: quotes, busy: false, checking: false, stale: false, resumed: 0, bookVersion: 0 };
+const exchange = { snapshot: quotes, busy: false, checking: false, stale: false, awaiting: () => false, bookVersion: 0 };
 vi.mock("./data", () => ({ useExchange: () => exchange }));
 vi.mock("./TradingChart", () => ({
   default: ({ detail }: { detail: Detail }) => <output>{detail.symbol + "/" + detail.timeframe}</output>,
@@ -41,7 +41,7 @@ function setup() {
 beforeEach(() => {
   get.mockReset();
   useLanguage.getState().set("zh");
-  Object.assign(exchange, { busy: false, checking: false, stale: false, resumed: 0, bookVersion: 0 });
+  Object.assign(exchange, { busy: false, checking: false, stale: false, awaiting: () => false, bookVersion: 0 });
 });
 afterEach(cleanup);
 
@@ -69,10 +69,10 @@ it("keeps preview polls out of ticket data and promotes only the market and inte
   rerender(board());
   expect(screen.queryByText("ETHUSDT/5m")).toBeNull();
   exchange.stale = false;
-  exchange.resumed = Date.now() + 100;
+  exchange.awaiting = () => true;
   rerender(board());
   expect(screen.queryByRole("link")).toBeNull();
-  exchange.resumed = 0;
+  exchange.awaiting = () => false;
   rerender(board());
   fireEvent.click(screen.getByRole("link"));
   expect(patch).toHaveBeenCalledTimes(1);

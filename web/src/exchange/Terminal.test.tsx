@@ -543,7 +543,8 @@ describe("local trading experience", () => {
     const first = button("模拟买入 BTC");
     fireEvent.click(first);
     fireEvent.click(first);
-    await screen.findByRole("alert");
+    const recovery = await screen.findByRole("region", { name: "原请求核对" });
+    expect(within(recovery).getByRole("status")).toBeVisible();
     expect(button("结果待核对")).toBeDisabled();
     expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("");
     const id = mock.post.mock.calls[0][1].request_id;
@@ -560,7 +561,7 @@ describe("local trading experience", () => {
     await screen.findByText("已核实原记录");
     expect(mock.post).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(record)).toBeNull();
-    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "原请求核对" })).not.toBeInTheDocument());
   });
   it("blocks a new order when the market closes but allows a sale", async () => {
     market = { ...quotes, markets: [{ ...quotes.markets[0], open: false }] };

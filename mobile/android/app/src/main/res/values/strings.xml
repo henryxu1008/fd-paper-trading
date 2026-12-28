@@ -24,4 +24,10 @@
     <string name="notice">New message. Open the app to view it.</string>
     <string name="offline">Cannot connect to the local simulator on port %1$d. Check the desktop service and USB forwarding. Reconnecting will not submit orders.</string>
     <string name="retry">Reconnect</string>
+    <string name="stop_alerts">Turn off device alerts</string>
+    <string name="to_public">Simulated prices. Switch to public prices</string>
+    <string name="to_synthetic">Public prices. Switch to simulated prices</string>
+    <string name="connecting">Connecting to the simulator…</string>
+    <string name="connection_failed">Simulator unavailable</string>
+    <string name="reconnecting">Retrying in %1$d seconds while this screen is open.</string>
 </resources>

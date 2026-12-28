@@ -42,8 +42,11 @@ async def poll(database, source, *, include_leader=False):
     try:
         async with asyncio.timeout(4), database.session_factory.begin() as db:
             await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-            await read_venue(db, source, legacy=True)
-            return await summary(db, include_leader=include_leader)
+            workspace = await read_venue(db, source, legacy=True)
+            view = await summary(db, include_leader=include_leader)
+            if include_leader:
+                view["workspace_id"] = str(workspace) if workspace else None
+            return view
     except Exception:
         return {"alerts": ["database"]}
 

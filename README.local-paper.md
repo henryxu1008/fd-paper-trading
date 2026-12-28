@@ -283,6 +283,12 @@ pwsh -NoProfile -File scripts/set-paper-admin.ps1 -Email operator@example.invali
 
 **真实成交会影响本人在交易所的资金。** 查看[服务器配置、停单和发布验收](./docs/paper-exchange/venues.md)。请勿把交易所密钥交给网页、客服、聊天工具或代码仓库。CI 使用测试凭据和隔离数据库，真实账户验收另行记录。
 
+## V7.4 移动端产品化与 V7.5 规模化部署验收
+
+[Android](./docs/paper-exchange/mobile.md) 与[移动网页](./docs/paper-exchange/device.md)支持测试提醒、投递回执、切回前台后刷新状态和断线核对原单。未确认结果时请查看原单，不要重复下单。
+
+「管理后台 → 运行监控 → 发布验收」可查看[现场检查和容量记录](./docs/paper-exchange/site-release.md)。V7.5 需要绑定工作区，并使用[还原及回退工具](./docs/paper-exchange/recovery-probe.md)核对账本内容。原 V6.5 表格需重新采集。交易所联调仍暂停，真机、目标环境 24 小时连续运行和异机恢复等现场项保留待验收。
+
 ## V7.2 智能交易助手与 V7.3 运营数据平台
 
 在[交易助手](./docs/paper-exchange/assistant.md)查看账户涨跌压力、按运行批次对比策略，或按最活跃成交日和连续亏损区间复盘。回答可回查本人记录，助手只读。

@@ -5,6 +5,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { useAuth } from "../store/auth";
 import { useSessionMutation } from "./sessionMutation";
+import { NewMessage } from "./Navigation";
 import { ExchangeProvider, latestMarket, useExchange } from "./data";
 import { AssetActions } from "./AssetActions";
 import { PositionDialog, type PositionAction } from "./Protection";
@@ -299,4 +300,63 @@ it("does not queue USB-forwarded writes behind external connectivity", async () 
   onlineManager.setOnline(true);
   await client.resumePausedMutations();
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+it("requires fresh account and market reads on resume even if the device clock moves backwards", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1234567890123);
+  function Status() {
+    const { stale, unavailable } = useExchange();
+    return <output>{String(stale)} / {String(unavailable)}</output>;
+  }
+  mount(<Status />);
+  await screen.findByText("false / false");
+  let priced!: () => void, synchronized!: () => void;
+  api.get.mockImplementation(async (path: string) => {
+    if (path.endsWith("/markets")) await new Promise<void>(resolve => { priced = resolve; });
+    else await new Promise<void>(resolve => { synchronized = resolve; });
+    return { data: path.endsWith("/markets") ? quotes : account };
+  });
+  clock.mockReturnValue(1234567889123);
+  fireEvent(window, Object.assign(new Event("pageshow"), { persisted: true }));
+  await screen.findByText("true / true");
+  await act(async () => priced());
+  await screen.findByText("false / true");
+  await act(async () => synchronized());
+  await screen.findByText("false / false");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("rechecks a background Android arrival against the refreshed inbox before notifying", async () => {
+  const postMessage = vi.fn();
+  vi.stubGlobal("fdPaperDevice", { postMessage });
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const arrival = { id: 17, kind: "LIQUIDATION_RISK", symbol: "ETHUSDT" };
+  const initial = { ...account, inbox: { unread: 0, latest_id: 16, alerts: 0, arrival: null } };
+  api.get.mockImplementation(async (url: string) => ({ data: url.endsWith("/markets") ? quotes : initial }));
+  function Inbox() {
+    const { portfolio, walletFailed } = useExchange();
+    return <><NewMessage /><output>{[portfolio?.inbox?.latest_id, portfolio?.inbox?.unread, walletFailed].join("/")}</output></>;
+  }
+  mount(<Inbox />);
+  await screen.findByText("16/0/false");
+  hidden.mockReturnValue(true);
+  fireEvent(document, new Event("visibilitychange"));
+  act(() => socket.onmessage!({ data: JSON.stringify({ market: quotes, account: {
+    ...account, time: account.time + 1, inbox: { unread: 1, latest_id: 17, alerts: 0, arrival },
+  } }) }));
+  await screen.findByText("17/1/false");
+  expect(postMessage).not.toHaveBeenCalled();
+  let finish!: () => void;
+  api.get.mockImplementation(async (url: string) => {
+    if (url.endsWith("/markets")) return { data: quotes };
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { data: { ...initial, time: account.time + 2, inbox: { ...initial.inbox, latest_id: 17 } } };
+  });
+  hidden.mockReturnValue(false);
+  fireEvent(document, new Event("visibilitychange"));
+  await screen.findByText("17/1/true");
+  expect(postMessage).not.toHaveBeenCalled();
+  await act(async () => finish());
+  await screen.findByText("17/0/false");
+  expect(postMessage).not.toHaveBeenCalled();
 });

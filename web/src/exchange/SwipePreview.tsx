@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { IconChevronsRight } from "@tabler/icons-react";
 import { useSwipeable } from "react-swipeable";
@@ -28,7 +28,7 @@ export function SwipeRail({ disabled, open }: { disabled: boolean; open: () => v
     },
     onTouchEndOrOnMouseUp: () => set(0),
   });
-  return <div {...gestures} className="swipe-rail" aria-disabled={disabled}
+  return <div {...gestures} className="swipe-rail" aria-hidden="true" data-disabled={disabled}
     onTouchStartCapture={e => { cancelled.current = e.touches.length !== 1; }}
     onTouchMoveCapture={e => { if (e.touches.length !== 1) cancelled.current = true; }}
     onTouchCancel={() => { cancelled.current = true; set(0); }}>
@@ -41,6 +41,7 @@ export function Preview({ value, now, close, confirm }: {
   value: Prepared; now: number; close: () => void; confirm: () => void;
 }) {
   const t = useT(), w = mobileText(t);
+  const description = useId();
   const [expired, setExpired] = useState(false);
   const sent = useRef(false);
   const order = value.command.order;
@@ -73,9 +74,11 @@ export function Preview({ value, now, close, confirm }: {
       order.twap_slices && "TWAP " + order.twap_slices + " × " + order.twap_interval + " s",
     ]),
   ];
-  return createPortal(<Dialog title={w("preview")} close={close}>
+  return createPortal(<Dialog title={w("preview")} describedBy={description} close={close}>
     <div className="swipe-preview">
-      <strong>{order.symbol} · {t(...productLabel[order.product])} · {t(...sideLabel[order.side])}</strong>
+      <strong id={description}>{order.symbol} · {t(...productLabel[order.product])} · {t(...sideLabel[order.side])}
+        <span className="sr-only"> · {t("数量", "Quantity")} {order.quantity} · {t("标记价", "Mark price")} {value.price}</span>
+      </strong>
       <dl>
         <div><dt>{t("数量", "Quantity")}</dt><dd>{order.quantity}</dd></div>
         <div><dt>{t("标记价", "Mark price")}</dt><dd>{value.price}</dd></div>
@@ -84,7 +87,7 @@ export function Preview({ value, now, close, confirm }: {
           : t("预计占用", "Est. required")}</dt><dd>{value.cash} USDT</dd></div>
         <div><dt>{w("quote")}</dt><dd>{utc(order.quoted_at)} UTC</dd></div>
       </dl>
-      <p>{valid ? w("estimate") : w("expired")}</p>
+      <p role="status">{valid ? w("estimate") : w("expired")}</p>
       <button type="button" className="primary" disabled={!valid} onClick={() => {
         if (valid && !sent.current && !document.hidden) {
           sent.current = true;

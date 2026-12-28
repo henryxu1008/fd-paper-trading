@@ -13,15 +13,16 @@ import { localError, useT } from "./language";
 import { automationEvent } from "./strategyLabels";
 import { PendingResult } from "./PendingResult";
 import { canCoordinate, exclusive, isCurrent, release, reserve, useReceipt, validResult, type Receipt } from "./pendingCommand";
-import { disconnected, useVenueConnection } from "./connection";
+import { useVenueConnection } from "./connection";
 import { intervals, type Action, type Interval, type Portfolio, type Result, type Snapshot } from "./types";
 
 const base = "/exchange";
 const walletKey = ["exchange", "portfolio"];
 interface ExchangeData {
   bookVersion: number;
-  resumed: number;
+  awaiting: ReturnType<typeof useVenueConnection>["link"]["awaiting"];
   streaming: boolean;
+  hidden: boolean;
   offline: boolean;
   snapshot?: Snapshot;
   timeframe: Interval;
@@ -79,7 +80,7 @@ export function latestAccount(current: Portfolio | undefined, next: Portfolio) {
 type MarketKey = readonly ["exchange", "markets", string | undefined, Interval, string, number];
 
 function useStream(key: MarketKey, token: string | null,
-                   link: ReturnType<typeof useVenueConnection>) {
+                   link: ReturnType<typeof useVenueConnection>["link"], current: () => boolean) {
   const [, , symbol, timeframe] = key;
   const [streaming, setStreaming] = useState(false);
   const cache = useQueryClient();
@@ -108,7 +109,7 @@ function useStream(key: MarketKey, token: string | null,
       heartbeat();
       ws.onopen = () => ws.send(JSON.stringify({ type: "subscribe", token, delta: true }));
       ws.onmessage = ({ data }) => {
-        if (disposed || ws !== socket || useAuth.getState().token !== token) return;
+        if (disposed || ws !== socket || useAuth.getState().token !== token || (!document.hidden && !current())) return;
         let frame: { market: Snapshot; account?: Portfolio; account_delta?: Omit<Portfolio, "history"> };
         try { frame = JSON.parse(data); } catch { ws.close(); return; }
         if (token && frame.account_delta) {
@@ -149,7 +150,7 @@ function useStream(key: MarketKey, token: string | null,
       window.clearTimeout(watchdog);
       socket?.close();
     };
-  }, [cache, key, symbol, timeframe, token, link]);
+  }, [cache, key, symbol, timeframe, token, link, current]);
   return streaming;
 }
 
@@ -161,14 +162,17 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   const { pathname, key: pageKey } = useLocation();
   const symbol = tradeSymbol(pathname);
   const timeframe: Interval = intervals.find(tf => tf === params.get("tf")) ?? "1m";
-  const link = useVenueConnection();
+  const { link, current, hidden } = useVenueConnection();
   const [bookVersion, setBookVersion] = useState(0);
   const instrument = symbol ? pathname.toLowerCase().replace(/\/$/, "") : "";
   const key = useMemo<MarketKey>(() =>
     ["exchange", "markets", symbol, timeframe, instrument, bookVersion], [symbol, timeframe, instrument, bookVersion]);
-  const streaming = useStream(key, token, link);
+  const streaming = useStream(key, token, link, current);
+  const syncing = link.offline || link.awaiting(key);
+  const walletSyncing = link.offline || link.awaiting(walletKey);
   const market = useQuery({
     queryKey: key,
+    notifyOnChangeProps: syncing ? "all" : undefined,
     structuralSharing: latestMarket,
     queryFn: async ({ signal }) => {
       const { data } = await api.get<Snapshot>(base + "/markets", {
@@ -187,6 +191,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   });
   const account = useQuery({
     queryKey: walletKey, enabled: !!token, refetchInterval: streaming ? false : 3000,
+    notifyOnChangeProps: walletSyncing ? "all" : undefined,
     structuralSharing: (old, next) => replaceEqualDeep(old, latestAccount(old as Portfolio | undefined, next as Portfolio)),
     queryFn: async ({ signal }) => (await api.get<Portfolio>(base + "/portfolio", { signal, timeout: 9000 })).data,
   });
@@ -201,11 +206,10 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   const running = useRef<Receipt>();
   const owner = token ? account.data?.user.id : undefined;
   const pending = useReceipt(owner);
-  const syncing = link.offline || market.dataUpdatedAt < link.resumed;
   const stale = syncing || market.isError || market.isPlaceholderData || market.isPaused || !market.data;
   const missingPair = isAxiosError(market.error) && market.error.response?.status === 404;
   const marketFailed = !missingPair && (syncing || market.isError || market.isPaused);
-  const walletFailed = !!token && (link.offline || account.dataUpdatedAt < link.resumed || account.isError || account.isPaused);
+  const walletFailed = !!token && (walletSyncing || account.isError || account.isPaused);
   const readBlocked = walletFailed || (!!token && !account.data);
   const noLock = !!token && !canCoordinate();
   const unavailable = readBlocked || noLock;
@@ -279,7 +283,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
         if (action.action === "place" && (activeTicket.current !== ticket ||
             client.getQueryData<Portfolio>(walletKey)?.reset_at !== resetAt ||
             action.order.symbol !== symbol || !instrument.startsWith(products[action.order.product] + "/"))) return false;
-        if (running.current !== row || !sameAccount(row) || disconnected() || !reserve(row)) return false;
+        if (running.current !== row || !sameAccount(row) || !current() || !reserve(row)) return false;
         try {
           if (row.kind === "place") setLastOrderRequest(row.request_id);
           unresolved = true;
@@ -318,7 +322,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   };
 
   return <Context.Provider value={{
-    resumed: link.resumed, bookVersion,
+    awaiting: link.awaiting, hidden, bookVersion,
     resetBook: () => setBookVersion(v => v + 1),
     snapshot: symbol && !market.isFetchedAfterMount && !market.isPlaceholderData ? undefined : market.data,
     timeframe, portfolio: token ? account.data : undefined, signedIn: !!token,
@@ -331,8 +335,8 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
       {t("浏览器无法协调多个窗口，已暂停模拟操作。请更新浏览器或系统 WebView，仍可查询原请求。",
         "Paper commands paused. Update the browser or WebView to support cross-tab locks. Receipt lookup is still available.")}
     </div>}
-    {pending && !busy && <PendingResult key={pending.request_id} receipt={pending}
-      unavailable={readBlocked} resumed={link.resumed} finish={result => finish(pending, result)} />}
+    {pending && !busy && <PendingResult key={pending.request_id + ":" + link.generation} receipt={pending}
+      unavailable={readBlocked} current={current} generation={link.generation} finish={result => finish(pending, result)} />}
     {notice && !pending && <div className={"notice " + (notice.error ? "negative" : "")} role={notice.error ? "alert" : "status"}>
       {notice.text}
       <button onClick={() => setNotice(null)} aria-label={t("关闭", "Close")}><IconX size={17} /></button>

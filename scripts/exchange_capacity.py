@@ -258,7 +258,8 @@ def main():
     if args.report:
         # Invalidate any previous result even if startup fails or the run is interrupted.
         args.report.write_text(json.dumps(dict(profile=args.profile, status="incomplete")) + "\n", encoding="utf-8")
-    os.environ.update(FD_VENUE_EXECUTION="0", FD_EXCHANGE_VAULT="", FD_VENUE_ACCOUNTS_FILE="",
+    os.environ.update(FD_EXCHANGE_PEAK_SECONDS="", FD_EXCHANGE_TARGET="", FD_EXCHANGE_RELEASE="",
+                      FD_EXCHANGE_WORKSPACE_ID="", FD_VENUE_EVIDENCE_FILE="", FD_VENUE_EXECUTION="0", FD_EXCHANGE_VAULT="", FD_VENUE_ACCOUNTS_FILE="",
                       FD_SANDBOX_BINANCE_ENABLED="0", FD_SANDBOX_OKX_ENABLED="0",
                       JWT_SECRET=secrets.token_hex(32), JWT_EXPIRY_MINUTES="60")
     pin_local_docker()

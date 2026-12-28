@@ -42,3 +42,40 @@ test("sync account alerts without copying local consent or overwriting a concurr
     await second.close();
   }
 });
+
+test("checks an anonymous device receipt and retries a transient notification failure for a new fill", async ({ page }) => {
+  // A simulated WebView receipt bridge, independent from Android emulator tests.
+  await page.addInitScript(() => {
+    const requests: string[] = [];
+    Object.assign(window, {
+      fdPaperDevice: { postMessage: () => { requests.push("legacy"); } },
+      fdPaperDelivery: {
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        postMessage(data: string) {
+          requests.push(data);
+          const reply = (requests.length === 1 && location.pathname.includes("/trade/")) ? "retry" : "posted";
+          this.onmessage?.(new MessageEvent("message", { data: reply + ":" + data.split(":")[1] }));
+        },
+      },
+      noticeLog: requests,
+    });
+  });
+  const log = () => page.evaluate(() => (window as Window & { noticeLog?: string[] }).noticeLog);
+  await registerForExchange(page, "/register", crypto.randomUUID());
+  await page.goto("/mobile");
+  const panel = page.getByRole("region", { name: "设备通知" });
+  await panel.getByRole("button", { name: "发送测试通知" }).click();
+  await expect(panel.getByRole("status")).toContainText("已提交给系统");
+  expect(await log()).toEqual([expect.stringMatching(/^notify:[a-f0-9]{32}$/)]);
+  await page.goto("/trade/BTCUSDT");
+  const ticket = page.locator("#order");
+  await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.001");
+  await ticket.getByRole("button", { name: "模拟买入 BTC" }).click();
+  await expect.poll(log, { timeout: 15_000 }).toHaveLength(2);
+  const requests = await log();
+  expect(requests).toEqual([expect.stringMatching(/^notify:[a-f0-9]{32}$/), expect.stringMatching(/^notify:[a-f0-9]{32}$/)]);
+  expect(new Set(requests).size).toBe(2);
+  await page.reload();
+  await expect(ticket.getByRole("button", { name: "模拟买入 BTC" })).toBeVisible();
+  expect(await log()).toEqual([]);
+});
