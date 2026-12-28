@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
 import { useExchange } from "./data";
 import { useMedia } from "./useMedia";
@@ -7,6 +7,7 @@ import { Dialog } from "./Dialog";
 import { EntryDetail } from "./EntryDetail";
 import { JournalDialog, type Change } from "./JournalEntry";
 import { journalText } from "./locales/journal";
+import { useLocalOrderActions } from "./LocalOrderActions";
 import { SpotProgress, SpotTerms } from "./SpotProgress";
 import { amount, utc } from "./format";
 import { productLabel, sideLabel, useT } from "./language";
@@ -30,7 +31,18 @@ interface Page { items: Order[]; before: number | null }
 const resting = (order: Order) => order.status === "PENDING" ||
   (order.status === "PARTIAL" && order.plan?.time_in_force !== "IOC");
 
-function OrderDetail({ order, close }: { order: Order; close: () => void }) {
+type OrderControls = ReturnType<typeof useLocalOrderActions>["buttons"];
+
+function OrderDetail({ order, close, controls }: { order: Order; close: () => void; controls: OrderControls }) {
+  const { portfolio } = useExchange();
+  const original = order.entries.find(e => e.replaces_order_id)?.replaces_order_id;
+  const replacement = order.entries.find(e => e.replaced_by_order_id)?.replaced_by_order_id;
+  const day = order.entries.filter(e => Number(e.quantity) > 0 && e.fills?.length).sort((a, b) => b.time - a.time)[0]?.time;
+  const review = new URLSearchParams({ symbol: order.symbol, product: order.product, source: order.source });
+  if (day != null) {
+    review.set("start", dateLabel(day));
+    review.set("end", dateLabel(day));
+  }
   const t = useT();
   const [entry, setEntry] = useState<Entry>();
   return <>
@@ -56,6 +68,16 @@ function OrderDetail({ order, close }: { order: Order; close: () => void }) {
           <dt>{t("手续费", "Fee")}</dt><dd>{amount(order.fee)} USDT</dd>
           <dt>{t("已实现净损益", "Net realized P&L")}</dt><dd>{net(order.realized_pnl)}{order.realized_pnl != null && " USDT"}</dd>
         </dl>
+        <div className="workflow-actions">
+          {resting(order) && portfolio?.active.some(o => o.id === order.id && o.status === "PENDING")
+            && controls(order.id, close)}
+          {original && <Link className="outline" to={"/orders?order_id=" + encodeURIComponent(original)}>
+            {t("查看原单", "View original")}</Link>}
+          {replacement && <Link className="outline" to={"/orders?order_id=" + encodeURIComponent(replacement)}>
+            {t("查看新单", "View new order")}</Link>}
+          {day != null && <Link className="outline" to={"/review?" + review}>
+            {t("复盘最近成交日", "Review last fill day")}</Link>}
+        </div>
         <h3>{t("订单流水", "Order events")} · {order.entries.length}</h3>
         {order.entries.map(e => <button key={e.sequence} className="ledger-event" onClick={() => setEntry(e)}>
           <span>{automationEvent(e.kind, e.origin, t)} <small>#{e.sequence}</small>
@@ -71,7 +93,9 @@ function OrderDetail({ order, close }: { order: Order; close: () => void }) {
   </>;
 }
 
-function LinkedOrder({ wallet, id, close }: { wallet: Portfolio; id: string; close: () => void }) {
+function LinkedOrder({ wallet, id, close, controls }: {
+  wallet: Portfolio; id: string; close: () => void; controls: OrderControls;
+}) {
   const t = useT();
   const exact = useReport<Page>("orders", wallet, { order_id: id });
   // The scoped lookup resolves child fills and UUID aliases to their
@@ -79,7 +103,7 @@ function LinkedOrder({ wallet, id, close }: { wallet: Portfolio; id: string; clo
   const row = !exact.isError && exact.data?.items.length === 1 ? exact.data.items[0] : undefined;
   if (row) {
     const plan = wallet.active.find(x => x.id === row.id)?.plan ?? row.plan;
-    return <OrderDetail order={{ ...row, plan }} close={close} />;
+    return <OrderDetail order={{ ...row, plan }} close={close} controls={controls} />;
   }
   return <Dialog title={t("订单详情", "Order details")} close={close}>
     {exact.isPending && !exact.isPaused ? <Loading /> : <p role="alert">
@@ -88,9 +112,10 @@ function LinkedOrder({ wallet, id, close }: { wallet: Portfolio; id: string; clo
   </Dialog>;
 }
 
-function OrderList({ wallet, params, write }: { wallet: Portfolio; params: ReportParams; write: (id: string) => void }) {
+function OrderList({ wallet, params, write, controls }: {
+  wallet: Portfolio; params: ReportParams; write: (id: string) => void; controls: OrderControls;
+}) {
   const t = useT(), w = journalText(t);
-  const { run, busy, unavailable } = useExchange();
   const compact = useMedia("(max-width: 700px)");
   const [pages, setPages] = useState<number[]>([]);
   const [search, setSearch] = useSearchParams();
@@ -137,8 +162,7 @@ function OrderList({ wallet, params, write }: { wallet: Portfolio; params: Repor
           {row.limit_price && <small>{t("委托价格", "Limit price")} {amount(row.limit_price)}</small>}</div>,
         amount(row.fee), net(row.realized_pnl),
         <div className="order-buttons">
-          {resting(row) && <button className="text-action" disabled={busy || unavailable}
-            onClick={() => void run({ action: "cancel", id: row.id })}>{t("撤单", "Cancel")}</button>}
+          {resting(row) && controls(row.id)}
           {!compact && details(row)}
           <button className="text-action" onClick={() => write(row.id)}>{w("title")}</button>
         </div>,
@@ -151,8 +175,8 @@ function OrderList({ wallet, params, write }: { wallet: Portfolio; params: Repor
       {before != null && <button className="outline" onClick={() => setPages([...pages, before])}>
         {t("下一页", "Older")}<IconChevronRight size={15} /></button>}
     </div>
-    {current ? <OrderDetail order={current} close={() => setSelected()} />
-      : selected && <LinkedOrder key={selected} wallet={wallet} id={selected} close={() => setSelected()} />}
+    {current ? <OrderDetail key={current.id} controls={controls} order={current} close={() => setSelected()} />
+      : selected && <LinkedOrder key={selected} controls={controls} wallet={wallet} id={selected} close={() => setSelected()} />}
   </section>;
 }
 
@@ -160,13 +184,15 @@ function OrderReport({ wallet }: { wallet: Portfolio }) {
   const w = journalText(useT());
   const [orderId, setOrderId] = useState<string>();
   const [result, setResult] = useState<Change>();
+  const orders = useLocalOrderActions();
   return <>
     <TradeReport report="orders" wallet={wallet}>
       {params => <>
         {result && <p className="wallet-note up" role="status">{w(result)}</p>}
-        <OrderList wallet={wallet} params={params} write={id => { setResult(undefined); setOrderId(id); }} />
+        <OrderList controls={orders.buttons} wallet={wallet} params={params} write={id => { setResult(undefined); setOrderId(id); }} />
       </>}
     </TradeReport>
+    {orders.editor}
     {orderId && <JournalDialog owner={wallet.user.id} orderId={orderId} close={change => {
       setOrderId(undefined);
       setResult(change);

@@ -56,12 +56,11 @@ class WorkspaceLimits:
         self.streams = Slots(per_owner=6, total=1024)
 
     @asynccontextmanager
-    async def trading(self, *, placement_phase=None):
+    async def trading(self, *, placement=False, phase=None):
         # No session, quote or quota is retained while waiting. Only time
         # acquisition, and keep cleanup outside the deadline.
         async with AsyncExitStack() as cleanup:
-            with placement_phase or nullcontext():
-                placement = int(placement_phase is not None)
+            with phase or nullcontext():
                 self.queued_placements += placement
                 try:
                     async with asyncio.timeout(30):

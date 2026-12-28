@@ -11,6 +11,7 @@ from ..errors import APIError
 from ..marketdata.provider import Bar
 from ..strategy.grid import sort_matrix
 from .catalogue import DAY, TIMEFRAMES
+from . import research_audit as audit
 from .research_replay import Replay
 from .research_validation import Member, diagnostics, plan, splits
 
@@ -39,9 +40,10 @@ def _stats(values: np.ndarray, step: int, trade_count: int) -> dict:
 def _rank(settings: dict, series: dict, member: Member, start: int, stop: int) -> list[dict]:
     matrix = []
     # Never give the optimizer any validation bars, even to size an order.
-    prefix = {symbol: series[symbol][:stop] for symbol in settings["symbols"]}
+    if any(len(rows) != stop for rows in series.values()):
+        raise APIError("research_lookahead", "Optimizer received data outside the training range", 409)
     for params in member.candidates:
-        trial = Replay(settings, prefix, record=False, weight_pct=member.weight_pct)
+        trial = Replay(settings, series, record=False, weight_pct=member.weight_pct)
         equity = trial.segment(params, start, start, stop)
         stats = _stats(np.array([trial.initial, *equity], dtype=float), trial.step, trial.totals.fills)
         matrix.append({"params": params, "stats": stats})
@@ -103,10 +105,12 @@ def _evaluate(settings, member, series, times, periods):
     replay = Replay(settings, series, record=True, weight_pct=member.weight_pct)
     windows, values = [], [replay.initial]
     for warmup, start, stop in periods:
-        ranking = _rank(settings, series, member, warmup, start or stop)
+        cutoff = start or stop
+        training = {symbol: series[symbol][:cutoff] for symbol in settings["symbols"]}
+        ranking = _rank(settings, training, member, warmup, cutoff)
         best = ranking[0]
         fills = replay.totals.fills
-        equity = replay.segment(best["params"], warmup, start, stop)
+        equity = audit.checked_segment(replay, best["params"], warmup, start, stop)
         if start:
             stats = _stats(np.array([values[-1], *equity], dtype=float), replay.step, replay.totals.fills - fills)
             windows.append({
@@ -143,6 +147,7 @@ def run(settings: dict, series: dict[str, list[Bar]]) -> dict:
 
     train = settings["train_bars"]
     periods = splits(count, train, settings["test_bars"])
+    audit.check_windows(periods, count, train, settings["test_bars"])
     initial = Decimal(settings["budget"])
     allocation = initial / len(settings["symbols"])
     # All members have identical symbol weights, calendar and evaluation dates.
@@ -162,6 +167,11 @@ def run(settings: dict, series: dict[str, list[Bar]]) -> dict:
     for replay, equity, details in zip(runs, curves, reports, strict=True):
         details["stats"] = (result["stats"] if len(members) == 1
                             else _performance([replay], np.array(equity, dtype=float), result["stats"]["benchmark_pct"]))
+        details["contribution_pp"] = float((equity[-1] - equity[0]) * 100 / initial)
+    audit.check_fills(result["trades"], times[train:], step, settings["delay_bars"])
+    checks = dict(protocol=audit.PROTOCOL, fills=len(result["trades"]),
+                  windows=len(members) * len(periods) if train else 0,
+                  prefixes=len(members) * sum(stop - start > 1 for _, start, stop in periods))
     # The original report format exposes the primary template at top level.
-    return {**result, "engine": "6.2", "members": reports,
+    return {**result, "engine": audit.ENGINE, "members": reports, "audit": checks,
             **{key: reports[0][key] for key in ("params", "ranking", "windows", "quantities")}}

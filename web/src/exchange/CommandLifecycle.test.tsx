@@ -8,6 +8,7 @@ import { useSessionMutation } from "./sessionMutation";
 import { NewMessage } from "./Navigation";
 import { ExchangeProvider, latestMarket, useExchange } from "./data";
 import { AssetActions } from "./AssetActions";
+import { canReplace, useLocalOrderActions } from "./LocalOrderActions";
 import { PositionDialog, type PositionAction } from "./Protection";
 import { btc, quotes, wallet } from "./fixtures.testdata";
 import Activities from "./Activities";
@@ -390,4 +391,118 @@ it.each([0, 1])("rechecks a background Android arrival before showing a banner (
   }
   expect(banner()).toBeNull();
   expect(postMessage).toHaveBeenCalledTimes(unread);
+});
+
+const limit: Portfolio["active"][number] = {
+  ...account.active[0], id: "resting", replaceable: true, status: "PENDING", product: "spot", side: "BUY",
+  quantity: "0.00100000", limit_price: "40500.000000000000",
+  plan: { time_in_force: "GTC", post_only: true, queue: true, queue_ahead: "0.001" },
+};
+
+it("only edits regular local GTC limits, including queued remainders", () => {
+  expect(canReplace(limit)).toBe(true);
+  expect(canReplace({ ...limit, plan: undefined, side: "SELL" })).toBe(true);
+  for (const order of [account.active[0], { ...limit, limit_price: null }, { ...limit, product: "futures" as const },
+    { ...limit, status: "ACTIVE" as const }]) expect(canReplace(order)).toBe(false);
+  expect(canReplace({ ...limit, replaceable: false })).toBe(false);
+  expect(canReplace({ ...limit, replaceable: undefined })).toBe(false);
+});
+
+function RestingOrder() {
+  const { buttons, editor } = useLocalOrderActions();
+  return <>{buttons(limit.id)}{editor}</>;
+}
+
+async function restingButton(order = limit, quote = btc) {
+  const get = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (path: string) => path.endsWith("/portfolio")
+    ? { data: { ...account, active: [order] } }
+    : path.endsWith("/markets") ? { data: { ...quotes, markets: [quote] } } : get(path));
+  mount(<RestingOrder />);
+  return screen.findByRole("button", { name: "改单" });
+}
+
+it("tests the amended minimum at the ask while displaying the full limit notional", async () => {
+  const quote = { ...btc, ask: "100", bid: "99", price: "99.5" };
+  fireEvent.click(await restingButton({ ...limit, quantity: "2", limit_price: "95", plan: {} }, quote));
+  const price = screen.getByLabelText(/新限价/);
+  const size = screen.getByLabelText(/新剩余量/);
+  const submit = screen.getByText("预览改单");
+  fireEvent.change(price, { target: { value: "102" } });
+  fireEvent.change(size, { target: { value: "0.0099" } });
+  expect(screen.getByText("1.0098 USDT")).toBeVisible();
+  expect(screen.getByText("0.99 USDT")).toBeVisible();
+  expect(submit).toBeDisabled();
+  fireEvent.change(size, { target: { value: "0.01" } });
+  expect(submit).toBeEnabled();
+  fireEvent.change(price, { target: { value: "98" } });
+  expect(submit).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it.each([
+  { side: "BUY", source: undefined, allowed: false },
+  { side: "SELL", source: undefined, allowed: true },
+  { side: "SELL", source: "unavailable", allowed: false },
+] as const)("respects session breaks on $side replacements with feed $source", async ({ side, source, allowed }) => {
+  const edit = await restingButton({ ...limit, side, limit_price: "51000" }, { ...btc, open: false, source });
+  if (allowed) {
+    expect(edit).toBeEnabled();
+    fireEvent.click(edit);
+    fireEvent.change(screen.getByLabelText(/新剩余量/), { target: { value: "0.000001" } });
+    fireEvent.click(screen.getByText("预览改单"));
+    expect(screen.getByText("确认模拟改单")).toBeEnabled();
+  } else expect(edit).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+async function previewReplacement() {
+  fireEvent.click(await restingButton());
+  const price = screen.getByLabelText(/新限价/);
+  expect(price).toHaveValue("40500");
+  expect(screen.getByLabelText(/新剩余量/)).toHaveValue("0.001");
+  const submit = screen.getByText("预览改单");
+  expect(submit).toBeDisabled();
+  for (const value of ["41000.555", "50002", "0", ""]) {
+    fireEvent.change(price, { target: { value } });
+    expect(submit).toBeDisabled();
+  }
+  fireEvent.change(price, { target: { value: "41000" } });
+  fireEvent.click(submit);
+  expect(api.post).not.toHaveBeenCalled();
+  return screen.getByText("确认模拟改单");
+}
+
+it("preserves the original remainder and requires another preview if a partial fill arrives", async () => {
+  const confirm = await previewReplacement();
+  act(() => socket.onmessage!({ data: JSON.stringify({ market: quotes,
+    account: { ...account, sequence: 5, active: [{ ...limit, quantity: "0.0005" }] },
+  }) }));
+  await screen.findByText(/原单已变化/);
+  expect(confirm).toBeDisabled();
+  fireEvent.click(confirm);
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("放弃修改"));
+  fireEvent.click(screen.getByText("改单"));
+  expect(screen.getByLabelText(/新剩余量/)).toHaveValue("0.0005");
+});
+
+it("recovers an ambiguous replacement by command id without cancelling or sending twice", async () => {
+  const get = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (path: string) => path.includes("/commands/") ? { data: {
+    owner_id: owner, request_id: path.split("/").at(-1),
+    result: { event: "HOLD", replayed: true, id: "new-limit", execution: { replaces_order_id: limit.id } },
+  } } : get(path));
+  api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 408 } });
+  fireEvent.click(await previewReplacement());
+  expect(await screen.findByRole("link", { name: "查看新单" })).toHaveAttribute("href", "/orders?order_id=new-limit");
+  const id = api.post.mock.calls[0][1].request_id;
+  expect(id).not.toBe(limit.id);
+  expect(api.post).toHaveBeenCalledWith("/exchange/orders/resting/replace", {
+    request_id: id, quoted_at: quotes.time, limit_price: "41000", quantity: "0.001",
+    expected_quantity: limit.quantity, expected_limit_price: limit.limit_price,
+  }, expect.anything());
+  expect(api.get).toHaveBeenCalledWith("/exchange/commands/" + id, expect.anything());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
 });

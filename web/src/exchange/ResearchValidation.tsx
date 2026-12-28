@@ -50,6 +50,8 @@ export function ResearchValidation({ members, active, select }: {
           <b>{memberName(m, i, t)} · {m.weight_pct}%</b>
           <small>{amount(m.budget)} USDT · {t("成交笔数", "Trades")} {m.stats.trade_count}</small>
           <span>{t("收益率", "Return")} <strong className={tone(m.stats.return_pct)}>{signed(m.stats.return_pct)}%</strong></span>
+          {m.contribution_pp != null && <span>{t("组合贡献（百分点）", "Contribution (pp)")}{" "}
+            <strong className={tone(m.contribution_pp)}>{signed(m.contribution_pp, 4)}</strong></span>}
         </button>)}
       </div>
     </>}

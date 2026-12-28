@@ -36,7 +36,7 @@ const symbols: Record<string, [Icon, string, string]> = {
   AMZN: [IconBrandAmazon, "#23334a", "#ffbd4c"],
 };
 
-export function AssetIcon({ market, size = 32 }: { market: Market; size?: number }) {
+export function AssetIcon({ market, size = 32 }: { market: Pick<Market, "base">; size?: number }) {
   const coin = tokens[market.base];
   const [SymbolIcon, background, color] = symbols[market.base] ?? [IconCoin, "#333c49", "#fff"];
   return coin ? <img className="asset-icon" width={size} height={size} src={coin} alt="" />

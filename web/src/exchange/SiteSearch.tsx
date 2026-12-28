@@ -1,19 +1,33 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useHotkeys } from "react-hotkeys-hook";
 import { IconArrowUpRight, IconSearch, IconX } from "@tabler/icons-react";
 import { useExchange } from "./data";
 import { findMarkets, pairName, routeFor } from "./format";
 import { useT } from "./language";
-import { useNavigationPopover } from "./Navigation";
 import { activeProduct, findPages, type Directory } from "./navigationModel";
 import { shortcutBlocked } from "./ticketDraft";
-import { AssetIcon } from "./ui";
+import { AssetIcon, usePopover } from "./ui";
+import type { Market } from "./types";
+
+type PairLabel = Pick<Market, "symbol" | "base" | "quote" | "name" | "name_zh">;
+
+// The query key changes with product, interval and symbol. Keep the last
+// public directory across that gap, never prices or an executable snapshot.
+function usePairDirectory() {
+  const markets = useExchange().snapshot?.markets;
+  const previous = useRef<PairLabel[]>([]);
+  useLayoutEffect(() => {
+    if (markets) previous.current = markets.map(({ symbol, base, quote, name, name_zh }) =>
+      ({ symbol, base, quote, name, name_zh }));
+  }, [markets]);
+  return markets ?? previous.current;
+}
 
 export function SiteSearch({ nav }: { nav: Directory }) {
   const t = useT();
-  const { snapshot } = useExchange();
-  const { open, setOpen, root } = useNavigationPopover();
+  const markets = usePairDirectory();
+  const { open, setOpen, root } = usePopover();
   const input = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [term, setTerm] = useState("");
@@ -22,7 +36,7 @@ export function SiteSearch({ nav }: { nav: Directory }) {
   const location = useLocation();
   const product = activeProduct(location.pathname) ?? "spot";
   const pages = open ? findPages(nav, term) : [];
-  const pairs = open ? findMarkets(snapshot?.markets ?? [], term).slice(0, pages.length ? 5 : 8) : [];
+  const pairs = open ? findMarkets(markets, term).slice(0, pages.length ? 5 : 8) : [];
   const choices = [
     ...pairs.map(m => ({
       id: "pair-" + m.symbol, to: routeFor(product, m.symbol),
@@ -44,6 +58,16 @@ export function SiteSearch({ nav }: { nav: Directory }) {
     if (open) input.current?.focus();
     else { setTerm(""); select(undefined); }
   }, [open]);
+  // BrowserRouter updates history before committing the next product.
+  // A location-key effect would close a search opened during that transition.
+  // Close at the initiating action instead (selection, outside click, Escape
+  // or browser history), leaving a newer query intact across the commit.
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = () => setOpen(false);
+    window.addEventListener("popstate", dismiss);
+    return () => window.removeEventListener("popstate", dismiss);
+  }, [open, setOpen]);
   useHotkeys("ctrl+k,meta+k", event => {
     if (shortcutBlocked(event)) return;
     event.preventDefault();

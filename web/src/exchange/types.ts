@@ -116,6 +116,7 @@ export interface Holding {
   unrealized_pnl: string;
 }
 export interface OpenTrade {
+  replaceable?: boolean;
   cross_offset?: string;
   margin_mode?: MarginMode;
   position_mode?: PositionMode;
@@ -163,6 +164,8 @@ export type TradePlan = Protection & SpotExecution & {
   margin_mode?: MarginMode; position_mode?: PositionMode; maintenance_rate?: string; cross_offset?: string;
 };
 export interface Execution {
+  replaces_order_id?: string;
+  replaced_by_order_id?: string;
   product?: Product;
   symbol?: string;
   bot?: BotSettings["bot"];
@@ -332,6 +335,8 @@ export type Action =
   | { action: "copy_control"; id: string; operation: "pause" | "resume" | "stop" }
   | { action: "place"; order: Order }
   | { action: "cancel"; id: string }
+  | { action: "replace"; id: string; quoted_at: number; expected_quantity: string; expected_limit_price: string;
+      quantity: string; limit_price: string }
   | { action: "close"; id: string; quoted_at: number; quantity?: string }
   | { action: "margin"; id: string; quoted_at: number; amount: string }
   | (Protection & { action: "protect"; id: string; quoted_at: number });

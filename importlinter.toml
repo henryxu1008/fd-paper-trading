@@ -132,6 +132,7 @@ source_modules = [
     "fd_paper_trading.paper_exchange.research",
     "fd_paper_trading.paper_exchange.research_replay",
     "fd_paper_trading.paper_exchange.research_validation",
+    "fd_paper_trading.paper_exchange.research_audit",
     "fd_paper_trading.paper_exchange.strategy_parameters",
     "fd_paper_trading.strategy.grid",
 ]

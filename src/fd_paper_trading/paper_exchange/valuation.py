@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select
 from sqlalchemy.orm import Bundle
 
 from ..errors import APIError
@@ -30,11 +30,14 @@ class Snapshot:
         return self.frames[symbol]
 
 
+_OWNER = bindparam("wallet_owner")
+_LOCK = (select(Wallet).where(Wallet.user_id == _OWNER)
+         .with_for_update(read=True).execution_options(populate_existing=True))
+
+
 async def read_wallet(exchange: AccountContext) -> Wallet | None:
     """The matching worker and commands take an exclusive lock on the same row."""
-    return await exchange.session.get(
-        Wallet, exchange.user_id, with_for_update={"read": True}, populate_existing=True,
-    )
+    return await exchange.session.scalar(_LOCK, {"wallet_owner": exchange.user_id})
 
 
 def trade_query(owner: UUID):
@@ -54,13 +57,18 @@ def contents(owner: UUID):
                   assets.balance_query(owner).exists().label("currencies"))
 
 
+_TRADES = trade_query(_OWNER).order_by(Trade.created_at, Trade.id)
+_HOLDINGS = holding_query(_OWNER).order_by(Holding.symbol)
+
+
 async def snapshot(exchange: AccountContext, wallet: Wallet, now: int, *, present=None) -> Snapshot:
     """Call with the wallet locked. Capture all marks together after the last await."""
     trades, holdings, plans, currencies = [], [], [], []
+    params = {"wallet_owner": exchange.user_id}
     if present is None or present.trades:
-        trades = list(await exchange.session.scalars(trade_query(exchange.user_id).order_by(Trade.created_at, Trade.id)))
+        trades = list(await exchange.session.scalars(_TRADES, params))
     if present is None or present.holdings:
-        holdings = list(await exchange.session.scalars(holding_query(exchange.user_id).order_by(Holding.symbol)))
+        holdings = list(await exchange.session.scalars(_HOLDINGS, params))
     if present is None or present.plans:
         plans = await copying.active(exchange)
     if present is None or present.currencies:

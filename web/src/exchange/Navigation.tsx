@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { IconBell, IconChartCandle, IconChevronDown, IconHome, IconLogout, IconTrendingUp,
-  IconUserCircle, IconWallet, IconX } from "@tabler/icons-react";
+  IconUserCircle, IconWallet, IconX, IconListDetails, IconMicroscope, IconUsers, IconTools, IconHelpCircle } from "@tabler/icons-react";
 import { signOut } from "../api/client";
 import { useExchange } from "./data";
 import { useArrival } from "./useArrival";
@@ -21,16 +21,22 @@ export function useNavigationPopover() {
   return popover;
 }
 
+const directoryIcons = { orders: IconListDetails, capital: IconWallet, research: IconMicroscope,
+  community: IconUsers, tools: IconTools, help: IconHelpCircle };
+
 function Groups({ groups, notices = 0 }: { groups: LinkGroup[]; notices?: number }) {
   const t = useT();
   return <div className="nav-groups">
-    {groups.map(group => <section key={group.title[0]}>
-      <h4>{t(...group.title)}</h4>
-      {group.links.map(item => <Link key={item.to} to={item.to} className={item.to === pages.venues ? "down" : undefined}>
-        {t(...item.label)}
-        {item.to === pages.activities && notices > 0 && <small>{t("公告", "Notices")} · {notices}</small>}
-      </Link>)}
-    </section>)}
+    {groups.map(group => {
+      const Icon = group.icon && directoryIcons[group.icon];
+      return <section key={group.title[0]}>
+        <h4>{Icon && <Icon size={16} aria-hidden />}{t(...group.title)}</h4>
+        {group.links.map(item => <Link key={item.to} to={item.to} className={item.to === pages.venues ? "down" : undefined}>
+          {t(...item.label)}
+          {item.to === pages.activities && notices > 0 && <small>{t("公告", "Notices")} · {notices}</small>}
+        </Link>)}
+      </section>;
+    })}
   </div>;
 }
 

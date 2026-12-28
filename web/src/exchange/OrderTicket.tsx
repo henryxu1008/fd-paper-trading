@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { IconClockPause, IconInfoCircle } from "@tabler/icons-react";
 import Decimal from "decimal.js";
@@ -11,7 +11,7 @@ import { directions, ticketSide } from "./routes";
 import { useExchange } from "./data";
 import { amount, fmt, period } from "./format";
 import { useT, productLabel } from "./language";
-import { estimate, liquidationLevel, riskTier, validAmount } from "./estimate";
+import { estimate, liquidationLevel, marketAllows, riskTier, validAmount } from "./estimate";
 import { Loading } from "./ui";
 import { Preview, SellReservation, SwipeRail, type Prepared } from "./SwipePreview";
 import { useDeviceSetting } from "./device";
@@ -24,6 +24,7 @@ import type { Block } from "./disciplineState";
 import type { MarginMode, Market, Portfolio, PositionMode, Product, Protection, Snapshot } from "./types";
 
 interface TicketProps {
+  accountSwitch?: ReactNode;
   draftRevision?: number;
   blocked?: Block;
   verifying?: boolean;
@@ -104,7 +105,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
     } : undefined) : !rules.risk_tiers ? snapshot.detail?.liquidation?.[positive ? "LONG" : "SHORT"][leverage] : undefined;
   const available = calc.selling ? wallet.holdings.find(h => h.symbol === m.symbol)?.available ?? "0" : cash;
   const restricted = !!(blocked || verifying || retryRules) && !(spot && !positive);
-  const disabled = restricted || checking || stale || unavailable || busy || (!m.open && (!calc.selling || !!m.source));
+  const disabled = restricted || checking || stale || unavailable || busy || !marketAllows(m, calc.selling);
   const planned = protect && (!spot || !positive);
   const riskError = !planned ? "" : !Object.values(risk).some(Boolean) ? t("请填写至少一个保护条件。", "Enter at least one exit condition.") :
     protectionError(risk, m, spot ? m.price : conditional ? limit ?? trigger! : calc.price.toFixed(), spot || positive, t);
@@ -116,13 +117,17 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
     : rules.risk_tiers && !tier ? t("超出该品种的风险限额。", "Market risk limit exceeded.")
     : tier && Math.max(leverage, ...contracts.map(r => r.leverage ?? 0)) > tier.max_leverage ?
       t("本次及已有委托和仓位的杠杆均不得超过 ", "All orders and positions must stay within ") + tier.max_leverage + "×" : "";
-  const invalid = conditional && (!validAmount(trigger!, m.precision) ||
-    (positive ? Number(trigger) <= Number(m.ask) : Number(trigger) >= Number(m.bid))) ?
+  const errorId = useId();
+  const badStop = conditional && (!validAmount(trigger!, m.precision) ||
+    (positive ? Number(trigger) <= Number(m.ask) : Number(trigger) >= Number(m.bid)));
+  const badLimit = limit !== undefined && !validAmount(limit, m.precision);
+  const badOco = oco && (positive ? Number(limit) >= Number(m.ask) : Number(limit) <= Number(m.bid));
+  const invalid = badStop ?
     (positive ? t("触发价应高于卖一价。", "Stop must exceed the ask.") : t("触发价应低于买一价。", "Stop must be below the bid."))
-    : limit !== undefined && !validAmount(limit, m.precision) ?
+    : badLimit ?
     t("限价必须为正，最多 {digits} 位小数。", "Enter a positive limit with up to {digits} decimal places.")
       .replace("{digits}", String(m.precision))
-    : oco && (positive ? Number(limit) >= Number(m.ask) : Number(limit) <= Number(m.bid)) ?
+    : badOco ?
       (positive ? t("OCO 买入限价须低于卖一价。", "OCO buy limit must be below the ask.") :
         t("OCO 卖出限价须高于买一价。", "OCO sell limit must exceed the bid."))
     : !validTicks ? t("请输入 1 至 100 的整数点数。", "Enter 1 to 100 whole ticks.")
@@ -135,6 +140,10 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
     : !calc.selling && (calc.cash.gt(available) || (cashMode && new Decimal(input).gt(available))) ?
       t("可用练习金不足。", "Insufficient practice funds.") : riskError;
   const visibleError = attempt ? invalid : contractError;
+  const fieldError = (invalid: boolean) => ({
+    "aria-invalid": !!(attempt && invalid),
+    "aria-describedby": attempt && invalid ? errorId : undefined,
+  });
   const choose = (up: boolean) => {
     if (up === positive) return;
     const next = new URLSearchParams(search);
@@ -237,7 +246,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
       {policy && <SpotControls draft={draft} change={setDraft} limit={limit !== undefined} base={m.base} />}
       {conditional && <>
         <label className="input-row"><span>{t("触发价格", "Stop price")}</span>
-          <input inputMode="decimal" maxLength={16} value={trigger} onChange={e => setTrigger(e.target.value.trim())} />
+          <input inputMode="decimal" maxLength={16} {...fieldError(badStop)} value={trigger} onChange={e => setTrigger(e.target.value.trim())} />
           <span>{m.quote}</span></label>
         {!oco && <label className="form-row">{t("触发后执行", "On trigger")}
           <select value={limit === undefined ? "market" : "limit"} onChange={e => setLimit(e.target.value === "market" ? undefined : trigger || m.price)}>
@@ -272,7 +281,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
         <b>{validTicks && !calc.rejected ? fmt((options ? calc.strike : calc.price).toFixed(), m.precision) : "—"} {m.quote}</b>
       </div> : <label className="input-row">
         <span>{t("委托价格", "Limit price")}</span>
-        <input inputMode="decimal" value={limit} onChange={e => setLimit(e.target.value.trim())} maxLength={16} />
+        <input inputMode="decimal" {...fieldError(!badStop && (badLimit || badOco))} value={limit} onChange={e => setLimit(e.target.value.trim())} maxLength={16} />
         <span>{m.quote}</span>
       </label>)}
       {oco && <small className="ticket-hint">{positive ?
@@ -288,7 +297,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
       <label className="input-row">
         <span>{!cashMode ? t("数量", "Quantity") : spot ? t("金额", "Amount") : t("保证金", "Margin")}</span>
         <input inputMode="decimal" maxLength={16} value={input} placeholder="0.00"
-          onChange={e => setQty(e.target.value.trim())} aria-invalid={!!(attempt && invalid)} />
+          onChange={e => setQty(e.target.value.trim())} {...fieldError(!badStop && !badLimit && !badOco && validTicks && !validAmount(qty))} />
         <span>{cashMode ? "USDT" : m.base}</span>
       </label>
       <div className="percentages">{[25, 50, 75, 100].map(percent =>
@@ -326,7 +335,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
           <dd>{amount(calc.cash.toFixed())} USDT</dd></div>
       </dl>}
       {capped && <p className="ticket-hint">{t("已按盘口可成交数量下调，实际占用以成交为准。", "Size capped at displayed depth. Actual cost depends on fills.")}</p>}
-      {visibleError && <div className="down ticket-error" role="alert">{visibleError}</div>}
+      {visibleError && <div className="down ticket-error" role="alert" id={errorId}>{visibleError}</div>}
       {restricted && retryRules && <p className="ticket-hint" role="alert">
         {t("交易纪律读取失败，暂停新开仓。", "Trading limits unavailable. New exposure paused.")}{" "}
         <button type="button" className="gold" onClick={retryRules}>{t("重新检查", "Check again")}</button>
@@ -379,10 +388,14 @@ export default function OrderTicket(props: TicketProps) {
       {market.source ? t("无有效报价，暂停撮合，可撤单。", "No current quote. Fills paused. Cancellation available.")
         : options ? t("周末休市，可切换至加密货币。", "Weekend break. Crypto is open.")
         : t("周末休市，仅可卖出现货或平仓。", "Weekend break. Sales and closes only.")}</div>}
+    {props.accountSwitch && <div className="order-identity">
+      <h3>{t(...productLabel[product])}</h3>
+      {props.accountSwitch}
+    </div>}
     {options ? <div className="category-tabs option-tabs">
       <button aria-pressed={!points} onClick={() => setPoints(false)}>{t("选项", "At the money")}</button>
       <button aria-pressed={points} onClick={() => setPoints(true)}>{t("点", "Points")}</button>
-    </div> : signedIn && <h3>{t(...productLabel[product])}<span>{t("模拟交易", "Paper trading")}</span></h3>}
+    </div> : signedIn && !props.accountSwitch && <h3>{t(...productLabel[product])}<span>{t("模拟交易", "Paper trading")}</span></h3>}
     {options && points && <p className="points-help">{t("向看涨或看跌方向偏移行权价，每点为一个最小价格单位。",
       "Move the strike up for calls or down for puts. One point equals one tick.")}</p>}
     {signedIn && product === "spot" && <FirstTrade market={market} />}

@@ -6,6 +6,7 @@ import { amount, fmt, signed, tone, utc } from "./format";
 import { type Translate, useT } from "./language";
 import { ResearchCurve } from "./ResearchCurve";
 import { DeviationTable, Optimization, TradeHistory } from "./ResearchTables";
+import { ResearchChecks } from "./ResearchWorkbench";
 import { ResearchValidation } from "./ResearchValidation";
 import { barsPerDay, curveCsv, reportLabel, toPaper, validationMode, type Report, type Settings, type Stats, type Summary } from "./researchModel";
 import { templateName } from "./strategyLabels";
@@ -159,6 +160,7 @@ export function ResearchReport({ report, owner, items, restore, replay, replayEr
       </div>
       {description(report, t)}
       {parent && <p className="gold">{t("复算来源", "Replay source")} · {version ? "v" + version : parent}</p>}
+      <ResearchChecks report={report} />
       <details className="research-data">
         <summary>{t("数据版本", "Data version")}{engine && " · " + t("引擎", "Engine") + " " + engine}</summary>
         <code>{report.fingerprint}</code>

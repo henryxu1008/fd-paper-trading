@@ -106,6 +106,7 @@ class Drill(Record):
     restore: Restore
     rollback: Rollback
     adjacent: Adjacent
+    pre_matching: Adjacent
     pre_replicas: Adjacent
     pre_feed: Adjacent
     review_base: Adjacent

@@ -11,7 +11,7 @@ from sqlalchemy import ARRAY, BigInteger, Numeric, String, case, cast, column, f
 
 from ..errors import APIError
 from ..persistence.models import User
-from . import research
+from . import research, research_audit as audit
 from .archive import Archive, DAY, EPOCH, History, fingerprint, period
 from .catalogue import TIMEFRAMES
 from .data_quality import recording_quality
@@ -19,11 +19,17 @@ from .jobs import BoundedJobs
 from .ledger_facts import COPY_FILLS
 from .models import Entry, ResearchReport, Trade
 from .review import ledger_events
+from .tape import SYNTHETIC
 
 
-def _calculate(settings, series):
+def _calculate(settings, series, experiment):
     try:
-        return research.run(settings, series), None
+        result = research.run(settings, series)
+        result["audit"]["experiment"] = experiment
+        # Hash the full replay once, outside the event loop. Input identity
+        # already includes the dataset attached after the worker returns.
+        result["audit"]["output"] = audit.fingerprint(result)
+        return result, None
     except APIError as exc:
         # APIError expects more than Exception.args when unpickled.
         return None, (exc.code, exc.message, exc.status_code)
@@ -46,7 +52,7 @@ async def _existing(session, owner, request_id, settings):
 async def _reference(session, owner, report_id):
     r = ResearchReport
     row = (await session.execute(select(
-        r.settings, r.source, r.fingerprint, r.result["dataset"].label("dataset"),
+        r.settings, r.source, r.fingerprint, r.result["dataset"].label("dataset"), r.result["audit"].label("audit"),
     ).where(r.user_id == owner, r.id == report_id))).one_or_none()
     if not row:
         raise APIError("not_found", "Report not found", 404)
@@ -78,6 +84,7 @@ class Laboratory:
         # for the same owner's archive slot.
         self.recordings = BoundedJobs("recording_quality", telemetry, pool=pool, rate=2, burst=8)
         self.runs = BoundedJobs("research", telemetry, pool=pool)
+        self.running: dict[tuple[UUID, UUID], str] = {}
         # Spawn avoids inheriting PostgreSQL sockets and the live market cache on Linux.
         self.workers = ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn"))
         self.archive = Archive(sessions, tape, self.workers)
@@ -94,11 +101,11 @@ class Laboratory:
         return await self.recordings.submit(owner, recording_quality, self.sessions, self.archive.tape,
                                             symbol, minutes, now, until)
 
-    async def snapshot(self, settings, start, stop, reference):
+    async def snapshot(self, settings, start, stop, reference, *, cached_only=False):
         histories = []
         for symbol in settings["symbols"]:
             history = await self.archive.load(symbol, settings["timeframe"], start, stop,
-                                              cached_only=reference is not None)
+                                              cached_only=cached_only or reference is not None)
             if history.missing:
                 raise APIError("feed_stale", "Incomplete market history. Review gaps in Data Center", 409)
             histories.append(history)
@@ -112,7 +119,38 @@ class Laboratory:
             raise APIError("feed_stale", "The archived data no longer matches the requested report", 409)
         return histories, checksum, dataset
 
+    async def lock(self, now, settings):
+        """Pin immutable inputs without starting a job or reserving trading cash."""
+        research.validate(settings)
+        start, stop = period(date.fromisoformat(settings["start"]), date.fromisoformat(settings["end"]), now)
+        histories, checksum, dataset = await self.snapshot(
+            settings, start, stop, None, cached_only=self.archive.tape.name != SYNTHETIC.name)
+        source = histories[0].window.source
+        return dict(experiment_lock=audit.experiment(settings, source, dataset), fingerprint=checksum,
+                    engine=audit.ENGINE, protocol=audit.PROTOCOL, source=source, dataset=dataset)
+
+    async def status(self, owner, request_id):
+        r = ResearchReport
+        async with self.sessions() as session:
+            saved = (await session.execute(select(
+                r.id, r.version, r.settings["experiment_lock"].astext,
+            ).where(r.user_id == owner, r.request_id == request_id))).one_or_none()
+        if saved:
+            return dict(state="saved", id=saved[0], version=saved[1], experiment_lock=saved[2])
+        # Neither process memory nor a missing row can prove the request failed.
+        return dict(state=self.running.get((owner, request_id), "unknown"))
+
     async def run(self, owner: UUID, request_id: UUID, now: int, settings: dict):
+        # BoundedJobs admits only one active computation per owner. The
+        # shielded task survives HTTP disconnects, never a service restart.
+        key = owner, request_id
+        self.running[key] = "checking"
+        try:
+            return await self._run(owner, request_id, now, settings)
+        finally:
+            del self.running[key]
+
+    async def _run(self, owner, request_id, now, settings):
         async with self.sessions() as session:
             if saved := await _existing(session, owner, request_id, settings):
                 return saved
@@ -124,11 +162,21 @@ class Laboratory:
                     raise APIError("invalid_strategy", "A reproduction must keep the original settings and execution costs")
         research.validate(settings)
         start, stop = period(date.fromisoformat(settings["start"]), date.fromisoformat(settings["end"]), now)
-        histories, checksum, dataset = await self.snapshot(settings, start, stop, reference)
+        lock = settings.get("experiment_lock")
+        histories, checksum, dataset = await self.snapshot(settings, start, stop, reference, cached_only=bool(lock))
+        experiment = audit.experiment(settings, histories[0].window.source, dataset)
+        if lock and lock != experiment:
+            raise APIError("research_changed", "Locked dataset, engine or settings changed", 409)
+        self.running[owner, request_id] = "calculating"
         series = {h.window.symbol: h.bars for h in histories}
-        result, error = await asyncio.get_running_loop().run_in_executor(self.workers, _calculate, settings, series)
+        result, error = await asyncio.get_running_loop().run_in_executor(
+            self.workers, _calculate, settings, series, experiment)
         if error:
             raise APIError(*error)
+        if (reference and reference.audit and reference.audit.get("experiment") == experiment
+                and reference.audit.get("output") != result["audit"]["output"]):
+            raise APIError("research_drift", "Results changed for the same experiment", 409)
+        self.running[owner, request_id] = "saving"
         result["dataset"] = dataset
         async with self.sessions.begin() as session:
             # Serialize version assignment even when a request was retried on a second worker.

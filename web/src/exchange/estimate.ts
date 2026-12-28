@@ -13,6 +13,19 @@ export function validAmount(input: string, digits = 6) {
   return number.gt(0) && number.decimalPlaces() <= digits;
 }
 
+// A synthetic market keeps its closing frame tradable for inventory sales.
+// A closed public feed has no executable depth, including for sales.
+export function marketAllows(market: Market, selling: boolean) {
+  return market.open || (selling && !market.source);
+}
+
+// Entry size is tested at the best eligible quote. A crossing limit is
+// still reserved at the user's limit for any remainder that rests.
+export function limitQuote(positive: boolean, requested: Decimal, quote: Decimal) {
+  const crossing = positive ? requested.gte(quote) : requested.lte(quote);
+  return { crossing, basis: crossing ? quote : requested };
+}
+
 export function riskTier(rules: Rules, exposure: Decimal) {
   return rules.risk_tiers?.find(tier => exposure.lte(tier.limit));
 }
@@ -56,7 +69,8 @@ export function estimate(ticket: Ticket, quantity: string) {
   const quote = product === "options" ? mark : new Money(positive ? market.ask : market.bid);
   const requested = limit !== undefined && validAmount(limit, market.precision) ? new Money(limit) : undefined;
   const stop = ticket.stop && validAmount(ticket.stop, market.precision) ? new Money(ticket.stop) : undefined;
-  const crossing = !stop && !!requested && (positive ? requested.gte(quote) : requested.lte(quote));
+  const eligibleLimit = !stop && requested ? limitQuote(positive, requested, quote) : undefined;
+  const crossing = eligibleLimit?.crossing ?? false;
   const basis = requested ?? stop ?? quote;
   const strike = mark.plus(tick.times(positive ? offset : -offset));
   const rate = product === "options" ? zero : new Money(product === "spot" ? rules.spot_fee : rules.futures_fee);
@@ -153,7 +167,7 @@ export function estimate(ticket: Ticket, quantity: string) {
   }
   // Spot minimums use the requested size and the best eligible quote,
   // even when an IOC can only fill part of it on this tick.
-  const orderValue = (crossing ? quote : basis).times(qty).div(fx);
+  const orderValue = (eligibleLimit?.basis ?? basis).times(qty).div(fx);
   const estimate = amounts(qty);
   // Mirror risk.admit at entry and fill. Market orders are admitted at the
   // best quote for the full size, limits at the requested price. A short

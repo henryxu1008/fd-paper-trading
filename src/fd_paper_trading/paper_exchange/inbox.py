@@ -3,12 +3,12 @@
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import any_, column, func, or_, select, table, true, update
+from sqlalchemy import Integer, any_, bindparam, column, func, or_, select, table, true, update
 from sqlalchemy.dialects.postgresql import insert
 
 from ..errors import APIError
 from ..persistence.models import User
-from .account_context import AccountContext, WalletObserver
+from .account_context import BATCH_OWNERS, AccountContext, WalletObserver
 from .catalogue import PAIRS, Pair
 from .market import first_crossing
 from .ledger_facts import FILLS
@@ -195,17 +195,17 @@ def _alert_count(user):
 
 def summary_key(exchange: AccountContext):
     """Piggyback invalidation on the existing locked portfolio probe."""
-    return key_columns(exchange.user_id, exchange.clock())
+    return key_columns(exchange.user_id, exchange.clock() // 60 % 1440)
 
 
-def key_columns(user, now):
+def key_columns(user, utc_minute):
     pref = NotificationPreference
     # A preference can change independently of the wallet. Key the quiet
     # boundary on the same UTC minute used by the summary, even with no writes.
     return (
         select(_state.c.generation).where(_state.c.user_id == user).scalar_subquery().label("generation"),
         select(pref.revision).where(pref.user_id == user).scalar_subquery().label("preference"),
-        select(_outside_quiet(now // 60 % 1440)).where(
+        select(_outside_quiet(utc_minute)).where(
             pref.user_id == user).scalar_subquery().label("audible"),
         _alert_count(user).label("alerts"),
     )
@@ -216,35 +216,43 @@ async def summary(exchange: AccountContext) -> dict:
     return badge(pages[exchange.user_id])
 
 
-async def summary_rows(db, users, now):
+def _summary_query():
     """Choose the newest event and newest eligible alert independently per user."""
     pref = NotificationPreference
     allowed = (or_(pref.user_id.is_(None), Message.category == any_(pref.categories))
                & _outside_quiet((Message.occurred_at // 60) % 1440)
-               & _outside_quiet(now // 60 % 1440))
+               & _outside_quiet(bindparam("utc_minute", type_=Integer)))
     # LIMIT must be per owner. Each lateral lookup can stop at one index hit.
     recent = select(Message.id, Message.kind, Message.detail["symbol"].astext.label("symbol"),
                     Message.detail["origin"].astext.label("origin")).where(
         Message.user_id == User.id).order_by(Message.id.desc()).limit(1).correlate(User, pref)
     last = recent.lateral()
     arrival = recent.where(Message.read_at.is_(None), allowed).lateral()
-    query = (select(
+    return (select(
         User.id.label("owner"), func.coalesce(_state.c.unread, 0).label("unread"),
         _alert_count(User.id).label("alerts"), func.coalesce(last.c.id, 0).label("latest_id"),
         last.c.kind, last.c.symbol, last.c.origin, pref, arrival.c.id.label("arrival_id"),
         arrival.c.kind.label("arrival_kind"), arrival.c.symbol.label("arrival_symbol"),
         arrival.c.origin.label("arrival_origin"),
     ).select_from(User).outerjoin(pref, pref.user_id == User.id)
-        .outerjoin(_state, _state.c.user_id == User.id).outerjoin(last, true()).outerjoin(arrival, true())
-        .where(User.id.in_(users)))
-    return {row["owner"]: row for row in (await db.execute(query)).mappings()}
+        .outerjoin(_state, _state.c.user_id == User.id).outerjoin(last, true()).outerjoin(arrival, true()))
+
+
+# The HTTP wallet extends this same statement with its position probes.
+# Keep the owner and wall-clock minute as per-read parameters.
+SUMMARY = _summary_query()
+_SUMMARIES = SUMMARY.where(User.id == BATCH_OWNERS)
+
+
+async def summary_rows(db, users, now):
+    query = await db.execute(_SUMMARIES, dict(owners=users, utc_minute=now // 60 % 1440))
+    return {row["owner"]: row for row in query.mappings()}
 
 
 def badge(row):
-    result = dict(row)
-    result.pop("owner")
-    result["preferences"] = preferences(result.pop("NotificationPreference"))
-    result["arrival"] = {k: result.pop("arrival_" + k) for k in ("id", "kind", "symbol", "origin")}
+    result = {k: row[k] for k in ("unread", "alerts", "latest_id", "kind", "symbol", "origin")}
+    result["preferences"] = preferences(row["NotificationPreference"])
+    result["arrival"] = {k: row["arrival_" + k] for k in ("id", "kind", "symbol", "origin")}
     if result["arrival"]["id"] is None:
         result["arrival"] = None
     if result.get("origin") is None:

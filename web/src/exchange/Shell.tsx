@@ -7,7 +7,7 @@ import { htmlLang, useLanguage, useT } from "./language";
 import { mobileText } from "./locales/mobile";
 import { LanguageSelect } from "./LanguageSelect";
 import { Bell, MainNavigation, MobileDock, NewMessage, Profile } from "./Navigation";
-import { directory } from "./navigationModel";
+import { directory, routeTitle } from "./navigationModel";
 import { SiteSearch } from "./SiteSearch";
 import { Brand, Change, Closed, Quote } from "./ui";
 import { FAQ } from "./help";
@@ -140,10 +140,9 @@ export default function Shell() {
   const showHelp = () => help.current?.showModal();
   useEffect(() => {
     document.documentElement.lang = htmlLang(lang);
-    document.title = center ? t("统一订单", "Unified orders") + " · FD Paper"
-      : live ? t("交易所实盘", "Live accounts") + " · FD Paper"
-      : t("FD Paper · 多市场模拟交易", "FD Paper · Multi-market simulator");
-  }, [lang, t, live, center]);
+    const title = routeTitle(pathname, t);
+    document.title = title ? title + " · FD Paper" : t("FD Paper · 多市场模拟交易", "FD Paper · Multi-market simulator");
+  }, [lang, t, pathname]);
   useEffect(() => {
     if (hash) {
       requestAnimationFrame(() => document.getElementById(hash.slice(1))?.scrollIntoView());

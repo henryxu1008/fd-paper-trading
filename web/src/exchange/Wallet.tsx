@@ -1,5 +1,5 @@
 import { usePortal } from "./portal";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { IconArrowRight, IconChevronLeft, IconChevronRight, IconLogout } from "@tabler/icons-react";
@@ -19,6 +19,7 @@ import { CsvButton } from "./CsvButton";
 import { EntryDetail, entryLabel } from "./EntryDetail";
 import { PositionDialog, RiskSummary, type PositionAction } from "./Protection";
 import { percent, RiskMonitor } from "./ContractRisk";
+import { useLocalOrderActions } from "./LocalOrderActions";
 import { SpotProgress } from "./SpotProgress";
 import type { Entry, Ledger, Portfolio, Product } from "./types";
 
@@ -119,10 +120,12 @@ function LedgerTable({ wallet, fixed }: { wallet: Portfolio; fixed?: string }) {
   </>;
 }
 
-function Positions({ wallet, tab, fixed }: { wallet: Portfolio; tab: Tab; fixed?: string }) {
+function Positions({ wallet, tab, fixed, buttons }: {
+  wallet: Portfolio; tab: Tab; fixed?: string; buttons: ReturnType<typeof useLocalOrderActions>["buttons"];
+}) {
   const [search] = useSearchParams();
   const [manage, setManage] = useState<{ id: string; initial: PositionAction }>();
-  const { stale, busy, unavailable, run, snapshot } = useExchange();
+  const { stale, busy, unavailable, snapshot } = useExchange();
   const t = useT();
   const active = wallet.active;
   const details = (id: string) => <Link className="text-action order-details"
@@ -144,17 +147,17 @@ function Positions({ wallet, tab, fixed }: { wallet: Portfolio; tab: Tab; fixed?
       return <Table columns={[pair, side, t("委托条件", "Conditions"), t("剩余数量", "Remaining"), mark, t("冻结", "Reserved"), t("委托时间 (UTC)", "Placed (UTC)"), action]}
         rows={active.filter(r => r.status === "PENDING").map(r => ({ key: r.id, cells: [
           <div><Pair symbol={r.symbol} product={r.product} />{details(r.id)}</div>, <>{t(...sideLabel[r.side])} {r.leverage && r.leverage + "×"}</>,
-          <div>{r.limit_price && amount(r.limit_price)}
+          <div className="pending-size">{r.limit_price && amount(r.limit_price)}
             <SpotProgress plan={r.plan} />
             {r.plan?.oco_leg === "limit" ? <small>{t("限价生效", "Limit active")}</small> :
               r.plan?.stop_price && <small>{r.plan.triggered_at ? t("已触发", "Triggered") : t("触发价", "Stop")} {amount(r.plan.stop_price)}</small>}
             <RiskSummary trade={r} /></div>,
-          <div>{amount(r.quantity)}
+          <div className="pending-size">{amount(r.quantity)}
             {r.plan?.original_quantity && <small>{t("委托总量", "Ordered")} {amount(r.plan.original_quantity)}</small>}</div>,
           amount(r.mark),
           r.side !== "SELL" ? amount(r.collateral) + " USDT" : amount(r.quantity) + " " + r.symbol.replace(/(USDT?|JPY)$/, ""),
           utc(r.created_at, true),
-          <button className="text-action" disabled={pending} onClick={() => void run({ action: "cancel", id: r.id })}>{t("撤单", "Cancel")}</button>,
+          buttons(r.id),
         ] }))} />;
     case "futures":
       return <>{wallet.risk && <RiskMonitor risk={wallet.risk} stale={stale || unavailable} />}
@@ -195,8 +198,9 @@ function Positions({ wallet, tab, fixed }: { wallet: Portfolio; tab: Tab; fixed?
   }
 }
 
-export function Activity({ product, symbol }: { product?: Product; symbol?: string }) {
+export function Activity({ product, symbol, ordersRequest }: { product?: Product; symbol?: string; ordersRequest?: number }) {
   const { portfolio, placed } = useExchange();
+  const orders = useLocalOrderActions();
   const [onlyPair, setOnlyPair] = useState(false);
   const fixed = product && onlyPair ? symbol : undefined;
   const wallet = fixed && portfolio ? { ...portfolio,
@@ -204,6 +208,8 @@ export function Activity({ product, symbol }: { product?: Product; symbol?: stri
     holdings: portfolio.holdings.filter(h => h.symbol === fixed),
   } : portfolio;
   const last = useRef(placed);
+  const ordersButton = useRef<HTMLButtonElement>(null);
+  const lastRequest = useRef(ordersRequest);
   const t = useT();
   const [params, setParams] = useSearchParams();
   const [local, setLocal] = useState<Tab>(!product || product === "spot" ? "holdings" : product);
@@ -215,6 +221,14 @@ export function Activity({ product, symbol }: { product?: Product; symbol?: stri
       setLocal(placed.event === "HOLD" || placed.execution?.resting ? "orders" : product === "spot" ? "holdings" : product);
     }
   }, [placed, product, symbol]);
+  useLayoutEffect(() => {
+    if (lastRequest.current === ordersRequest) return;
+    lastRequest.current = ordersRequest;
+    setLocal("orders");
+    setOnlyPair(true);
+    ordersButton.current?.focus({ preventScroll: true });
+    ordersButton.current?.parentElement?.scrollIntoView({ block: "start" });
+  }, [ordersRequest]);
   if (!wallet) return null;
   const tab = product ? local : tabs.find(id => id === params.get("tab")) ?? "holdings";
   const count = (product: Product) => wallet.active.filter(r => r.product === product && r.status === "ACTIVE").length;
@@ -229,7 +243,7 @@ export function Activity({ product, symbol }: { product?: Product; symbol?: stri
     <div className="category-tabs">{tabs.map(id => {
       const [label, total] = options[id];
       const suffix = total == null ? "" : " (" + total + ")";
-      return <button key={id} aria-label={label + suffix} aria-pressed={tab === id}
+      return <button key={id} ref={id === "orders" ? ordersButton : undefined} aria-label={label + suffix} aria-pressed={tab === id}
         onClick={() => product ? setLocal(id) : setParams({ tab: id })}>
         {label}{suffix && <span className={total === 0 ? "zero-count" : undefined}>{suffix}</span>}
       </button>;
@@ -246,7 +260,8 @@ export function Activity({ product, symbol }: { product?: Product; symbol?: stri
         <Link className="text-action" to={symbol ? "/orders?symbol=" + encodeURIComponent(symbol) : "/orders"}>
           {t("查看最近成交", "View recent fills")} <IconArrowRight size={15} />
         </Link>
-      </div> : <Positions wallet={wallet} tab={tab} fixed={fixed} />}
+      </div> : <Positions wallet={wallet} tab={tab} fixed={fixed} buttons={orders.buttons} />}
+    {orders.editor}
   </section>;
 }
 

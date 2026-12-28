@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { MainNavigation, Profile } from "./Navigation";
 import { SiteSearch } from "./SiteSearch";
 import { pages, tradeSymbol } from "./routes";
-import { directory, findPages } from "./navigationModel";
+import { directory, findPages, routeTitle } from "./navigationModel";
+import { translate } from "./language";
 import { quotes } from "./fixtures.testdata";
 
 vi.mock("./data", () => ({ useExchange: () => ({ snapshot: quotes }) }));
@@ -114,4 +115,45 @@ it("respects open dialogs and typed drafts before taking the keyboard shortcut",
   await waitFor(() => expect(field).toHaveFocus());
   expect(screen.getByRole("listbox")).toBeVisible();
   fireEvent.keyUp(field, shortcut);
+});
+
+it("finds actions by task in each locale and names the current screen", () => {
+  const nav = directory("ETHUSDT", true, false);
+  for (const term of ["改单", "撤单", "Amend price", "注文変更", "撤單"]) {
+    expect(findPages(nav, term).map(row => row.to)).toContain("/wallet?tab=orders");
+  }
+  expect(findPages(nav, "量化工作站").map(row => row.to)).toEqual(["/research"]);
+  expect(routeTitle("/futures/ethusdt", translate.en)).toBe("ETHUSDT · Perpetual");
+  expect(routeTitle("/orders/", translate.zh)).toBe("订单中心");
+  expect(routeTitle("/venues", translate.en)).toBe("Live accounts");
+  expect(routeTitle("/account/unknown", translate.en)).toBeUndefined();
+});
+
+it("does not dismiss a new keyboard search when an earlier product transition commits", async () => {
+  const shortcut = { key: "k", code: "KeyK", ctrlKey: true, bubbles: true, cancelable: true };
+  function SwitchProduct() {
+    const navigate = useNavigate();
+    return <button onClick={() => {
+      navigate("/futures/BTCUSDT");
+      // BrowserRouter publishes the URL before the transition commits the
+      // new route. A shortcut in that interval belongs to the new screen.
+      document.body.dispatchEvent(new KeyboardEvent("keydown", shortcut));
+    }}>Switch</button>;
+  }
+  render(<MemoryRouter initialEntries={["/trade/BTCUSDT"]}
+    future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <SwitchProduct />
+    <SiteSearch nav={directory("BTCUSDT", false, false)} />
+    <Location />
+  </MemoryRouter>);
+  fireEvent.click(screen.getByText("Switch"));
+  const input = screen.getByRole("combobox");
+  fireEvent.keyUp(input, shortcut);
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("/futures/BTCUSDT"));
+  expect(input).toHaveFocus();
+  expect(input).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("option", { selected: true })).toHaveAttribute("href", "/futures/BTCUSDT");
+  fireEvent(window, new PopStateEvent("popstate"));
+  expect(input).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("listbox")).toBeNull();
 });

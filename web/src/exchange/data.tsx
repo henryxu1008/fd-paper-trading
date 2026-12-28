@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { IconX } from "@tabler/icons-react";
 import { api } from "../api/client";
@@ -203,7 +203,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   const catchingUp = !!token && confirmed && confirmed.owner === account.data?.user.id &&
     confirmed.sequence > (account.data.sequence ?? 0);
   const [placed, setPlaced] = useState<Result>();
-  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; error: boolean; replacement?: string } | null>(null);
   const running = useRef<Receipt>();
   const owner = token ? account.data?.user.id : undefined;
   const pending = useReceipt(owner);
@@ -250,15 +250,16 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   function finish(row: Receipt, result: Result | null) {
     if (!sameAccount(row) || !isCurrent(row)) return;
     const sequence = result?.sequence;
+    const createsOrder = row.kind === "place" || row.kind === "replace";
     if (sequence) {
       // The wallet may arrive before the Web Locks callback has returned.
       // Keep the lock, but stop announcing an already committed POST as sending.
       if (running.current === row) setPhase("settling");
       setConfirmed(previous => previous?.owner === row.owner && previous.sequence >= sequence
-        ? previous : { sequence, owner: row.owner, order: row.kind === "place" ? result : undefined });
+        ? previous : { sequence, owner: row.owner, order: createsOrder ? result : undefined });
     }
     release(row);
-    if (row.kind === "place" && result) setPlaced(result);
+    if (createsOrder && result) setPlaced(result);
     if (row.kind === "strategy_portfolio" || row.kind === "copy_control") {
       void client.invalidateQueries({ queryKey: ["exchange", "versions", row.owner] });
     }
@@ -266,11 +267,12 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
       setNotice({ text: t("已解除待核对状态，请留意后续流水。", "Pending check cleared. Monitor your ledger."), error: false });
     } else {
       const message = result.replayed ? t("已核实原记录", "Original order confirmed") :
+        row.kind === "replace" ? t("模拟改单成功", "Paper order replaced") :
         automationEvent(result.event, result.execution?.origin, t) + t("成功", " · Done");
       const rest = result.execution?.remaining;
       const extra = rest && Number(rest) > 0 ? " · " + (result.execution?.resting ? t("剩余挂单 ", "Resting ") :
         result.event === "PARTIAL_CLOSE" ? t("剩余持仓 ", "Still open ") : t("未成交已取消 ", "Unfilled, cancelled ")) + rest : "";
-      setNotice({ text: message + extra, error: false });
+      setNotice({ text: message + extra, error: false, replacement: row.kind === "replace" ? result.id : undefined });
     }
     // A slow account refresh must not keep the command lock after releasing its selector.
     void client.invalidateQueries({ queryKey: walletKey });
@@ -286,9 +288,14 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     let unresolved = false;
     try {
       const confirmed = await exclusive(owner, async () => {
-        if (action.action === "place" && (activeTicket.current !== ticket ||
-            client.getQueryData<Portfolio>(walletKey)?.reset_at !== resetAt ||
-            action.order.symbol !== symbol || !instrument.startsWith(products[action.order.product] + "/"))) return false;
+        if (action.action === "place" || action.action === "replace") {
+          const wallet = client.getQueryData<Portfolio>(walletKey);
+          if (activeTicket.current !== ticket || !wallet || wallet.reset_at !== resetAt) return false;
+          if (action.action === "place") {
+            if (action.order.symbol !== symbol || !instrument.startsWith(products[action.order.product] + "/")) return false;
+          } else if (!wallet.active.some(order => order.id === action.id && order.status === "PENDING" &&
+              order.limit_price === action.expected_limit_price && order.quantity === action.expected_quantity)) return false;
+        }
         if (running.current !== row || !sameAccount(row) || !current() || !reserve(row)) return false;
         try {
           unresolved = true;
@@ -345,6 +352,8 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
       unavailable={readBlocked} current={current} generation={link.generation} finish={result => finish(pending, result)} />}
     {notice && !pending && <div className={"notice " + (notice.error ? "negative" : "")} role={notice.error ? "alert" : "status"}>
       {notice.text}
+      {notice.replacement && <Link className="gold" to={"/orders?order_id=" + encodeURIComponent(notice.replacement)}
+        onClick={() => setNotice(null)}>{t("查看新单", "View new order")}</Link>}
       <button onClick={() => setNotice(null)} aria-label={t("关闭", "Close")}><IconX size={17} /></button>
     </div>}
   </Context.Provider>;

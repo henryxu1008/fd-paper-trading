@@ -36,11 +36,13 @@ def measurements(capacity):
         active=4, duration_seconds=6,
         http=dict(deferred_batches=1, retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
                   phases={name: {"count": 8} for name in capacity.ORDER_PHASES},
-                  latency={k: {"count": 4 if k == "cancel" else 8}
+                  followup={k: {"count": 4 if k.startswith("cancel.") else 8} for k in capacity.FOLLOWUP_PHASES},
+                  latency={k: dict(count=4 if k == "cancel" else 8, p50_ms=100, p95_ms=500, p99_ms=1000)
                            for k in ("place", "lookup", "replay", "cancel", "portfolio")}),
         market=dict(subscriptions=8, min_frames=6, min_updates=3, max_stall_ms=2000),
         ledger=dict(wallets=8, command_effects=12, duplicates=0, differences=0),
-        sql=dict(statements=182),
+        sql=dict(statements=182, per_request={k: dict(count=n, total=n * 4, maximum=5)
+                                             for k, n in (("place", 8), ("portfolio", 8), ("cancel", 4))}),
     )
 
 
@@ -48,6 +50,9 @@ def measurements(capacity):
     ("active", 3), ("duration_seconds", 5.9), ("http.peak_clients", 3),
     ("http.peak_server_order_requests", 2), ("http.errors", 1),
     ("http.deferred_batches", 5), ("http.deferred_batches", -1), ("http.retry_batches", 0), ("http.confirmed_retries", 9),
+    ("http.followup.cancel/auth.count", 8), ("http.followup.portfolio/execute.count", 6),
+    ("sql.per_request.place.count", 7), ("sql.per_request.cancel.total", 500),
+    ("http.latency.portfolio.p95_ms", float("nan")), ("http.latency.cancel.p50_ms", 600),
     ("http.latency.cancel.count", 3), ("http.latency.replay.count", 7),
     ("market.subscriptions", 7), ("market.min_frames", 1), ("market.min_updates", 0), ("market.max_stall_ms", 15000),
     ("ledger.wallets", 7), ("ledger.command_effects", 13), ("ledger.duplicates", 1),
@@ -59,7 +64,7 @@ def test_partial_or_invalid_measurements_are_not_baselines(capacity, measurement
     *keys, field = path.split(".")
     target = measurements
     for key in keys:
-        target = target[key]
+        target = target[key.replace("/", ".")]
     target[field] = bad
     with pytest.raises(RuntimeError):
         capacity.validate(profile, measurements)
@@ -199,6 +204,12 @@ def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, measurem
     http["latency"]["place"].update(p50_ms=300, p95_ms=740, p99_ms=1112)
     for key, bucket in http["latency"].items():
         bucket["count"] = 3000 if key == "cancel" else 6000
+    for key, stage in http["followup"].items():
+        stage["count"] = 3000 if key.startswith("cancel.") else 6000
+    for key, op in measurements["sql"]["per_request"].items():
+        n = http["latency"][key]["count"]
+        op.update(count=n, total=4 * n)
+    measurements["sql"]["statements"] = 120000
     capacity.validate(p, measurements)
     assert not capacity.latency_review(http)["achieved"]
     for key, bad in (("p95_ms", 1500), ("p99_ms", 2200)):
@@ -312,6 +323,32 @@ def test_contention_is_compared_only_with_the_matching_scenario(capacity, measur
         http["latency"]["replay"]["p95_ms"] = invalid
         with pytest.raises(RuntimeError, match="contention"):
             capacity.contention("soak", measurements)
+
+
+@pytest.mark.parametrize("operation", ["place", "cancel", "portfolio"])
+def test_large_bursts_budget_each_operation_even_when_the_total_is_small(capacity, measurements, operation):
+    http, sql = measurements["http"], measurements["sql"]
+    expected = dict(place=200, cancel=100, portfolio=200)
+    for key, data in http["followup"].items():
+        data["count"] = expected[key.split(".")[0]]
+    sql["statements"] = 5000
+    for key, stats in sql["per_request"].items():
+        limit = capacity.MEAN_SQL_LIMITS[key]
+        stats.update(count=expected[key], total=expected[key] * limit, maximum=limit + 2)
+    capacity.validate_operations(http, sql, expected)
+    sql["per_request"][operation]["total"] += 1
+    with pytest.raises(RuntimeError, match=f"{operation} SQL budget"):
+        capacity.validate_operations(http, sql, expected)
+
+
+def test_latency_comparison_keeps_each_workload_and_tail_independent(capacity, measurements):
+    http = measurements["http"]
+    http["latency"]["cancel"]["p95_ms"] = 2000
+    public = capacity.latency_comparison("soak", http)
+    mixed = capacity.latency_comparison("endurance", http)
+    assert public["place"]["p95_ms"]["before"] == 855.38
+    assert public["cancel"]["p95_ms"]["change_pct"] > 0 > mixed["cancel"]["p95_ms"]["change_pct"]
+    assert mixed["portfolio"]["p99_ms"]["before"] == 4124.19
 
 
 def test_target_is_distinct_from_measured_capacity(capacity):

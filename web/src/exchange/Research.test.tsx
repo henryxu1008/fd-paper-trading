@@ -7,6 +7,7 @@ import { ExchangeProvider } from "./data";
 import { btc, quotes, wallet } from "./fixtures.testdata";
 import { translate } from "./language";
 import Research from "./Research";
+import { remember } from "./researchLock";
 import Strategies from "./Strategies";
 import { curveCsv, dateRange, readPlan, suggestedWindows, toDraft, type Report, type Settings } from "./researchModel";
 import type { Definition } from "./strategyInputs";
@@ -96,6 +97,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  remember(wallet.user.id, null);
+  remember("other", null);
   cache.clear();
   useAuth.getState().logout();
   vi.resetAllMocks();
@@ -278,4 +281,75 @@ it("shows per-strategy risk, ranking, fill attribution and replays only the stor
   fireEvent.click(screen.getByRole("button", { name: "固定数据复算" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[0][1]).toEqual(api.post.mock.calls[1][1]);
+});
+
+function mockReceipt(data: object) {
+  const get = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (path: string) =>
+    path.includes("/research/requests/") ? { data } : get(path));
+}
+
+it("restores a locked portfolio and resumes only by explicit request after a lost response", async () => {
+  const experiment_lock = "a".repeat(64);
+  mockReceipt({ state: "unknown" });
+  api.post.mockResolvedValueOnce({ data: { experiment_lock } }).mockRejectedValueOnce(new Error("offline"));
+  openPage();
+  fireEvent.click(await screen.findByRole("button", { name: eth.symbol }));
+  fireEvent.click(screen.getByRole("button", { name: "锁定实验" }));
+  await screen.findByRole("button", { name: "运行锁定实验" });
+  expect(screen.getByLabelText(/手续费/)).toBeDisabled();
+  const request = api.post.mock.calls[0][1];
+  expect(request).toEqual({ ...settings, request_id: expect.any(String) });
+  cleanup();
+  cache.clear();
+  openPage();
+  fireEvent.click(await screen.findByRole("button", { name: "运行锁定实验" }));
+  const resume = await screen.findByRole("button", { name: "按原请求继续" });
+  await waitFor(() => expect(resume).toBeEnabled());
+  expect(api.post).toHaveBeenCalledTimes(2);
+  expect(api.post.mock.calls[1][1]).toEqual({ ...request, experiment_lock });
+  fireEvent.click(resume);
+  await screen.findByText("样本外结果");
+  expect(api.post.mock.calls[2][1]).toEqual(api.post.mock.calls[1][1]);
+  expect(screen.getByLabelText(/手续费/)).toBeEnabled();
+  expect(sessionStorage.getItem("fd-exchange-research-v1:" + wallet.user.id)).toBeNull();
+});
+
+it("opens a saved receipt after restart without issuing another calculation", async () => {
+  const experiment_lock = "b".repeat(64);
+  mockReceipt({ state: "saved", id: saved.id, version: 1, experiment_lock });
+  reports = [saved];
+  remember(wallet.user.id, { settings, request_id: crypto.randomUUID(), experiment_lock, submitted: true });
+  openPage();
+  fireEvent.click(await screen.findByRole("button", { name: "查看已保存报告" }));
+  await screen.findByRole("button", { name: "锁定实验" });
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("ignores another account's lock and locally malformed settings", async () => {
+  const run = { settings, request_id: crypto.randomUUID(), experiment_lock: "c".repeat(64), submitted: true };
+  remember("other", run);
+  remember(wallet.user.id, { ...run, settings: { ...settings, replay_of: "unexpected" } });
+  openPage();
+  await screen.findByRole("button", { name: "锁定实验" });
+  expect(api.get.mock.calls.every(([path]) => !path.includes("/requests/"))).toBe(true);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("monitors overdue and paused strategies independently of copy plans and bots", async () => {
+  const get = api.get.getMockImplementation()!;
+  const row = { origin: "strategy", template: "dca", status: "RUNNING", symbol: btc.symbol,
+    version: 2, pnl: "3.15", fresh: true, last_bar: wallet.time - 14400 };
+  api.get.mockImplementation(async (path: string) => path.endsWith("/portfolio")
+    ? { data: { ...wallet, copies: [
+      { ...row, id: "due" }, { ...row, id: "paused", status: "PAUSED", symbol: eth.symbol },
+      { ...row, id: "copy", origin: "copy" }, { ...row, id: "bot", origin: "bot" },
+    ] } } : get(path));
+  openPage();
+  const summary = await screen.findByText(/模拟策略监控/);
+  await waitFor(() => expect(summary).toHaveTextContent("运行中 1 · 已暂停 1 · 待更新 1"));
+  fireEvent.click(summary);
+  expect(screen.getByText(/BTCUSDT · 定期买入 v2/)).toBeVisible();
+  expect(screen.getByRole("link", { name: "管理模拟策略" })).toHaveAttribute("href", "/strategies?tab=mine");
+  expect(api.post).not.toHaveBeenCalled();
 });

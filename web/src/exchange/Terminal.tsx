@@ -6,6 +6,7 @@ import { IconBellPlus } from "@tabler/icons-react";
 import { useT, productLabel } from "./language";
 import { fmt, pairName, routeFor, tone, utc } from "./format";
 import { AssetIcon, Change, Closed, Loading, Quote, Star } from "./ui";
+import TradeJourney from "./TradeJourney";
 import { Ticker } from "./Shell";
 import { CategoryTabs } from "./Markets";
 import { ChartGroup } from "./ChartPane";
@@ -95,6 +96,7 @@ function Workspace(props: Props & { directory: Directory }) {
   const owner = signedIn ? portfolio?.user.id : undefined;
   const discipline = useDiscipline(paper ? owner : undefined);
   const [current, setCurrent] = useState<Tab>("order");
+  const [ordersRequest, requestOrders] = useState(0);
   const { limit, setLimit, chartDraft, pickChart, resetDraft, revision } = useTicketDraft();
   const desk = useDesk(market, setCurrent, { owner, product, markets: snapshot.markets,
     timeframe: detail.timeframe, paper, onRestore: resetDraft });
@@ -117,7 +119,8 @@ function Workspace(props: Props & { directory: Directory }) {
     { id: "order", text: t("交易", "Trade") }, { id: "chart", text: t("图表", "Chart") },
     { id: "book", text: t("盘口", "Book") }, { id: "markets", text: t("市场", "Markets") },
   ];
-  const ticket = paper ? <OrderTicket key={revision} chartDraft={chartDraft} product={product}
+  const selector = signedIn && portfolio && <AccountSwitch directory={directory} wallet={portfolio} busy={busy || checking} />;
+  const ticket = paper ? <OrderTicket accountSwitch={selector} key={revision} chartDraft={chartDraft} product={product}
     snapshot={executable === detail ? snapshot : { ...snapshot, detail: executable }}
     market={market} limit={limit} setLimit={setLimit} blocked={discipline.data?.blocked?.[0]}
     verifying={discipline.isPending} retryRules={discipline.isError ? () => void discipline.refetch() : undefined} />
@@ -140,6 +143,13 @@ function Workspace(props: Props & { directory: Directory }) {
       <div className="desk-gutter market-divider" />
       <div className="trade-center">
         <PairHeader market={market} product={product} choose={() => setCurrent("markets")} />
+        {paper && owner && <TradeJourney market={market} product={product} openOrders={() => {
+          setCurrent("order");
+          requestOrders(n => n + 1);
+        }} goToTicket={() => {
+          focusTicket();
+          requestAnimationFrame(() => document.getElementById("order")?.focus({ preventScroll: true }));
+        }} />}
         <TerminalTools desk={desk} options={options} />
         {market.source === "binance_spot" && <p className="feed-note" role="status">
           Binance Spot · {market.transport === "secondary" ? t("备用线路", "Backup feed") : t("主线路", "Primary feed")}
@@ -163,7 +173,7 @@ function Workspace(props: Props & { directory: Directory }) {
       </div>
       <div className="desk-gutter ticket-divider" />
       <div className="trade-right">
-        {signedIn && portfolio && <AccountSwitch directory={directory} wallet={portfolio} busy={busy || checking} />}
+        {!paper && selector}
         {sideTicket && ticket}
         {!options && <OrderBook market={market} detail={executable} queue={matching?.queue} adjusted={executable !== detail} choose={canPick ? price => {
           pickChart(price, "limit");
@@ -171,7 +181,7 @@ function Workspace(props: Props & { directory: Directory }) {
         } : undefined} />}
       </div>
     </div>
-    {signedIn && paper && <Activity key={hash} product={product} symbol={market.symbol} />}
+    {signedIn && paper && <Activity key={hash} product={product} symbol={market.symbol} ordersRequest={ordersRequest} />}
   </div>;
 }
 

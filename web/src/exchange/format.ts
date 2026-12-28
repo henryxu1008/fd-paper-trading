@@ -2,7 +2,7 @@ import type { Market, Product } from "./types";
 import { products } from "./routes";
 import { translate } from "./language";
 
-export const pairName = (m: Market) => m.base + "/" + m.quote;
+export const pairName = (m: Pick<Market, "base" | "quote">) => m.base + "/" + m.quote;
 export const routeFor = (p: Product, symbol: string) => products[p] + "/" + symbol;
 
 const formatters = new Map<string, Intl.NumberFormat>();
@@ -29,7 +29,7 @@ export const period = (seconds: number) => seconds >= 3600 ? seconds / 3600 + "h
 
 const searchKey = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[\s\/-]/g, "");
 
-export function findMarkets(markets: Market[], term: string) {
+export function findMarkets<T extends Pick<Market, "symbol" | "name_zh" | "name">>(markets: T[], term: string) {
   const q = searchKey(term);
   if (!q) return markets;
   return markets.filter(m => searchKey(m.symbol).includes(q) ||

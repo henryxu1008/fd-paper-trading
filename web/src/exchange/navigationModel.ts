@@ -1,6 +1,6 @@
-import { pages, products } from "./routes";
+import { pages, products, tradeSymbol } from "./routes";
 import { routeFor } from "./format";
-import { translate } from "./language";
+import { productLabel, translate, type Translate } from "./language";
 import type { Product } from "./types";
 
 type Label = [string, string];
@@ -17,8 +17,8 @@ const labels: Record<keyof typeof pages, Label> = {
   connections: ["交易所模拟盘", "Exchange test trading"], venues: ["交易所实盘", "Live accounts"],
 };
 
-export type Destination = { to: string; label: Label };
-export type LinkGroup = { title: Label; links: Destination[] };
+export type Destination = { to: string; label: Label; keywords?: Label[] };
+export type LinkGroup = { title: Label; links: Destination[]; icon?: "orders" | "capital" | "research" | "community" | "tools" | "help" };
 
 const page = (id: keyof typeof pages): Destination => ({ to: pages[id], label: labels[id] });
 
@@ -31,20 +31,30 @@ export function directory(symbol: string | undefined, signedIn: boolean, canMana
     page("orders"),
   ];
   const more: LinkGroup[] = [
-    { title: ["交易与复盘", "Trading & review"], links: [
-      page("orderCenter"), page("review"), page("journal"), page("discipline"), page("stress"), page("accounting"),
+    { title: ["交易与复盘", "Trading & review"], icon: "orders", links: [
+      { to: pages.wallet + "?tab=orders", label: ["管理挂单", "Manage open orders"],
+        keywords: [["撤单", "Cancel order"], ["改单", "Replace order"], ["当前委托", "Open orders"], ["改价", "Amend price"]] },
+      page("orderCenter"), page("review"), page("journal"),
     ] },
-    { title: ["策略与跟单", "Strategies & copy trading"], links: [
-      { ...page("assistant"), to: pages.assistant + (symbol ? "?symbol=" + symbol : "") },
-      page("strategies"), page("research"), page("bots"), page("leaders"), page("data"),
+    { title: ["资金与风险", "Assets & risk"], icon: "capital", links: [
+      { to: pages.wallet + "?tab=history", label: ["资金流水", "Ledger"] },
+      page("accounting"), page("stress"), page("discipline"),
     ] },
-    { title: ["社区与活动", "Community & events"], links: [
+    { title: ["量化研究", "Quant research"], icon: "research", links: [
+      { ...page("research"), keywords: [["量化工作站", "Quant workstation"], ["策略优化", "Optimize strategy"]] },
+      page("strategies"), page("data"), page("bots"),
+    ] },
+    { title: ["社区与活动", "Community & events"], icon: "community", links: [
       page("social"), { to: pages.leaders + "?tab=traders", label: ["社区交易员", "Community traders"] },
       page("activities"), page("invites"),
     ] },
-    { title: ["服务", "Services"], links: [
-      page("support"), { to: "/#faq", label: ["常见问题", "FAQ"] }, { to: "/#app", label: ["安装应用", "Install app"] },
-      page("mobile"), page("developer"),
+    { title: ["工具与跟单", "Tools & copy trading"], icon: "tools", links: [
+      { ...page("assistant"), to: pages.assistant + (symbol ? "?symbol=" + symbol : "") },
+      page("leaders"), page("developer"), page("mobile"),
+    ] },
+    { title: ["服务", "Services"], icon: "help", links: [
+      page("support"), page("messages"), { to: "/#faq", label: ["常见问题", "FAQ"] },
+      { to: "/#app", label: ["安装应用", "Install app"] },
     ] },
   ];
   const profile: LinkGroup[] = [
@@ -71,11 +81,20 @@ export function activeProduct(pathname: string) {
   return (Object.keys(products) as Product[]).find(p => pathname.toLowerCase().startsWith(products[p] + "/"));
 }
 
+export function routeTitle(pathname: string, t: Translate) {
+  const symbol = tradeSymbol(pathname);
+  const product = activeProduct(pathname);
+  if (symbol && product) return symbol + " · " + t(...productLabel[product]);
+  const id = (Object.keys(pages) as (keyof typeof pages)[]).find(key => pages[key] === pathname.replace(/\/$/, ""));
+  return id && t(...labels[id]);
+}
+
 const normalize = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[\s/-]/g, "");
 
 export function findPages(nav: Directory, term: string) {
   const key = normalize(term);
   if (!key) return nav.quick;
   return nav.searchable.filter(item =>
-    Object.values(translate).some(t => normalize(t(...item.label)).includes(key)));
+    [item.label, ...(item.keywords ?? [])].some(label =>
+      Object.values(translate).some(t => normalize(t(...label)).includes(key))));
 }

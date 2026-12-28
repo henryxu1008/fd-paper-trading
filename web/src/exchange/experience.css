@@ -1,0 +1,98 @@
+/* Shared controls for the directory, the terminal and order follow-up. */
+.workflow-actions, .local-order-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+}
+.activity .pending-size > small { display: block; color: var(--sub); }
+.local-order-actions { display: inline-flex; justify-content: flex-end; }
+.workflow-actions :is(a, button), .activity .local-order-actions button {
+  min-height: var(--workflow-target);
+  border-radius: var(--workflow-radius);
+  padding-inline: var(--workflow-space);
+  overflow-wrap: anywhere;
+}
+.order-detail .workflow-actions { margin-block: 10px 18px; }
+.order-detail .workflow-actions .text-action { background: var(--workflow-tint); color: var(--gold); }
+.replace-ticket { font-size: 14px; display: grid; gap: var(--workflow-space); }
+.replace-ticket > * { min-width: 0; overflow-wrap: anywhere; }
+.replace-ticket header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.replace-ticket header strong { font-size: 17px; }
+.replace-ticket header span { font-size: 13px; }
+.replace-ticket p { line-height: 1.6; font-size: 13px; }
+.replace-ticket code { user-select: all; }
+.replace-ticket .input-row { display: grid; grid-template-columns: auto minmax(54px, 1fr) auto; }
+.replace-ticket .input-row > span { white-space: normal; }
+.replace-ticket .input-row input { width: 100%; min-width: 0; font-size: 16px; }
+.change-summary {
+  background: var(--bg); border-radius: var(--workflow-radius);
+  padding: var(--workflow-space); display: grid; gap: 8px;
+}
+.change-summary > div { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
+.change-summary dd { margin-inline-start: auto; }
+.change-summary strong { color: var(--gold); }
+.replace-ticket .workflow-actions button { flex: 1 1 120px; min-height: 42px; white-space: normal; }
+@media (max-width: 820px), (pointer: coarse) {
+  :root { --workflow-target: 44px; }
+  .activity .local-order-actions button { padding-inline: 10px; }
+  .activity .pair-scope { justify-content: space-between; gap: 0 8px; }
+  .activity .pair-scope label { flex-basis: 100%; }
+}
+
+.order-identity {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px var(--workflow-space) 0; gap: 6px; flex-wrap: wrap;
+}
+.workspace .order-ticket .order-identity h3 { padding: 0; }
+.trade-right .order-identity .account-switch {
+  color: var(--gold); background: transparent; border: none; width: auto;
+  min-height: var(--workflow-target); margin: 0; padding: 0 4px; font-size: 13px;
+}
+.trade-right .order-identity .account-switch:hover { background: var(--workflow-tint); }
+.activity .category-tabs { scroll-margin-top: 68px; }
+.order-ticket .first-trade { margin-top: 0; }
+
+.trade-journey {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  padding-block: 5px;
+  margin-top: 4px;
+  font-size: 13px;
+}
+.trade-journey > :is(button,a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 9px;
+  color: #c5cfd9;
+  min-height: var(--workflow-target);
+  border-radius: var(--workflow-radius);
+}
+.trade-journey button:last-child { margin-left: auto; color: var(--gold); }
+.trade-journey b { background: var(--raised); border-radius: 4px; min-width: 19px; padding-inline: 3px; }
+.trade-journey > :is(button,a):is(:hover,:focus-visible) { background: var(--workflow-tint); color: var(--gold); }
+.practice-steps > strong { font-size: 13px; color: var(--gold); }
+.practice-steps ol { margin: 18px 0 0; padding: 0; list-style: none; counter-reset: step; }
+.practice-steps li { position: relative; padding-left: 38px; counter-increment: step; }
+.practice-steps li:not(:last-child) { padding-bottom: 20px; }
+.practice-steps li:not(:last-child)::after {
+  content: ""; position: absolute; left: 12px; top: 30px; bottom: 5px; width: 1px; background: var(--line);
+}
+.practice-steps li::before {
+  content: counter(step); position: absolute; left: 0; top: 0;
+  display: grid; place-items: center; width: 25px; height: 25px; border-radius: 50%;
+  border: 1px solid #f0b90b59; background: var(--workflow-tint); color: var(--gold); font-size: 13px;
+}
+.practice-steps h3 { font-size: 16px; line-height: 25px; }
+.practice-steps p { font-size: 14px; line-height: 1.6; margin: 5px 0 10px; }
+.practice-steps .outline { font-size: 13px; min-height: var(--workflow-target); }
+#order:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+@media (max-width: 820px) {
+  .workspace[data-tab="markets"] .trade-journey { display: none; }
+  .trade-journey { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 0; margin: -6px 0; }
+  .trade-journey > :is(button,a) { padding: 3px 2px; margin: 0; font-size: 12px; min-width: 0; text-align: center; }
+  .trade-journey svg { display: none; }
+  .trade-journey button:last-child { margin-inline: 0; }
+}

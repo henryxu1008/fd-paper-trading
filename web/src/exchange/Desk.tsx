@@ -35,7 +35,11 @@ export function useDesk(market: Market, tab: (v: "markets" | "chart" | "order") 
       case "KeyK": panels(count === 1 ? 2 : count === 2 ? 4 : 1); break;
       case "KeyO":
         tab("order");
-        requestAnimationFrame(() => document.getElementById("order")?.scrollIntoView({ block: "nearest" }));
+        requestAnimationFrame(() => {
+          const ticket = document.getElementById("order");
+          ticket?.focus({ preventScroll: true });
+          ticket?.scrollIntoView({ block: "nearest" });
+        });
         break;
       case "KeyM": tab("markets"); patch({ rail: true }); break;
       case "KeyF": useFavorites.getState().toggle(market.symbol); break;
@@ -136,6 +140,8 @@ export function TerminalTools({ desk, options }: { desk: Desk; options: boolean 
     ["O", t("定位下单面板", "Go to order panel")], ["F", t("加入或移出自选", "Toggle favorite")],
     ["L", layout], ["H", keys],
     ...(desk.context.owner && desk.context.paper ? [
+      ["J", t("当前挂单", "Pair orders")],
+      ...(desk.context.product === "spot" ? [["I", t("现货练习指南", "Spot practice guide")]] : []),
       ...(!options ? [["B", w("bid")], ["A", w("ask")]] : []), ["P", w("preview")],
     ] : []),
   ];

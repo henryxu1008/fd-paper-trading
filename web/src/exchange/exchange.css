@@ -13,6 +13,10 @@
   --green: #0ecb81;
   --red: #ff6073;
   --teal: #00b9b1;
+  --workflow-space: 12px;
+  --workflow-radius: 8px;
+  --workflow-target: 34px;
+  --workflow-tint: #f0b90b12;
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
   background: var(--bg);
   color: var(--text);

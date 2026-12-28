@@ -2,12 +2,14 @@ import { useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useSessionMutation } from "./sessionMutation";
-import { IconArrowUpRight, IconChartAreaLine, IconRefresh } from "@tabler/icons-react";
+import { IconArrowUpRight, IconChartAreaLine, IconLock, IconRefresh } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { useExchange } from "./data";
 import { fmt } from "./format";
 import { errorCode, localError, useT, type Translate } from "./language";
 import { ResearchReport } from "./ResearchReport";
+import { FrozenStudy, StrategyMonitor } from "./ResearchWorkbench";
+import { recover, remember, type FrozenRun, type Study } from "./researchLock";
 import { barsPerDay, dateRange, limits, readPlan, reportLabel, suggestedWindows, toDraft, type Cost, type Draft, type Report,
   type Settings, type Summary } from "./researchModel";
 import { defaults } from "./strategyInputs";
@@ -41,6 +43,12 @@ function initialPlan(catalog: Catalog, snapshot: Snapshot): Draft {
 
 function runError(error: unknown, t: Translate, replay = false) {
   const code = errorCode(error);
+  if (code === "research_lookahead")
+    return t("时序核验发现未来数据影响结果，未保存报告。", "Chronology checks found look-ahead bias. No report was saved.");
+  if (code === "research_drift")
+    return t("同一实验的结果已变化，复算已停止。", "Results changed for the same experiment. Replay stopped.");
+  if (code === "research_changed")
+    return t("锁定的行情、参数或引擎版本已变化。请解锁并重新检查。", "Locked data, settings or engine changed. Unlock and review.");
   if (replay && code === "feed_stale")
     return t("缓存数据缺失或版本已变，无法按原报告复算。", "Cached data is missing or changed. The original run cannot be replayed.");
   if (code === "feed_stale")
@@ -88,8 +96,22 @@ function PlanPreview({ plan, count, error }: { plan: ReturnType<typeof readPlan>
 
 function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: string; snapshot: Snapshot }) {
   const t = useT();
-  const [draft, setDraft] = useState(() => initialPlan(catalog, snapshot));
-  const customWindows = useRef(false);
+  const yesterday = dateRange(snapshot.time, 1).end;
+  const [locked, setLocked] = useState(() => recover(owner, catalog, yesterday, t));
+  const [draft, setDraft] = useState(() => locked ? toDraft(locked.settings) : initialPlan(catalog, snapshot));
+  const [storageFailed, setStorageFailed] = useState(false);
+  const customWindows = useRef(!!locked);
+  function persist(next: FrozenRun | null) {
+    setLocked(next);
+    setStorageFailed(!remember(owner, next));
+  }
+  const prepare = useSessionMutation({
+    mutationFn: async (body: Study) =>
+      (await api.post<{ experiment_lock: string }>(endpoint + "/lock", body, { timeout: 120000 })).data,
+    onSuccess({ experiment_lock }, { request_id, ...settings }) {
+      persist({ request_id, settings, experiment_lock, submitted: false });
+    },
+  });
   const update = (changes: Partial<Draft>) => {
     if ("train_bars" in changes || "test_bars" in changes) customWindows.current = true;
     const range = "timeframe" in changes || "start" in changes || "end" in changes;
@@ -98,7 +120,6 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
   };
   const { symbols, members, mode } = draft;
   const market = (symbol: string): Market | undefined => snapshot.markets.find(m => m.symbol === symbol);
-  const yesterday = dateRange(snapshot.time, 1).end;
   const plan = readPlan(draft, catalog.templates, yesterday, t);
   const { count, error } = plan;
   const cache = useQueryClient();
@@ -119,20 +140,30 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
   const result = useRef<HTMLDivElement>(null);
   const last = useRef<{ hash: string; id: string }>();
   const run = useSessionMutation({
-    mutationFn: async (body: Settings & { request_id: string }) =>
+    mutationFn: async (body: Study) =>
       (await api.post<Report>(endpoint, body, { timeout: 120000 })).data,
     retry: false, gcTime: 0,
   });
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!error) save(plan.settings);
+    if (!error && !locked && !prepare.isPending) save(plan.settings);
   }
-  function save(settings: Settings) {
-    if (run.isPending) return;
+  function selectReport(id: string) {
+    setSelected(id);
+    void cache.invalidateQueries({ queryKey: key, exact: true });
+    result.current?.scrollIntoView?.({ block: "start" });
+  }
+  function save(settings: Settings, pinned?: FrozenRun) {
+    if (run.isPending || prepare.isPending || (locked && !pinned)) return;
+    if (prepare.isError) prepare.reset();
     // A transport failure can happen after the server saved the report.
     const hash = hashKey([settings]);
     if (last.current?.hash !== hash) last.current = { hash, id: crypto.randomUUID() };
-    run.mutate({ ...settings, request_id: last.current.id }, {
+    if (pinned) persist({ ...pinned, submitted: true });
+    run.mutate({ ...settings, request_id: pinned?.request_id ?? last.current.id }, {
+      onError() {
+        if (pinned) void cache.invalidateQueries({ queryKey: ["exchange", "research-receipt", owner, pinned.request_id] });
+      },
       onSuccess(report) {
         last.current = undefined;
         const { result: data, ...metadata } = report;
@@ -142,9 +173,8 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
           pages[0].unshift({ ...metadata, stats: data.stats });
           return { pages, pageParams: old?.pageParams ?? [undefined] };
         });
-        setSelected(report.id);
-        void cache.invalidateQueries({ queryKey: key, exact: true });
-        result.current?.scrollIntoView?.({ block: "start" });
+        if (pinned) persist(null);
+        selectReport(report.id);
       },
     });
   }
@@ -169,7 +199,14 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
   const form = useRef<HTMLFormElement>(null);
   return <div className="strategy-layout research-workspace">
     <form className="panel" ref={form} onSubmit={submit}>
-      <fieldset className="strategy-form" disabled={run.isPending}>
+      {locked && <FrozenStudy owner={owner} run={locked} pending={run.isPending}
+        start={() => save({ ...locked.settings, experiment_lock: locked.experiment_lock }, locked)}
+        unlock={() => { persist(null); run.reset(); }}
+        open={id => { persist(null); run.reset(); selectReport(id); }} />}
+      {locked && run.isError && <p role="alert" className="down">{runError(run.error, t)}</p>}
+      {storageFailed && <p role="alert" className="gold">{t("此浏览器无法保存恢复信息，刷新前请记录实验指纹。",
+        "Recovery storage is unavailable. Record the experiment fingerprint before reloading.")}</p>}
+      <fieldset className="strategy-form" disabled={run.isPending || prepare.isPending || !!locked}>
         <div className="strategy-market"><h2>{t("回测设置", "Backtest settings")}</h2>
           <button type="button" className="text-action" onClick={() => {
             customWindows.current = false;
@@ -229,10 +266,24 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
           <PlanPreview plan={plan} count={count} />
         </details>}
         {error && <p role="alert" className="down">{error}</p>}
-        {run.isError && !run.variables?.replay_of && !error && <p role="alert" className="down">{runError(run.error, t)}</p>}
-        <button className="primary" disabled={!!error || run.isPending}>
-          <IconChartAreaLine size={18} />{run.isPending ? t("回测中…", "Testing…") : t("运行并保存", "Run and save")}
-        </button>
+        {!locked && run.isError && !run.variables?.replay_of && !error && <p role="alert" className="down">{runError(run.error, t)}</p>}
+        {!locked && <>
+          {prepare.isError && <p role="alert" className="down">{runError(prepare.error, t)}</p>}
+          <button className="primary" disabled={!!error || run.isPending}>
+            <IconChartAreaLine size={18} />{run.isPending ? t("回测中…", "Testing…") : t("运行并保存", "Run and save")}
+          </button>
+          <button type="button" className="outline" disabled={!!error}
+            onClick={() => {
+              run.reset();
+              prepare.mutate({ ...plan.settings, request_id: crypto.randomUUID() }, {
+                onSuccess: () => form.current?.scrollIntoView?.({ block: "start" }),
+              });
+            }}>
+            <IconLock size={16} aria-hidden />{prepare.isPending ? t("正在锁定…", "Locking…") : t("锁定实验", "Lock experiment")}
+          </button>
+          <p>{t("先锁定历史行情、参数和费用。当前标签页会保留设置与请求号，服务重启后可继续。",
+            "Pin data, parameters and costs first. This tab keeps the settings and request ID for recovery after a restart.")}</p>
+        </>}
       </fieldset>
     </form>
     <div className="research-output" ref={result} aria-busy={run.isPending}>
@@ -251,7 +302,7 @@ function Workspace({ catalog, owner, snapshot }: { catalog: Catalog; owner: stri
           ? <ResearchReport key={detail.data.id} report={detail.data} items={items} owner={owner}
             replay={() => save({ ...detail.data.settings, replay_of: detail.data.id })}
             replayError={run.isError && run.variables?.replay_of === current ? runError(run.error, t, true) : undefined}
-            pending={run.isPending} restore={settings => {
+            pending={run.isPending || prepare.isPending || !!locked} restore={settings => {
               customWindows.current = !!settings.train_bars;
               setDraft(toDraft(settings));
               form.current?.scrollIntoView?.({ block: "start" });
@@ -273,6 +324,7 @@ function Center({ owner }: { owner: string }) {
         <Link className="outline" to="/strategies">{t("策略中心", "Strategies")}<IconArrowUpRight size={16} /></Link>
       </div>
     </div>
+    <StrategyMonitor />
     {catalog.data && snapshot ? <Workspace catalog={catalog.data} owner={owner} snapshot={snapshot} />
       : <Loading retry={catalog.isError || marketFailed ? () => { void catalog.refetch(); refresh(); } : undefined} />}
   </section>;
