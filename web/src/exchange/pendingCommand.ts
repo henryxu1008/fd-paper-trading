@@ -15,7 +15,7 @@ const legacy = (owner: string) => "fd-exchange-pending-v1" + owner;
 const changed = "fd-exchange-command";
 const notify = () => window.dispatchEvent(new Event(changed));
 const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const kinds: Action["action"][] = ["place", "close", "cancel", "protect", "margin", "asset", "copy_start",
+const kinds: Action["action"][] = ["place", "replace", "close", "cancel", "protect", "margin", "asset", "copy_start",
   "copy_control", "strategy_start", "strategy_publish", "strategy_unpublish", "strategy_portfolio", "trader_copy", "bot_start"];
 
 function parse(owner: string, value: string | null): Receipt | null {

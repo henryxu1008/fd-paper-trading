@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
+import orjson
 from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints
@@ -25,8 +26,9 @@ from ...paper_exchange.rules import PREMIUM_RATES, number
 from ...paper_exchange.service import Exchange, resolve_pair
 from ...persistence.models import User
 from ..errors import APIError
+from .exchange_admission import require_primary, trading_session
 from .exchange_workspace import export_slot
-from .exchange_security import DB, Owner, private
+from .exchange_security import Owner, private
 from .ws import stream_identity
 
 router = APIRouter(prefix="/exchange", tags=["local paper exchange"])
@@ -151,6 +153,13 @@ class FollowChoice(BaseModel):
 
 class Close(Quoted):
     quantity: _Amount | None = None
+
+
+class ReplaceLimit(Quoted):
+    expected_quantity: _Money
+    expected_limit_price: Annotated[str, Field(strict=True, pattern=r"^(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,12})?$")]
+    quantity: _Amount
+    limit_price: _Amount
 
 
 class AddMargin(Quoted):
@@ -327,34 +336,38 @@ async def change_follow(
     return {"id": leader, "enabled": choice.enabled}
 
 
-def _require_primary(state):
-    runtime = state.exchange_runtime
-    if runtime.retired or (runtime.scheduler and not runtime.leader):
-        raise APIError("unavailable", "Scheduler unavailable", 503)
-
-
 async def trade_slot(request: Request):
     async with request.app.state.workspace_limits.trading():
-        _require_primary(request.app.state)
+        require_primary(request.app.state)
         yield
 
 
-@router.get("/commands/{request_id}", dependencies=[Depends(private), Depends(trade_slot)])
-async def command_status(request_id: UUID, owner: Owner, db: DB) -> dict:
+@router.get("/commands/{request_id}", dependencies=[Depends(private)])
+async def command_status(request: Request, request_id: UUID) -> dict:
     """Absence is inconclusive. An in-flight command may still commit after this read."""
-    entry = await command_receipts.lookup(db, owner.id, request_id)
-    return command_receipts.status(owner.id, request_id, entry)
+    state = request.app.state
+    token = _bearer_token(request)
+    identity = jwt_identity(token, state.exchange_instance)
+    if identity:
+        checked = await state.order_reads.lookup(*identity, request_id)
+        if checked is not None:
+            _confirm_session(request, token, identity, checked.expires)
+            require_primary(state)
+            return command_receipts.status(identity[0], request_id, checked.entry)
+    async with state.workspace_limits.trading(), state.db.session_factory() as db:
+        require_primary(state)
+        owner = await access.interactive(db, await resolve_user(request, db), request)
+        entry = await command_receipts.lookup(db, owner.id, request_id)
+        return command_receipts.status(owner.id, request_id, entry)
 
 
-@router.get("/portfolio", dependencies=[Depends(trade_slot)])
-async def wallet(
-    response: Response, exchange: Exchange = Depends(_exchange), user: User = Depends(get_current_user),
-) -> dict:
-    response.headers["Cache-Control"] = "private, no-store"
-    data = await observed_portfolio(exchange)
-    data["user"] = {"id": str(user.id), "email": user.email, "created_at": user.created_at.isoformat(),
-                    "is_admin": user.is_admin}
-    return data
+@router.get("/portfolio", response_model=dict)
+async def wallet(request: Request) -> Response:
+    async with trading_session(request, "portfolio") as (exchange, user, locked):
+        data = await observed_portfolio(exchange, locked=locked)
+        data["user"] = {"id": str(user.id), "email": user.email, "created_at": user.created_at.isoformat(),
+                        "is_admin": user.is_admin}
+    return Response(orjson.dumps(data), media_type="application/json", headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/messages")
@@ -447,43 +460,22 @@ def _confirm_session(request, token, identity, expires):
     request.state.exchange_session_id = identity[1]
 
 
-async def _order_principal(request, session, token):
-    state = request.app.state
-    crowded = state.workspace_limits.placements.borrowed_tokens > 1
-    identity = jwt_identity(token, state.exchange_instance) if crowded else None
-    if identity:
-        result = await access.order_owner(session, state.exchange_instance, *identity)
-        if not result or jwt_identity(token, state.exchange_instance) != identity:
-            raise invalid_credentials()
-        request.state.exchange_session_id = identity[1]
-        return result
-    return (await resolve_user(request, session, identity_only=True)).id, None
-
-
 @router.post("/orders")
 async def place(request: Request, payload: Annotated[Spot | Futures | Options, Field(discriminator="product")]) -> dict:
     state = request.app.state
     token = _bearer_token(request)
     # Only use this identity as a hint. A queued write authenticates afresh.
-    identity = jwt_identity(token, state.exchange_instance)
+    identity = jwt_identity(token, state.exchange_instance) if payload.request_id in state.order_reads.commands else None
     if identity:
         checked = await state.order_reads.check(*identity, payload.request_id)
         if checked is not None:
             _confirm_session(request, token, identity, checked.expires)
-            _require_primary(state)
+            require_primary(state)
             access.check_order_quota(state, identity[0])
             return await submit_local_order(request, payload, None, previous=checked.entry)
 
-    # Release the permit after commit or rollback, before the network send.
-    async with state.workspace_limits.trading(placement_phase=state.telemetry.phase("order.admission")):
-        async with state.db.session_factory() as session:
-            with state.telemetry.phase("order.auth"):
-                owner, locked = await _order_principal(request, session, token)
-                _require_primary(state)
-                access.check_order_quota(state, owner)
-            exchange = Exchange(session, owner, state.exchange_clock, state.exchange_tape,
-                                phase=state.telemetry.phase, locked=locked)
-            return await submit_local_order(request, payload, exchange)
+    async with trading_session(request, "order") as (exchange, _, _):
+        return await submit_local_order(request, payload, exchange)
 
 
 async def submit_local_order(request: Request, payload: Spot | Futures | Options, exchange: Exchange | None,
@@ -503,15 +495,23 @@ async def submit_local_order(request: Request, payload: Spot | Futures | Options
         else:
             assert exchange is not None
             result = await orders_for(exchange, "local").place(payload.request_id, fields)
-            state.order_reads.recent[exchange.user_id, payload.request_id] = True
+            state.order_reads.remember(exchange.user_id, payload.request_id)
         if "order_sample" in request.scope:
             request.scope["order_sample"]["replayed"] = result.get("replayed")
         return result
 
 
-@router.post("/orders/{order_id}/cancel", dependencies=[Depends(trade_slot), Depends(_limit_orders)])
-async def cancel(order_id: UUID, payload: Command, exchange: Exchange = Depends(_exchange)) -> dict:
-    return await orders_for(exchange, "local").cancel(order_id, request_id=payload.request_id)
+@router.post("/orders/{order_id}/cancel")
+async def cancel(request: Request, order_id: UUID, payload: Command) -> dict:
+    async with trading_session(request, "cancel") as (exchange, _, _):
+        return await orders_for(exchange, "local").cancel(order_id, request_id=payload.request_id)
+
+
+@router.post("/orders/{order_id}/replace")
+async def replace_limit(request: Request, order_id: UUID, payload: ReplaceLimit) -> dict:
+    fields = payload.model_dump(exclude={"request_id"})
+    async with trading_session(request, "replace") as (exchange, _, _):
+        return await exchange.execute(payload.request_id, dict(action="replace", id=str(order_id), **fields))
 
 
 @router.post("/orders/{order_id}/close", dependencies=[Depends(_limit_orders)])

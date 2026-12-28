@@ -19,9 +19,10 @@ export interface Settings extends Record<Cost, number> {
   start: string; end: string; timeframe: keyof typeof barsPerDay; objective: Objective;
   companions?: Companion[];
   replay_of?: string;
+  experiment_lock?: string;
 }
 export interface StrategyDraft { template: Template; values: Inputs; weight: string }
-export type Draft = Omit<Settings, Cost | "grid" | "template" | "companions" | "replay_of"> & Record<Cost, string>
+export type Draft = Omit<Settings, Cost | "grid" | "template" | "companions" | "replay_of" | "experiment_lock"> & Record<Cost, string>
   & { mode: Mode; members: StrategyDraft[] };
 
 type Params = StrategySpec["params"];
@@ -49,12 +50,13 @@ export interface Selection {
     train_daily_pct?: number; test_daily_pct?: number }[];
 }
 export interface Member extends Selection {
-  template: Template; budget: string; weight_pct: number; validation: Validation;
+  template: Template; budget: string; weight_pct: number; validation: Validation; contribution_pp?: number;
 }
 interface Result extends Selection {
   members?: Member[];
   dataset?: { symbol: string; revision: number; revisions?: number[]; fingerprint: string; provenance_fingerprint?: string }[];
   engine?: string;
+  audit?: { protocol: string; experiment: string; output: string; fills: number; windows: number; prefixes: number };
   curve: Point[];
   trades: { ts: number; signal_ts: number; symbol: string; side: "BUY" | "SELL"; quantity: number;
     requested: number; price: number; fee: number; slippage: number; realized: number | null; member?: number }[];
@@ -99,7 +101,7 @@ export function validationMode(settings: Settings): Mode {
 }
 
 export function toDraft(settings: Settings): Draft {
-  const { grid, template, companions = [], replay_of: _original, ...rest } = settings;
+  const { grid, template, companions = [], replay_of: _original, experiment_lock: _lock, ...rest } = settings;
   return {
     ...rest, mode: validationMode(settings),
     members: [{ template, grid, weight_pct: 0 }, ...companions].map(row => ({

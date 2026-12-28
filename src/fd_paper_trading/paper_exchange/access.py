@@ -155,11 +155,23 @@ _IDENTITY = _SESSION.options(load_only(User.id, User.is_active, User.group_id, r
 # Under contention, take a nonblocking lock on this login's wallet in
 # the same round trip. Never hold it across a login refresh or wait for
 # a writer inside the grant query. A missing lock has no authority.
-_candidate = select(Wallet).where(
-    Wallet.user_id == Login.user_id, User.is_active,
-    Login.last_seen > bindparam("recent_after", callable_=lambda: now() - 60),
-).correlate(Login, User).with_for_update(skip_locked=True).lateral()
-_ORDER = _IDENTITY.add_columns(aliased(Wallet, _candidate)).outerjoin(_candidate, true())
+def _wallet_query(*, reading):
+    candidate = select(Wallet).where(
+        Wallet.user_id == Login.user_id, User.is_active,
+        Login.last_seen > bindparam("recent_after", callable_=lambda: now() - 60),
+    ).correlate(Login, User).with_for_update(read=reading, skip_locked=True).lateral()
+    # These endpoints consume the owner ID, and the read additionally displays
+    # the profile header. No group or relationship data enters a trading command.
+    columns = (User.email, User.created_at, User.is_admin) if reading else ()
+    return (select(User, Login.last_seen, Login.expires_at, aliased(Wallet, candidate))
+            .join_from(User, Login, Login.user_id == User.id).outerjoin_from(Login, candidate, true())
+            .where(*_session(bindparam("venue"), bindparam("owner"), bindparam("grant")))
+            .options(load_only(User.id, User.is_active, *columns, raiseload=True), raiseload("*"))
+            .execution_options(populate_existing=True))
+
+
+_ORDER = _wallet_query(reading=False)
+_PORTFOLIO = _wallet_query(reading=True)
 
 
 async def session_user(db: AsyncSession, instance: UUID, uid: UUID, sid: UUID, *,
@@ -169,9 +181,9 @@ async def session_user(db: AsyncSession, instance: UUID, uid: UUID, sid: UUID, *
     return row[0] if row else None
 
 
-async def order_owner(db, instance, uid, sid):
-    row = await _session_row(db, instance, uid, sid, _ORDER, True)
-    return (row[0].id, row[3]) if row and row[0].is_active else None
+async def trading_owner(db, instance, uid, sid, *, reading=False):
+    row = await _session_row(db, instance, uid, sid, _PORTFOLIO if reading else _ORDER, True)
+    return (row[0], row[3]) if row and row[0].is_active else None
 
 
 async def _session_row(db, instance, uid, sid, query, touch):

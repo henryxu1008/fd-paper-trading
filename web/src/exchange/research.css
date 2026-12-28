@@ -82,9 +82,9 @@
 .research-member-head span { color: var(--gold); margin-left: auto; }
 .research-member-row { display: grid; grid-template-columns: minmax(0, 1fr) 32%; gap: 12px; align-items: end; }
 .research input[readonly] { color: var(--sub); }
-.research-data { font-size: 13px; color: var(--sub); }
-.research-data summary { color: var(--gold); cursor: pointer; }
-.research-data code { display: block; overflow-wrap: anywhere; margin-block: 5px 10px; }
+.research-data, .study-checks { font-size: 13px; color: var(--sub); }
+.research-data summary, .study-checks summary { color: var(--gold); cursor: pointer; }
+.research-data code, .study-checks code { display: block; overflow-wrap: anywhere; margin-block: 5px 10px; }
 .research-components { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); }
 .research-components button {
   display: grid;

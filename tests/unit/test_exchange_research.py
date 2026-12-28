@@ -289,3 +289,56 @@ def test_companion_cannot_bypass_budget_work_or_template_limits(changes):
     with pytest.raises(APIError) as exc:
         research.validate(settings(**changes))
     assert exc.value.code == "invalid_strategy"
+
+
+def test_checkpoints_cover_all_members_and_pending_fills_but_not_one_bar_tails():
+    cfg = settings(13, train_bars=6, test_bars=3, delay_bars=2, companions=[companion()])
+    rows = bars([100, 90, 110, 95, 105, 100] * 2 + [98])
+    result = research.run(cfg, {BTC: rows})
+    audit = result["audit"]
+    assert audit["windows"] == 6 and audit["prefixes"] == 4
+    assert audit["fills"] == result["stats"]["trade_count"] > 0
+    assert sum(m["contribution_pp"] for m in result["members"]) == pytest.approx(result["stats"]["return_pct"])
+    assert all(t["ts"] - t["signal_ts"] == 2 * DAY for t in result["trades"])
+
+
+@pytest.mark.parametrize("defect", ["window", "signal", "equity", "fill"])
+def test_replay_rejects_future_dependent_results_and_invalid_timing(monkeypatch, defect):
+    rows = bars([100, 90, 110, 95, 105, 100] * 2)
+    config = settings(12, train_bars=5, test_bars=7)
+    segment = research.Replay.segment
+
+    def leaking(self, params, warmup, start, stop):
+        equity = segment(self, params, warmup, start, stop)
+        if self.record and len(self.series[BTC]) == len(rows):
+            # Simulate an implementation that uses tomorrow's price at
+            # yesterday's close. The shorter independent run must disagree.
+            if defect == "equity":
+                equity[0] += self.series[BTC][-1].close
+            if defect == "fill":
+                self.trades[0]["quantity"] += 1
+            if defect == "signal":
+                self.trades[-1]["signal_ts"] = self.trades[-1]["ts"]
+        return equity
+
+    monkeypatch.setattr(research.Replay, "segment", leaking)
+    if defect == "window":
+        monkeypatch.setattr(research, "splits", lambda *_: [(0, 4, 12)])
+    with pytest.raises(APIError) as exc:
+        research.run(config, {BTC: rows})
+    assert exc.value.code == "research_lookahead"
+
+
+def test_training_view_excludes_all_future_bars(monkeypatch):
+    rows = bars([100] * 12)
+    rank = research._rank
+    cuts = []
+
+    def observe(settings, series, member, warmup, stop):
+        assert series[BTC] == rows[:stop]
+        cuts.append(stop)
+        return rank(settings, series, member, warmup, stop)
+
+    monkeypatch.setattr(research, "_rank", observe)
+    research.run(settings(12, train_bars=5, test_bars=3), {BTC: rows})
+    assert cuts == [5, 8, 11]

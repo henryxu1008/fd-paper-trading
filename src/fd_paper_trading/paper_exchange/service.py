@@ -22,6 +22,7 @@ from .catalogue import GRANT, LEVERAGES, PAIRS, Pair
 from .events import PROTECTION, check, synthetic_event
 from .matching import arrival, fill_facts, quote_depth, settle_spot, walk
 from .models import Entry, Holding, Trade, Wallet
+from .order_posting import post_single_spot
 from .replay_window import windows
 from .rules import (
     ACTIVE, FUNDING_INTERVAL, ZERO, cash, close_amounts, is_cross, margin_cost, number,
@@ -676,6 +677,7 @@ class Exchange:
         from .discipline import refusal
 
         symbol = intent.get("symbol") if intent.get("product") == "spot" else None
+        admitted = self._admitted
         with self.phase("order.wallet"):
             wallet, now = await self._lock()
         with self.phase("order.prepare"):
@@ -690,7 +692,16 @@ class Exchange:
             with self.phase("order.risk"):
                 if "quoted_at" in intent and not 0 <= now - intent["quoted_at"] <= 16:
                     raise APIError("stale_price", "Refresh the price before trading", 409)
-                blocked = await refusal(self, intent, now, policy)
+                prior, placement = None, intent
+                if intent["action"] == "replace":
+                    try:
+                        prior, placement = advanced.replacement(active, intent)
+                    except APIError:
+                        # Keep fills that changed the remainder before the edit.
+                        # No cancellation has been staged at this point.
+                        await self.session.commit()
+                        raise
+                blocked = await refusal(self, placement, now, policy)
                 if blocked:
                     # Keep due settlements that explain the refusal. No new command
                     # has been staged, so a denied request never consumes a slot.
@@ -698,7 +709,16 @@ class Exchange:
                     raise blocked
                 available = wallet.available
             with self.phase("order.match"):
-                entry = await self._dispatch(wallet, intent, now)
+                if prior is not None:
+                    # Old funds and inventory may be reused only inside this
+                    # transaction. An invalid new order rolls back both legs.
+                    cancelled = await self._cancel(wallet, prior, now, reason="replaced")
+                    entry = await self._place(wallet, placement, now)
+                    replacement_id = entry.detail.get("parent_id") or str(entry.trade_id)
+                    cancelled.detail = {**cancelled.detail, "replaced_by_order_id": replacement_id}
+                    entry.detail = {**entry.detail, "replaces_order_id": str(prior.id)}
+                else:
+                    entry = await self._dispatch(wallet, intent, now)
                 if (guard and intent["action"] != "close"
                         and available - wallet.available > guard.free):
                     code = "risk_stale" if guard.stale else "cross_margin"
@@ -711,5 +731,8 @@ class Exchange:
                         self._warn(entry.trade, now, after.edges)
                 entry.request_id, entry.intent = request_id, intent
         with self.phase("order.commit"):
+            if (admitted and admitted[0] is self.session.get_transaction() and admitted[1] is wallet
+                    and not previous and intent["action"] in ("place", "cancel")):
+                await post_single_spot(self.session, wallet, entry)
             await self.session.commit()
         return command_receipts.receipt(entry, replayed=bool(previous))

@@ -5,11 +5,16 @@ from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import ARRAY, Uuid, any_, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import Entry, Holding, Trade, Wallet
 from .tape import Frame, Tape
+
+
+# Fixed query shape for PostgreSQL private-read batches of varying sizes.
+# Every execution supplies the users in that snapshot, never a cached result.
+BATCH_OWNERS = any_(bindparam("owners", type_=ARRAY(Uuid)))
 
 
 class AccountContext(Protocol):

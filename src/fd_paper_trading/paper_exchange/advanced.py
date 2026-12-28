@@ -5,6 +5,7 @@ and is persisted by the same transaction as the wallet and its depth cursor.
 """
 
 from decimal import Decimal
+from uuid import UUID
 
 from ..errors import APIError
 from .catalogue import PAIRS, QUANTITY_STEP, TICK
@@ -15,6 +16,35 @@ from .rules import ZERO, number
 from .tape import Frame
 
 MAX_SLICES = 100
+
+
+_REPLACEABLE = {"queued_at_sequence", "time_in_force", "original_quantity", "post_only", "queue", "queue_ahead"}
+
+
+def replaceable(trade: Trade) -> bool:
+    """Use the same eligibility for portfolio actions and locked execution."""
+    plan = trade.plan or {}
+    return (trade.status == "PENDING" and trade.product == "spot" and trade.limit_price is not None
+            and plan.get("time_in_force", "GTC") == "GTC" and _REPLACEABLE.issuperset(plan))
+
+
+def replacement(trades: list[Trade], intent: dict) -> tuple[Trade, dict]:
+    """Rebuild an ordinary spot limit from the settled, locked remainder."""
+    target = UUID(intent["id"])
+    old = next((t for t in trades if t.id == target and t.status == "PENDING"), None)
+    if old is None:
+        raise APIError("order_changed", "Refresh the remaining order before editing", 409)
+    plan = old.plan or {}
+    if not replaceable(old):
+        raise APIError("replace_unsupported", "Only ordinary resting spot limits can be edited", 409)
+    if (old.quantity != Decimal(intent["expected_quantity"])
+            or old.limit_price != Decimal(intent["expected_limit_price"])):
+        raise APIError("order_changed", "Price or remaining quantity changed", 409)
+    if old.quantity == Decimal(intent["quantity"]) and old.limit_price == Decimal(intent["limit_price"]):
+        raise APIError("order_unchanged", "Change the limit or remaining quantity", 409)
+    return old, dict(action="place", product="spot", symbol=old.symbol, side=old.side,
+                     quantity=intent["quantity"], limit_price=intent["limit_price"], time_in_force="GTC",
+                     post_only=bool(plan.get("post_only")), queue=bool(plan.get("queue")))
 
 
 def _invalid():

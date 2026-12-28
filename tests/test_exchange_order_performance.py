@@ -16,7 +16,7 @@ from fd_paper_trading.paper_exchange.service import Exchange
 from fd_paper_trading.paper_exchange.tape import SYNTHETIC, _synthetic_depth
 from fd_paper_trading.paper_exchange.telemetry import ORDER_PHASES, observe_order_phases
 from test_exchange_risk import Samples
-from test_paper_exchange import BTC, NOW, order, submit, user, venue, wallet
+from test_paper_exchange import BASE, BTC, NOW, order, submit, user, venue, wallet
 
 
 @contextmanager
@@ -116,7 +116,8 @@ async def _waiting(limiter, count):
             await asyncio.sleep(.01)
 
 
-async def test_slow_http_receiver_does_not_hold_a_trading_permit(venue):
+@pytest.mark.parametrize("operation", ["place", "cancel", "portfolio"])
+async def test_slow_http_receiver_does_not_hold_a_trading_permit(venue, operation):
     started, release = asyncio.Event(), asyncio.Event()
     slots = venue.app.state.workspace_limits.placements
     slots.total_tokens = 1
@@ -131,15 +132,23 @@ async def test_slow_http_receiver_does_not_hold_a_trading_permit(venue):
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=delayed), base_url="http://test") as client:
         slow = SimpleNamespace(client=client, auth=venue.auth)
+        if operation == "cancel":
+            hold = await submit(venue, order(limit_price="100", quantity="0.02"))
+            request = submit(slow, {"request_id": order()["request_id"]}, f"/{hold['id']}/cancel")
+            sequence = 3
+        elif operation == "portfolio":
+            request, sequence = wallet(slow), 1
+        else:
+            request, sequence = submit(slow, order()), 2
         async with asyncio.timeout(8), asyncio.TaskGroup() as tasks:
-            first = tasks.create_task(submit(slow, order()))
+            first = tasks.create_task(request)
             try:
                 await started.wait()
                 assert not slots.borrowed_tokens and not first.done()
-                assert (await submit(venue, order()))["sequence"] == 3
+                assert (await submit(venue, order()))["sequence"] == sequence + 1
             finally:
                 release.set()
-        assert first.result()["sequence"] == 2
+        assert first.result()["sequence"] == sequence
 
 
 async def test_retry_batch_isolates_owners_and_preserves_command_policy(venue, monkeypatch):
@@ -190,7 +199,12 @@ async def test_concurrent_placement_locks_with_grant_and_reads_post_lock_state(v
             assert receipt["sequence"] == 2 + index
             assert "exchange_sessions" in queries[0] and "FOR UPDATE SKIP LOCKED" in queries[0]
             assert sum("FOR UPDATE" in q for q in queries) == 1
-            assert "exchange_entries" in queries[1] and len(queries) <= (7 if index == 0 else 5)
+            assert "exchange_entries" in queries[1] and len(queries) <= (4 if index == 0 else 3)
+            posting, = [q for q in queries if "INSERT INTO exchange_entries" in q]
+            assert "INSERT INTO exchange_trades" in posting
+            assert sum("UPDATE exchange_wallets" in q for q in queries) == 1
+            assert "posted_wallet AS" in posting
+            assert ("INSERT INTO exchange_messages" in posting) == (index == 0)
         clock.advance(61)
         with statements(v) as refreshed:
             await asyncio.create_task(submit(v, order()))
@@ -381,3 +395,117 @@ async def test_waiter_sees_the_receipt_policy_and_holding_committed_while_lockin
     else:
         assert result["event"] == "SELL"
     assert (await wallet(v))["sequence"] == (3 if scenario == "sell" else 2)
+
+
+async def test_concurrent_cancel_posts_once_and_releases_cash_before_replay(venue, monkeypatch):
+    v, state = venue, venue.app.state
+    v.clock.freeze_access(monkeypatch)
+    held = await submit(v, order(limit_price="100", quantity="0.02"))
+    url = f"/{held['id']}/cancel"
+    cmd = {"request_id": order()["request_id"]}
+    async with state.workspace_limits.placements:
+        with statements(v) as calls:
+            receipt = await asyncio.create_task(submit(v, cmd, url))
+        assert "FOR UPDATE SKIP LOCKED" in calls[0] and len(calls) <= 3
+        posting, = [q for q in calls if "INSERT INTO exchange_entries" in q]
+        assert "UPDATE exchange_trades" in posting and "INSERT INTO exchange_messages" not in posting
+        assert sum("UPDATE exchange_trades" in q for q in calls) == 1
+        assert await asyncio.create_task(submit(v, cmd, url)) == dict(receipt, replayed=True)
+    book = await wallet(v)
+    assert book["sequence"] == 3 and not book["active"] and Decimal(book["available"]) == 10000
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_joined_posting_rolls_back_after_database_acknowledgement(venue, cancel):
+    v, state = venue, venue.app.state
+    url, payload = "", order()
+    if cancel:
+        held = await submit(v, order(limit_price="100", quantity="0.02"))
+        url, payload = f"/{held['id']}/cancel", {"request_id": payload["request_id"]}
+    before = await wallet(v)
+    engine = state.db.engine.sync_engine
+    staged = []
+
+    def interrupt(conn, cursor, statement, parameters, context, executemany):
+        if "posted_order AS" in statement:
+            assert "UPDATE exchange_wallets" in statement
+            staged.append(statement)
+            raise RuntimeError("interrupt after posting")
+
+    async with state.workspace_limits.placements:
+        event.listen(engine, "after_cursor_execute", interrupt)
+        try:
+            with pytest.raises(RuntimeError, match="interrupt after posting"):
+                await asyncio.create_task(submit(v, payload, url))
+        finally:
+            event.remove(engine, "after_cursor_execute", interrupt)
+    assert len(staged) == 1
+    after = await wallet(v)
+    for key in ("available", "sequence", "active", "history", "holdings", "inbox", "matching"):
+        assert after[key] == before[key]
+    result = await v.client.get(BASE + "/commands/" + payload["request_id"], headers=v.auth)
+    assert result.json()["result"] is None
+    async with state.workspace_limits.placements:
+        committed = await asyncio.create_task(submit(v, payload, url))
+    assert committed["sequence"] == before["sequence"] + 1 and not committed["replayed"]
+    assert (await wallet(v))["sequence"] == committed["sequence"]
+
+
+async def test_primary_batches_live_receipt_lookups_but_never_touches_a_wallet(venue, monkeypatch):
+    v = venue
+    v.clock.freeze_access(monkeypatch)
+    token = await user(v.client)
+    cmd = order()
+    first = await submit(v, cmd)
+    second = await submit(v, cmd, auth=token)
+    url = BASE + "/commands/" + cmd["request_id"]
+    with statements(v) as sql:
+        results = await asyncio.gather(*(v.client.get(url, headers=h) for h in (v.auth, token, v.auth, token)))
+    assert [r.json()["result"]["id"] for r in results] == [first["id"], second["id"]] * 2
+    assert all("no-store" in r.headers["Cache-Control"] for r in results)
+    assert len(sql) <= 4 and "FOR SHARE SKIP LOCKED" in sql[0]
+    assert all("exchange_wallets" not in q and q.startswith("SELECT") for q in sql)
+
+
+async def test_old_or_busy_grant_is_rechecked_after_reader_lock(venue, monkeypatch):
+    v = venue
+    clock = v.clock.freeze_access(monkeypatch)
+    cmd = order()
+    original = await submit(v, cmd)
+    uid = UUID((await wallet(v))["user"]["id"])
+    url = BASE + "/commands/" + cmd["request_id"]
+    clock.advance(65)
+    with statements(v) as sql:
+        looked_up = await v.client.get(url, headers=v.auth)
+    assert looked_up.json()["result"] == dict(original, replayed=True)
+    assert sum(q.startswith("UPDATE exchange_sessions") for q in sql) == 1
+    async with v.app.state.db.session_factory() as db, asyncio.timeout(10):
+        await db.execute(text("SELECT FROM users WHERE id=:uid FOR UPDATE"), {"uid": uid})
+        query = asyncio.create_task(v.client.get(url, headers=v.auth))
+        while not await db.scalar(text("SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted "
+                                      "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")):
+            await asyncio.sleep(.01)
+        await db.execute(update(Login).where(Login.user_id == uid).values(expires_at=1))
+        await db.commit()
+        assert (await query).status_code == 401
+
+
+async def test_joined_spot_sell_and_partial_fallback_use_identical_ledger_rules(venue):
+    from test_exchange_advanced import reconciled
+
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 100)
+    await wallet(v)
+    async with v.app.state.workspace_limits.placements:
+        with statements(v) as sql:
+            await asyncio.create_task(submit(v, order(quantity="3")))
+            await asyncio.create_task(submit(v, order(quantity="1", side="SELL")))
+        assert sum("posted_order AS" in q for q in sql) == 2
+        tape.publish(1, 99, depth=1)
+        with statements(v) as fallback:
+            partial = await asyncio.create_task(submit(v, order(quantity="2", limit_price="100")))
+        assert not any("posted_order AS" in q for q in fallback)
+        assert partial["execution"]["resting"]
+    assert Decimal((await wallet(v))["holdings"][0]["quantity"]) == 3
+    await reconciled(v)

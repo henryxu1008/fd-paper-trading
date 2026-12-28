@@ -10,6 +10,7 @@ import socket
 import sys
 from collections import Counter
 from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from math import isfinite
 from pathlib import Path
@@ -26,7 +27,7 @@ from exchange_resilience import TICK, VENUE, checkout_revision, paper_app
 from fd_paper_trading import venue_loop
 from fd_paper_trading.paper_exchange.database_backup import IMAGE, isolated, pin_local_docker
 from fd_paper_trading.paper_exchange.models import EquityPoint
-from fd_paper_trading.paper_exchange.telemetry import ORDER_PHASES, observe_order_phases
+from fd_paper_trading.paper_exchange.telemetry import FOLLOWUP_PHASES, ORDER_PHASES, observe_order_phases
 
 
 @dataclass(frozen=True)
@@ -64,30 +65,51 @@ class Monitor:
         self.peak_orders = self.orders = self.peak_pool = self.queries = 0
         self.connects = 0
         self.slow = Counter()
-        self.phases = {name: [] for name in ORDER_PHASES}
+        self.phases = {name: [] for name in ORDER_PHASES + FOLLOWUP_PHASES}
+        self.operations = {name: [] for name in ("place", "cancel", "portfolio")}
+        self.current = ContextVar("measured_trade", default=None)
         self.wallet_locks = []
         self.inbox_reads = 0
         self.elapsed = self.longest = 0
 
     async def __call__(self, scope, receive, send):
-        if (scope["type"] != "http" or scope["path"] != API + "/orders"
-                or (b"x-probe-operation", b"place") not in scope["headers"]):
+        operation = None
+        if scope["type"] == "http":
+            path, headers = scope["path"], scope["headers"]
+            if path == API + "/orders" and (b"x-probe-operation", b"place") in headers:
+                operation = "place"
+            elif path == API + "/portfolio" and (b"x-probe-operation", b"portfolio") in headers:
+                operation = "portfolio"
+            elif path.endswith("/cancel") and (b"x-probe-operation", b"cancel") in headers:
+                operation = "cancel"
+        if operation is None:
             return await self.app(scope, receive, send)
-        self.orders += 1
-        self.peak_orders = max(self.peak_orders, self.orders)
+        if operation == "place":
+            self.orders += 1
+            self.peak_orders = max(self.peak_orders, self.orders)
+        count = Counter()
+        token = self.current.set(count)
         try:
             with observe_order_phases(self.timing):
                 await self.app(scope, receive, send)
         finally:
-            self.orders -= 1
+            self.current.reset(token)
+            self.operations[operation].append(count["sql"])
+            if operation == "place":
+                self.orders -= 1
 
     def timing(self, name, elapsed):
         self.phases[name].append(elapsed * 1000)
 
+    def samples(self, names):
+        return {k: distribution(self.phases[k]) for k in names if self.phases[k]}
+
     def order_phases(self):
-        return {k: distribution(v) for k, v in self.phases.items() if v}
+        return self.samples(ORDER_PHASES)
 
     def before(self, conn, cursor, statement, params, context, many):
+        if (current := self.current.get()) is not None:
+            current["sql"] += 1
         context.probe_start = perf_counter()
         self.peak_pool = max(self.peak_pool, conn.engine.pool.checkedout())
 
@@ -125,7 +147,9 @@ class Monitor:
             event.remove(engine, "after_cursor_execute", self.after)
 
     def stats(self):
-        return dict(statements=self.queries, wallet_lock_queries=distribution(self.wallet_locks) if self.wallet_locks else None,
+        per_request = {name: dict(count=len(values), total=sum(values), maximum=max(values, default=0))
+                       for name, values in self.operations.items()}
+        return dict(statements=self.queries, per_request=per_request, wallet_lock_queries=distribution(self.wallet_locks) if self.wallet_locks else None,
                     inbox_queries=self.inbox_reads, peak_connections=self.peak_pool, new_connections=self.connects,
                     mean_ms=round(self.elapsed / self.queries, 2), max_ms=round(self.longest, 2),
                     slow_100ms=sum(self.slow.values()), slow_by_table=dict(self.slow))
@@ -276,7 +300,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                 http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders,
                           deferred_batches=retries.yielded - yielded,
                           retry_batches=retries.batches - batches, confirmed_retries=retries.recovered - recovered,
-                          phases=monitor.order_phases()),
+                          phases=monitor.order_phases(), followup=monitor.samples(FOLLOWUP_PHASES)),
                 sql=monitor.stats(), market=market)
 
 
@@ -298,6 +322,55 @@ REFERENCE_77 = {
     "scale": (3973.67, 8192.39, 25),
     "endurance": (1623.47, 6182.05, 404),
 }
+
+
+# Independent Ubuntu runs on V7.9 c16d0d9. Report each workflow and
+# percentile separately. Do not add stage percentiles to estimate HTTP time.
+REFERENCE_79 = {
+    "soak": dict(place=(496.65, 855.38, 930.19), cancel=(773.12, 1130.83, 1216.40),
+                 portfolio=(802.44, 1135.19, 1215.48)),
+    "scale": dict(place=(955.35, 1518.00, 1599.98), cancel=(1226.04, 1707.94, 1797.34),
+                  portfolio=(1255.14, 1777.06, 2166.25)),
+    "endurance": dict(place=(1396.68, 2706.76, 3009.98), cancel=(2170.52, 3470.50, 3922.49),
+                      portfolio=(2450.67, 3628.81, 4124.19)),
+}
+
+
+def latency_comparison(profile, http):
+    comparison = {}
+    for name, baseline in REFERENCE_79[profile].items():
+        row = {}
+        for key, before in zip(("p50_ms", "p95_ms", "p99_ms"), baseline, strict=True):
+            after = http["latency"][name][key]
+            row[key] = dict(before=before, after=after, change_pct=round((after / before - 1) * 100, 2))
+        comparison[name] = row
+    return comparison
+
+
+# Same synthetic workflows, independent of runner speed. Allow individual
+# misses, login touches and hourly observations, but not systematic fallback.
+MEAN_SQL_LIMITS = {"place": 6, "cancel": 4, "portfolio": 5}
+
+
+def validate_operations(http, sql, expected):
+    stages = http.get("followup", {})
+    require(set(stages) == set(FOLLOWUP_PHASES) and all(
+        value.get("count") == expected[name.split(".")[0]] for name, value in stages.items()
+    ), "missing cancellation or portfolio samples")
+    totals = sql.get("per_request", {})
+    require(set(totals) == {"place", "cancel", "portfolio"}, "missing per-request SQL counts")
+    for name, stats in totals.items():
+        n = expected[name]
+        require(stats.get("count") == n and all(type(stats.get(k)) is int for k in ("total", "maximum"))
+                and n - 1 + stats["maximum"] <= stats["total"] <= n * stats["maximum"],
+                "invalid per-request SQL counts")
+        if expected["place"] >= 100:
+            require(stats["total"] <= n * MEAN_SQL_LIMITS[name], f"{name} SQL budget exceeded: {stats}")
+        latency = http["latency"][name]
+        values = [latency.get(k, 0) for k in ("p50_ms", "p95_ms", "p99_ms")]
+        require(all(isfinite(v) and v > 0 for v in values) and values == sorted(values),
+                "invalid operation latency")
+    require(sum(row["total"] for row in totals.values()) <= sql["statements"], "SQL attribution exceeds observations")
 
 
 def contention(profile, report):
@@ -371,6 +444,7 @@ def validate(profile, report):
         require(observed["p95_ms"] <= 1308.22 and observed["p99_ms"] <= 2057.61,
                 f"order latency regression: {observed}, phases={phases}, sql={report['sql']}")
     validate_reads(http, count)
+    validate_operations(http, report["sql"], expected)
     budget = 28 * count
     if profile.private:
         m = report["mixed"]
@@ -438,6 +512,7 @@ def publish(profile_name, revision, result, path):
         if profile_name in REFERENCE_77:
             review = payload["contention"] = contention(profile_name, result)
             if result["environment"]["system"] == "Linux":
+                payload["latency_vs_79"] = latency_comparison(profile_name, result["http"])
                 require(review["improved"]["replay_p95_ms"], f"replay regression: {review}")
     except RuntimeError:
         if path:

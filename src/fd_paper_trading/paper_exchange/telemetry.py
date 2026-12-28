@@ -18,6 +18,8 @@ from ..errors import APIError
 
 
 ORDER_PHASES = ("order.admission", "order.auth", "order.wallet", "order.prepare", "order.risk", "order.match", "order.commit")
+FOLLOWUP_PHASES = tuple(f"{operation}.{step}" for operation in ("cancel", "portfolio")
+                        for step in ("admission", "auth", "execute"))
 # Optional in-process observation owned by the offline load driver. Never
 # derive the sink or metric labels from client headers, bodies or identifiers.
 _phase_sink = ContextVar("order_phase_sink", default=None)
@@ -93,7 +95,7 @@ class Telemetry:
                                    ("operation", "result"), registry=self.registry)
         phases = Histogram("paper_order_phase_seconds", "Time spent in each order stage, including rejected attempts",
                            ("phase",), registry=self.registry)
-        self._phases = {name: phases.labels(name) for name in ORDER_PHASES}
+        self._phases = {name: phases.labels(name) for name in ORDER_PHASES + FOLLOWUP_PHASES}
         self.conflicts = Counter("paper_queue_conflicts", "Aborted reconciliation transactions",
                                  ("stage",), registry=self.registry)
         self.skips = Counter("paper_job_skips", "Missed or overlapping cycles", ("job",), registry=self.registry)

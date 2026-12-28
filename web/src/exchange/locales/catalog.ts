@@ -1,3 +1,4 @@
+import { experienceJa } from "./experience";
 import { firstTradeJa } from "./firstTrade";
 import { navigationJa } from "./navigation";
 import { terminalJa } from "./terminal";
@@ -36,5 +37,5 @@ import { tradingAccountsJa } from "./tradingAccounts";
 export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
   ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa,
-  ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa, ...firstTradeJa, ...navigationJa, ...terminalJa,
+  ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa, ...experienceJa, ...firstTradeJa, ...navigationJa, ...terminalJa,
   ...strategyPlatformJa, ...resourcesJa, ...insightsJa, ...serviceDeskJa };

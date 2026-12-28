@@ -214,7 +214,11 @@ async def test_only_commits_notify_and_listener_loss_clears_cache(venue):
                 await savepoint.rollback()
         assert not state.replication._changed
         assert state.replication.sent == bus.received == 0
-        placed = await submit(v, order())
+        # A joined reservation has no separate wallet or inventory UPDATE
+        # during ORM flush. It must still invalidate the read replica.
+        async with state.workspace_limits.placements:
+            placed = await asyncio.create_task(submit(v, order(quantity="0.02", limit_price="100")))
+        assert placed["event"] == "HOLD"
         await eventually(lambda: bus.received > 0)
         assert (await feed.account(uid, NOW, stream=True))["sequence"] == placed["sequence"] > old["sequence"]
         connection = bus.connection

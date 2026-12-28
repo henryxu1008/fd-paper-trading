@@ -24,7 +24,7 @@ class Companion(BaseModel):
     weight_pct: StrictInt = Field(ge=1, le=99)
 
 
-class Research(Command):
+class Experiment(Command):
     symbols: list[_Symbol] = Field(min_length=1, max_length=4)
     timeframe: Literal["15m", "1h", "4h", "1d"]
     start: date
@@ -40,7 +40,22 @@ class Research(Command):
     test_bars: StrictInt
     objective: Literal["return_pct", "sharpe", "drawdown_pct"]
     companions: list[Companion] | None = Field(None, min_length=1, max_length=3)
+
+
+class Research(Experiment):
     replay_of: UUID | None = None
+    experiment_lock: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+
+
+def _settings(payload: Experiment) -> dict:
+    # Preserve equality with reports created before optional fields existed.
+    settings = payload.model_dump(mode="json", exclude={"request_id"}, exclude_none=True)
+    # A JS client round-trips 1.0 as 1. Use one representation for both the
+    # input fingerprint and the recorded parameters in the replay result.
+    for member in (settings, *settings.get("companions", [])):
+        for name, values in member["grid"].items():
+            member["grid"][name] = [int(v) if isinstance(v, float) and v.is_integer() else v for v in values]
+    return settings
 
 
 async def _lab(request: Request, exchange: Venue) -> laboratory.Laboratory:
@@ -66,10 +81,20 @@ async def recording_quality(exchange: Venue, lab: Lab, symbol: _Symbol,
     return await lab.recording(exchange.user_id, symbol, minutes, exchange.clock(), until)
 
 
+@router.post("/research/lock")
+async def lock(payload: Experiment, exchange: Venue, lab: Lab) -> dict:
+    settings = _settings(payload)
+    return await lab.reads.submit(exchange.user_id, lab.lock, exchange.clock(), settings)
+
+
+@router.get("/research/requests/{request_id}")
+async def run_status(request_id: UUID, exchange: Venue, lab: Lab) -> dict:
+    return await lab.status(exchange.user_id, request_id)
+
+
 @router.post("/research")
 async def research(payload: Research, exchange: Venue, lab: Lab) -> dict:
-    # Preserve request equality with reports created before optional fields existed.
-    settings = payload.model_dump(mode="json", exclude={"request_id"}, exclude_none=True)
+    settings = _settings(payload)
     return await lab.runs.submit(exchange.user_id, lab.run, exchange.user_id,
                                  payload.request_id, exchange.clock(), settings)
 

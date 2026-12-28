@@ -2,20 +2,34 @@
 from collections import defaultdict
 from dataclasses import dataclass
 
-from sqlalchemy import select, text
+from sqlalchemy import Integer, bindparam, select, text
 
 from ..persistence.models import User
 from . import assets, copying, inbox, portfolio, valuation
+from .account_context import BATCH_OWNERS
 from .models import Balance, CopyPlan, EquityPoint, Holding, Trade, Wallet
 
 
-async def _sections(db, rows, field, query, *order):
-    """Reuse the single-user predicates, joining each relation only for its owners."""
+_observed = select(EquityPoint.hour).where(EquityPoint.user_id == Wallet.user_id,
+                                          EquityPoint.hour == bindparam("hour"))
+_WALLETS = (
+    select(Wallet, User.email, User.created_at, User.is_admin, valuation.contents(Wallet.user_id),
+           _observed.exists().label("observed"),
+           *inbox.key_columns(Wallet.user_id, bindparam("utc_minute", type_=Integer)))
+    .join(User, User.id == Wallet.user_id).where(Wallet.user_id == BATCH_OWNERS)
+)
+_TRADES = valuation.trade_query(BATCH_OWNERS).order_by(Trade.created_at, Trade.id)
+_HOLDINGS = valuation.holding_query(BATCH_OWNERS).order_by(Holding.symbol)
+_PLANS = copying.active_query(BATCH_OWNERS).order_by(CopyPlan.started_at, CopyPlan.leader)
+_BALANCES = assets.balance_query(BATCH_OWNERS).order_by(Balance.asset)
+
+
+async def _sections(db, rows, field, query):
+    """Reuse the single-user predicates, restricted to owners of this section."""
     owners = [uid for uid, row in rows.items() if getattr(row.contents, field)]
     sections = defaultdict(list)
     if owners:
-        stmt = query(Wallet.user_id).where(Wallet.user_id.in_(owners)).order_by(*order)
-        for item in await db.scalars(stmt):
+        for item in await db.scalars(query, {"owners": owners}):
             sections[item.user_id].append(item)
     return sections
 
@@ -71,21 +85,15 @@ async def frames(state, requests, history_slot, inbox_slot):
 
 
 async def _snapshot(db, state, owners, now, history_slot, inbox_slot):
-    owner = Wallet.user_id
-    observed = select(EquityPoint.hour).where(EquityPoint.user_id == owner, EquityPoint.hour == now // 3600)
-    query = (
-        select(Wallet, User.email, User.created_at, User.is_admin, valuation.contents(owner),
-               observed.exists().label("observed"), *inbox.key_columns(owner, now))
-        .join(User, User.id == owner).where(owner.in_(owners))
-    )
+    params = dict(owners=list(owners), hour=now // 3600, utc_minute=now // 60 % 1440)
     # A writer still owns enrollment and its first equity point each hour.
     # Replicas never create either and can read an existing wallet at any time.
     replica = getattr(state, "exchange_replica", False)
-    rows = {r.Wallet.user_id: r for r in await db.execute(query) if r.observed or replica}
-    active = await _sections(db, rows, "trades", valuation.trade_query, Trade.created_at, Trade.id)
-    positions = await _sections(db, rows, "holdings", valuation.holding_query, Holding.symbol)
-    plans = await _sections(db, rows, "plans", copying.active_query, CopyPlan.started_at, CopyPlan.leader)
-    balances = await _sections(db, rows, "currencies", assets.balance_query, Balance.asset)
+    rows = {r.Wallet.user_id: r for r in await db.execute(_WALLETS, params) if r.observed or replica}
+    active = await _sections(db, rows, "trades", _TRADES)
+    positions = await _sections(db, rows, "holdings", _HOLDINGS)
+    plans = await _sections(db, rows, "plans", _PLANS)
+    balances = await _sections(db, rows, "currencies", _BALANCES)
     pages = {uid: history_slot(uid, row.Wallet.reset_at, row.Wallet.sequence) for uid, row in rows.items()}
     badges = {uid: inbox_slot(uid, row.generation, row.preference, row.audible, row.alerts)
               for uid, row in rows.items()}

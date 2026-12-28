@@ -45,6 +45,13 @@ _RECEIPTS = (
 )
 
 
+# The primary retains interactive-session semantics. Never wait for an
+# account-management writer while holding a different owner's shared lock.
+_OWNERS = (select(User.id).where(User.id == any_(_owners), User.is_active)
+           .order_by(User.id).with_for_update(read=True, skip_locked=True))
+_RECENT_RECEIPTS = _RECEIPTS.where(Login.last_seen > bindparam("active_after", callable_=lambda: access.now() - 60))
+
+
 @dataclass(frozen=True)
 class Checked:
     entry: Entry | None
@@ -56,7 +63,14 @@ class OrderReads:
 
     def __init__(self, state):
         self.state = state
+        # Check only the request ID before parsing a retry hint. A collision
+        # can cause an extra signature check, never a shared authorization.
+        self.commands = TTLCache(maxsize=8192, ttl=120)
         self.recent = TTLCache(maxsize=8192, ttl=120)
+        self.lookups = AsyncBatcher.from_callable(
+            self._status, max_queue_time=.002, max_batch_size=64, max_queue_size=512,
+            concurrency=1, discard_cancelled=True, log_exceptions=False, processor_context=Context(),
+        )
         self.reads = AsyncBatcher.from_callable(
             self._read, max_queue_time=.002, max_batch_size=64, max_queue_size=512,
             concurrency=1, discard_cancelled=True, log_exceptions=False, processor_context=Context(),
@@ -65,7 +79,30 @@ class OrderReads:
 
     async def close(self):
         await self.reads.stop()
+        await self.lookups.stop()
         self.recent.clear()
+        self.commands.clear()
+
+    def remember(self, owner, command):
+        self.recent[owner, command] = True
+        self.commands[command] = True
+
+    async def lookup(self, owner, sid, command):
+        try:
+            return await self.lookups.process((owner, sid, command))
+        except QueueFullException:
+            return None
+
+    async def _status(self, keys):
+        state = self.state
+        async with state.workspace_limits.trading(), state.db.session_factory.begin() as db:
+            owners = list({k[0] for k in keys})
+            held = set(await db.scalars(_OWNERS, dict(owners=owners)))
+            eligible = {k for k in keys if k[0] in held}
+            # A fresh statement after locking sees committed revocations and
+            # receipts. Old grants fall back to the normal touch and recheck.
+            found = await _lookup(db, eligible, state.exchange_instance, _RECENT_RECEIPTS) if eligible else {}
+        return [found.get(key) for key in keys]
 
     async def check(self, owner: UUID, sid: UUID, command: UUID):
         if self.state.exchange_tape is not SYNTHETIC or (owner, command) not in self.recent:
@@ -124,13 +161,13 @@ class OrderReads:
         return {key: row for key, row in found.items() if row.entry is not None}
 
 
-async def _lookup(db, keys, instance):
+async def _lookup(db, keys, instance, query=_RECEIPTS):
     # Each triple comes from a distinct request. A valid grant with a missing
     # receipt is different from a missing or revoked grant.
     owners, logins, commands = zip(*keys, strict=True)
     params = dict(owners=owners, logins=logins, commands=commands, instance=instance)
     return {(owner, sid, command): Checked(entry, expires)
-            for owner, sid, command, entry, expires in await db.execute(_RECEIPTS, params)}
+            for owner, sid, command, entry, expires in await db.execute(query, params)}
 
 
 class ReplicaReceipts:
