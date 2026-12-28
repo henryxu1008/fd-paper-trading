@@ -49,15 +49,20 @@ def main() -> None:
     if runtime.exchange:
         app.state.exchange_factor_key = runtime.factor_key
         app.state.accounting_worker = runtime.accounting_worker
+        app.state.replica_ports = runtime.replica_ports
 
     async def run() -> None:
         try:
-            config = uvicorn.Config(app, host="127.0.0.1", port=runtime.port)
+            config = uvicorn.Config(app, host="127.0.0.1", port=runtime.port,
+                                    ws_per_message_deflate=not runtime.exchange)
             server = uvicorn.Server(config)
             if runtime.standby:
                 # No HTTP, feeds, trading jobs or DDL before winning the lease.
                 await serve_elected(server, app.state.exchange_runtime, runtime.port)
             else:
+                if runtime.replica_ports:
+                    # Children are tied to one lease and one boot's session keys.
+                    app.state.exchange_runtime.on_loss = lambda: setattr(server, "should_exit", True)
                 await init_db(app.state.db)
                 await server.serve()
         finally:
@@ -65,7 +70,12 @@ def main() -> None:
                 await app.state.exchange_runtime.stop()
             await app.state.db.engine.dispose()
 
-    asyncio.run(run())
+    if runtime.exchange:
+        from . import venue_loop
+
+        venue_loop.run(run())
+    else:
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

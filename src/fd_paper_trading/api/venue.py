@@ -50,7 +50,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     state.developer_owner_limiter = RateLimiter(rate=10, burst=30)
     state.telemetry = Telemetry()
     state.order_window = site_capacity.Window.configured(state.exchange_tape.name, acceptance.identity())
-    state.workspace_limits = WorkspaceLimits()
+    state.workspace_limits = WorkspaceLimits(pool_size=state.settings.db_pool_size)
     pool = state.workspace_limits.compute
     state.exchange_workshop = Workshop(state.telemetry, pool=pool)
     state.exchange_lab = Laboratory(state.db.session_factory, state.exchange_tape, state.telemetry, pool=pool)
@@ -80,3 +80,7 @@ async def start_venue(state: State, cleanup: AsyncExitStack) -> None:
     cleanup.push_async_callback(state.exchange_feed.close)
     await state.exchange_runtime.start()
     cleanup.push_async_callback(state.exchange_runtime.stop)
+    if ports := getattr(state, "replica_ports", ()):
+        from .replica import serve_replicas
+
+        await cleanup.enter_async_context(serve_replicas(state, ports))

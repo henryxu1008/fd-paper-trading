@@ -1,0 +1,202 @@
+"""Round-trip budgets and concurrency invariants for paper order preparation."""
+
+import asyncio
+from contextlib import contextmanager
+from decimal import Decimal
+from uuid import UUID
+
+import pytest
+from sqlalchemy import event, text, update
+
+from fd_paper_trading.paper_exchange.access import Login
+from fd_paper_trading.paper_exchange.discipline import Discipline
+from fd_paper_trading.paper_exchange.service import Exchange
+from fd_paper_trading.paper_exchange.tape import SYNTHETIC, _synthetic_depth
+from fd_paper_trading.paper_exchange.telemetry import ORDER_PHASES, observe_order_phases
+from test_exchange_risk import Samples
+from test_paper_exchange import NOW, order, submit, venue, wallet
+
+
+@contextmanager
+def statements(v):
+    observed = []
+    engine = v.app.state.db.engine.sync_engine
+
+    def count(conn, cursor, statement, parameters, context, executemany):
+        observed.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        yield observed
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+
+
+@pytest.mark.parametrize("resting", [True, False])
+async def test_spot_statement_budget_and_single_write_per_new_trade(venue, resting, monkeypatch):
+    v = venue
+    v.clock.freeze_access(monkeypatch)
+    await wallet(v)
+    payload = order(quantity="0.02", limit_price="100", post_only=True) if resting else order(quantity="0.001")
+    timings = {}
+    with observe_order_phases(timings.__setitem__), statements(v) as first:
+        receipt = await submit(v, payload)
+    assert tuple(timings) == ORDER_PHASES
+    assert all(duration >= 0 for duration in timings.values())
+    timings.clear()
+    with observe_order_phases(timings.__setitem__), statements(v) as replay:
+        assert await submit(v, payload) == dict(receipt, replayed=True)
+    assert tuple(timings) == ("order.admission", "order.auth", "order.wallet", "order.prepare", "order.commit")
+    assert receipt["event"] == ("HOLD" if resting else "BUY")
+    assert len(first) <= (6 if resting else 8)
+    assert len(replay) <= 3
+    assert "exchange_sessions" in first[0] and "user_groups" in first[0]
+    assert "users.password_hash" not in first[0] and "users.email" not in first[0]
+    assert sum(s.startswith("INSERT INTO exchange_trades") for s in first) == 1
+    assert not any(s.startswith("UPDATE exchange_trades") for s in first)
+    assert (await wallet(v))["sequence"] == 2
+
+
+async def test_new_wallet_uses_returned_row_without_a_second_locking_query(venue):
+    with statements(venue) as queries:
+        receipt = await submit(venue, order(quantity="0.001"))
+    assert receipt["sequence"] == 2
+    locks = [q for q in queries if "FROM exchange_wallets" in q and "FOR UPDATE" in q]
+    assert len(locks) == 1
+    assert any(q.startswith("INSERT INTO exchange_wallets") and "RETURNING" in q for q in queries)
+    assert (await wallet(venue))["sequence"] == 2
+
+
+def test_synthetic_depth_reuses_tick_but_does_not_share_mutable_books():
+    first = SYNTHETIC.frame("BTCUSDT", NOW)
+    hits = _synthetic_depth.cache_info().hits
+    same = SYNTHETIC.frame("BTCUSDT", NOW + 1)
+    assert _synthetic_depth.cache_info().hits == hits + 1
+    assert same == first
+    first.book["asks"][0]["quantity"] = 0
+    first.book["bids"].clear()
+    assert same.book["asks"][0]["quantity"] > 0 and same.book["bids"]
+    assert same == SYNTHETIC.frame("BTCUSDT", NOW)
+    assert same.depth_at != SYNTHETIC.frame("BTCUSDT", NOW + 2).depth_at
+
+
+async def test_order_auth_does_not_cache_grants_or_touch_expired_sessions(venue, monkeypatch):
+    v = venue
+    clock = v.clock.freeze_access(monkeypatch)
+    uid = UUID((await wallet(v))["user"]["id"])
+    payload = order(quantity="0.001")
+    await submit(v, payload)
+    async with v.app.state.db.session_factory.begin() as db:
+        await db.execute(update(Login).where(Login.user_id == uid).values(expires_at=clock.now + 1))
+    clock.advance(1)
+    timings = {}
+    with observe_order_phases(timings.__setitem__), statements(v) as denied:
+        await submit(v, payload, status=401)
+    assert list(timings) == ["order.admission", "order.auth"]
+    assert len(denied) == 1 and denied[0].startswith("SELECT")
+
+
+async def _waiting(limiter, count):
+    async with asyncio.timeout(5):
+        while limiter.statistics().tasks_waiting != count:
+            await asyncio.sleep(.01)
+
+
+async def test_queued_orders_are_fifo_and_cancel_without_using_a_session(venue):
+    state = venue.app.state
+    slots = state.workspace_limits.placements
+    assert slots.total_tokens == min(24, state.settings.db_pool_size)
+    slots.total_tokens = 1
+    await wallet(venue)
+    async with slots:
+        with statements(venue) as queries:
+            dropped = asyncio.create_task(submit(venue, order()))
+            await _waiting(slots, 1)
+            first = asyncio.create_task(submit(venue, order()))
+            await _waiting(slots, 2)
+            dropped.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await dropped
+            second = asyncio.create_task(submit(venue, order()))
+            await _waiting(slots, 2)
+            assert not queries
+    assert [row["sequence"] for row in await asyncio.gather(first, second)] == [2, 3]
+    assert slots.borrowed_tokens == 0
+    assert (await wallet(venue))["sequence"] == 3
+
+
+@pytest.mark.parametrize(("case", "status"), [("expire", 401), ("stale", 409), ("retire", 503)])
+async def test_waiting_does_not_freeze_authorization_price_or_leadership(venue, case, status):
+    state = venue.app.state
+    slots = state.workspace_limits.placements
+    slots.total_tokens = 1
+    uid = UUID((await wallet(venue))["user"]["id"])
+    async with slots:
+        queued = asyncio.create_task(submit(venue, order(), status=status))
+        await _waiting(slots, 1)
+        if case == "retire":
+            state.exchange_runtime.retired = True
+        elif case == "expire":
+            async with state.db.session_factory.begin() as db:
+                await db.execute(update(Login).where(Login.user_id == uid).values(expires_at=1))
+        else:
+            venue.clock.advance(20)
+    result = await queued
+    if case != "expire":
+        assert result["error"]["code"] == ("stale_price" if case == "stale" else "unavailable")
+    assert slots.borrowed_tokens == 0
+    async with state.db.session_factory() as db:
+        assert await db.scalar(text("SELECT sequence FROM exchange_wallets WHERE user_id=:uid"), {"uid": uid}) == 1
+
+
+async def test_settle_pending_buys_before_spending_the_new_inventory(venue):
+    # The inventory lookup initially misses. Both due buys and the incoming
+    # sell must use the same in-transaction row, even before the first flush.
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 100)
+    first = order(limit_price="95", quantity="1")
+    original = await submit(v, first)
+    await submit(v, order(limit_price="95", quantity="2"))
+    assert await submit(v, first) == dict(original, replayed=True)
+    tape.publish(1, 90)
+    result = await submit(v, order(side="SELL", quantity="2.5", quoted_at=NOW + 1))
+    assert result["event"] == "SELL"
+    snapshot = await wallet(v)
+    assert snapshot["sequence"] == 6
+    assert not snapshot["active"]
+    assert len(snapshot["holdings"]) == 1
+    assert Decimal(snapshot["holdings"][0]["quantity"]) == Decimal("0.5")
+
+
+@pytest.mark.parametrize("scenario", ["replay", "restrict", "sell"])
+async def test_waiter_sees_the_receipt_policy_and_holding_committed_while_locking(venue, scenario):
+    v = venue
+    owner = UUID((await wallet(v))["user"]["id"])
+    state = v.app.state
+    payload = order(quantity="0.005")
+    async with state.db.session_factory() as db:
+        writer = Exchange(db, owner, v.clock, state.exchange_tape)
+        account, now, _ = await writer.synchronize()
+        intent = {k: value for k, value in payload.items() if k != "request_id"}
+        intent.update(action="place", limit_price=None)
+        entry = await writer._place(account, intent, now)
+        entry.request_id, entry.intent = UUID(payload["request_id"]), intent
+        db.add(Discipline(user_id=owner, version=1, cooldown_until=NOW + 60))
+        await db.flush()
+        incoming = {"replay": payload, "restrict": order(), "sell": order(side="SELL", quantity="0.005")}
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            waiter = tasks.create_task(submit(v, incoming[scenario], status=409 if scenario == "restrict" else 200))
+            blocked = text("SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted "
+                           "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")
+            while not await db.scalar(blocked):
+                await asyncio.sleep(.01)
+            await db.commit()
+    result = waiter.result()
+    if scenario == "replay":
+        assert result["replayed"] and result["id"] == str(entry.trade_id)
+    elif scenario == "restrict":
+        assert result["error"]["code"] == "discipline_cooldown"
+    else:
+        assert result["event"] == "SELL"
+    assert (await wallet(v))["sequence"] == (3 if scenario == "sell" else 2)

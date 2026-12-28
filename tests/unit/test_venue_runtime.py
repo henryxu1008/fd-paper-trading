@@ -170,5 +170,17 @@ def test_main_keeps_loopback_and_rotates_only_session_secret(config, tmp_path, m
     assert state.exchange_factor_key == runtime.factor_key
     factory.assert_called_with(database_url=DSN, web_dist_dir=runtime.web_dist, paper_only=True,
                                paper_exchange=True, public_quotes=False)
-    uv_config.assert_called_with(app, host="127.0.0.1", port=38581)
+    uv_config.assert_called_with(app, host="127.0.0.1", port=38581, ws_per_message_deflate=False)
     assert state.db.engine.dispose.await_count == 2
+
+
+@pytest.mark.parametrize("args", [
+    [], ["--exchange", "--public-quotes"], ["--exchange", "--port", "39001"],
+    ["--exchange", "--replica-port", "39001"], ["--exchange", "--replica-port", "0"],
+    ["--exchange", "--replica-port", "65536"],
+])
+def test_replicas_require_distinct_local_synthetic_ports(tmp_path, config, args):
+    with pytest.raises(SystemExit):
+        read_runtime([*args, "--replica-port", "39001"], environ=config, root=tmp_path)
+    valid = ["--exchange", "--standby", "--replica-port", "39001", "--replica-port", "39002"]
+    assert read_runtime(valid, environ=config, root=tmp_path).replica_ports == (39001, 39002)

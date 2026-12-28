@@ -25,6 +25,10 @@ class Snapshot:
     currencies: list[dict]
     frames: dict[str, Frame]
 
+    def frame(self, symbol: str, now: int) -> Frame:
+        """Risk and valuation use the same already captured quote."""
+        return self.frames[symbol]
+
 
 async def read_wallet(exchange: AccountContext) -> Wallet | None:
     """The matching worker and commands take an exclusive lock on the same row."""
@@ -33,19 +37,19 @@ async def read_wallet(exchange: AccountContext) -> Wallet | None:
     )
 
 
-def _trades(owner: UUID):
+def trade_query(owner: UUID):
     return select(Trade).where(Trade.user_id == owner, Trade.status.in_(ACTIVE))
 
 
-def _holdings(owner: UUID):
+def holding_query(owner: UUID):
     return select(Holding).where(Holding.user_id == owner, Holding.quantity > 0)
 
 
 def contents(owner: UUID):
     """Probe the same predicates as the detail reads, without loading empty collections."""
     return Bundle("contents",
-                  _trades(owner).exists().label("trades"),
-                  _holdings(owner).exists().label("holdings"),
+                  trade_query(owner).exists().label("trades"),
+                  holding_query(owner).exists().label("holdings"),
                   copying.active_query(owner).exists().label("plans"),
                   assets.balance_query(owner).exists().label("currencies"))
 
@@ -54,9 +58,9 @@ async def snapshot(exchange: AccountContext, wallet: Wallet, now: int, *, presen
     """Call with the wallet locked. Capture all marks together after the last await."""
     trades, holdings, plans, currencies = [], [], [], []
     if present is None or present.trades:
-        trades = list(await exchange.session.scalars(_trades(exchange.user_id).order_by(Trade.created_at, Trade.id)))
+        trades = list(await exchange.session.scalars(trade_query(exchange.user_id).order_by(Trade.created_at, Trade.id)))
     if present is None or present.holdings:
-        holdings = list(await exchange.session.scalars(_holdings(exchange.user_id).order_by(Holding.symbol)))
+        holdings = list(await exchange.session.scalars(holding_query(exchange.user_id).order_by(Holding.symbol)))
     if present is None or present.plans:
         plans = await copying.active(exchange)
     if present is None or present.currencies:

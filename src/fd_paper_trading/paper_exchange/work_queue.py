@@ -1,5 +1,7 @@
 """Durable, coalesced wallet checks. Trading instructions are never accepted by this queue."""
+import asyncio
 from datetime import timedelta
+from random import uniform
 from time import monotonic
 from uuid import UUID
 
@@ -17,6 +19,7 @@ BATCH = 20
 PUBLISH_PAGE = 128
 PUBLISH_SECONDS = 1.0
 MAX_BACKLOG = 512
+CHANGE_LEAD_SECONDS = 30
 _CARRIER = TraceContextTextMapPropagator()
 
 
@@ -44,16 +47,20 @@ async def publish(state, *, low_water=MAX_BACKLOG):
             if depth >= low_water:
                 return 0
             capacity = MAX_BACKLOG - depth
+            # One bounded scan per refill, even when the queue is empty.
+            # Unlike strict changed-first priority a finite lead lets old
+            # periodic checks catch up during continuous trading.
+            candidates = (await session.scalars(text("""
+                SELECT user_id FROM exchange_work.wallet_schedule
+                WHERE NOT queued AND (changed OR due_at <= :now OR checked_at > :now)
+                ORDER BY due_at - CASE WHEN changed THEN :lead ELSE 0 END, due_at, user_id
+                LIMIT :size
+            """), {"now": now, "size": capacity, "lead": CHANGE_LEAD_SECONDS})).all()
             accepted = 0
-            while capacity > 0 and (not accepted or monotonic() < deadline):
-                size = min(capacity, PUBLISH_PAGE)
-                owners = (await session.scalars(text("""
-                    SELECT user_id FROM exchange_work.wallet_schedule
-                    WHERE NOT queued AND (changed OR due_at <= :now OR checked_at > :now)
-                    ORDER BY due_at, user_id LIMIT :size
-                """), {"now": now, "size": size})).all()
-                if not owners:
+            for offset in range(0, len(candidates), PUBLISH_PAGE):
+                if offset and monotonic() >= deadline:
                     break
+                owners = candidates[offset:offset + PUBLISH_PAGE]
                 ids = await queue.enqueue(
                     [AUDIT] * len(owners), [uid.bytes for uid in owners], priority=[0] * len(owners),
                     dedupe_key=[str(uid) for uid in owners], on_conflict="skip",
@@ -61,9 +68,6 @@ async def publish(state, *, low_water=MAX_BACKLOG):
                 )
                 added = sum(key is not None for key in ids)
                 accepted += added
-                capacity -= added
-                if not added or len(owners) < size:
-                    break
             return accepted
 
 
@@ -73,19 +77,34 @@ def _context(headers):
     return _CARRIER.extract({"traceparent": value} if isinstance(value, str) else {}, context=Context())
 
 
+def _conflict(exc):
+    return (isinstance(exc, (DBAPIError, PostgresError))
+            and getattr(getattr(exc, "orig", exc), "sqlstate", None) in ("40001", "40P01"))
+
+
+class ClaimConflict(Exception):
+    """The queue changed before any job was claimed, so no receipt is due."""
+
+
 async def consume(state, worker):
     # A contender can commit between the repeatable-read snapshot and the
     # dequeue. Retry only a transaction PostgreSQL has explicitly aborted.
     for attempt in range(3):
         try:
-            return await _consume(state, worker)
-        except (DBAPIError, PostgresError) as exc:
-            code = getattr(getattr(exc, "orig", exc), "sqlstate", None)
-            if attempt == 2 or code not in ("40001", "40P01"):
+            return await _consume(state, worker, retry_conflict=attempt < 2)
+        except (DBAPIError, PostgresError, ClaimConflict) as exc:
+            busy = isinstance(exc, ClaimConflict)
+            if not busy and not _conflict(exc):
                 raise
+            state.telemetry.conflicts.labels("claim" if busy else "transaction").inc()
+            if attempt == 2:
+                raise
+            # Desynchronise independent consumers after closing the aborted
+            # transaction. Never sleep with a pooled connection checked out.
+            await asyncio.sleep(uniform(.002, .012) * 2**attempt)
 
 
-async def _consume(state, worker):
+async def _consume(state, worker, *, retry_conflict=False):
     """Commit claim, accounting checkpoint and PgQueuer acknowledgement together.
 
     SKIP LOCKED keeps a competing worker out even for a long-running replay.
@@ -94,7 +113,12 @@ async def _consume(state, worker):
     async with state.db.session_factory.begin() as session:
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         queue = await _store(session)
-        jobs = await queue.dequeue(1, TASKS, worker, None, STALE)
+        try:
+            jobs = await queue.dequeue(1, TASKS, worker, None, STALE)
+        except (DBAPIError, PostgresError) as exc:
+            if _conflict(exc):
+                raise ClaimConflict from exc
+            raise
         if not jobs:
             return None
         job, started = jobs[0], monotonic()
@@ -107,7 +131,11 @@ async def _consume(state, worker):
                         raise ValueError("Invalid task")
                     await state.exchange_accounting.reconcile(session, UUID(bytes=job.payload))
                     await session.flush()
-            except Exception:
+            except Exception as exc:
+                # Rolling back a savepoint cannot refresh a repeatable-read
+                # snapshot. Retry the entire claim before deferring the job.
+                if retry_conflict and _conflict(exc):
+                    raise
                 # No exception text, traceback, query arguments or identifiers
                 # go into the queue log or the observer.
                 span.set_attribute("result", "error")
@@ -127,7 +155,7 @@ async def _consume(state, worker):
                         duration_ms=round((monotonic() - started) * 1000))
 
 
-async def drain(state, worker=None, *, limit=BATCH, seconds=None):
+async def drain(state, worker=None, *, limit=BATCH, seconds=None, defer_busy=False):
     worker = worker or state.exchange_accounting.worker_id
     deadline = monotonic() + seconds if seconds is not None else None
     count = failures = 0
@@ -135,7 +163,14 @@ async def drain(state, worker=None, *, limit=BATCH, seconds=None):
     for _ in range(limit):
         if count and deadline is not None and monotonic() >= deadline:
             break
-        result = await consume(state, worker)
+        try:
+            result = await consume(state, worker)
+        except ClaimConflict:
+            # No job entered this transaction. Allow a persistent consumer
+            # to end its batch and re-poll, while manual probes report busy.
+            if defer_busy:
+                break
+            raise
         if result is None:
             break
         count += 1

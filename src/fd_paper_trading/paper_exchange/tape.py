@@ -70,6 +70,13 @@ def session_open(tape: Tape, pair: Pair, ts: int) -> bool:
     return pair.is_open(ts)
 
 
+@lru_cache(maxsize=128)
+def _synthetic_depth(pair: Pair, tick: int):
+    """One deterministic computation per instrument and observed trading tick."""
+    mark = market.price_at(pair, tick)
+    return mark, market.quote_at(pair, tick), market._book(pair, tick, mark)
+
+
 class SyntheticTape:
     """Keep the original 2-second grid and deterministic crossing history intact."""
 
@@ -83,8 +90,11 @@ class SyntheticTape:
     def frame(self, symbol: str, now: int) -> Frame:
         pair = PAIRS[symbol]
         at = now - now % TICK
-        return Frame(at, market.price_at(pair, at), market.quote_at(pair, at),
-                     market._book(pair, pair.last_tick(at)), self.name)
+        mark, quote, source = _synthetic_depth(pair, pair.last_tick(at))
+        # Neither mutable level maps nor lists may escape the cache. A weekend
+        # publication keeps its own timestamp even when the depth tick repeats.
+        book = {side: [level.copy() for level in rows] for side, rows in source.items()}
+        return Frame(at, mark, quote, book, self.name)
 
     async def snapshot(self, now, pair, timeframe, limit):
         return await asyncio.to_thread(market.snapshot, now, pair, timeframe, limit)

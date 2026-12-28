@@ -4,7 +4,7 @@ import csv
 import io
 from decimal import Decimal
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 
 from ..persistence.models import User
@@ -36,6 +36,25 @@ async def history(exchange: AccountContext, before: int | None = None, section="
     if symbol:
         query = query.where(or_(Trade.symbol == symbol, Entry.detail["symbol"].astext == symbol))
     rows = (await exchange.session.execute(query.order_by(Entry.sequence.desc()).limit(51))).all()
+    return history_page(rows)
+
+
+async def first_page_rows(db, owners):
+    """Fetch only the newest 51 rows per owner, even for very long histories."""
+    recent = (select(Entry.sequence).where(Entry.user_id == Wallet.user_id)
+              .order_by(Entry.sequence.desc()).limit(51).correlate(Wallet).lateral())
+    query = (select(Entry, Trade, realized_amount()).select_from(Wallet)
+             .join(recent, true())
+             .join(Entry, (Entry.user_id == Wallet.user_id) & (Entry.sequence == recent.c.sequence))
+             .outerjoin(Trade, (Trade.id == Entry.trade_id) & (Trade.user_id == Entry.user_id))
+             .where(Wallet.user_id.in_(owners)).order_by(Entry.user_id, Entry.sequence.desc()))
+    rows = {uid: [] for uid in owners}
+    for row in await db.execute(query):
+        rows[row.Entry.user_id].append(row)
+    return rows
+
+
+def history_page(rows):
     entries = [entry_record(*row) for row in rows[:50]]
     return {"entries": entries, "before": entries[-1]["sequence"] if len(rows) > 50 else None}
 
@@ -150,12 +169,18 @@ async def portfolio(exchange: AccountContext, wallet: Wallet, now: int, *, posit
             history_page = await history(exchange)
     book = await valuation.snapshot(exchange, wallet, now, present=present)
     # Keep pricing and risk on the same frame across the commit await.
-    metrics = risk.summary(exchange, wallet, book.trades, now)
+    metrics = risk.summary(book, wallet, book.trades, now)
     if release_snapshot:
         # The read model is complete and our sessions keep loaded attributes.
         # Release the wallet and pool slot before pricing/formatting. Commands
         # and the once-per-hour observation still own their original transaction.
         await exchange.session.commit()
+    return project(exchange.tape.name, book, now, metrics, history_page, inbox_page, positions_only=positions_only)
+
+
+def project(source, book, now, metrics, history_page, inbox_page, *, positions_only=False):
+    """Format one complete valuation without depending on a session or socket."""
+    wallet = book.wallet
     values = valuation.evaluate(book)
     positions, active = [], []
     for holding in book.holdings:
@@ -176,7 +201,7 @@ async def portfolio(exchange: AccountContext, wallet: Wallet, now: int, *, posit
     net_pnl = values.equity - GRANT - wallet.net_flow
     result = {
         "risk": metrics, "time": now, "currency": "USDT", "equity": number(values.equity),
-        "sequence": wallet.sequence, "source": exchange.tape.name,
+        "sequence": wallet.sequence, "source": source,
         **{key: number(value) for key, value in values.buckets.items()},
         "currencies": book.currencies, "net_flow": number(wallet.net_flow),
         "pnl": number(net_pnl), "reset_at": wallet.reset_at,

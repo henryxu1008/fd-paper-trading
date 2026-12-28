@@ -78,6 +78,26 @@ afterEach(() => {
   Object.assign(HTMLDialogElement.prototype, { showModal, close });
 });
 
+it("backs off on a replica while HTTP initializes the first wallet", async () => {
+  vi.useFakeTimers();
+  try {
+    mount(<Form initial="close" />);
+    for (const wait of [1_000, 2_000, 4_000]) {
+      const previous = socket;
+      act(() => previous.onclose!({ code: 1013 }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(wait - 1); });
+      expect(socket).toBe(previous);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(socket).not.toBe(previous);
+    }
+    expect(api.get.mock.calls.filter(([path]) => path.endsWith("/portfolio")).length).toBeGreaterThan(1);
+    expect(api.post).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
 it("continues polling after a private stream quota refusal without a reconnect loop", async () => {
   vi.useFakeTimers();
   try {

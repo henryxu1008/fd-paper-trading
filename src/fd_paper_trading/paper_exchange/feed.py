@@ -1,13 +1,16 @@
 """Coalesced public snapshots and private valuations, scoped to a single venue."""
 
-from dataclasses import dataclass
+import asyncio
+from contextvars import Context
+from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 
 import orjson
+from async_batcher import AsyncBatcher
 from async_lru import alru_cache
 
 from ..errors import APIError
-from . import risk
+from . import access, risk, stream_views
 from .assets import RATES
 from .catalogue import FUTURES_FEE, GRANT, LEVERAGES, QUANTITY_STEP, SPOT_FEE, TICKERS, TIMEFRAMES
 from .portfolio import observed_portfolio
@@ -39,6 +42,11 @@ class MarketSnapshot:
         return orjson.dumps({"market": self._fragment, **message}).decode()
 
 
+@dataclass
+class _Revision:
+    stamp: object = field(default_factory=object)
+
+
 class ExchangeFeed:
     """One in-flight market read per subscription and one valuation per owner per second."""
 
@@ -46,7 +54,15 @@ class ExchangeFeed:
         self.state = state
         # Each venue owns both caches. Only immutable response data is shared.
         self._snapshots = alru_cache(maxsize=128, ttl=state.exchange_tape.tick)(self._market)
-        self.account = alru_cache(maxsize=256, ttl=1)(self._account)
+        self._accounts = alru_cache(maxsize=2048, ttl=1)(self._account)
+        self._owners = lru_cache(maxsize=2048)(lambda owner: _Revision())
+        # Bound dispatcher concurrency separately from the order connection
+        # pool. No batch may inherit one subscriber's tracing context.
+        options = dict(max_queue_time=0.004, max_batch_size=64, max_queue_size=2048,
+                       concurrency=3, log_exceptions=False, discard_cancelled=True, processor_context=Context())
+        self._frames = AsyncBatcher.from_callable(self._read_batch, **options)
+        self._grants = AsyncBatcher.from_callable(self._check_batch, **options)
+        self._initializing = asyncio.Semaphore(3)
         # A cache slot holds a committed history page, never a connection,
         # session or mutable ORM object. Each venue owns its eviction policy.
         self._inbox = lru_cache(maxsize=1024)(lambda *stamp: {})
@@ -54,13 +70,16 @@ class ExchangeFeed:
 
     async def close(self):
         await self._snapshots.cache_close()
-        await self.account.cache_close()
+        await self._accounts.cache_close()
+        await self._frames.stop()
+        await self._grants.stop()
+        self._owners.cache_clear()
         self._history.cache_clear()
         self._inbox.cache_clear()
 
     def stats(self):
         details = {}
-        for key, reader in (("market", self._snapshots), ("account", self.account)):
+        for key, reader in (("market", self._snapshots), ("account", self._accounts)):
             info = reader.cache_info()
             details[key] = dict(hits=info.hits, misses=info.misses, size=info.currsize, capacity=info.maxsize)
         return details
@@ -79,7 +98,44 @@ class ExchangeFeed:
         with self.state.telemetry.operation("feed.market"):
             return MarketSnapshot(await _market_data(self.state, now, symbol, timeframe, limit))
 
-    async def _account(self, owner, second):
+    def invalidate(self, owner=None):
+        """A notification is only an eviction hint. Each new second still reads PostgreSQL."""
+        if owner is None:
+            self._owners.cache_clear()
+            self._history.cache_clear()
+            self._inbox.cache_clear()
+        else:
+            self._owners(owner).stamp = object()
+
+    async def granted(self, owner, sid):
+        return await self._grants.process((owner, sid))
+
+    async def _check_batch(self, identities):
+        state = self.state
+        async with state.db.session_factory() as db:
+            return await access.stream_grants(db, state.exchange_instance, identities,
+                                              touch=not getattr(state, "exchange_replica", False))
+
+    async def _read_batch(self, requests):
+        with self.state.telemetry.operation("feed.batch"):
+            return await stream_views.frames(self.state, requests, self._history, self._inbox)
+
+    async def account(self, owner, second, *, stream=False):
+        stamp = self._owners(owner).stamp
+        return await self._accounts(owner, second, stream, stamp)
+
+    async def _account(self, owner, second, stream, _stamp):
+        replica = getattr(self.state, "exchange_replica", False)
+        if stream or replica:
+            result = await self._frames.process((owner, second))
+            if result is not None:
+                return result
+            if replica:
+                raise APIError("wallet_unavailable", "Initialize this wallet on the primary first", 409)
+        async with self._initializing:
+            return await self._observe(owner, second)
+
+    async def _observe(self, owner, second):
         state = self.state
         async with state.db.session_factory() as session:
             exchange = Exchange(session, owner, lambda: second, state.exchange_tape)

@@ -86,7 +86,9 @@ async def warmup(client, people):
 
 
 class Workload:
-    def __init__(self, client, state):
+    def __init__(self, client, state, readers=()):
+        self.readers = readers
+        self.receipt_reads = 0
         self.client = client
         self.state = state
         self.samples = defaultdict(list)
@@ -98,7 +100,10 @@ class Workload:
         self.peak = max(self.peak, self.in_flight)
         try:
             headers = {**person.headers, "X-Probe-Operation": name}
-            async with self.client.request("GET" if body is None else "POST", API + path,
+            client = self.client
+            if name == "lookup" and self.readers:
+                client = self.readers[person.uid.int % len(self.readers)]
+            async with client.request("GET" if body is None else "POST", API + path,
                                            headers=headers, json=body, allow_redirects=False) as response:
                 data = await response.json()
                 if response.status != 200:
@@ -122,6 +127,7 @@ class Workload:
         require(replay == dict(receipt, replayed=True), "idempotent receipt changed")
         lookup = await self.request("lookup", person, "/commands/" + intent["request_id"])
         require(lookup["owner_id"] == str(person.uid) and lookup["result"] == replay, "receipt mismatch")
+        self.receipt_reads += bool(self.readers)
         if rest:
             cancel = dict(request_id=str(uuid4()))
             result = await self.request("cancel", person, f"/orders/{receipt['id']}/cancel", cancel)

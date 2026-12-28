@@ -35,11 +35,12 @@ def measurements(capacity):
     return dict(
         active=4, duration_seconds=6,
         http=dict(peak_clients=4, peak_server_order_requests=4, errors=0,
+                  phases={name: {"count": 8} for name in capacity.ORDER_PHASES},
                   latency={k: {"count": 4 if k == "cancel" else 8}
                            for k in ("place", "lookup", "replay", "cancel", "portfolio")}),
         market=dict(subscriptions=8, min_frames=6, min_updates=3, max_stall_ms=2000),
         ledger=dict(wallets=8, command_effects=12, duplicates=0, differences=0),
-        sql=dict(statements=274),
+        sql=dict(statements=182),
     )
 
 
@@ -49,7 +50,7 @@ def measurements(capacity):
     ("http.latency.cancel.count", 3), ("http.latency.replay.count", 7),
     ("market.subscriptions", 7), ("market.min_frames", 1), ("market.min_updates", 0), ("market.max_stall_ms", 15000),
     ("ledger.wallets", 7), ("ledger.command_effects", 13), ("ledger.duplicates", 1),
-    ("ledger.differences", 1), ("sql.statements", 305), ("sql.statements", 0),
+    ("ledger.differences", 1), ("sql.statements", 225), ("sql.statements", 0),
 ])
 def test_partial_or_invalid_measurements_are_not_baselines(capacity, measurements, path, bad):
     profile = capacity.PROFILES["smoke"]
@@ -125,6 +126,15 @@ def test_startup_failure_invalidates_previous_report(capacity, tmp_path, monkeyp
     assert json.loads(report.read_text(encoding="utf-8"))["status"] == "incomplete"
 
 
+def test_failed_measurement_keeps_diagnostics_but_cannot_pass(capacity, measurements, tmp_path):
+    report = tmp_path / "probe.json"
+    measurements["http"]["errors"] = 1
+    with pytest.raises(RuntimeError, match="HTTP"):
+        capacity.publish("smoke", "5" * 40, measurements, report)
+    rejected = orjson.loads(report.read_bytes())
+    assert rejected["status"] == "failed" and rejected["http"] == measurements["http"]
+
+
 def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, measurements):
     p = capacity.PROFILES["soak"]
     measurements.update(active=100, duration_seconds=1800, late_rounds=0)
@@ -132,9 +142,19 @@ def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, measurem
     measurements["ledger"].update(wallets=1000, command_effects=9000)
     http = measurements["http"]
     http.update(peak_clients=100, peak_server_order_requests=100)
+    for stage in http["phases"].values():
+        stage["count"] = 6000
+    http["latency"]["place"].update(p50_ms=300, p95_ms=740, p99_ms=1112)
     for key, bucket in http["latency"].items():
         bucket["count"] = 3000 if key == "cancel" else 6000
     capacity.validate(p, measurements)
+    assert not capacity.latency_review(http)["achieved"]
+    for key, bad in (("p95_ms", 1500), ("p99_ms", 2200)):
+        value = http["latency"]["place"][key]
+        http["latency"]["place"][key] = bad
+        with pytest.raises(RuntimeError, match="latency"):
+            capacity.validate(p, measurements)
+        http["latency"]["place"][key] = value
     for actual in (2, 99):
         http.update(peak_server_order_requests=actual)
         with pytest.raises(RuntimeError, match="concurrency"):
@@ -185,3 +205,82 @@ def test_mixed_requires_scheduler_private_deltas_and_verified_wallets(capacity, 
     measurements["sql"]["inbox_queries"] = 30
     with pytest.raises(RuntimeError):
         capacity.validate(profile, measurements)
+
+
+@pytest.mark.parametrize(("key", "bad"), [
+    ("readers", 1), ("restart_ms", 0), ("notifications_min", 0), ("reconnects", 1),
+    ("consumers", 0), ("checked", 47), ("active_lanes", 0), ("online", 19),
+    ("passive_reads", 19), ("receipt_reads", 15), ("equity_points", 9), ("observed_hours", 0),
+])
+def test_distributed_workload_requires_distinct_users_and_visible_work(capacity, key, bad):
+    p = capacity.PROFILES["cluster"]
+    cluster = dict(readers=2, restart_ms=3000, notifications_min=2, reconnects=0, consumers=1,
+                   checked=64, active_lanes=4, observed_hours=1, equity_points=10, online=20, passive_reads=20, receipt_reads=16)
+    capacity.validate_cluster(p, dict(cluster=cluster))
+    cluster[key] = bad
+    with pytest.raises(RuntimeError):
+        capacity.validate_cluster(p, dict(cluster=cluster))
+
+
+def test_idle_process_cannot_be_counted_as_a_consumer(capacity):
+    p = capacity.PROFILES["scale"]
+    c = dict(readers=3, restart_ms=3000, notifications_min=2, reconnects=0, consumers=3,
+             checked=10000, active_lanes=8, observed_hours=1, equity_points=500,
+             online=1000, passive_reads=1500, receipt_reads=600)
+    with pytest.raises(RuntimeError, match="PgQueuer"):
+        capacity.validate_cluster(p, dict(cluster=c))
+    c["active_lanes"] = 12
+    capacity.validate_cluster(p, dict(cluster=c))
+
+
+def test_online_count_excludes_duplicate_and_unauthenticated_users(capacity):
+    first = SimpleNamespace(uid=uuid4(), headers={"Authorization": "fixture"})
+    second = SimpleNamespace(uid=uuid4(), headers={})
+    assert capacity.authenticated_users([first, first, second]) == 1
+
+
+def test_target_is_distinct_from_measured_capacity(capacity):
+    assert capacity.PROFILES["scale"].enrolled == 10000
+    p = capacity.PROFILES["endurance"]
+    assert p.rounds * p.period_seconds == 3600
+    assert (p.active, p.online, p.private, p.streams - p.private) == (200, 1000, 500, 2000)
+    latency = dict(p50_ms=200, p95_ms=500, p99_ms=1000)
+    http = dict(latency=dict(place=latency))
+    assert capacity.latency_review(http)["achieved"]
+    latency["p99_ms"] = 1001
+    assert not capacity.latency_review(http)["achieved"]
+    latency["p95_ms"] = float("nan")
+    with pytest.raises(RuntimeError, match="latency"):
+        capacity.latency_review(http)
+
+
+async def test_phase_sample_is_request_local_and_resets_even_when_rejected(capacity):
+    import asyncio
+
+    from fd_paper_trading.paper_exchange.telemetry import Telemetry, observe_order_phases
+
+    telemetry = Telemetry()
+    samples = []
+    try:
+        async def record(name):
+            with telemetry.phase(name):
+                await asyncio.sleep(0)
+
+        task = asyncio.create_task(record("order.commit"))
+        with pytest.raises(ValueError):
+            with observe_order_phases(lambda name, seconds: samples.append(name)):
+                await record("order.prepare")
+                await task
+                with telemetry.phase("order.risk"):
+                    raise ValueError("test")
+        await record("order.match")
+        assert samples == ["order.prepare", "order.risk"]
+        assert telemetry.registry.get_sample_value("paper_order_phase_seconds_count", {"phase": "order.commit"}) == 1
+    finally:
+        telemetry.provider.shutdown()
+
+
+def test_all_order_stages_must_cover_the_measured_burst(capacity, measurements):
+    measurements["http"]["phases"]["order.commit"]["count"] -= 1
+    with pytest.raises(RuntimeError, match="phase"):
+        capacity.validate(capacity.PROFILES["smoke"], measurements)

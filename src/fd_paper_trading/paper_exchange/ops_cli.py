@@ -10,22 +10,36 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from .. import venue_loop
 from ..persistence.base import create_database, is_local_paper_database
 from . import migrate
 from .ops_identity import read_venue
 from .work_store import WORKERS
 
 
-async def worker(database, source, *, once=False):
+async def worker(database, source, *, once=False, lanes=1, clock=None, stop=None):
     from .accounting import Accounting
     from .telemetry import Telemetry
     from .work_queue import drain
 
     # No web application, security keys, trading client or scheduling loop.
-    state = SimpleNamespace(db=database, exchange_clock=lambda: int(time.time()), accounting_worker=True,
+    if lanes not in range(1, 9) or (once and lanes != 1):
+        raise ValueError("One to eight consumers, or one for a single batch")
+    state = SimpleNamespace(db=database, exchange_clock=clock or (lambda: int(time.time())), accounting_worker=True,
                             exchange_tape=SimpleNamespace(name=source), telemetry=Telemetry())
     state.exchange_accounting = Accounting(SimpleNamespace(state=state))
-    ident = uuid4()
+
+    # Independent queue receipts, sessions and audit_totals rows per lane.
+    async def consume():
+        ident = uuid4()
+        while stop is None or not stop.is_set():
+            count, failures = await drain(state, ident, defer_busy=not once)
+            if once:
+                print(json.dumps(dict(processed=count, failed=failures)))
+                return 2 if failures else 0
+            if not count:
+                await asyncio.sleep(.5 if lanes > 1 else 2)
+
     try:
         async with database.engine.connect() as guard:
             # Hold a shared lock for the process lifetime, including while
@@ -36,14 +50,15 @@ async def worker(database, source, *, once=False):
                 if await migrate.current(guard) != migrate.HEAD:
                     raise RuntimeError("Unsupported venue schema")
                 await read_venue(guard, source)
-                while True:
-                    await guard.execute(text("SELECT 1"))
-                    count, failures = await drain(state, ident)
-                    if once:
-                        print(json.dumps(dict(processed=count, failed=failures)))
-                        return 2 if failures else 0
-                    if not count:
-                        await asyncio.sleep(2)
+                if once:
+                    return await consume()
+                async with asyncio.TaskGroup() as group:
+                    for _ in range(lanes):
+                        group.create_task(consume())
+                    while stop is None or not stop.is_set():
+                        await guard.execute(text("SELECT 1"))
+                        await asyncio.sleep(1)
+                return 0
             finally:
                 # Never return a session-level advisory lock to the SQLAlchemy pool.
                 await guard.invalidate()
@@ -53,7 +68,7 @@ async def worker(database, source, *, once=False):
 
 async def run(database, source, args):
     if args.operation == "worker":
-        return await worker(database, source, once=args.once)
+        return await worker(database, source, once=args.once, lanes=getattr(args, "lanes", 1))
     if args.operation == "observe":
         from .observer import watch
 
@@ -82,7 +97,7 @@ async def run(database, source, args):
 
 
 async def _serve(url, source, args):
-    database = create_database(url, pool_size=3, max_overflow=1)
+    database = create_database(url, pool_size=max(3, args.lanes + 1), max_overflow=1)
     try:
         return await run(database, source, args)
     finally:
@@ -93,6 +108,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("worker", "observe", "soak", "status", "rehearse", "upgrade", "rollback"))
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--lanes", type=int, choices=range(1, 9), default=1,
+                        help="Concurrent PgQueuer consumers in a persistent worker (default 1)")
     parser.add_argument("--public-quotes", action="store_true")
     parser.add_argument("--metrics-port", type=int)
     parser.add_argument("--confirm-rollback", action="store_true")
@@ -101,6 +118,8 @@ def main(argv=None):
     parser.add_argument("--interval-seconds", type=int, help="Soak interval, default 5")
     parser.add_argument("--report", type=Path, help="New file for the aggregate soak observation")
     args = parser.parse_args(argv)
+    if args.lanes > 1 and (args.operation != "worker" or args.once):
+        parser.error("Use --lanes only with a persistent worker")
     if (args.operation in ("rollback", "rehearse")) != bool(args.target):
         parser.error("--target is required only for rollback and rehearse")
     if args.confirm_rollback and args.operation != "rollback":
@@ -135,7 +154,7 @@ def main(argv=None):
         parser.error("Use the isolated loopback venue database")
     source = "public" if args.public_quotes else "local_synthetic"
     try:
-        return asyncio.run(_serve(url, source, args))
+        return venue_loop.run(_serve(url, source, args))
     except KeyboardInterrupt:
         return 130
     except Exception:

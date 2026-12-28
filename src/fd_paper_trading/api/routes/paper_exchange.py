@@ -1,6 +1,7 @@
 """Loopback-only paper venue. Public quotes, authenticated account operations."""
 
 import asyncio
+from contextlib import AsyncExitStack
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -12,13 +13,14 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...auth.dependencies import get_current_user, get_session
+from ...auth.dependencies import get_current_user, get_session, jwt_identity, resolve_user
 from ...paper_exchange import access, command_receipts, inbox
 from ...paper_exchange.catalogue import TIMEFRAMES
 from ...paper_exchange.execution import orders_for
 from ...paper_exchange.leaders import EXAMPLES, leaderboard
 from ...paper_exchange.models import Following
 from ...paper_exchange.portfolio import export_csv, history, observed_portfolio, performance
+from ...paper_exchange.replication import shared_stream
 from ...paper_exchange.rules import PREMIUM_RATES, number
 from ...paper_exchange.service import Exchange, resolve_pair
 from ...persistence.models import User
@@ -159,7 +161,7 @@ class Protect(Quoted, RiskFields):
     pass
 
 
-def _exchange(
+async def _exchange(
     request: Request,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
@@ -236,11 +238,15 @@ async def stream(socket: WebSocket, symbol: _Symbol | None = None, timeframe: st
             await socket.close(code=4401)
             return
         with state.workspace_limits.streams.claim(identity[0]):
-            await _frames(socket, symbol, timeframe, hello, identity[0])
+            async with shared_stream(state, identity[0]):
+                await _frames(socket, symbol, timeframe, hello, identity[0])
     except (WebSocketDisconnect, TimeoutError):
         return
     except APIError as exc:
-        await socket.close(code=4429 if exc.status_code == 429 else 4400)
+        # A read replica can receive a first login before the primary's
+        # portfolio request commits enrollment. Let the client back off.
+        code = 4429 if exc.status_code == 429 else 4400
+        await socket.close(code=1013 if exc.code == "wallet_unavailable" else code)
     except ValueError:
         await socket.close(code=4400)
 
@@ -257,19 +263,25 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
         if owner is None:
             message = market.public_text
         else:
-            # Authenticate once on admission and again before each later
-            # private frame. Never change the owner of a granted slot.
-            if previous is not None:
-                identity = await stream_identity(socket, hello["token"])
-                if not identity or identity[0] != owner:
-                    await socket.close(code=4401)
-                    return
-            account = await state.exchange_feed.account(owner, state.exchange_clock())
+            account = await state.exchange_feed.account(owner, state.exchange_clock(), stream=True)
+            # Recheck the original signed grant after any wait for the wallet,
+            # including on the first frame. Never reuse another tab's grant.
+            sid = socket.state.exchange_session_id
+            if (not await state.exchange_feed.granted(owner, sid)
+                    or jwt_identity(hello["token"], state.exchange_instance) != (owner, sid)):
+                await socket.close(code=4401)
+                return
             # Existing clients continue to get full frames. A delta always
             # refers to this socket's last full sequence, never another user.
             message = market.private_text(account, delta=hello.get("delta") is True and previous == account["sequence"])
             previous = account["sequence"]
-        await asyncio.wait_for(socket.send_text(message), 5)
+        if state.exchange_runtime.scheduler and not state.exchange_runtime.leader:
+            await socket.close(code=1013)
+            return
+        async with asyncio.timeout(5):
+            await socket.send_text(message)
+        if owner and getattr(state, "exchange_replica", False) and (bus := getattr(state, "replication", None)):
+            bus.delivered(owner)
         # A buffered send can succeed after a tab has gone away. Consume
         # disconnects before doing more market and wallet work for it.
         delay = max(0.1, 1 - (asyncio.get_running_loop().time() - started))
@@ -410,11 +422,37 @@ async def change_assets(
     return await exchange.execute(payload.request_id, {"action": "asset", **fields})
 
 
-@router.post("/orders", dependencies=[Depends(_limit_orders)])
+async def _admit_order(request: Request):
+    state = request.app.state
+    # Take no session, quota, price or wallet lock while waiting. The normal
+    # get_session dependency finishes before the permit is returned.
+    async with AsyncExitStack() as cleanup:
+        with state.telemetry.phase("order.admission"):
+            try:
+                async with asyncio.timeout(30):
+                    await cleanup.enter_async_context(state.workspace_limits.placements)
+            except TimeoutError:
+                raise APIError("busy", "Order capacity temporarily exhausted", 503) from None
+        yield
+
+
+async def _order_exchange(request: Request, _slot: None = Depends(_admit_order),
+                          session: AsyncSession = Depends(get_session)) -> Exchange:
+    state = request.app.state
+    with state.telemetry.phase("order.auth"):
+        user = await resolve_user(request, session, identity_only=True)
+        runtime = state.exchange_runtime
+        if runtime.retired or (runtime.scheduler and not runtime.leader):
+            raise APIError("unavailable", "Scheduler unavailable", 503)
+        await _limit_orders(request, user)
+    return Exchange(session, user.id, state.exchange_clock, state.exchange_tape, phase=state.telemetry.phase)
+
+
+@router.post("/orders")
 async def place(
     request: Request,
     payload: Annotated[Spot | Futures | Options, Field(discriminator="product")],
-    exchange: Exchange = Depends(_exchange),
+    exchange: Exchange = Depends(_order_exchange),
 ) -> dict:
     if isinstance(payload, Options) and payload.duration not in PREMIUM_RATES:
         raise APIError("invalid_duration", "Unsupported expiry")

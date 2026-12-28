@@ -44,6 +44,11 @@ async def get_current_user(
     Accepts either a JWT access token or a long-lived API token in the
     ``Authorization: Bearer <token>`` header. Returns ``401`` otherwise.
     """
+    return await resolve_user(request, session)
+
+
+async def resolve_user(request: Request, session: AsyncSession, *, identity_only: bool = False) -> User:
+    """Share authentication across full account reads and lightweight command principals."""
     token = _bearer_token(request)
     if not token:
         raise HTTPException(
@@ -57,7 +62,7 @@ async def get_current_user(
     if looks_like_api_token(token):
         user = await _user_from_api_token(session, token)
     else:
-        user = await user_from_jwt(session, token, request)
+        user = await user_from_jwt(session, token, request, identity_only=identity_only)
 
     if user is None or not user.is_active:
         raise HTTPException(
@@ -68,18 +73,30 @@ async def get_current_user(
     return user
 
 
-async def user_from_jwt(session: AsyncSession, token: str, connection: HTTPConnection) -> User | None:
-    instance = getattr(connection.app.state, "exchange_instance", None)
+def jwt_identity(token: str, instance: uuid.UUID | None) -> tuple[uuid.UUID, uuid.UUID | None] | None:
+    if not isinstance(token, str):
+        return None
     try:
         payload = decode_access_token(token)
         user_id = uuid.UUID(payload["sub"])
         sid = uuid.UUID(payload["sid"]) if instance else None
     except (TokenError, ValueError, KeyError, TypeError, AttributeError):
         return None
+    return user_id, sid
+
+
+async def user_from_jwt(session: AsyncSession, token: str, connection: HTTPConnection, *,
+                        identity_only: bool = False) -> User | None:
+    instance = getattr(connection.app.state, "exchange_instance", None)
+    identity = jwt_identity(token, instance)
+    if identity is None:
+        return None
+    user_id, sid = identity
     if sid is not None:
         from ..paper_exchange.access import session_user
 
-        user = await session_user(session, instance, user_id, sid)
+        user = await session_user(session, instance, user_id, sid, identity_only=identity_only,
+                                  touch=not getattr(connection.app.state, "exchange_replica", False))
         if user is not None:
             connection.state.exchange_session_id = sid
         return user

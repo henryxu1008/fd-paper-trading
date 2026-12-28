@@ -50,6 +50,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify the loopback exchange stack and restart
         run: python3 scripts/verify-exchange-containers.py
+      - name: Verify HAProxy read routing, worker isolation and replica recovery
+        run: python3 scripts/verify-exchange-containers.py --replicas
 
   backend:
     runs-on: ubuntu-latest
@@ -115,8 +117,8 @@ jobs:
         run: |
           uv run --locked python - <<'PY'
           import subprocess
-          from scripts.exchange_resilience import BASELINE, ADJACENT, REVIEW_BASE, HISTORICAL
-          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", BASELINE, ADJACENT, REVIEW_BASE, HISTORICAL], check=True)
+          from scripts.exchange_resilience import release_pins
+          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", *release_pins()], check=True)
           PY
           uv run --locked python scripts/verify-paper-recovery.py --previous-release --adjacent-release --report "$RUNNER_TEMP/exchange-drill.json"
       - name: Check ledger evidence and performance budgets
@@ -125,6 +127,8 @@ jobs:
         run: uv run --locked python scripts/exchange_capacity.py --profile smoke --report "$RUNNER_TEMP/exchange-capacity.json"
       - name: Verify authenticated streams and transactions with scheduling enabled
         run: uv run --locked python scripts/exchange_capacity.py --profile mixed --report "$RUNNER_TEMP/exchange-mixed.json"
+      - name: Check isolated readers, restart, authenticated traffic and concurrent PgQueuer consumers
+        run: uv run --locked python scripts/exchange_capacity.py --profile cluster --report "$RUNNER_TEMP/exchange-cluster.json"
       - name: Preserve aggregate offline measurements
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -135,6 +139,7 @@ jobs:
             ${{ runner.temp }}/exchange-release.json
             ${{ runner.temp }}/exchange-capacity.json
             ${{ runner.temp }}/exchange-mixed.json
+            ${{ runner.temp }}/exchange-cluster.json
           if-no-files-found: error
           retention-days: 14
       # Keep the optional framework out of the base suite and verify its sandbox node separately.

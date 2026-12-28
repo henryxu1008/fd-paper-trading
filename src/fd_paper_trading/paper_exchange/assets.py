@@ -30,6 +30,10 @@ def balance_query(owner):
 
 async def balances(exchange: AccountContext) -> list[dict]:
     rows = await exchange.session.scalars(balance_query(exchange.user_id).order_by(Balance.asset))
+    return currency_values(rows)
+
+
+def currency_values(rows):
     return [{"asset": r.asset, "amount": number(r.amount), "value": number(cash(r.amount / RATES[r.asset]))}
             for r in rows]
 

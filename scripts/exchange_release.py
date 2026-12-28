@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt
 
-from exchange_resilience import ADJACENT, ADJACENT_SCHEMA, BASELINE, HISTORICAL, HISTORICAL_SCHEMA, REVIEW_BASE, VENUE
+from exchange_resilience import BASELINE, VENUE, release_pins, roundtrips
 from fd_paper_trading.paper_exchange.migrate import HEAD
 
 BUDGETS = Path(__file__).with_name("exchange-budgets.toml")
@@ -106,11 +106,12 @@ class Drill(Record):
     restore: Restore
     rollback: Rollback
     adjacent: Adjacent
+    pre_feed: Adjacent
     review_base: Adjacent
     historical: Adjacent
 
     def verify(self, release, now):
-        require(release not in (BASELINE, ADJACENT, REVIEW_BASE, HISTORICAL), "candidate_matches_previous_release")
+        require(release not in release_pins(), "candidate_matches_previous_release")
         require(self.release == release and self.source == VENUE, "release_or_source_mismatch")
         require(0 <= now - self.at < MAX_AGE, "drill_time_invalid")
         peak, failover, restore = self.peak, self.failover, self.restore
@@ -126,11 +127,8 @@ class Drill(Record):
                 and restore.activation_ms <= restore.rto_ms, "restored_ledger")
         require(self.rollback.previous == BASELINE and self.rollback.duration_ms <= self.rollback.total_ms,
                 "historical_rollback")
-        for name, result, pin, schema in (
-            ("adjacent", self.adjacent, ADJACENT, ADJACENT_SCHEMA),
-            ("review_base", self.review_base, REVIEW_BASE, ADJACENT_SCHEMA),
-            ("historical", self.historical, HISTORICAL, HISTORICAL_SCHEMA),
-        ):
+        for name, (pin, schema) in roundtrips().items():
+            result = getattr(self, name)
             require((result.previous, result.previous_schema, result.current_schema) == (pin, schema, HEAD)
                     and (result.ledger_checks, result.entries) == (4, 5), name + "_ledger")
 

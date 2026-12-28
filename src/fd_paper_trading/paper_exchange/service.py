@@ -2,20 +2,20 @@
 
 import heapq
 from collections.abc import Callable
-from contextlib import aclosing
+from contextlib import AbstractContextManager, aclosing, nullcontext
 from decimal import Decimal
 from enum import IntEnum
 from itertools import count
 from typing import NamedTuple
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import APIError
 from ..persistence.models import User
-from . import advanced, assets, command_receipts, inbox, risk
+from . import advanced, assets, command_receipts, command_state, inbox, risk
 from .copying import Copier
 from .cross_replay import CrossReplay
 from .catalogue import GRANT, LEVERAGES, PAIRS, Pair
@@ -30,6 +30,8 @@ from .rules import (
 from .tape import SYNTHETIC, Frame, Tape, session_open
 
 MAX_ACTIVE = 100
+_LOCK = (select(Wallet).where(Wallet.user_id == bindparam("owner")).with_for_update()
+         .execution_options(populate_existing=True))
 
 
 class ReplayPhase(IntEnum):
@@ -84,7 +86,10 @@ def _next_funding(ts: int) -> int:
 
 
 class Exchange:
-    def __init__(self, session: AsyncSession, user_id: UUID, clock: Callable[[], int], tape: Tape = SYNTHETIC):
+    def __init__(self, session: AsyncSession, user_id: UUID, clock: Callable[[], int], tape: Tape = SYNTHETIC,
+                 *, phase: Callable[[str], AbstractContextManager] = nullcontext):
+        self.phase = phase
+        self._inventory: dict[str, Holding | None] = {}
         self.session = session
         self.user_id = user_id
         self.clock = clock
@@ -97,7 +102,7 @@ class Exchange:
         return self.frames[symbol]
 
     async def _lock(self) -> tuple[Wallet, int]:
-        wallet = await self.session.get(Wallet, self.user_id, with_for_update=True, populate_existing=True)
+        wallet = await self.session.scalar(_LOCK, {"owner": self.user_id})
         if wallet is None:
             # Enrollment and account management lock the user before the wallet.
             # Acquire the FK lock before competing for the new wallet's unique
@@ -105,16 +110,20 @@ class Exchange:
             await self.session.scalar(
                 select(User.id).where(User.id == self.user_id).with_for_update(read=True, key_share=True)
             )
-            await self.session.execute(
+            wallet = await self.session.scalar(
                 insert(Wallet).values(user_id=self.user_id, available=ZERO, sequence=0)
-                .on_conflict_do_nothing(index_elements=[Wallet.user_id])
+                .on_conflict_do_nothing(index_elements=[Wallet.user_id]).returning(Wallet)
             )
-            wallet = await self.session.get(Wallet, self.user_id, with_for_update=True, populate_existing=True)
+            # Only a competing insert can leave us without the newly owned row.
+            # Re-read the winner in a new statement and lock its latest state.
+            if wallet is None:
+                wallet = await self.session.scalar(_LOCK, {"owner": self.user_id})
         if wallet is None:
             raise RuntimeError("Failed to initialize exchange wallet")
         now = self.clock()
         now -= now % self.tape.tick
         self.frames.clear()
+        self._inventory.clear()
         if wallet.sequence == 0:
             self._book(wallet, None, "GRANT", GRANT, now)
         return wallet, now
@@ -135,7 +144,7 @@ class Exchange:
             facts["plan"] = trade.plan
             facts["source"] = self.tape.name
         entry = Entry(
-            user_id=self.user_id, sequence=wallet.sequence, trade_id=trade.id if trade else None,
+            user_id=self.user_id, sequence=wallet.sequence, trade_id=trade.id if trade else None, trade=trade,
             kind=kind, amount=amount, balance=wallet.available, occurred_at=ts, fee=fee, detail=facts,
         )
         self.session.add(entry)
@@ -150,11 +159,16 @@ class Exchange:
         entry.detail = {**entry.detail, "administrative": True, "adjustment_id": str(request_id)}
 
     async def _holding(self, symbol: str) -> Holding:
-        holding = await self.session.get(Holding, (self.user_id, symbol))
+        # Keep even a missing row for this command. A SELECT after a fill
+        # would autoflush intermediate order and wallet states.
+        if symbol not in self._inventory:
+            self._inventory[symbol] = await self.session.get(Holding, (self.user_id, symbol))
+        holding = self._inventory[symbol]
         if holding is None:
             holding = Holding(user_id=self.user_id, symbol=symbol, quantity=ZERO, locked=ZERO,
                               cost_basis=ZERO, avg_price=ZERO, realized_pnl=ZERO)
             self.session.add(holding)
+            self._inventory[symbol] = holding
         return holding
 
     async def _spot(self, wallet, trade, ts, release, facts):
@@ -282,7 +296,6 @@ class Exchange:
                 release -= reserve
             else:
                 await self._hold(wallet, parent, ts, frame)
-            await self.session.flush()
         elif pending:
             self.active_count -= 1
         trade.entry_price, trade.quantity, trade.collateral = result.avg_fill_price, filled, ZERO
@@ -374,9 +387,7 @@ class Exchange:
                 raise APIError("expiry_closed", "Expiry falls outside the practice session", 409)
             trade.status, trade.entry_price = "ACTIVE", basis
             trade.strike, trade.collateral = option_terms(pair, basis, qty, side, duration, intent["offset_ticks"])
-            await self.session.flush()
             return self._book(wallet, trade, "PREMIUM", -trade.collateral, now, fee=ZERO, price=number(basis))
-        await self.session.flush()
         if trade.plan.get("stop_price") or trade.plan.get("oco"):
             return await self._hold(wallet, trade, now, frame)
         return await self._match(wallet, trade, frame, now)
@@ -499,6 +510,9 @@ class Exchange:
             select(Trade).where(Trade.user_id == self.user_id, Trade.status.in_(ACTIVE))
             .order_by(Trade.created_at, Trade.id)
         ))
+        return wallet, now, await self._settle(wallet, now, trades)
+
+    async def _settle(self, wallet: Wallet, now: int, trades: list[Trade]) -> list[Trade]:
         self.active_count = len(trades)
         self.trades = trades
         self.children = []
@@ -519,7 +533,7 @@ class Exchange:
             if trade.status == "ACTIVE":
                 self._warn(trade, now, edges)
         await self.session.flush()
-        return wallet, now, current
+        return current
 
     async def _replay(self, wallet, trades, now, window):
         queue = []
@@ -593,9 +607,10 @@ class Exchange:
             self.children.clear()
 
     async def _manage(self, wallet, intent, now):
-        trade = await self.session.scalar(
-            select(Trade).where(Trade.id == UUID(intent["id"]), Trade.user_id == self.user_id)
-        )
+        target = UUID(intent["id"])
+        trade = next((t for t in self.trades if t.id == target), None)
+        if trade is None:
+            trade = await self.session.scalar(select(Trade).where(Trade.id == target, Trade.user_id == self.user_id))
         if trade is None:
             raise APIError("not_found", "Order not found", 404)
         action = intent["action"]
@@ -626,50 +641,63 @@ class Exchange:
             return self._book(wallet, trade, "PROTECT", ZERO, now, price=number(frame.mark))
         raise APIError("invalid_action", "Unknown command")
 
+    async def _dispatch(self, wallet, intent, now) -> Entry:
+        if intent["action"] == "place":
+            entry = await self._place(wallet, intent, now)
+        elif intent["action"] in ("copy_start", "strategy_start", "trader_copy", "bot_start"):
+            entry = await Copier(self, wallet, now).start(intent)
+        elif intent["action"] == "copy_control":
+            entry = await Copier(self, wallet, now).control(intent)
+        elif intent["action"] == "strategy_portfolio":
+            entry = await Copier(self, wallet, now).portfolio(intent)
+        elif intent["action"] == "reward":
+            from .community import claim
+
+            entry = await claim(self, wallet, intent["reward"], now)
+        elif intent["action"] == "asset":
+            entry = await assets.move(self, wallet, intent, now)
+        else:
+            entry = await self._manage(wallet, intent, now)
+        return entry
+
     async def execute(self, request_id: UUID, intent: dict) -> dict:
         from .discipline import refusal
 
-        wallet, now, trades = await self.synchronize()
-        previous = await command_receipts.lookup(self.session, self.user_id, request_id)
+        symbol = intent.get("symbol") if intent.get("product") == "spot" else None
+        with self.phase("order.wallet"):
+            wallet, now = await self._lock()
+        with self.phase("order.prepare"):
+            active, previous, policy, holding = await command_state.load(self.session, self.user_id, request_id, symbol)
+            if symbol:
+                self._inventory[symbol] = holding
+            trades = await self._settle(wallet, now, active)
         if previous:
             if previous.intent != intent:
                 raise APIError("idempotency_conflict", "Request ID already belongs to another action", 409)
             entry = previous
         else:
-            if "quoted_at" in intent and not 0 <= now - intent["quoted_at"] <= 16:
-                raise APIError("stale_price", "Refresh the price before trading", 409)
-            blocked = await refusal(self, intent, now)
-            if blocked:
-                # Keep due settlements that explain the refusal. No new command
-                # has been staged, so a denied request never consumes a slot.
-                await self.session.commit()
-                raise blocked
-            available = wallet.available
-            guard = risk.summary(self, wallet, trades, now) if risk.cross_lots(trades) else None
-            if intent["action"] == "place":
-                entry = await self._place(wallet, intent, now)
-            elif intent["action"] in ("copy_start", "strategy_start", "trader_copy", "bot_start"):
-                entry = await Copier(self, wallet, now).start(intent)
-            elif intent["action"] == "copy_control":
-                entry = await Copier(self, wallet, now).control(intent)
-            elif intent["action"] == "strategy_portfolio":
-                entry = await Copier(self, wallet, now).portfolio(intent)
-            elif intent["action"] == "reward":
-                from .community import claim
-
-                entry = await claim(self, wallet, intent["reward"], now)
-            elif intent["action"] == "asset":
-                entry = await assets.move(self, wallet, intent, now)
-            else:
-                entry = await self._manage(wallet, intent, now)
-            if (guard and intent["action"] != "close"
-                    and available - wallet.available > Decimal(guard["spendable"])):
-                code = "risk_stale" if guard["stale"] else "cross_margin"
-                raise APIError(code, "Trading cash is backing open cross positions", 409)
-            if intent["action"] == "place" and intent.get("margin_mode") == "cross":
-                after = risk.summary(self, wallet, self.trades, now)
-                if after["cross_ratio"] is not None and Decimal(after["cross_ratio"]) >= 100:
-                    raise APIError("cross_margin", "The new position would exhaust cross margin", 409)
-            entry.request_id, entry.intent = request_id, intent
-        await self.session.commit()
+            with self.phase("order.risk"):
+                if "quoted_at" in intent and not 0 <= now - intent["quoted_at"] <= 16:
+                    raise APIError("stale_price", "Refresh the price before trading", 409)
+                blocked = await refusal(self, intent, now, policy)
+                if blocked:
+                    # Keep due settlements that explain the refusal. No new command
+                    # has been staged, so a denied request never consumes a slot.
+                    await self.session.commit()
+                    raise blocked
+                available = wallet.available
+                guard = risk.summary(self, wallet, trades, now) if risk.cross_lots(trades) else None
+            with self.phase("order.match"):
+                entry = await self._dispatch(wallet, intent, now)
+                if (guard and intent["action"] != "close"
+                        and available - wallet.available > Decimal(guard["spendable"])):
+                    code = "risk_stale" if guard["stale"] else "cross_margin"
+                    raise APIError(code, "Trading cash is backing open cross positions", 409)
+                if intent["action"] == "place" and intent.get("margin_mode") == "cross":
+                    after = risk.summary(self, wallet, self.trades, now)
+                    if after["cross_ratio"] is not None and Decimal(after["cross_ratio"]) >= 100:
+                        raise APIError("cross_margin", "The new position would exhaust cross margin", 409)
+                entry.request_id, entry.intent = request_id, intent
+        with self.phase("order.commit"):
+            await self.session.commit()
         return command_receipts.receipt(entry, replayed=bool(previous))
