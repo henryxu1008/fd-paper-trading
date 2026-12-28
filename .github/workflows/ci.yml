@@ -21,7 +21,7 @@ jobs:
         with:
           gradle-version: '8.11.1'
       - name: Compile Android and run local unit tests
-        run: gradle -p mobile/android --no-daemon :app:assembleDebug :app:testDebugUnitTest
+        run: gradle -p mobile/android --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
       - name: Allow the runner to use hardware acceleration
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
@@ -33,7 +33,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: gradle -p mobile/android --no-daemon :app:connectedDebugAndroidTest
+          script: bash scripts/check-exchange-emulator.sh
       - uses: actions/upload-artifact@v4
         with:
           name: fd-paper-android-debug
