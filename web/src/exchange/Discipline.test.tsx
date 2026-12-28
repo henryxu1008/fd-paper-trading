@@ -40,6 +40,14 @@ it("uses strict decimal inputs and only clears an explicitly blank limit", () =>
   for (const value of ["1e2", "0.001", "-1", "0.00", "1000000000.01"]) expect(parseLimits("", value)).toBeUndefined();
 });
 
+it("shows an unknown daily loss without displaying an empty loss meter", async () => {
+  api.get.mockResolvedValue({ data: { ...state, realized_pnl: null, blocked: ["discipline_evidence_gap"] } });
+  renderPage();
+  expect(await screen.findByText("结算记录不完整")).toBeVisible();
+  expect(screen.getByText(/仍可撤单和减仓/)).toBeVisible();
+  expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+});
+
 it("retains the version opened for editing across background refresh and never caches passwords", async () => {
   const cache = renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "调整限额" }));

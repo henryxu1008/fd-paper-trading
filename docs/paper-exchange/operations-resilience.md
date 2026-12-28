@@ -13,10 +13,10 @@
 | 组件 | 负责 | 出错时 |
 | --- | --- | --- |
 | API 和 [APScheduler 3](https://apscheduler.readthedocs.io/en/3.x/faq.html) | 独立连接持有 PostgreSQL 会话锁，每次当选产生新任期。按业务游标撮合、结算和发布对账任务 | 失锁时拒绝新请求并取消在途调度。普通模式重新竞选，候选模式退出。先前任期的启用许可失效 |
-| [PgQueuer](https://github.com/janbjorge/pgqueuer) 消费者 | 只接收模拟钱包对账。每个钱包仅一个待处理任务，每次最多发布 128 个，按剩余容量分批投递，全库排队上限 512。独立消费者每轮最多取 20 个 | 取件、核对、保存检查点和确认共用一个 PostgreSQL 事务。连接中断会回滚，其他消费者可重新领取。业务异常短暂退避，耗尽后由未推进的游标重新发现 |
+| [PgQueuer](https://github.com/janbjorge/pgqueuer) 消费者 | 只接收模拟钱包对账。每个钱包仅一个待处理任务，每 2 秒检查一次，低于 256 条时按剩余容量分批投递，每批最多 128 个，单轮投递时间预算 1 秒，全库排队上限 512。独立消费者每轮最多取 20 个 | 取件、核对、保存检查点和确认共用一个 PostgreSQL 事务。连接中断会回滚，其他消费者可重新领取。业务异常短暂退避，耗尽后由未推进的游标重新发现 |
 | 独立监控进程 | 只读查询服务汇总视图，检查数据库、调度、消费、积压、账务差异和还原待核验状态 | 每 5 秒检查，状态变化时输出固定原因的 JSON，数据库不可用也能告警。外部采集器另查监控进程存活 |
 
-[PostgreSQL 行锁及 SKIP LOCKED](https://www.postgresql.org/docs/17/sql-select.html) 允许多个消费者竞争，队列使用持久表，队列日志定期分批清理。后台对账检查允许重试。交易、改单和撤单不会放进重试队列。订单继续使用请求编号、账户锁、上游回报及原单查证。连接断开时，已发往交易所的动作可能已经生效，需要按原单核验。
+[PostgreSQL 行锁及 SKIP LOCKED](https://www.postgresql.org/docs/17/sql-select.html) 允许多个消费者竞争，队列使用持久表，队列日志由独立调度任务每 10 秒清理一次，保留 7 天。每轮最多 8 个短事务，每批最多 2,000 行，超过 2 秒后不再开下一批。通过 API 指标查看最老记录年龄 `paper_queue_log_oldest_seconds` 和累计删除数 `paper_queue_logs_pruned_total`，连续积压时同时检查写入率和数据库负载。后台对账检查允许重试。交易、改单和撤单不会放进重试队列。订单继续使用请求编号、账户锁、上游回报及原单查证。连接断开时，已发往交易所的动作可能已经生效，需要按原单核验。
 
 ## 启动与接管
 
@@ -44,13 +44,13 @@ uv run python -m fd_paper_trading.paper_exchange.ops_cli observe --metrics-port 
 
 ## 升级与发布回退
 
-[独立 Alembic 版本链](../../src/fd_paper_trading/paper_exchange/migrations) 使用 `exchange_schema_version`。未标记的 V1–V5.1 数据库首次运行兼容升级，随后使用 `venue_51 → venue_54 → venue_55 → venue_55_risk_quant → venue_552_archive → venue_553_replacements → venue_57_diagnostics → venue_58_history → venue_64_notifications → venue_651_operations → venue_70_spaces`。V7.0 增加[部署编号和策略成交索引](./workspaces.md)，回退保留两者。V6.4 新增 `exchange_notification_preferences`。相邻版本回退时保留该表，旧版忽略这些过滤规则。通用服务的版本表不参与。引导和变更在事务内串行执行。标记不认识、行情来源不一致或当前版本缺失基础表时停止启动。归档版本为已停止的个人策略添加归档索引。V5.5.3 给共享的 `orders` 表补充改单关联和唯一索引。本机回退保留关联。V5.7 在计划与交易所审计表添加可空的 JSONB 诊断列，旧记录不补填，版本回退保留数据。V5.8 在 `exchange_candles` 上添加可空的 `revision` 和 `recorded_at` 以及序列版本索引。回退保留列和已有批次，旧程序追加的记录在升级后仍标记为版本未知。独立部署的通用服务使用自己的 [Alembic 迁移](../../alembic/versions/e7845639a21f_order_replacements.py)，部署时先执行 `uv run alembic upgrade head`。
+[独立 Alembic 版本链](../../src/fd_paper_trading/paper_exchange/migrations) 使用 `exchange_schema_version`。未标记的 V1–V5.1 数据库首次运行兼容升级，随后使用 `venue_51 → venue_54 → venue_55 → venue_55_risk_quant → venue_552_archive → venue_553_replacements → venue_57_diagnostics → venue_58_history → venue_64_notifications → venue_651_operations → venue_70_spaces → venue_751_feed`。V7.5.1 为消息建立未读汇总和事务触发器，为队列日志建立清理索引。初始化时会锁定消息写入并扫描历史，需在维护窗口内升级，回退仅删除这些派生对象。V7.0 增加[部署编号和策略成交索引](./workspaces.md)，回退保留两者。V6.4 新增 `exchange_notification_preferences`。相邻版本回退时保留该表，旧版忽略这些过滤规则。通用服务的版本表不参与。引导和变更在事务内串行执行。标记不认识、行情来源不一致或当前版本缺失基础表时停止启动。归档版本为已停止的个人策略添加归档索引。V5.5.3 给共享的 `orders` 表补充改单关联和唯一索引。本机回退保留关联。V5.7 在计划与交易所审计表添加可空的 JSONB 诊断列，旧记录不补填，版本回退保留数据。V5.8 在 `exchange_candles` 上添加可空的 `revision` 和 `recorded_at` 以及序列版本索引。回退保留列和已有批次，旧程序追加的记录在升级后仍标记为版本未知。独立部署的通用服务使用自己的 [Alembic 迁移](../../alembic/versions/e7845639a21f_order_replacements.py)，部署时先执行 `uv run alembic upgrade head`。
 
 [组合风控与策略版本](./risk-strategy-versions.md)在 V5.5 发布后追加迁移。升级会暂停旧版未绑定版本的个人策略交易授权。回退保留规则、峰值、决策和版本记录，撤销受影响的执行授权。旧程序不会执行这些新增检查，也不会记录新的可复算信号。回退期间保持外部执行关闭，重新升级后先核实所有持仓、未结委托与历史缺口。
 
 1. 停止 API 和所有候选进程。在停掉 worker 前排空对账任务，必要时重复运行 `worker --once`，等待退避任务到期。停止独立监控。保留已验证备份、部署版本和原配置。
 2. 用当前版本检查 `status`。演练和回退都要指定同一个 `--target`。执行前会输出当前版本、目标、队列深度、恢复限制数量、缺单数以及授权和偏好的处理方式。演练在保存点内执行回退、重新升级并验证队列，然后撤销演练。主锁、运行中的 worker 或未处理的缺单都会阻止回退。
-3. 下例回到 V6.3 的 `venue_58_history`，保留队列、授权记录和通知偏好，旧版忽略偏好。V6.5.1 至 V6.9 使用 `venue_651_operations`，回退保留部署编号，旧程序不会检查该编号。V6.4 和 V6.5 使用 `venue_64_notifications`，保留队列和偏好功能。V5.1 使用 `venue_51`，必须先清空队列并完成恢复核验，回退会移除队列和服务监控结构、暂停受影响的策略并撤销相应许可。只在核对过演练输出且确需回退时执行第二条命令。切换到对应旧程序和依赖，避免新版同时启动造成自动升级。
+3. 下例回到 V6.3 的 `venue_58_history`，保留队列、授权记录和通知偏好，旧版忽略偏好。V7.5.1 起使用 `venue_751_feed`。V7.0 至 V7.5 可回到 `venue_70_spaces`，保留消息和偏好，升级时按原始消息重建未读计数。V6.5.1 至 V6.9 使用 `venue_651_operations`，回退保留部署编号，旧程序不会检查该编号。V6.4 和 V6.5 使用 `venue_64_notifications`，保留队列和偏好功能。V5.1 使用 `venue_51`，必须先清空队列并完成恢复核验，回退会移除队列和服务监控结构、暂停受影响的策略并撤销相应许可。只在核对过演练输出且确需回退时执行第二条命令。切换到对应旧程序和依赖，避免新版同时启动造成自动升级。
 4. 再次前进时先停掉旧服务，用新版本运行升级并确认版本、角色权限和行情来源。若使用 Compose，重新启动一次性 `roles` 服务后再启动 worker 和 observer。确认健康、账本、订单和登录后才开放操作。
 
 ```sh
@@ -84,7 +84,7 @@ uv run --locked python scripts/verify-paper-recovery.py --previous-release --adj
 uv run --locked python scripts/check-exchange-load.py --drill exchange-drill.json --report exchange-release.json
 ```
 
-需预先准备 `postgres:17.2-alpine` 和[离线发布验收指南](./release-workbench.md#运行发布验收)列出的 V5.1、V6.3 提交。两条命令均只写新报告文件。不带两个版本参数时仅演练数据库版本回退，无法通过完整发布验收。CI 从固定提交导出旧代码，运行旧版本 API、读取原账本并重新升级。测试使用临时 PostgreSQL、随机回环端口和临时密钥。报告显式标记 `scope=offline`，不包含登录信息或具体订单。
+需预先准备 `postgres:17.2-alpine` 和[离线发布验收指南](./release-workbench.md#运行发布验收)列出的 V5.1、V6.3、V7.3 和 V7.5 提交。两条命令均只写新报告文件。不带两个版本参数时仅演练数据库版本回退，无法通过完整发布验收。CI 从固定提交导出旧代码，运行旧版本 API、读取原账本并重新升级。测试使用临时 PostgreSQL、随机回环端口和临时密钥。报告显式标记 `scope=offline`，不包含登录信息或具体订单。
 
 | 测量 | 口径 |
 | --- | --- |
@@ -95,4 +95,4 @@ uv run --locked python scripts/check-exchange-load.py --drill exchange-drill.jso
 
 现场验收使用 [JSON 模板](./acceptance.example.json) 的私有副本。保存在仓库与静态目录之外，限制读取权限。给 API 配置 `FD_VENUE_EVIDENCE_FILE` 绝对路径、`FD_EXCHANGE_TARGET` 环境代号（1–48 位小写字母、数字、短横线或下划线，首位字母或数字）及 `FD_EXCHANGE_RELEASE` 完整小写 40 位 Git SHA。匹配版本、目标、发布提交和行情来源的 `scope=target` 记录才进入“发布验收”。可在 `/venues?tab=checks` 查看或导出脱敏 JSON。文件最多 128 KiB，由受信任的运维人员维护，系统不会独立鉴定记录真伪。
 
-[V6.5 现场验收和运行手册](./site-release.md)说明持续观测、容量预算、灾备核销、真机验收、处置与审批。验收页上的真机和备份项只使用与部署匹配的检查记录。旧版两个简单标志无法满足现场验收，原有账户恢复限制继续独立生效。
+[V7.5.2 现场验收和运行手册](./site-release.md)说明持续观测、容量预算、灾备核销、真机验收、处置与审批。采样 API 和审核环境在采样前固定 `FD_EXCHANGE_PLAN_DIGEST`。真机与模拟器分批取证。最终复核绑定原始证据及处置内容，旧表格缺少控制摘要或批次信息时应重测，原有账户恢复限制继续独立生效。

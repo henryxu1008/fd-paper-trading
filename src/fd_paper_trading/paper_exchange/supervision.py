@@ -1,6 +1,7 @@
 """Durable service health for the elected producer, competing workers and a read-only observer."""
 import os
 import re
+from time import monotonic
 
 from sqlalchemy import text
 
@@ -12,6 +13,9 @@ _LOCK = f"""locktype='advisory' AND granted AND mode='ExclusiveLock'
     AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
     AND classid={LEADER >> 32} AND objid={LEADER & 0xffffffff} AND objsubid=1"""
 TIMEOUT = 30
+PRUNE_BATCH = 2000
+PRUNE_BATCHES = 8
+PRUNE_SECONDS = 2
 
 
 async def elect(connection, lease, external):
@@ -92,12 +96,33 @@ async def prune(db):
     """))
     # PgQueuer log entries have no payloads or exception text. Keep a bounded
     # cleanup transaction even after an outage.
-    await db.execute(text("""
+    deleted = await db.execute(text("""
         DELETE FROM exchange_work.fd_pgqueuer_log WHERE id IN (
             SELECT id FROM exchange_work.fd_pgqueuer_log WHERE created < now() - interval '7 days'
-            ORDER BY id LIMIT 2000
+            ORDER BY created, id LIMIT :batch FOR UPDATE SKIP LOCKED
         )
-    """))
+    """), {"batch": PRUNE_BATCH})
+    return deleted.rowcount
+
+
+async def maintain(state):
+    """Catch up after downtime without holding the heartbeat connection or a long transaction."""
+    deadline = monotonic() + PRUNE_SECONDS
+    removed = 0
+    for _ in range(PRUNE_BATCHES):
+        async with state.db.session_factory.begin() as db:
+            count = await prune(db)
+        removed += count
+        if count < PRUNE_BATCH or monotonic() >= deadline:
+            break
+    async with state.db.session_factory() as db:
+        age = await db.scalar(text("""
+            SELECT greatest(0, extract(epoch FROM now() - min(created)))::bigint
+            FROM exchange_work.fd_pgqueuer_log
+        """))
+    state.telemetry.log_age.set(age)
+    state.telemetry.logs_pruned.inc(removed)
+    return removed
 
 
 async def summary(db, *, include_leader=False):

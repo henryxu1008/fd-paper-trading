@@ -4,7 +4,7 @@ import csv
 from io import StringIO
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, String, and_, cast, func, or_, select
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, String, and_, case, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -12,6 +12,7 @@ from ..errors import APIError
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB
 from . import access, review
+from .ledger_projection import realized_amount, settlement_gap
 from .models import Entry, Trade
 from .operations import _cell
 from .rules import number
@@ -38,16 +39,18 @@ def _orders(exchange, *, symbol=None, product=None, order_id=None, annotated=Fal
         func.coalesce(Trade.symbol, Entry.detail["symbol"].astext).label("symbol"),
         func.coalesce(Trade.product, Entry.detail["product"].astext).label("product"),
         func.coalesce(Trade.side, Entry.detail["side"].astext).label("side"),
-        review.realized_amount().label("net"),
+        Entry.kind, realized_amount().label("net"),
         symbol=symbol, product=product, source=None, order_id=order_id,
     ).subquery()
     # Each parent and all its fills share symbol, product and side. Unlike the
     # position P&L, event P&L is incremental even for several partial exits.
+    gap = settlement_gap(links.c.kind, links.c.net)
     query = select(
         links.c.order_id, func.min(links.c.sequence).label("seq"),
         func.min(links.c.created_at).label("created_at"), review.order_status(links).label("status"),
         func.min(links.c.symbol).label("symbol"), func.min(links.c.product).label("product"),
-        func.min(links.c.side).label("side"), func.sum(links.c.net).label("realized_pnl"),
+        func.min(links.c.side).label("side"), gap.label("incomplete"),
+        case((~gap, func.sum(links.c.net))).label("realized_pnl"),
     ).group_by(links.c.order_id)
     if not annotated:
         return query
@@ -135,7 +138,7 @@ def _stats(matches, group=None):
         func.count().label("count"),
         func.count(c.realized_pnl).label("settled"),
         cast(func.round(func.avg(c.rating), 2), String).label("avg_rating"),
-        cast(func.sum(c.realized_pnl), String).label("realized_pnl"),
+        case((~func.bool_or(c.incomplete), cast(func.sum(c.realized_pnl), String))).label("realized_pnl"),
     )
     if group is not None:
         query = query.add_columns(group).group_by(group).order_by(func.count().desc(), group)

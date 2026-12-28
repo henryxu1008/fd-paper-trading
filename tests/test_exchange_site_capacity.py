@@ -32,6 +32,9 @@ def test_measurement_is_opt_in_and_requires_a_bound_deployment(monkeypatch):
     with pytest.raises(ValueError):
         configure("local_synthetic", None)
     assert configure("local_synthetic", DEPLOYMENT).status()["state"] == "waiting"
+    monkeypatch.setenv("FD_EXCHANGE_PLAN_DIGEST", "typo")
+    with pytest.raises(ValueError, match="plan digest"):
+        configure("local_synthetic", DEPLOYMENT)
 
 
 def test_server_overlap_bucket_rank_idle_time_and_long_tail(sample):
@@ -79,6 +82,19 @@ def test_window_waits_for_responses_and_counts_failures_before_finishing(sample)
         clock.elapsed, clock.offset = 31, 12
     result = window.observation()
     assert result["duration_ms"] == 31000 and result["errors"] == 1 and result["clock_gap"]
+
+
+def test_window_keeps_the_plan_from_process_configuration(sample, monkeypatch):
+    _, clock = sample
+    monkeypatch.setenv("FD_EXCHANGE_PEAK_SECONDS", "30")
+    monkeypatch.setenv("FD_EXCHANGE_PLAN_DIGEST", "a" * 64)
+    first = site_capacity.binding(DEPLOYMENT)
+    window = site_capacity.Window.configured("local_synthetic", DEPLOYMENT)
+    monkeypatch.setenv("FD_EXCHANGE_PLAN_DIGEST", "b" * 64)
+    with window.request() as receipt:
+        receipt.update(sent=True, replayed=False)
+    clock.elapsed = 30
+    assert window.observation()["deployment"] == first != site_capacity.binding(DEPLOYMENT)
 
 
 async def test_real_http_results_include_replay_rejection_and_no_admin_traffic(venue, sample):

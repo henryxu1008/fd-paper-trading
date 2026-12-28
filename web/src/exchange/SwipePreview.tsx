@@ -14,7 +14,16 @@ export type Prepared = {
   cash: string;
   price: string;
   owner: string;
+  reservedAsset?: string;
 };
+
+export function SellReservation({ quantity, asset }: { quantity: string; asset: string }) {
+  const t = useT();
+  return <>
+    <div><dt>{t("冻结数量", "Reserved size")}</dt><dd>{quantity || "—"} {asset}</dd></div>
+    <div><dt>{t("提交时到账", "Proceeds at submission")}</dt><dd>0 USDT</dd></div>
+  </>;
+}
 
 export function SwipeRail({ disabled, open }: { disabled: boolean; open: () => void }) {
   const w = mobileText(useT());
@@ -63,7 +72,8 @@ export function Preview({ value, now, close, confirm }: {
     };
   }, []);
   const terms = order.product === "options" ? [order.duration + " s", "Δ " + order.offset_ticks] : [
-    order.limit_price ? t("限价", "Limit") + " " + order.limit_price : t("市价", "Market"),
+    value.reservedAsset ? t("等待触发", "Awaiting trigger") :
+      order.limit_price ? t("限价", "Limit") + " " + order.limit_price : t("市价", "Market"),
     order.stop_price && t("触发价", "Trigger price") + " " + order.stop_price,
     order.take_profit && t("止盈", "Take profit") + " " + order.take_profit,
     order.stop_loss && t("止损", "Stop loss") + " " + order.stop_loss,
@@ -83,11 +93,12 @@ export function Preview({ value, now, close, confirm }: {
         <div><dt>{t("数量", "Quantity")}</dt><dd>{order.quantity}</dd></div>
         <div><dt>{t("标记价", "Mark price")}</dt><dd>{value.price}</dd></div>
         <div><dt>{w("terms")}</dt><dd>{terms.filter(Boolean).join(" · ")}</dd></div>
-        <div><dt>{order.product === "spot" && order.side === "SELL" ? t("预计到账", "Est. proceeds")
-          : t("预计占用", "Est. required")}</dt><dd>{value.cash} USDT</dd></div>
+        {value.reservedAsset ? <SellReservation quantity={order.quantity} asset={value.reservedAsset} /> :
+          <div><dt>{order.product === "spot" && order.side === "SELL" ? t("预计到账", "Est. proceeds")
+            : t("预计占用", "Est. required")}</dt><dd>{value.cash} USDT</dd></div>}
         <div><dt>{w("quote")}</dt><dd>{utc(order.quoted_at)} UTC</dd></div>
       </dl>
-      <p role="status">{valid ? w("estimate") : w("expired")}</p>
+      <p role="status">{valid ? w(value.reservedAsset ? "protective" : "estimate") : w("expired")}</p>
       <button type="button" className="primary" disabled={!valid} onClick={() => {
         if (valid && !sent.current && !document.hidden) {
           sent.current = true;

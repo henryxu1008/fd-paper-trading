@@ -52,11 +52,14 @@ export function useArrival(inboxOpen: boolean) {
     void deliver();
     return () => { inactive = true; window.clearTimeout(timer); };
   }, [owner, id, unread, held, visible, t]);
+  // A background frame can be stale by the time the wallet is refreshed.
+  // Start the full on-screen lifetime only when the reminder is confirmed.
+  const active = item?.kind && owner && seen.current?.owner === owner && item.id === id &&
+    !!unread && !visible && !hidden && !walletFailed;
   useEffect(() => {
-    if (!item) return;
+    if (!active) return;
     const timer = window.setTimeout(() => setItem(undefined), 5200);
     return () => window.clearTimeout(timer);
-  }, [item]);
-  const active = item?.kind && owner && seen.current?.owner === owner && item.id === id && !visible && !hidden;
+  }, [active, item]);
   return { item: active ? item : undefined, dismiss: () => setItem(undefined) };
 }

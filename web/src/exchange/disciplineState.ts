@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 
-export type Block = "discipline_cooldown" | "discipline_orders" | "discipline_loss";
+export type Block = "discipline_cooldown" | "discipline_orders" | "discipline_loss" | "discipline_evidence_gap";
 export interface Limits {
   max_orders: number | null;
   max_loss: string | null;
@@ -13,7 +13,7 @@ export interface DisciplineState extends Limits {
   day_end: number;
   cooldown_until: number | null;
   orders: number;
-  realized_pnl: string;
+  realized_pnl: string | null;
   blocked: Block[];
 }
 

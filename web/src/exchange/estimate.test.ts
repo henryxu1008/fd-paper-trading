@@ -9,6 +9,20 @@ const ticket: Ticket = { market: btc, product: "spot", positive: true, rules, le
 const preview = (options: Partial<Ticket>, qty = "0.01") => estimate({ ...ticket, ...options }, qty);
 
 describe("decimal order sizing", () => {
+  it("reserves a protective sell even when part could clear the current book", () => {
+    const options = { positive: false, levels: [{ price: "99.99", quantity: 1, total: 1 }] };
+    const reservation = preview({ ...options, protectiveSell: true }, "2");
+    expect(reservation.filled.isZero() && reservation.cash.isZero() && reservation.fee.isZero()).toBe(true);
+    expect(reservation.left.toNumber()).toBe(2);
+    expect(reservation.sizeFor("2", 100)).toBe("2");
+    expect(preview(options, "2").cash.toFixed()).toBe("99.89001");
+  });
+
+  it("admits the entire requested futures market size before a partial IOC fill", () => {
+    const calc = preview({ product: "futures", levels: [{ price: btc.ask, quantity: .1, total: .1 }] }, "1");
+    expect(calc.notional.toFixed()).toBe("5000.125");
+    expect(calc.riskNotional.toFixed()).toBe("50001.25");
+  });
   it("sweeps the ladder, respects limit prices and distinguishes resting size from IOC", () => {
     const levels = [
       { price: "50001.25", quantity: 0.004, total: 0.004 },

@@ -15,7 +15,8 @@ def attach_proofs(site, at):
     """Matching frozen-site evidence for the release matrix tests."""
     metadata = {k: site[k] for k in ("version", "target", "source", "release", "workspace_id")}
     summary = dict(wallets=2, entries=12, orders=5, ledger_digest="1" * 64, funds_digest="2" * 64,
-                   orders_digest="3" * 64)
+                   orders_digest="3" * 64, controls_digest="a" * 64, sealed_controls_digest="a" * 64,
+                   strategies_digest="b" * 64)
     end = at * 1000
 
     def snapshot(offset, *, old=False, other=False):
@@ -74,13 +75,26 @@ def test_wrong_site_stale_and_incomplete_observations_cannot_pass(site, key, fie
 
 
 @pytest.mark.parametrize("key", ["restore", "rollback"])
-@pytest.mark.parametrize("field", ["ledger_digest", "orders_digest", "funds_digest"])
+@pytest.mark.parametrize("field", ["ledger_digest", "orders_digest", "funds_digest", "controls_digest",
+                                   "strategies_digest", "sealed_controls_digest"])
 def test_unmodified_counts_are_not_enough(site, key, field):
     item = site["checks"][key]
-    item["observation"]["snapshots"][1]["inventory"][field] = "a" * 64
+    item["observation"]["snapshots"][1]["inventory"][field] = "c" * 64
     ok, measured, _ = recovery_proof.check_proof(item, site, key)
     assert not ok and "missing_entries" not in measured
-    assert measured[field.replace("_digest", "_changed")] == 1
+    assert measured[field.removeprefix("sealed_").replace("_digest", "_changed")] == 1
+
+
+def test_only_restore_applies_the_seal_and_only_to_the_expected_source(site):
+    item = site["checks"]["restore"]
+    source, restored = item["observation"]["snapshots"]
+    source["inventory"]["controls_digest"] = "e" * 64
+    assert recovery_proof.check_proof(item, site, "restore")[0]
+    restored["inventory"]["controls_digest"] = "e" * 64
+    assert not recovery_proof.check_proof(item, site, "restore")[0]
+    item = site["checks"]["rollback"]
+    item["observation"]["snapshots"][0]["inventory"]["controls_digest"] = "e" * 64
+    assert not recovery_proof.check_proof(item, site, "rollback")[0]
 
 
 def test_lost_rows_reveal_a_deficit_without_certifying_an_unverified_gap(site):
@@ -193,14 +207,73 @@ async def test_local_restore_holds_remain_blocking_without_contacting_a_venue(
     assert observed.unresolved == 3
 
 
-async def test_actual_schema_roundtrip_preserves_frozen_inventory(venue, exchange_database_url, monkeypatch):
+async def test_inventory_checks_local_limits_and_strategy_state_independently(
+    venue, exchange_database_url, monkeypatch,
+):
+    from test_exchange_strategy_versions import candidate, shadow, start
+
+    db = await _pin(venue, exchange_database_url, monkeypatch)
+    path = await start(venue)
+    await candidate(venue, path)
+    await shadow(venue, path)
+    async with db.engine.begin() as conn:
+        await conn.execute(text("""
+            INSERT INTO exchange_discipline(user_id,version,max_loss,cooldown_until)
+            SELECT user_id,1,50,1234 FROM exchange_wallets
+        """))
+    before = (await recovery_probe.snapshot()).inventory
+    for change in ("UPDATE exchange_discipline SET max_loss=NULL",
+                   "UPDATE exchange_discipline SET cooldown_until=NULL",
+                   "UPDATE exchange_strategy_versions SET created_at=created_at+1",
+                   "UPDATE exchange_strategy_decisions SET bar_end=bar_end+1",
+                   "UPDATE exchange_strategy_actions SET at=at+1"):
+        async with db.engine.begin() as conn:
+            assert (await conn.execute(text(change))).rowcount
+        after = (await recovery_probe.snapshot()).inventory
+        assert before.funds_digest == after.funds_digest
+        assert before.ledger_digest == after.ledger_digest and before.orders_digest == after.orders_digest
+        if "discipline" in change:
+            assert before.controls_digest != after.controls_digest
+        else:
+            assert before.strategies_digest != after.strategies_digest
+        before = after
+
+
+async def test_inventory_distinguishes_expected_restore_revocation_from_control_drift(
+    venue, exchange_database_url, monkeypatch,
+):
+    db = await _pin(venue, exchange_database_url, monkeypatch)
+    async with db.engine.begin() as conn:
+        await conn.execute(text("""
+            INSERT INTO exchange_venue_controls(owner,binding,permit,keys_version,keys_checked_at,epoch,halted)
+            SELECT user_id,'synthetic','prior','prior',1,gen_random_uuid(),false FROM exchange_wallets
+        """))
+        await conn.execute(text("""
+            INSERT INTO exchange_venue_plans(id,owner,binding,source_id,epoch,kind,symbol,status,budget,used,cursor)
+            SELECT gen_random_uuid(),owner,binding,gen_random_uuid(),epoch,'spot','BTCUSDT','active',50,0,0
+            FROM exchange_venue_controls
+        """))
+    before = (await recovery_probe.snapshot()).inventory
+    assert before.sealed_controls_digest != before.controls_digest
+    async with db.engine.begin() as conn:
+        await conn.execute(text("UPDATE exchange_venue_controls SET permit=NULL, keys_version=NULL, keys_checked_at=NULL"))
+        await conn.execute(text("UPDATE exchange_venue_plans SET status='paused'"))
+    restored = (await recovery_probe.snapshot()).inventory
+    assert before.sealed_controls_digest == restored.controls_digest == restored.sealed_controls_digest
+    async with db.engine.begin() as conn:
+        await conn.execute(text("UPDATE exchange_venue_plans SET cursor=1"))
+    assert (await recovery_probe.snapshot()).inventory.controls_digest != restored.controls_digest
+
+
+@pytest.mark.parametrize("previous", recovery_proof.SUPPORTED[:-1])
+async def test_actual_schema_roundtrip_preserves_frozen_inventory(venue, exchange_database_url, monkeypatch, previous):
     db = await _pin(venue, exchange_database_url, monkeypatch)
     captures = []
     for old in (True, False, True, False):
         monkeypatch.setenv("FD_EXCHANGE_RELEASE", ("a" if old else "b") * 40)
         async with db.engine.begin() as conn:
             if old:
-                await migrate.rollback(conn, "local_synthetic", migrate.ROLLBACK_TARGETS[-1])
+                await migrate.rollback(conn, "local_synthetic", previous)
             else:
                 await migrate.migrate(conn, "local_synthetic")
         captures.append(await recovery_probe.snapshot())

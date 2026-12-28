@@ -5,7 +5,7 @@ import logging
 from decimal import Decimal
 
 import httpx
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 
 from ..errors import APIError
 from ..marketdata.provider import Quote
@@ -169,6 +169,27 @@ class RecordedTape:
         ).order_by(RecordedQuote.at))
         return [unpack(symbol, row.at, row.data, True) for row in rows
                 if replayable(symbol, row.at, row.data)]
+
+    async def replay_pages(self, session, bounds, now, size):
+        """Read a single snapshot with a server cursor. Never split a publication tick."""
+        query = select(RecordedQuote.symbol, RecordedQuote.at, RecordedQuote.data).where(or_(*(
+            (RecordedQuote.symbol == symbol) & (RecordedQuote.at > after) & (RecordedQuote.at <= until)
+            for symbol, (after, until) in bounds.items()
+        ))).order_by(RecordedQuote.at, RecordedQuote.symbol)
+        rows = await session.stream(query.execution_options(yield_per=size))
+        frames, count, previous = {}, 0, None
+        try:
+            async for symbol, at, data in rows:
+                if count >= size and at != previous:
+                    yield previous, frames
+                    frames, count = {}, 0
+                if replayable(symbol, at, data):
+                    frames.setdefault(symbol, []).append(unpack(symbol, at, data, True))
+                    count += 1
+                previous = at
+            yield now, frames
+        finally:
+            await rows.close()
 
     def _summary(self, pair, now: int):
         symbol = pair.symbol

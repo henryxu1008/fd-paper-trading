@@ -1,11 +1,13 @@
-import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { IconArrowRight, IconRestore } from "@tabler/icons-react";
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useNavigationType, useSearchParams } from "react-router-dom";
+import { IconAdjustmentsHorizontal, IconArrowRight, IconChevronDown, IconRestore } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { CsvButton } from "./CsvButton";
 import { useExchange } from "./data";
 import { OrderViews } from "./OrderViews";
+import { orderText } from "./locales/orderCenter";
+import { useMedia } from "./useMedia";
 import { amount, pairName, tone, utc } from "./format";
 import { productLabel, useT } from "./language";
 import type { Portfolio } from "./types";
@@ -42,15 +44,21 @@ export function TradeReport({ report, wallet, children }: {
   const t = useT();
   const { snapshot } = useExchange();
   const [search, setSearch] = useSearchParams();
-  // Router transitions can defer the render past the next filter change.
-  // Compose rapid edits with the last requested URL, and follow back/forward.
-  const latest = useRef(search);
-  useLayoutEffect(() => { latest.current = search; }, [search]);
+  // With deferred routing, an earlier replace can commit between two edits.
+  // Only retire the draft when its own URL lands, or on back/forward or push.
+  const navigation = useNavigationType();
+  const pending = useRef<URLSearchParams>();
+  useLayoutEffect(() => {
+    if (navigation !== "REPLACE" || pending.current?.toString() === search.toString()) pending.current = undefined;
+  }, [navigation, search]);
   function apply(next: URLSearchParams) {
-    latest.current = next;
+    pending.current = next;
     setSearch(next, { replace: true });
   }
   const orders = report === "orders";
+  const narrow = useMedia("(max-width: 700px)");
+  const [expanded, setExpanded] = useState(false);
+  const compact = orders && narrow;
   const titles = { orders: t("订单中心", "Order center"), review: t("交易复盘", "Trade review") };
   const other = orders ? "review" : "orders";
   const today = dateLabel(wallet.time);
@@ -60,9 +68,14 @@ export function TradeReport({ report, wallet, children }: {
   const symbol = search.get("symbol") ?? "";
   const product = search.get("product") ?? "";
   const status = search.get("status") ?? "";
+  const sources = new Map([
+    ["manual", t("自主交易", "Manual trades")], ["copy", t("自动跟单", "Auto copy")],
+    ["strategy", t("个人策略", "Personal strategy")], ["bot", t("交易机器人", "Trading bots")],
+    ["trader", t("社区跟单", "Community copy")],
+  ]);
   const common = new URLSearchParams();
   if (/^[A-Z]{5,12}$/.test(symbol)) common.set("symbol", symbol);
-  if (["manual", "copy", "strategy", "trader", "bot"].includes(source)) common.set("source", source);
+  if (sources.has(source)) common.set("source", source);
   if (Object.hasOwn(productLabel, product)) common.set("product", product);
   const journal = new URLSearchParams(common);
   journal.delete("source");
@@ -81,7 +94,7 @@ export function TradeReport({ report, wallet, children }: {
     : !orders && from != null && until != null && until - from > 366 * day
       ? t("复盘区间最长为 366 天。", "Select up to 366 days for review.") : "";
   const update = (field: string, value: string) => {
-    const next = new URLSearchParams(latest.current);
+    const next = new URLSearchParams(pending.current ?? search);
     if (value || (!orders && (field === "start" || field === "end"))) next.set(field, value);
     else next.delete(field);
     apply(next);
@@ -97,7 +110,16 @@ export function TradeReport({ report, wallet, children }: {
       </div>
     </header>
     {orders && <OrderViews local symbol={common.get("symbol") ?? undefined} />}
-    <div className="panel report-controls">
+    {compact && <button type="button" className="outline report-expand" aria-expanded={expanded} aria-controls="report-controls"
+      onClick={() => setExpanded(open => !open)}>
+      <IconAdjustmentsHorizontal size={16} />{orderText(t)("filters")}
+      <span>{[common.get("symbol"), common.has("product") && t(...productLabel[product as keyof typeof productLabel]),
+        sources.get(source), params.status && t(...statusLabel[params.status as keyof typeof statusLabel]),
+        start && t("开始日期 (UTC)", "Start date (UTC)") + " " + start,
+        end && t("结束日期 (UTC)", "End date (UTC)") + " " + end].filter(Boolean).join(" · ")}</span>
+      <IconChevronDown size={16} />
+    </button>}
+    <div id="report-controls" className="panel report-controls" hidden={compact && !expanded}>
       <div className="report-filters">
         <label>{t("交易对筛选", "Market filter")}
           <select value={common.get("symbol") ?? ""} onChange={e => update("symbol", e.target.value)}>
@@ -114,11 +136,7 @@ export function TradeReport({ report, wallet, children }: {
         <label>{t("订单来源", "Order source")}
           <select value={common.get("source") ?? ""} onChange={e => update("source", e.target.value)}>
             <option value="">{t("全部来源", "All sources")}</option>
-            <option value="manual">{t("自主交易", "Manual trades")}</option>
-            <option value="copy">{t("自动跟单", "Auto copy")}</option>
-            <option value="strategy">{t("个人策略", "Personal strategy")}</option>
-            <option value="bot">{t("交易机器人", "Trading bots")}</option>
-            <option value="trader">{t("社区跟单", "Community copy")}</option>
+            {Array.from(sources, ([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
         {orders && <label>{t("订单状态", "Order status")}
@@ -143,8 +161,8 @@ export function TradeReport({ report, wallet, children }: {
           {t("重置筛选", "Reset filters")}</button>
         {!error && <CsvButton key={key} report={report} params={params} />}
       </div>
-      {error && <p role="alert" className="down">{error}</p>}
     </div>
+    {error && <p role="alert" className="down">{error}</p>}
     {!error && <Fragment key={key}>{children(params)}</Fragment>}
   </div>;
 }

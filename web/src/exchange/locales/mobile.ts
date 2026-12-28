@@ -24,6 +24,7 @@ const messages = {
   confirm: ["确认模拟下单", "Confirm practice order"],
   expired: ["预览已失效，请关闭并重新核对。", "Preview expired. Close and review again."],
   estimate: ["以提交时的模拟盘口为准，成交价可能变化。", "Fills use the simulated book at submission. Prices may change."],
+  protective: ["冻结持仓等待触发，触发后按当时盘口撮合，到账金额取决于实际成交。", "Holdings are reserved until triggered. Proceeds depend on fills against the book at that time."],
   quote: ["报价时点", "Quote time"],
   terms: ["订单条件", "Order terms"],
   notify: ["设备通知", "Device notifications"],
@@ -57,6 +58,9 @@ const messages = {
 export const mobileText = (t: Translate) => (key: keyof typeof messages) => t(...messages[key]);
 
 export const mobileJa = {
+  "冻结持仓等待触发，触发后按当时盘口撮合，到账金额取决于实际成交。": "条件成立まで保有数量を拘束します。受取額は発動時の板と実際の約定により決まります。",
+  "等待触发": "発動待ち",
+  "提交时到账": "注文時の受取額",
   "发送测试通知": "テスト通知を送信",
   "已提交给系统，请在通知栏核对。": "システムに送信しました。通知欄を確認してください。",
   "通知未提交，请检查系统和应用通知权限。": "通知を送信できません。システムとアプリの通知権限を確認してください。",

@@ -1,4 +1,4 @@
-# V7.5 现场验收和运行手册
+# V7.5.2 现场验收和运行手册
 
 适用于由运维人员管理的本机练习实例。合入代码、运行 CI、通过现场检查均不会启用交易所或解除账户恢复限制。交易所联调继续暂停。本次仓库验收只用合成行情、临时 PostgreSQL、浏览器与 Android 模拟器。目标环境容量、持续运行、异机恢复和真机结果等现场项目仍待核验。
 
@@ -6,7 +6,17 @@
 
 1. 按[离线发布验收](./release-workbench.md)先完成依赖检查、恢复和相邻版本往返。部署前保留候选版本、旧版本、校验过的备份和恢复材料，确认停单与回退负责人。V6.3 会忽略新版通知偏好。回退前先关闭设备提醒，重新升级后核对设置再打开。
 2. 在静态目录和仓库之外复制[私有验收模板](./acceptance.example.json)。限制写权限并对每次修订单独留档。绑定已通过 `ops_cli status` 核对的工作区 UUID `FD_EXCHANGE_WORKSPACE_ID`、实际部署代号 `FD_EXCHANGE_TARGET`、部署代码的 40 位小写 Git SHA `FD_EXCHANGE_RELEASE` 和私有文件绝对路径 `FD_VENUE_EVIDENCE_FILE`。文件不超过 128 KiB。填写 `acceptance.target`、小写规范格式的 `workspace_id`、`release` 和实际 `source`。现场使用 `scope=target`。旧版 6.5 及更早表格、错库或过期证据须重新验收。
-3. 事先记录计划并发、请求率、P95、接管与回退时限、恢复时间目标（RTO）和允许的数据缺口（RPO）。每项填入测量值、完成时的 UTC 秒 `at`、处置结果、`passed` 以及非空的内部依据编号 `reference`。依据保留在受控目录，禁止记录密钥、账户、连接串和原始订单。系统校验字段、时间与一致性，现场人员负责核实原件和目标身份。
+3. 在采样前保存空白计划 `plan.json`，沿用 `version=7.5`。填写 `plan.approved_at`（批准的 UTC 秒，早于全部实测开始）、`plan.reference`（内部预审依据）、`plan.previous_release`（实际回退版本的 40 位小写提交号）和 `plan.peak_seconds`（30 至 3600）。在对应检查里填写峰值 `required_concurrency`、`required_rps`、`limit_ms`，接管、回退和停机的 `limit_ms`，恢复的 `rto_limit_ms` 和 `gap_limit_seconds`。保持所有实测记录为空，最终审批为 `hold`。
+4. 由负责预审的运维人员在核实计划后计算计划摘要。下例使用绝对路径 `$Evidence`，并假设已设置工作区、部署代号和构建号。将摘要作为独立部署配置 `FD_EXCHANGE_PLAN_DIGEST` 固定在采样 API 和审核环境。计划与原始记录保存在受控目录，禁止记录密钥、账户、连接串和原始订单。
+
+```powershell
+$env:FD_VENUE_EVIDENCE_FILE = Join-Path $Evidence "plan.json"
+$plan = uv run --locked python -m fd_paper_trading.paper_exchange.release_check --source local_synthetic --fingerprint plan
+if ($LASTEXITCODE -ne 0) { throw "请检查计划和部署配置" }
+$env:FD_EXCHANGE_PLAN_DIGEST = $plan
+```
+
+容量窗口在 API 启动时绑定计划摘要。无预审摘要仍可本地演练，无法通过现场验收。改变预算、回退版本、采样时长或部署身份须重新预审、更新配置并重启采样。旧版无计划的观测或无新控制摘要的恢复记录需要重测。摘要用于发现材料变更，实际人员身份、原件和时间真实性由独立审批流程确认。
 
 ## 2. 持续观测
 
@@ -34,6 +44,8 @@ API 进程和采样进程都要设置 `FD_EXCHANGE_WORKSPACE_ID`、`FD_EXCHANGE_
 | 回退和停机 | 先冻结新指令，核对在途请求，停消费与调度，再按[版本回退步骤](./operations-resilience.md#升级与发布回退)操作。按[版本往返指南](./recovery-probe.md)保留旧版、升级、回退、再升级四份核对记录。记录旧版重新可用耗时、回退错误和停机后的意外写入数，后两项须为零。 |
 | 移动设备 | 按[移动端清单](./mobile.md)分别记录真机和模拟器。真机项要求 `platform=physical`、实际重连、重复点按和通知测试均有样本，重复执行与未核对笔数都为零。模拟器项 `emulator` 单列，不能抵扣真机检查。 |
 
+接管、订单、资金、停机和真机五项人工记录各自填写独立批次 `batch_id`、独立原始依据 `reference`、实测开始和结束 UTC 秒 `started_at`、`finished_at`，再填写记录时间 `at`、处置、测量值及 `passed`。要求 `started_at < finished_at <= at`。首次无故障时 `retest_of` 为空数组。有模拟器结果时也填这些字段。模拟器和真机不得共用批次或依据，即使只填写了部分模拟器数据。
+
 ## 4. 故障处置、复测和发布检查
 
 发现持续告警、超预算、账务不一致或未决操作时，将 `review.disposition` 置为 `hold`，保留原证据。停止新增操作，核对主进程和数据库、处理队列及账本，必要时按[恢复手册](./operations-resilience.md)隔离、切换或回退。不要清表、重发原单或直接解除账户限制。
@@ -44,7 +56,22 @@ API 进程和采样进程都要设置 `FD_EXCHANGE_WORKSPACE_ID`、`FD_EXCHANGE_
 {"check":"restore","at":1800000000,"reference":"case-001","disposition":"open","resolved_at":null}
 ```
 
-`check` 对应检查项的键。归档原始记录后，按实际结果填写 `reconciled`、`recovered` 或 `rolled_back`，补充解决时间。受影响检查须在解决后复测，持续运行项须从解决后重新起算。运维人员在全部检查完成后填写 `review.at`、独立审批依据和 `approved`，保留签核版。存在未解决事项、缺少有效复测或人工复核时保持暂停。
+`check` 对应检查项的键。归档原始记录后，按实际结果填写 `reconciled`、`recovered` 或 `rolled_back`，补充解决时间。受影响检查须在解决后复测，持续运行项须从解决后重新起算。对于人工检查，处置记录还要保留失败批次和原始依据，示例如下。
+
+```json
+{"check":"device","at":1800000000,"reference":"case-002","disposition":"recovered","resolved_at":1800000600,"failed_batch_id":"phone-01","failed_reference":"log-01"}
+```
+
+新批次的 `started_at` 须晚于相关故障的最后解决时间。填写新批次、新原件编号，在 `retest_of` 中列出本项全部已解决的处置编号，例如 `["case-002"]`。重复使用原批次或原件会阻止通过，修改填表时间无效。
+
+独立复核人员完成全部核验后，填写 `review.at`、`review.reference` 和 `review.disposition=approved`，运行下列只读命令。将输出的 64 位摘要写入私有文件的 `review.evidence_digest` 字段。此摘要绑定整份验收内容（仅排除摘要字段本身），包括原始观测、人工记录、处置及复核时间和依据。任何改动都需要重新复核。审批命令只输出摘要，不会写入文件或替代人工决定。缺少有效复测或复核时保持暂停。
+
+```powershell
+$env:FD_VENUE_EVIDENCE_FILE = Join-Path $Evidence "acceptance.json"
+uv run --locked python -m fd_paper_trading.paper_exchange.release_check --source local_synthetic --fingerprint review
+```
+
+保存并归档带摘要的签核原件，再执行最终检查。
 
 ```powershell
 uv run --locked python -m fd_paper_trading.paper_exchange.release_check --source local_synthetic --report "$env:TEMP/fd-site-decision.json"
@@ -83,10 +110,10 @@ docker compose @Stack cp observer:/tmp/soak.json "$Evidence/soak.json"
 
 ### 生成未审批草稿
 
-将完整观测、容量、[恢复及版本往返](./recovery-probe.md)报告分别保存为 `soak.json`、`capacity.json`、`restore.json`、`cycle.json`。也可以手工将原件放在对应检查的 `observation` 字段里。下例从空白表生成私有草稿，自动带入实测数字，保留所有待核验状态。
+将完整观测、容量、[恢复及版本往返](./recovery-probe.md)报告分别保存为 `soak.json`、`capacity.json`、`restore.json`、`cycle.json`。也可以手工将原件放在对应检查的 `observation` 字段里。下例从第 1 节归档的计划生成私有草稿，自动带入实测数字，保留预算和所有待核验状态。
 
 ```powershell
-uv run --locked python -m fd_paper_trading.paper_exchange.site_bundle --source local_synthetic --template docs/paper-exchange/acceptance.example.json --folder "$Evidence" --draft "$Evidence/draft.json"
+uv run --locked python -m fd_paper_trading.paper_exchange.site_bundle --source local_synthetic --template "$Evidence/plan.json" --folder "$Evidence" --draft "$Evidence/acceptance.json"
 ```
 
 命令成功仅说明草稿已生成。逐项核对测量、预算和内部依据，补齐接管、停机、订单、资金及移动端结果，并带入历史处置记录。按第 4 节独立复核、留档并执行 `release_check`。需要复测时使用解决事件之后新开始的完整采集，修改表格日期不能替代重测。

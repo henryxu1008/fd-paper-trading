@@ -28,7 +28,7 @@ async def _store(session):
     return await queries(await session.connection())
 
 
-async def publish(state):
+async def publish(state, *, low_water=MAX_BACKLOG):
     """Fill available capacity within a time budget; keep worker transactions independent."""
     now = state.exchange_clock()
     deadline = monotonic() + PUBLISH_SECONDS
@@ -41,6 +41,8 @@ async def publish(state):
             if not await session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": WORKERS + 1}):
                 return 0
             depth = await session.scalar(text("SELECT count(*) FROM exchange_work.fd_pgqueuer"))
+            if depth >= low_water:
+                return 0
             capacity = MAX_BACKLOG - depth
             accepted = 0
             while capacity > 0 and (not accepted or monotonic() < deadline):

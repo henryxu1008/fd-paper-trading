@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from exchange_adjacent import adjacent_roundtrip
+from exchange_resilience import HISTORICAL, HISTORICAL_SCHEMA, REVIEW_BASE
 from exchange_resilience import (
     burst_and_failover, checkout_revision, elapsed, process_failover, rollback, unpack_previous,
 )
@@ -280,6 +281,8 @@ def drill(directory, previous_release=False, adjacent_release=False):
     if adjacent_release:
         report["release"] = revision
         report["adjacent"] = adjacent_roundtrip(directory / "adjacent")
+        report["review_base"] = adjacent_roundtrip(directory / "review-base", REVIEW_BASE)
+        report["historical"] = adjacent_roundtrip(directory / "historical", HISTORICAL, HISTORICAL_SCHEMA)
     box = Fernet(Fernet.generate_key())
     factor_key = Fernet.generate_key()
     file = directory / "recovery.fdbackup"

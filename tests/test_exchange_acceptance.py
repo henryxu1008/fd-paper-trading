@@ -6,7 +6,7 @@ import pytest
 
 from fd_paper_trading.paper_exchange import acceptance, access, release_check
 from fd_paper_trading.paper_exchange.health_codes import ALERTS
-from fd_paper_trading.paper_exchange import site_capacity
+from fd_paper_trading.paper_exchange import site_capacity, site_plan, site_review
 from test_exchange_recovery_probe import attach_proofs
 from test_exchange_venue_execution import PATH, account, configure, desk, venue
 
@@ -54,13 +54,20 @@ def evidence(monkeypatch, tmp_path, frozen_clock):
                      verified_samples=17281, identity_changes=0, peak_due=2, peak_unqueued=1, max_overdue_seconds=1),
         alert_samples=dict.fromkeys(ALERTS, 0), transitions=[], omitted=0,
     )
-    for item in records["checks"].values():
-        item.update(passed=True, at=NOW - 1, reference="private-file", extra="private-entry")
+    for key, item in records["checks"].items():
+        item.update(passed=True, at=NOW - 1, reference="private-file-" + key, extra="private-entry")
+        if key in site_review.MANUAL:
+            item.update(batch_id="private-batch-" + key, started_at=NOW - 5, finished_at=NOW - 2)
         if item.get("duration_ms") == 0:
             item["duration_ms"] = 100
         for metric in ("limit_ms", "rto_limit_ms"):
             if metric in item:
                 item[metric] = 200
+    records["plan"].update(approved_at=NOW - 86405, reference="private-plan", previous_release="8" * 40,
+                           peak_seconds=30)
+    monkeypatch.setenv("FD_EXCHANGE_PLAN_DIGEST", site_plan.plan_digest(records))
+    checks["peak"]["observation"]["deployment"] = site_capacity.binding(records)
+    records["review"]["evidence_digest"] = site_plan.review_digest(records)
     path = tmp_path / "evidence.json"
     monkeypatch.setenv("FD_VENUE_EVIDENCE_FILE", str(path))
     path.write_text(json.dumps(data), encoding="utf-8")
@@ -146,7 +153,7 @@ def test_emulator_and_legacy_flags_cannot_pass_physical_or_earn_operator_approva
     site["emulator"] = dict(site["checks"].pop("device"), platform="emulator")
     evidence["device"] = site["emulator"]
     result = acceptance.matrix(evidence, "public")
-    assert result["blockers"] == ["device"] and result["emulator"]["status"] == "passed"
+    assert result["blockers"] == ["device", "review"] and result["emulator"]["status"] == "passed"
     site["checks"]["device"] = dict(site["emulator"], platform="physical")
     for record in ({}, None, dict(site["review"], disposition="hold"), dict(site["review"], at=NOW - 3)):
         site["review"] = record
@@ -167,6 +174,7 @@ def test_incident_requires_disposition_retest_then_review(evidence):
     site["checks"]["restore"].update(missing_entries=0, recovered_entries=0)
     assert "retest" in acceptance.matrix(evidence, "public")["blockers"]
     incident.update(resolved_at=NOW - 10)
+    site["review"]["evidence_digest"] = site_plan.review_digest(site)
     result = acceptance.matrix(evidence, "public")
     assert result["complete"] and result["incidents"][0]["disposition"] == "reconciled"
     assert "private" not in json.dumps(result)
@@ -189,6 +197,144 @@ def test_release_check_is_redacted_fails_closed_and_never_overwrites(evidence, c
     assert release_check.main(["--source", "local_synthetic"]) == 2
     assert "private-" not in capsys.readouterr().out
 
+
+def _plan_file(evidence, tmp_path):
+    template = Path(__file__).parents[1] / "docs/paper-exchange/acceptance.example.json"
+    blank = json.loads(template.read_bytes())
+    site = evidence["acceptance"]
+    for key in ("workspace_id", "target", "source", "release", "plan"):
+        blank["acceptance"][key] = site[key]
+    for key, fields in site_plan.BUDGETS.items():
+        for field in fields:
+            blank["acceptance"]["checks"][key][field] = site["checks"][key][field]
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(blank), encoding="utf-8")
+    return path
+
+
+def test_private_plan_and_review_fingerprints_are_read_only(evidence, tmp_path, capsys, monkeypatch):
+    args = ["--source", "public", "--fingerprint"]
+    site = evidence["acceptance"]
+    template = _plan_file(evidence, tmp_path)
+    original = template.read_bytes()
+    with monkeypatch.context() as env:
+        env.setenv("FD_VENUE_EVIDENCE_FILE", str(template))
+        env.delenv("FD_EXCHANGE_PLAN_DIGEST")
+        assert release_check.main([*args, "plan"]) == 0
+        assert capsys.readouterr().out.strip() == site_plan.plan_digest(site)
+        assert release_check.main([*args, "review"]) == 2
+        assert "private-" not in capsys.readouterr().out and template.read_bytes() == original
+    assert release_check.main([*args, "plan"]) == 2
+    assert "private-" not in capsys.readouterr().out
+    digest = site["review"].pop("evidence_digest")
+    path = tmp_path / "evidence.json"
+    path.write_text(json.dumps(evidence), encoding="utf-8")
+    assert not acceptance.matrix(evidence, "public")["complete"]
+    assert release_check.main([*args, "review"]) == 0
+    assert capsys.readouterr().out.strip() == digest
+    assert json.loads(path.read_bytes()) == evidence
+
+
+@pytest.mark.parametrize(("key", "field", "value"), [
+    ("peak", "required_rps", 51), ("peak", "required_concurrency", 30), ("peak", "limit_ms", 500),
+    ("restore", "rto_limit_ms", 300), ("restore", "gap_limit_seconds", 5), ("rollback", "limit_ms", 300),
+    ("shutdown", "limit_ms", 301), ("failover", "limit_ms", 302),
+])
+def test_budget_edit_invalidates_the_existing_review_and_requires_new_sample(
+    evidence, key, field, value, monkeypatch,
+):
+    site = evidence["acceptance"]
+    site["checks"][key][field] = value
+    result = acceptance.matrix(evidence, "public")
+    assert set(result["blockers"]) == {"plan", "review"} and result["decision"] == "pending"
+    site["review"]["evidence_digest"] = site_plan.review_digest(site)
+    assert acceptance.matrix(evidence, "public")["blockers"] == ["plan"]
+    monkeypatch.setenv("FD_EXCHANGE_PLAN_DIGEST", site_plan.plan_digest(site))
+    assert "peak" in acceptance.matrix(evidence, "public")["blockers"]
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("approved_at", NOW - 15), ("previous_release", "b" * 40), ("peak_seconds", 31),
+])
+def test_even_a_matching_plan_pin_requires_prior_approval_duration_and_old_build(
+    evidence, field, value, monkeypatch,
+):
+    site = evidence["acceptance"]
+    site["plan"][field] = value
+    monkeypatch.setenv("FD_EXCHANGE_PLAN_DIGEST", site_plan.plan_digest(site))
+    site["checks"]["peak"]["observation"]["deployment"] = site_capacity.binding(site)
+    site["review"]["evidence_digest"] = site_plan.review_digest(site)
+    assert acceptance.matrix(evidence, "public")["blockers"] == ["plan"]
+
+
+def test_same_time_and_percentile_cannot_preserve_an_approval_for_other_evidence(evidence, monkeypatch):
+    site = evidence["acceptance"]
+    counts = site["checks"]["peak"]["observation"]["counts"]
+    counts[site_capacity.BOUNDS.index(150)] -= 1
+    counts[0] += 1
+    report = acceptance.matrix(evidence, "public")
+    assert report["blockers"] == ["review"] and report["decision"] == "pending"
+    site["review"]["evidence_digest"] = site_plan.review_digest(site)
+    assert acceptance.matrix(evidence, "public")["complete"]
+    monkeypatch.delenv("FD_EXCHANGE_PLAN_DIGEST")
+    assert "plan" in acceptance.matrix(evidence, "public")["blockers"]
+
+
+def test_display_actual_run_end_and_require_review_after_the_form_was_recorded(evidence):
+    site = evidence["acceptance"]
+    result = acceptance.matrix(evidence, "public")
+    assert all(row["measured_at"] == NOW - 2 and row["recorded_at"] == NOW - 1 for row in result["checks"])
+    site["review"]["at"] = NOW - 2
+    site["review"]["evidence_digest"] = site_plan.review_digest(site)
+    assert acceptance.matrix(evidence, "public")["blockers"] == ["review"]
+
+
+@pytest.mark.parametrize("key", sorted(site_review.MANUAL))
+def test_manual_retest_needs_a_new_run_after_resolution_and_a_link(evidence, key):
+    site = evidence["acceptance"]
+    row = site["checks"][key]
+    case = dict(check=key, reference="private-case", at=NOW - 30, disposition="recovered", resolved_at=NOW - 15,
+                failed_batch_id=row["batch_id"], failed_reference=row["reference"])
+    site["incidents"] = [case]
+    row.update(started_at=NOW - 60, finished_at=NOW - 31, at=NOW)
+    assert "retest" in acceptance.matrix(evidence, "public")["blockers"]
+    row.update(retest_of=[case["reference"]], started_at=NOW - 10, finished_at=NOW - 2)
+    assert "retest" in acceptance.matrix(evidence, "public")["blockers"]
+    row["batch_id"] = "private-new"
+    assert "retest" in acceptance.matrix(evidence, "public")["blockers"]
+    row.update(reference="private-new-reference", started_at=case["resolved_at"])
+    assert "retest" in acceptance.matrix(evidence, "public")["blockers"]
+    row.update(started_at=NOW - 10, retest_of=[])
+    assert "retest" in acceptance.matrix(evidence, "public")["blockers"]
+    row["retest_of"] = [case["reference"]]
+    assert acceptance.matrix(evidence, "public")["blockers"] == ["review"]
+    site["review"]["evidence_digest"] = site_plan.review_digest(site)
+    result = acceptance.matrix(evidence, "public")
+    assert result["complete"] and "private" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("field", ["reference", "batch_id"])
+def test_physical_and_emulator_cannot_share_a_batch_or_original(evidence, field):
+    site = evidence["acceptance"]
+    device = site["checks"]["device"]
+    emulator = site["emulator"] = dict(device, platform="emulator", batch_id="other", reference="other-ref")
+    site["review"]["evidence_digest"] = site_plan.review_digest(site)
+    assert acceptance.matrix(evidence, "public")["complete"]
+    emulator[field] = " " + device[field].upper()
+    site["review"]["evidence_digest"] = site_plan.review_digest(site)
+    assert acceptance.matrix(evidence, "public")["blockers"] == ["batch"]
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("batch_id", ""), ("finished_at", None), ("started_at", NOW - 2), ("finished_at", NOW),
+    ("started_at", False), ("retest_of", [{}]),
+])
+def test_invalid_manual_batch_is_blocked(evidence, field, value):
+    row = evidence["acceptance"]["checks"]["orders"]
+    row[field] = value
+    assert "orders" in acceptance.matrix(evidence, "public")["blockers"]
+
+
 def test_assemble_recomputes_measurements_without_approving_a_release(evidence, monkeypatch, tmp_path, capsys):
     from fd_paper_trading.paper_exchange import site_bundle
 
@@ -196,7 +342,7 @@ def test_assemble_recomputes_measurements_without_approving_a_release(evidence, 
     checks = evidence["acceptance"]["checks"]
     for key, name in site_bundle.FILES.items():
         (tmp_path / name).write_text(json.dumps(checks[key]["observation"]), encoding="utf-8")
-    template = Path(__file__).parents[1] / "docs/paper-exchange/acceptance.example.json"
+    template = _plan_file(evidence, tmp_path)
     output = tmp_path / "draft.json"
     args = ["--source", "public", "--template", str(template), "--folder", str(tmp_path), "--draft", str(output)]
     assert site_bundle.main(args) == 0

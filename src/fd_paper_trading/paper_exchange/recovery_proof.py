@@ -5,6 +5,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .venue_revisions import HEAD, ROLLBACK_TARGETS
 
+# Downgrades to 6.5.1 and above preserve the workspace identity.
+SUPPORTED = (*ROLLBACK_TARGETS[ROLLBACK_TARGETS.index("venue_651_operations"):], HEAD)
+
 Count = Annotated[int, Field(ge=0, le=10**12)]
 Millis = Annotated[int, Field(gt=0, le=10**15)]
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -21,6 +24,9 @@ class Inventory(Record):
     ledger_digest: Digest
     funds_digest: Digest
     orders_digest: Digest
+    controls_digest: Digest
+    sealed_controls_digest: Digest
+    strategies_digest: Digest
 
 
 class Snapshot(Record):
@@ -63,12 +69,19 @@ class Observation(Record):
         measured = dict(started_at=first.started_ms // 1000, wallets=counts.wallets, entries=counts.entries,
                         orders=counts.orders, unresolved=max(row.unresolved for row in rows),
                         failures=max(row.failures for row in rows))
-        for name in ("ledger", "funds", "orders"):
-            digests = {getattr(row.inventory, name + "_digest") for row in rows}
+        inventories = [row.inventory for row in rows]
+        if self.operation == "restore":
+            # The destination must actually have revoked grants and paused active
+            # plans. Never normalize its raw state or a missed seal would pass.
+            inventories[0] = first.inventory.model_copy(update={"controls_digest": first.inventory.sealed_controls_digest})
+        for name in ("ledger", "funds", "orders", "controls", "strategies"):
+            digests = {getattr(row, name + "_digest") for row in inventories}
             measured[name + "_changed"] = int(len(digests) > 1)
+        if any(row.sealed_controls_digest != counts.sealed_controls_digest for row in inventories):
+            measured["controls_changed"] = 1
         clean = (min(counts.wallets, counts.orders, counts.entries) > 0
                  and not measured["failures"] and not measured["unresolved"]
-                 and all(row.inventory == counts for row in rows))
+                 and all(row == counts for row in inventories))
         if self.operation == "restore":
             if (len(rows) != 2 or first.release != last.release or first.revision != last.revision
                     or not self.backup_ms or not self.failure_ms
@@ -87,7 +100,7 @@ class Observation(Record):
             if len(rows) != 4 or self.backup_ms is not None or self.failure_ms is not None:
                 raise ValueError("Expected the full upgrade/rollback/upgrade cycle")
             old, new, back, again = rows
-            if (old.revision not in (HEAD, ROLLBACK_TARGETS[-1])
+            if (old.revision not in SUPPORTED
                     or old.release == new.release or old.release != back.release or new.release != again.release
                     or old.revision != back.revision or new.revision != again.revision
                     or any((row.host, row.cluster) != (old.host, old.cluster) for row in rows)):

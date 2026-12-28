@@ -1,0 +1,12 @@
+[
+  { "side": "LONG", "price": "49999", "limit": "50000", "size": "1", "depth": 1,
+    "basis": "50000", "leverage": 100, "rate": "0.005", "liquidation": "49747.74874372" },
+  { "side": "LONG", "price": "49999", "limit": "50001", "size": "1", "depth": 1,
+    "basis": "50001", "leverage": 50, "rate": "0.01", "liquidation": "49493.95959596" },
+  { "side": "SHORT", "price": "50001", "limit": "49999", "size": "1", "depth": 1,
+    "basis": "50001", "leverage": 50, "rate": "0.01", "liquidation": "50496.05940594" },
+  { "side": "LONG", "price": "49999", "limit": "50001", "size": "5", "depth": 3,
+    "basis": "250005", "leverage": 20, "rate": "0.025", "liquidation": "48716.97435897" },
+  { "side": "SHORT", "price": "50001", "limit": "49999", "size": "5", "depth": 3,
+    "basis": "250001", "leverage": 20, "rate": "0.025", "liquidation": "51220.53658537" }
+]

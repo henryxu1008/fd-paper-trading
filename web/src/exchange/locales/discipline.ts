@@ -4,6 +4,7 @@ export const disciplineErrors = {
   discipline_cooldown: ["冷静期内暂停新增风险。","New exposure is paused during cooling-off."],
   discipline_orders: ["今日新增风险指令已达上限。","Daily command limit reached."],
   discipline_loss: ["今日已达净亏损上限。","Daily net loss limit reached."],
+  discipline_evidence_gap: ["今日结算记录不完整，无法核算限损。暂停新增风险，仍可撤单和减仓。","Incomplete settlements prevent loss checks. New exposure is paused. You can still cancel and reduce positions."],
   discipline_conflict: ["设置已变化，请关闭并核对最新限额。","Settings changed. Close and review the latest limits."],
 } as const;
 
@@ -15,6 +16,7 @@ const messages = {
   updated: ["数据时间","As of"],
   resets: ["下次日切","Next reset"],
   rules: ["每日限额","Daily limits"],
+  missing: ["结算记录不完整","Incomplete settlements"],
   edit: ["调整限额","Edit limits"],
   save: ["保存限额","Save limits"],
   done: ["已修改交易限额","Trading limits changed"],
@@ -48,6 +50,8 @@ const messages = {
 
 export const disciplineText = (t: Translate) => (key: keyof typeof messages) => t(messages[key][0], messages[key][1]);
 export const disciplineJa = {
+  "今日结算记录不完整，无法核算限损。暂停新增风险，仍可撤单和减仓。": "本日の決済記録が不完全で損失上限を確認できません。新規取引は停止中です。注文取消とポジション縮小は可能です。",
+  "结算记录不完整": "決済記録が不完全です",
   "交易纪律": "取引ルール",
   "允许新增风险": "新規リスクを許可",
   "暂停新增风险": "新規リスクを停止中",

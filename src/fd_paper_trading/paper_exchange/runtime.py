@@ -57,7 +57,8 @@ class Runtime:
         self.app = app
         self.state = app.state
         self.metrics = app.state.telemetry
-        self.cycles = {"settlement": Cycle(self.state.exchange_tape.tick), "accounting": Cycle(10),
+        self.cycles = {"settlement": Cycle(self.state.exchange_tape.tick), "accounting": Cycle(2),
+                       "queue_retention": Cycle(10),
                        "webhooks": Cycle(2), "supervision": Cycle(5)}
         if vault.enabled():
             expected = "public" if self.state.public_quotes else "practice"
@@ -223,10 +224,9 @@ class Runtime:
                 self._lost(connection)
                 connection.terminate()
                 raise
-            if self.cycles[name].runs % 60 == 0:
-                async with state.db.session_factory.begin() as db:
-                    await supervision.prune(db)
             return 1, 0
+        if name == "queue_retention":
+            return await supervision.maintain(state), 0
         if name == "credentials":
             return await vault.refresh(state.public_quotes)
         if name == "demo_cleanup":

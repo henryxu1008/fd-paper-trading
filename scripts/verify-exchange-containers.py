@@ -19,7 +19,7 @@ def local_env():
     # An ephemeral port bound on a remote daemon is not our local test service.
     env = dict(os.environ, EXCHANGE_HTTP_PORT="0", EXCHANGE_QUOTE_SOURCE="synthetic", COMPOSE_DISABLE_ENV_FILE="1",
                FD_EXCHANGE_TARGET="compose-check", FD_EXCHANGE_RELEASE="a" * 40,
-               FD_EXCHANGE_WORKSPACE_ID="", FD_EXCHANGE_PEAK_SECONDS="")
+               FD_EXCHANGE_WORKSPACE_ID="", FD_EXCHANGE_PLAN_DIGEST="", FD_EXCHANGE_PEAK_SECONDS="")
     host = env.get("DOCKER_HOST") if not env.get("DOCKER_CONTEXT") else None
     if not host:
         host = subprocess.check_output(

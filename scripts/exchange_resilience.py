@@ -16,8 +16,11 @@ from zipfile import ZipFile
 import httpx
 
 BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
-ADJACENT = "10a474d3c18ac17b4adfda2793372878d72a6098"  # V6.3
-ADJACENT_SCHEMA = "venue_58_history"
+ADJACENT = "40d478bb045bef8f16de7e50d53c176cc4d3596f"  # V7.5
+REVIEW_BASE = "3e1e4010b0807993f3f259adf5032ace63df50ea"  # V7.3
+ADJACENT_SCHEMA = "venue_70_spaces"
+HISTORICAL = "10a474d3c18ac17b4adfda2793372878d72a6098"  # V6.3
+HISTORICAL_SCHEMA = "venue_58_history"
 VENUE = "local_synthetic"
 TICK = 1797840082
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,7 +53,7 @@ def checkout_revision():
             return subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
 
         revision = head()
-        if revision in (BASELINE, ADJACENT):
+        if revision in (BASELINE, ADJACENT, REVIEW_BASE, HISTORICAL):
             raise CheckoutError("candidate_matches_previous_release")
         diff = subprocess.run(["git", "diff", "--quiet", "--ignore-cr-at-eol", revision, "--", *RELEASE_INPUTS],
                               cwd=ROOT)
@@ -264,7 +267,7 @@ async def _revision(url, downgrade):
 
 def unpack_previous(directory, revision=BASELINE):
     # Prepare immutable code before touching the disposable environment.
-    if revision not in (BASELINE, ADJACENT):
+    if revision not in (BASELINE, ADJACENT, REVIEW_BASE, HISTORICAL):
         raise ValueError("Release probe requires an explicitly pinned source revision")
     directory.mkdir(exist_ok=True)
     archive = directory / "release.zip"

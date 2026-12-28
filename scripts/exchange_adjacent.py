@@ -21,7 +21,7 @@ PHASES = (("seed", 3, 1), ("upgrade", 4, 2), ("rollback", 5, 1), ("reupgrade", 5
 API = "/api/v1/exchange"
 
 
-async def _downgrade(url):
+async def _downgrade(url, schema):
     from fd_paper_trading.paper_exchange import migrate
     from fd_paper_trading.persistence.base import create_database
 
@@ -30,8 +30,8 @@ async def _downgrade(url):
         async with db.engine.begin() as conn:
             if await migrate.current(conn) != migrate.HEAD:
                 raise RuntimeError("Candidate did not reach the current schema")
-            await migrate.rehearse(conn, VENUE, ADJACENT_SCHEMA)
-            await migrate.rollback(conn, VENUE, ADJACENT_SCHEMA)
+            await migrate.rehearse(conn, VENUE, schema)
+            await migrate.rollback(conn, VENUE, schema)
     finally:
         await db.engine.dispose()
 
@@ -60,12 +60,12 @@ def _checkpoint(sandbox, previous, schema, entries):
     return snapshot
 
 
-def adjacent_roundtrip(directory):
+def adjacent_roundtrip(directory, revision=ADJACENT, prior_schema=ADJACENT_SCHEMA):
     from cryptography.fernet import Fernet
     from fd_paper_trading.paper_exchange import migrate
     from fd_paper_trading.paper_exchange.database_backup import isolated
 
-    unpack_previous(directory, ADJACENT)
+    unpack_previous(directory, revision)
     times = {}
     with isolated(VENUE) as (sandbox, url):
         # Only this new database is passed to the workers. Release credentials
@@ -75,15 +75,15 @@ def adjacent_roundtrip(directory):
                      requests=[str(uuid4()) for _ in range(4)])
         previous = None
         for phase, entries, pending in PHASES:
-            schema = ADJACENT_SCHEMA if phase in ("seed", "rollback") else migrate.HEAD
+            schema = prior_schema if phase in ("seed", "rollback") else migrate.HEAD
             start = perf_counter()
-            if phase == "rollback":
-                asyncio.run(_downgrade(url))
+            if phase == "rollback" and prior_schema != migrate.HEAD:
+                asyncio.run(_downgrade(url, prior_schema))
             payload = dict(setup, phase=phase, schema=schema, entries=entries, pending=pending)
             run_probe(__file__, directory, payload, f"Adjacent release {phase}")
             previous = _checkpoint(sandbox, previous, schema, entries)
             times[phase + "_ms"] = elapsed(start)
-    return dict(previous=ADJACENT, previous_schema=ADJACENT_SCHEMA, current_schema=migrate.HEAD,
+    return dict(previous=revision, previous_schema=prior_schema, current_schema=migrate.HEAD,
                 ledger_checks=len(PHASES), entries=len(previous["entries"]), disposition="verified", **times)
 
 
@@ -110,7 +110,7 @@ async def _orders(client, phase, requests):
 
 
 async def _check_mobile(client, phase, requests):
-    # Verify the original V6.3 command after the upgrade without sending a POST.
+    # Verify the original command after the upgrade without sending a POST.
     response = await client.get(API + "/commands/" + requests[0])
     receipt = response.raise_for_status().json()
     result = receipt.get("result") or {}
@@ -142,7 +142,7 @@ async def _worker(phase, url, key, account, requests, schema, entries, pending):
             (await client.post("/api/v1/auth/register", json=account)).raise_for_status()
         client.headers.update(await login(client, account))
         await _orders(client, phase, requests)
-        if not prior:
+        if not prior or (phase == "rollback" and schema == ADJACENT_SCHEMA):
             await _check_mobile(client, phase, requests)
         params = dict(symbol="BTCUSDT", timeframe="1d", start="2025-01-02", end="2025-01-02",
                       cached_only=phase != "seed")

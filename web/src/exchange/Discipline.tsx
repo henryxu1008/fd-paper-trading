@@ -94,13 +94,13 @@ function Change({ user, operation, close, saved }: {
 }
 
 function Meter({ label, used, max, unit = "" }: {
-  label: string; used: number; max: number | null; unit?: string;
+  label: string; used: number | null; max: number | null; unit?: string;
 }) {
   const w = disciplineText(useT());
   return <div className="quota-meter">
     <span>{label}</span>
-    <div><strong>{amount(used)}</strong> / {max === null ? w("unlimited") : amount(max)} {unit}</div>
-    {max !== null && <progress aria-label={label} className={used >= max ? "reached" : ""}
+    <div><strong>{used === null ? "—" : amount(used)}</strong> / {max === null ? w("unlimited") : amount(max)} {unit}</div>
+    {max !== null && used !== null && <progress aria-label={label} className={used >= max ? "reached" : ""}
       max={max} value={Math.min(used, max)} />}
   </div>;
 }
@@ -145,11 +145,12 @@ function Dashboard({ user }: { user: User }) {
         <h2><IconShieldCheck />{w("rules")}</h2>
         <div className="discipline-meters">
           <Meter label={w("count")} used={d.orders} max={d.max_orders} />
-          <Meter label={w("loss")} used={Math.max(0, -Number(d.realized_pnl))}
+          <Meter label={w("loss")} used={d.realized_pnl === null ? null : Math.max(0, -Number(d.realized_pnl))}
             max={d.max_loss === null ? null : Number(d.max_loss)} unit="USDT" />
         </div>
         <dl>
-          <div><dt>{w("result")}</dt><dd className={tone(d.realized_pnl)}>{signed(d.realized_pnl, 8)} USDT</dd></div>
+          <div><dt>{w("result")}</dt>{d.realized_pnl === null ? <dd>{w("missing")}</dd> :
+            <dd className={tone(d.realized_pnl)}>{signed(d.realized_pnl, 8)} USDT</dd>}</div>
           <div><dt>{w("resets")}</dt><dd>{time(d.day_end)}</dd></div>
         </dl>
         <button className="primary" disabled={stale} onClick={() => open("edit")}>

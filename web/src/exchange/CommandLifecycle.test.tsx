@@ -326,7 +326,7 @@ it("requires fresh account and market reads on resume even if the device clock m
   expect(api.post).not.toHaveBeenCalled();
 });
 
-it("rechecks a background Android arrival against the refreshed inbox before notifying", async () => {
+it.each([0, 1])("rechecks a background Android arrival before showing a banner (unread %s)", async unread => {
   const postMessage = vi.fn();
   vi.stubGlobal("fdPaperDevice", { postMessage });
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
@@ -350,13 +350,24 @@ it("rechecks a background Android arrival against the refreshed inbox before not
   api.get.mockImplementation(async (url: string) => {
     if (url.endsWith("/markets")) return { data: quotes };
     await new Promise<void>(resolve => { finish = resolve; });
-    return { data: { ...initial, time: account.time + 2, inbox: { ...initial.inbox, latest_id: 17 } } };
+    return { data: { ...initial, time: account.time + 2, inbox: { ...initial.inbox, latest_id: 17, unread,
+      arrival: unread ? arrival : null } } };
   });
   hidden.mockReturnValue(false);
   fireEvent(document, new Event("visibilitychange"));
   await screen.findByText("17/1/true");
   expect(postMessage).not.toHaveBeenCalled();
+  const banner = () => screen.queryByText(/ETHUSDT · 接近强平价/);
+  expect(banner()).toBeNull();
+  const timers = vi.spyOn(window, "setTimeout");
   await act(async () => finish());
-  await screen.findByText("17/0/false");
-  expect(postMessage).not.toHaveBeenCalled();
+  await screen.findByText(`17/${unread}/false`);
+  if (unread) {
+    expect(banner()).toBeVisible();
+    const expiry = timers.mock.calls.find(([, delay]) => delay === 5200);
+    expect(expiry).toBeDefined();
+    act(() => (expiry![0] as () => void)());
+  }
+  expect(banner()).toBeNull();
+  expect(postMessage).toHaveBeenCalledTimes(unread);
 });

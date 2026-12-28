@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import orjson
 import pytest
 
 from fd_paper_trading.config import Settings
@@ -143,3 +144,44 @@ def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, measurem
         capacity.validate(p, dict(measurements, late_rounds=1))
     with pytest.raises(RuntimeError, match="cadence"):
         capacity.validate(p, dict(measurements, duration_seconds=3600))
+
+
+def test_subscribe_validates_owner_delta_and_inflight_sql(capacity):
+    owner = SimpleNamespace(uid=uuid4())
+    sub = capacity.Subscription(owner)
+    profile = {"user": {"id": str(owner.uid)}, "sequence": 1}
+
+    def frame(key, account):
+        return orjson.dumps({"market": {"time": 2}, key: account})
+
+    with pytest.raises(RuntimeError, match="delta"):
+        sub.tick(frame("account_delta", profile))
+    with pytest.raises(RuntimeError, match="owner"):
+        sub.tick(frame("account", dict(profile, user={"id": str(uuid4())})))
+    assert sub.tick(frame("account", dict(profile, history={"entries": [{"sequence": 1}]}))) == 2
+    assert sub.tick(frame("account_delta", profile)) == 2
+    with pytest.raises(RuntimeError, match="delta"):
+        sub.tick(frame("account_delta", dict(profile, sequence=2)))
+    # A query which started during warmup can finish after monitoring began.
+    monitor = capacity.Monitor(None)
+    monitor.after(None, None, "", None, SimpleNamespace(), False)
+    assert not monitor.queries
+
+
+def test_mixed_requires_scheduler_private_deltas_and_verified_wallets(capacity, measurements):
+    profile = capacity.Profile(8, 4, 8, 2, 3, private=4, extra_tabs=1)
+    mixed = dict(private_streams=5, owners=4, deltas=12, private_frames=30, scheduler=True,
+                 retention_runs=3, job_failures=0, accounting_runs=3, reconciled=8, drain_ms=500, failures=0, seeded_unread=10000)
+    measurements.update(mixed=mixed, late_rounds=0)
+    measurements["sql"].update(inbox_queries=6, wallet_lock_queries={"count": 12})
+    capacity.validate(profile, measurements)
+    with pytest.raises(RuntimeError, match="cadence"):
+        capacity.validate(profile, dict(measurements, late_rounds=1))
+    for key, value in (("private_streams", 4), ("owners", 3), ("deltas", 0), ("failures", 1),
+                       ("retention_runs", 0), ("job_failures", 1),
+                       ("reconciled", 7), ("drain_ms", 60001), ("scheduler", False), ("seeded_unread", 10), ("accounting_runs", 1)):
+        with pytest.raises(RuntimeError):
+            capacity.validate(profile, dict(measurements, mixed={**mixed, key: value}))
+    measurements["sql"]["inbox_queries"] = 30
+    with pytest.raises(RuntimeError):
+        capacity.validate(profile, measurements)

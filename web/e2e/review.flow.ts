@@ -36,11 +36,14 @@ test("trace a closed position from its filtered order to the daily review and ex
 
   await page.getByRole("button", { name: "账户菜单" }).click();
   await page.locator(".user-menu").getByRole("link", { name: "订单中心" }).click();
+  if (info.project.use.isMobile) await page.getByRole("button", { name: /筛选条件/ }).click();
   await page.getByRole("combobox", { name: "订单来源" }).selectOption("copy");
   await expect(page.locator(".order-list")).toContainText("暂无记录");
   await page.getByRole("combobox", { name: "订单来源" }).selectOption("manual");
   await page.getByRole("combobox", { name: "交易产品" }).selectOption("futures");
   await page.getByRole("combobox", { name: "订单状态" }).selectOption("CLOSED");
+  await expect(page).toHaveURL(url => url.pathname === "/orders" && url.searchParams.get("source") === "manual" &&
+    url.searchParams.get("product") === "futures" && url.searchParams.get("status") === "CLOSED");
   await expect(page.getByRole("combobox", { name: "订单来源" })).toHaveValue("manual");
   await expect(page.getByRole("combobox", { name: "交易产品" })).toHaveValue("futures");
   await expect(page.locator(".order-list tbody")).toContainText("已平仓");
@@ -59,6 +62,8 @@ test("trace a closed position from its filtered order to the daily review and ex
   expect(orders).toContain("BTCUSDT,futures,LONG,manual,,CLOSED");
 
   await page.locator(".trade-report").getByRole("link", { name: "交易复盘" }).click();
+  await expect(page).toHaveURL(url => url.pathname === "/review" && url.searchParams.get("source") === "manual" &&
+    url.searchParams.get("product") === "futures" && !url.searchParams.has("status"));
   await expect(page.getByRole("combobox", { name: "交易产品" })).toHaveValue("futures");
   await expect(page.locator(".review-summary dl")).toContainText("已实现净损益");
   await expect(page.locator(".review-chart canvas").first()).toBeVisible();

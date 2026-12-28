@@ -39,6 +39,7 @@ export interface Ticket {
   stop?: string;
   levels?: Level[];
   execution?: SpotExecution;
+  protectiveSell?: boolean;
   leverage: number;
   duration: number;
   offset: number;
@@ -61,6 +62,7 @@ export function estimate(ticket: Ticket, quantity: string) {
   const rate = product === "options" ? zero : new Money(product === "spot" ? rules.spot_fee : rules.futures_fee);
   const premiumPerUnit = Money.max(tick, mark.times(rules.premiums[duration]));
   const selling = product === "spot" && !positive;
+  const waiting = selling && ticket.protectiveSell;
   const policy = ticket.execution;
   const immediate = policy?.time_in_force === "IOC" || policy?.time_in_force === "FOK";
   const eligible = !stop && !selling && (limit === undefined || immediate)
@@ -79,10 +81,10 @@ export function estimate(ticket: Ticket, quantity: string) {
 
   function amounts(size: Decimal) {
     const depth = ticket.levels;
-    const execute = depth && !stop && (limit === undefined || crossing) && product !== "options";
+    const executable = !waiting && !stop && (limit === undefined || crossing);
     const visible = released(size);
     let left = visible, value = zero;
-    if (execute) {
+    if (executable && depth && product !== "options") {
       for (const level of depth) {
         const px = new Money(level.price);
         if (left.eq(0) || (requested && (positive ? px.gt(requested) : px.lt(requested)))) break;
@@ -90,7 +92,7 @@ export function estimate(ticket: Ticket, quantity: string) {
         value = value.plus(fill.times(px));
         left = left.minus(fill);
       }
-    } else if (!stop && (limit === undefined || crossing)) {
+    } else if (executable) {
       value = quote.times(visible);
       left = zero;
     }
@@ -152,5 +154,11 @@ export function estimate(ticket: Ticket, quantity: string) {
   // Spot minimums use the requested size and the best eligible quote,
   // even when an IOC can only fill part of it on this tick.
   const orderValue = (crossing ? quote : basis).times(qty).div(fx);
-  return { crossing, ...amounts(qty), strike, selling, sizeFor, depthLimit, orderValue };
+  const estimate = amounts(qty);
+  // Mirror risk.admit at entry and fill. Market orders are admitted at the
+  // best quote for the full size, limits at the requested price. A short
+  // can execute at a higher price, and a GTC remainder stays reserved.
+  const admission = basis.times(qty).div(fx);
+  const riskNotional = product === "futures" ? Money.max(admission, estimate.notional) : zero;
+  return { crossing, ...estimate, strike, selling, sizeFor, depthLimit, orderValue, riskNotional };
 }

@@ -11,9 +11,8 @@ from ..persistence.base import ExchangeBase
 from ..persistence.models import User
 from . import access, assets
 from .catalogue import DAY
-from .ledger_facts import FILLS
+from .ledger_projection import realized_amount, settlement_gap
 from .models import Entry, Trade
-from .review import realized_amount
 from .rules import ZERO, number
 from .account_context import AccountContext
 from .valuation import read_wallet
@@ -46,7 +45,7 @@ def _adds_risk(intent: dict) -> bool:
     return action in {"copy_start", "strategy_start", "trader_copy", "bot_start"}
 
 
-async def _usage(exchange: AccountContext, now: int) -> tuple[int, Decimal]:
+async def _usage(exchange: AccountContext, now: int) -> tuple[int, Decimal | None]:
     # Every resumed plan creates exactly one COPY_RESUME entry, even when a
     # portfolio command shares a single request_id. Count other commands only
     # on the receipt, so a partial order's slices do not count again.
@@ -57,27 +56,31 @@ async def _usage(exchange: AccountContext, now: int) -> tuple[int, Decimal]:
     ))
     # Resetting practice funds starts a new review period, not a new UTC day.
     # Keep both sides of a reset, and omit plan-level PnL and cash transfers.
-    query = (
-        select(
-            func.count().filter(command),
-            func.coalesce(func.sum(realized_amount()).filter(Entry.kind.in_(FILLS)), ZERO),
-        )
+    facts = (
+        select(command.label("command"), Entry.kind, realized_amount().label("net"))
         .select_from(Entry)
         .outerjoin(Trade, (Trade.user_id == Entry.user_id) & (Trade.id == Entry.trade_id))
         .where(Entry.user_id == exchange.user_id, Entry.occurred_at >= start, Entry.occurred_at < start + DAY)
+    ).subquery().c
+    query = select(
+        func.count().filter(facts.command), func.coalesce(func.sum(facts.net), ZERO),
+        settlement_gap(facts.kind, facts.net),
     )
-    orders, pnl = (await exchange.session.execute(query)).one()
-    return orders, pnl
+    orders, pnl, gap = (await exchange.session.execute(query)).one()
+    return orders, None if gap else pnl
 
 
-def _blocked(policy: Discipline, now: int, orders: int, pnl: Decimal) -> list[str]:
+def _blocked(policy: Discipline, now: int, orders: int, pnl: Decimal | None) -> list[str]:
     reasons = []
     if policy.cooldown_until and policy.cooldown_until > now:
         reasons.append("discipline_cooldown")
     if policy.max_orders is not None and orders >= policy.max_orders:
         reasons.append("discipline_orders")
-    if policy.max_loss is not None and pnl <= -policy.max_loss:
-        reasons.append("discipline_loss")
+    if policy.max_loss is not None:
+        if pnl is None:
+            reasons.append("discipline_evidence_gap")
+        elif pnl <= -policy.max_loss:
+            reasons.append("discipline_loss")
     return reasons
 
 

@@ -31,6 +31,7 @@ test("two users sharing one browser keep their own spaces, orders, and CSV files
   }
   async function records(tab: Page) {
     await tab.goto("/orders");
+    if (info.project.use.isMobile) await tab.getByRole("button", { name: /筛选条件/ }).click();
     const download = tab.waitForEvent("download");
     await tab.getByRole("button", { name: "导出 CSV" }).click();
     const file = await download;

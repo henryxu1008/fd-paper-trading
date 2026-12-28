@@ -21,6 +21,11 @@ _commands = asyncio.Lock()
 HEALTHY_SCHEMA = """
     EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_venue')
             AND attname='workspace_id' AND atttypid='uuid'::regtype AND attnotnull AND NOT attisdropped)
+    AND to_regclass('exchange_inbox_state') IS NOT NULL
+    AND to_regclass('exchange_work.ix_fd_log_expiry') IS NOT NULL
+    AND 3 = (SELECT count(*) FROM pg_trigger WHERE tgrelid=to_regclass('exchange_messages')
+             AND tgname IN ('exchange_inbox_insert','exchange_inbox_delete','exchange_inbox_update')
+             AND tgenabled IN ('O', 'A'))
     AND to_regclass('ix_exchange_copy_receipts') IS NOT NULL
     AND to_regclass('exchange_work.fd_pgqueuer') IS NOT NULL
     AND to_regclass('exchange_work.fd_pgqueuer_log') IS NOT NULL
@@ -117,7 +122,7 @@ async def rollback_plan(connection, source, target):
     return dict(current=HEAD, target=target, queue_depth=depth,
                 queue="drain_then_remove" if target == BASE else "preserve",
                 permissions="pause_affected_plans_revoke_affected_permits" if target == BASE else "preserve",
-                preferences="active" if target in ("venue_64_notifications", "venue_651_operations")
+                preferences="active" if target in ("venue_64_notifications", "venue_651_operations", "venue_70_spaces")
                 else "preserved_inactive",
                 pending_recovery=await connection.scalar(text("SELECT count(*) FROM exchange_work.recovery")),
                 missing_orders=await connection.scalar(text(
