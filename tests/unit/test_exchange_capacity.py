@@ -201,12 +201,12 @@ def test_mixed_requires_scheduler_private_deltas_and_verified_wallets(capacity, 
 @pytest.mark.parametrize(("key", "bad"), [
     ("readers", 1), ("restart_ms", 0), ("notifications_min", 0), ("reconnects", 1),
     ("consumers", 0), ("checked", 47), ("active_lanes", 0), ("online", 19),
-    ("passive_reads", 19), ("receipt_reads", 15),
+    ("passive_reads", 19), ("receipt_reads", 15), ("equity_points", 9), ("observed_hours", 0),
 ])
 def test_distributed_workload_requires_distinct_users_and_visible_work(capacity, key, bad):
     p = capacity.PROFILES["cluster"]
     cluster = dict(readers=2, restart_ms=3000, notifications_min=2, reconnects=0, consumers=1,
-                   checked=64, active_lanes=4, online=20, passive_reads=20, receipt_reads=16)
+                   checked=64, active_lanes=4, observed_hours=1, equity_points=10, online=20, passive_reads=20, receipt_reads=16)
     capacity.validate_cluster(p, dict(cluster=cluster))
     cluster[key] = bad
     with pytest.raises(RuntimeError):
@@ -216,7 +216,8 @@ def test_distributed_workload_requires_distinct_users_and_visible_work(capacity,
 def test_idle_process_cannot_be_counted_as_a_consumer(capacity):
     p = capacity.PROFILES["scale"]
     c = dict(readers=3, restart_ms=3000, notifications_min=2, reconnects=0, consumers=3,
-             checked=10000, active_lanes=8, online=1000, passive_reads=1500, receipt_reads=600)
+             checked=10000, active_lanes=8, observed_hours=1, equity_points=500,
+             online=1000, passive_reads=1500, receipt_reads=600)
     with pytest.raises(RuntimeError, match="PgQueuer"):
         capacity.validate_cluster(p, dict(cluster=c))
     c["active_lanes"] = 12

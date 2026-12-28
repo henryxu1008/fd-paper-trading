@@ -1,24 +1,40 @@
 """A lease-bound control connection for each synthetic quote process.
 
-PostgreSQL remains the only authoritative source. NOTIFY carries cache eviction
-hints only. The regular one-second reads also repair a lost or delayed hint.
+PostgreSQL remains authoritative. NOTIFY carries cache eviction and missing
+observation hints. The next frame repairs a lost or delayed hint.
 """
 import asyncio
+import logging
 from contextlib import asynccontextmanager
-from itertools import chain
+from itertools import chain, islice
 from time import monotonic
 from uuid import UUID
 
 import asyncpg
-from sqlalchemy import event
+from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session
 from starlette.exceptions import WebSocketException
 
 from ..errors import APIError
+from ..persistence.models import User
+from . import access
 from .deployment import verify_workspace
 from .migrate import HEAD, HEALTHY_SCHEMA
-from .models import Entry, Message, Wallet
-from .supervision import CURRENT_LEASE
+from .models import Entry, EquityPoint, Message, Wallet
+from .portfolio import observed_portfolio
+from .service import Exchange
+from .supervision import CHECK_LEASE, CURRENT_LEASE
+
+log = logging.getLogger(__name__)
+
+# Only the backend still holding the associated reader slot can request a
+# sample. No credential, value, timestamp or trade is accepted from a reader.
+_HAS_SLOT = text("""
+    EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND granted
+        AND mode='ExclusiveLock' AND objsubid=1 AND pid=:pid
+        AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+        AND classid=:high AND objid=:low)
+""")
 
 
 def _slot(owner, index):
@@ -43,7 +59,7 @@ async def shared_stream(state, owner):
                 raise WebSocketException(1013) from None
             raise
         finally:
-            await bus.release(connection, key)
+            await bus.release(connection, key, owner)
     except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
         raise WebSocketException(1013) from None
 
@@ -58,6 +74,11 @@ class Replication:
         self.lease = lease
         self.writer = writer
         self.channel = "fd_account_" + lease.hex
+        self.samples = "fd_observe_" + lease.hex
+        self._missing = set()
+        self._pending = {}
+        self._sample_ready = asyncio.Event()
+        self._observer = None
         self.connection = None
         self.checked = 0
         self._lock = asyncio.Lock()
@@ -81,6 +102,8 @@ class Replication:
         for task in self._held.values():
             task.cancel()
         self._held.clear()
+        self._missing.clear()
+        self._pending.clear()
         self._wake.set()
 
     def _disconnect(self, conn):
@@ -115,15 +138,83 @@ class Replication:
                     return conn, key
             raise APIError("rate_limited", "Account concurrency limit reached", 429)
 
-    async def release(self, conn, key):
+    async def release(self, conn, key, owner):
         async with self._lock:
             if conn is self.connection:
                 self._held.pop(key, None)
+                self._missing.discard(owner)
+                if not self.writer:
+                    self._pending.pop(owner, None)
                 try:
                     await conn.fetchval("SELECT pg_advisory_unlock($1)", key)
                 except BaseException:
                     self._disconnect(conn)
                     raise
+
+    def unobserved(self, uid):
+        if not self.writer and any(_slot(uid, i) in self._held
+                                   for i in range(self.state.workspace_limits.streams.per_owner)):
+            self._missing.add(uid)
+
+    def delivered(self, uid):
+        # Only after the original grant was rechecked and a frame sent.
+        if uid not in self._missing:
+            return
+        self._missing.discard(uid)
+        for i in range(self.state.workspace_limits.streams.per_owner):
+            if self._held.get(_slot(uid, i)) is asyncio.current_task():
+                self._pending[uid] = i
+                self._wake.set()
+                return
+
+    def _requested(self, conn, pid, _channel, data):
+        if conn is not self.connection or not self.writer:
+            return
+        for item in data.split(","):
+            if (len(item) != 33 or item[-1] not in "0123456789"
+                    or int(item[-1]) >= self.state.workspace_limits.streams.per_owner):
+                continue
+            try:
+                owner = UUID(hex=item[:-1])
+            except ValueError:
+                continue
+            if len(self._pending) < 6144:  # six readers, 1024 grants each
+                self._pending.setdefault(owner, (pid, _slot(owner, int(item[-1]))))
+        if self._pending:
+            self._sample_ready.set()
+
+    async def _observe(self):
+        # Separate from the lease heartbeat. Process one wallet at a time,
+        # with no backlog once a slot disappears. A missing point is hinted
+        # again on the next valid frame, including after lost notifications.
+        while True:
+            await self._sample_ready.wait()
+            self._sample_ready.clear()
+            while self._pending and self.leader:
+                owner = next(iter(self._pending))
+                pid, key = self._pending.pop(owner)
+                try:
+                    await self._record(owner, pid, key)
+                except Exception:
+                    # Avoid logging a wallet identifier or SQL arguments.
+                    log.warning("Hourly replica observation deferred until the next frame")
+
+    async def _record(self, owner, pid, key):
+        # Lock only existing wallets. Busy wallets retry on the next frame.
+        async with self.state.db.session_factory() as db:
+            now = self.state.exchange_clock()
+            login = select(access.Login.id).join(User, User.id == access.Login.user_id).where(
+                access.Login.user_id == owner, *access.live(self.state.exchange_instance), User.is_active)
+            observed = select(EquityPoint.hour).where(EquityPoint.user_id == owner,
+                                                      EquityPoint.hour == now // 3600)
+            check = select(Wallet.user_id).where(
+                Wallet.user_id == owner, login.exists(), ~observed.exists(),
+                CHECK_LEASE.bindparams(lease=self.lease).scalar_subquery(),
+                _HAS_SLOT.bindparams(pid=pid, high=(key >> 32) & 0xffffffff, low=key & 0xffffffff),
+            ).with_for_update(read=True, skip_locked=True)
+            if await db.scalar(check) is not None:
+                exchange = Exchange(db, owner, lambda: now, self.state.exchange_tape)
+                await observed_portfolio(exchange, positions_only=True)
 
     def _notify(self, conn, _pid, _channel, data):
         if conn is not self.connection:
@@ -152,7 +243,9 @@ class Replication:
             verify_workspace(workspace)
             if not await conn.fetchval(CURRENT_LEASE, self.lease):
                 raise RuntimeError("Inactive practice lease")
-            if not self.writer:
+            if self.writer:
+                await conn.add_listener(self.samples, self._requested)
+            else:
                 await conn.add_listener(self.channel, self._notify)
             conn.add_termination_listener(self._lost)
             self.state.exchange_feed.invalidate()
@@ -184,6 +277,12 @@ class Replication:
                         self._disconnect(conn)
                         continue
                     self.checked = monotonic()
+                    if not self.writer and self._pending:
+                        owners = list(islice(self._pending, 128))
+                        payload = ",".join(uid.hex + str(self._pending.pop(uid)) for uid in owners)
+                        await conn.execute("SELECT pg_notify($1, $2)", self.samples, payload)
+                        if self._pending:
+                            self._wake.set()
                     if self._changed:
                         payload = "*" if len(self._changed) > 128 else ",".join(u.hex for u in self._changed)
                         self._changed.clear()
@@ -230,6 +329,7 @@ class Replication:
     async def start(self):
         await self._connect()
         if self.writer:
+            self._observer = asyncio.create_task(self._observe())
             event.listen(Session, "after_flush", self._flush)
             event.listen(Session, "after_commit", self._committed)
             event.listen(Session, "after_transaction_end", self._finished)
@@ -239,6 +339,8 @@ class Replication:
         if not self._task:
             return
         if self.writer:
+            self._observer.cancel()
+            await asyncio.gather(self._observer, return_exceptions=True)
             event.remove(Session, "after_flush", self._flush)
             event.remove(Session, "after_commit", self._committed)
             event.remove(Session, "after_transaction_end", self._finished)

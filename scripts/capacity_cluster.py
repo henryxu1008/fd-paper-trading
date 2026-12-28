@@ -138,5 +138,8 @@ def validate_cluster(profile, report):
     require(c["consumers"] == profile.consumers and c["checked"] >= profile.enrolled
             and (profile.consumers - 1) * LANES < c["active_lanes"] <= profile.consumers * LANES,
             "missing PgQueuer activity")
+    require(c["observed_hours"] >= 1 + (profile.period_seconds * profile.rounds) // 3600
+            and c["equity_points"] == c["observed_hours"] * profile.private,
+            "missing hourly observation for a replica subscriber")
     require(c["online"] == profile.online and c["passive_reads"] == (profile.online - profile.private) * profile.rounds
             and c["receipt_reads"] == profile.active * profile.rounds, "incomplete authenticated reader traffic")

@@ -2,6 +2,7 @@
 import asyncio
 import json
 from contextlib import AsyncExitStack, asynccontextmanager
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 import httpx
@@ -12,7 +13,7 @@ from sqlalchemy.exc import DBAPIError
 from fd_paper_trading.api.replica import create_replica
 from fd_paper_trading.errors import APIError
 from fd_paper_trading.paper_exchange.access import Login
-from fd_paper_trading.paper_exchange.models import Wallet
+from fd_paper_trading.paper_exchange.models import EquityPoint, Wallet
 from fd_paper_trading.paper_exchange.replication import Replication, shared_stream
 from test_paper_exchange import BASE, NOW, order, submit, user, venue, wallet
 
@@ -100,6 +101,66 @@ async def test_replica_only_exposes_authenticated_receipts_and_read_only_snapsho
                     assert event["code"] == 4401
                     break
             assert (await client.get(path, headers=v.auth)).status_code == 401
+
+
+async def test_replica_streams_record_hourly_equity_only_for_connected_owners(venue):
+    v = venue
+    await submit(v, order())
+    owner = await wallet(v)
+    other_auth = await user(v.client)
+    other = await wallet(v, other_auth)
+    sessions = v.app.state.db.session_factory
+
+    def point(account):
+        at = account["time"]
+        return (UUID(account["user"]["id"]), at // 3600, at, Decimal(account["equity"]), Decimal(account["pnl"]))
+
+    async def account_at(frames, initial):
+        async with asyncio.timeout(6):
+            while True:
+                event = await frames.get()
+                assert event["type"] == "websocket.send"
+                account = json.loads(event["text"])["account"]
+                assert account["user"]["id"] == initial["user"]["id"]
+                assert account["sequence"] == initial["sequence"]
+                if account["time"] == v.clock():
+                    return account
+
+    expected = {point(owner), point(other)}
+
+    async def observations():
+        async with sessions() as db:
+            return {(p.user_id, p.hour, p.at, p.equity, p.pnl) for p in await db.scalars(select(EquityPoint))}
+
+    async def recorded(account):
+        expected.add(point(account))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 6
+        while (points := await observations()) < expected and loop.time() < deadline:
+            await asyncio.sleep(.1)
+        assert points == expected
+
+    # Only the replica sockets read portfolios after setup. A primary
+    # portfolio request would itself write the missing hourly observation.
+    async with sibling(v) as (first, _), sibling(v) as (second, _):
+        async with private_socket(first, v.auth) as left, private_socket(second, v.auth) as right:
+            await asyncio.gather(account_at(left, owner), account_at(right, owner))
+            v.clock.advance(3600 - NOW % 3600)
+            a, b = await asyncio.gather(account_at(left, owner), account_at(right, owner))
+            assert point(a) == point(b)
+            assert a["equity"] != owner["equity"]
+            await recorded(a)
+
+        # Both subscriptions ended. The formerly idle account now observes
+        # its first frame. Neither owner's inactive hour should be recorded.
+        v.clock.advance(3600)
+        async with private_socket(second, other_auth) as frames:
+            await recorded(await account_at(frames, other))
+
+    assert await observations() == expected
+    async with sessions() as db:
+        sequences = dict((await db.execute(select(Wallet.user_id, Wallet.sequence))).all())
+        assert sequences == {UUID(account["user"]["id"]): account["sequence"] for account in (owner, other)}
 
 
 async def test_only_commits_notify_and_listener_loss_clears_cache(venue):

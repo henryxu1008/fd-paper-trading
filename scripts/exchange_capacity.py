@@ -17,7 +17,7 @@ from time import perf_counter, process_time
 
 import aiohttp
 import uvicorn
-from sqlalchemy import event, text
+from sqlalchemy import event, func, select, text
 
 from capacity_cluster import cluster, consumers_pool, passive_reads, validate_cluster
 from capacity_streams import Subscription, market_stats, public_tick, remote_streams
@@ -25,6 +25,7 @@ from capacity_workload import API, Workload, audit, distribution, require, seed,
 from exchange_resilience import TICK, VENUE, checkout_revision, paper_app
 from fd_paper_trading import venue_loop
 from fd_paper_trading.paper_exchange.database_backup import IMAGE, isolated, pin_local_docker
+from fd_paper_trading.paper_exchange.models import EquityPoint
 from fd_paper_trading.paper_exchange.telemetry import ORDER_PHASES, observe_order_phases
 
 
@@ -184,6 +185,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
             await driver.begin()
         for sub in subscriptions:
             sub.deltas = 0
+        first_hour = state.exchange_clock() // 3600
         start, cpu = perf_counter(), process_time()
         late = 0
         started.set()
@@ -216,6 +218,14 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
             # Snapshot progress before stopping readers or waiting for worker shutdown.
             async with state.db.session_factory() as db:
                 at_stop = await db.scalar(text(CHECKED))
+                # One point for each authenticated stream owner and hour.
+                # The fixed synthetic start leaves at least 82 seconds of
+                # the second hour during the endurance workload.
+                last_hour = state.exchange_clock() // 3600
+                points = await db.scalar(select(func.count()).select_from(EquityPoint).where(
+                    EquityPoint.user_id.in_([p.uid for p in people[:profile.private]]),
+                    EquityPoint.hour.between(first_hour, last_hour)))
+                stats.update(equity_points=points, observed_hours=last_hour - first_hour + 1)
         if driver:
             market, private = await driver.finish()
         else:

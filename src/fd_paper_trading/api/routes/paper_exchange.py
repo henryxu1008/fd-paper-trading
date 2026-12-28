@@ -279,6 +279,8 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
             return
         async with asyncio.timeout(5):
             await socket.send_text(message)
+        if owner and getattr(state, "exchange_replica", False) and (bus := getattr(state, "replication", None)):
+            bus.delivered(owner)
         # A buffered send can succeed after a tab has gone away. Consume
         # disconnects before doing more market and wallet work for it.
         delay = max(0.1, 1 - (asyncio.get_running_loop().time() - started))

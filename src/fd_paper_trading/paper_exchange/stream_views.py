@@ -62,6 +62,8 @@ async def frames(state, requests, history_slot, inbox_slot):
         for uid, view in views.items():
             try:
                 results[uid, now] = view.project(state.exchange_tape, now)
+                if not view.row.observed and (bus := getattr(state, "replication", None)):
+                    bus.unobserved(uid)
             except Exception as exc:
                 # async-batcher re-raises each exception only for its original
                 # caller. SQL and cancellation errors abort the shared read.
