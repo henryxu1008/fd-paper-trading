@@ -76,7 +76,10 @@ it("keeps loaded history and merges a reply once if a poll already saw it", asyn
   expect(api.post).toHaveBeenCalledWith(thread, expect.objectContaining({ action: "reply", text: "Post 8" }),
     expect.objectContaining({ params: { staff: false, after: 5 } }));
   await poll();
-  await screen.findByText("Post 8");
+  // The pending draft has the same text. Wait for the poll to update the log
+  // before resolving the POST so the test actually exercises both deliveries.
+  await within(log).findByText("Post 8");
+  expect(screen.getByLabelText("回复内容")).toHaveValue("Post 8");
   finish(page([8]));
   await waitFor(() => expect(screen.getByLabelText("回复内容")).toHaveValue(""));
   expect(within(log).getAllByText("Post 8")).toHaveLength(1);
