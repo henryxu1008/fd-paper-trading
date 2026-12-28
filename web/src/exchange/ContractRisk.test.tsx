@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import Decimal from "decimal.js";
 import { RiskMonitor } from "./ContractRisk";
 import { EntryDetail } from "./EntryDetail";
-import { liquidationLevel, riskTier } from "./estimate";
+import { estimate, liquidationLevel, riskTier } from "./estimate";
+import ticketCases from "./contract-tiers.testdata.json";
 import { btc, quotes, rules, wallet } from "./fixtures.testdata";
 import { useLanguage } from "./language";
 import OrderTicket from "./OrderTicket";
@@ -63,6 +64,33 @@ afterEach(() => {
 });
 
 describe("paper margin controls and estimates", () => {
+  it.each(ticketCases)("mirrors admission and execution for $side at $basis USDT", row => {
+    const positive = row.side === "LONG";
+    const market = { ...btc, [positive ? "ask" : "bid"]: row.price };
+    const calc = estimate({ product: "futures", positive, market, rules: contractRules, leverage: row.leverage,
+      limit: row.limit, levels: [{ price: row.price, quantity: row.depth, total: row.depth }],
+      duration: 300, offset: 0 }, row.size);
+    const tier = riskTier(contractRules, calc.riskNotional);
+    expect(calc.filled.toNumber()).toBe(row.depth);
+    expect(calc.riskNotional.toFixed()).toBe(row.basis);
+    expect(tier?.max_leverage).toBe(row.leverage);
+    expect(tier?.maintenance_rate).toBe(row.rate);
+    expect(liquidationLevel(calc.price, positive, row.leverage, tier!.maintenance_rate)).toBe(row.liquidation);
+  });
+
+  it("uses the full limit for the tier even when the entire order can fill cheaper", () => {
+    app();
+    click("限价单");
+    change("委托价格 USDT", "51000");
+    change("数量 BTC", "0.99");
+    change("逐仓杠杆", "100");
+    expect(screen.getByText("50,490 USDT")).toBeVisible();
+    expect(screen.getByText("1%")).toBeVisible();
+    click("模拟开多 BTC");
+    expect(screen.getByRole("alert")).toHaveTextContent("50×");
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("includes tier boundaries, quote conversion and both sides", () => {
     expect(riskTier(contractRules, new Decimal("50000"))).toBe(tiers[0]);
     expect(riskTier(contractRules, new Decimal("50000.00000001"))).toBe(tiers[1]);
@@ -77,14 +105,14 @@ describe("paper margin controls and estimates", () => {
     expect(liquidationLevel(price, false, 5, "0.005", cross)).toBe("149.25373134");
   });
 
-  it("sends the selected cross and one-way modes and displays negative funding", () => {
+  it("sends the selected cross and one-way modes and displays negative funding", async () => {
     app();
     expect(screen.getByText("-0.03%")).toBeVisible();
     change("保证金模式", "cross");
     change("持仓模式", "one_way");
     change("全仓杠杆", "10");
     change("数量 BTC", "0.02");
-    click("模拟开多 BTC");
+    await act(async () => { click("模拟开多 BTC"); });
     expect(run).toHaveBeenCalledWith({ action: "place", order: expect.objectContaining({
       margin_mode: "cross", position_mode: "one_way", side: "LONG", quantity: "0.02", leverage: 10,
     }) });
@@ -178,7 +206,7 @@ describe("spot OCO", () => {
     for (const value of ["52,000 USDT", "45,000 USDT", "触发市价单"]) expect(screen.getByText(value)).toBeVisible();
   });
 
-  it("prices buy reservation at the stop, requires a resting limit and sends only one order", () => {
+  it("prices buy reservation at the stop, requires a resting limit and sends only one order", async () => {
     app("spot");
     click("OCO");
     change("数量 BTC", "0.01");
@@ -189,25 +217,27 @@ describe("spot OCO", () => {
     expect(run).not.toHaveBeenCalled();
     change("委托价格 USDT", "45000");
     expect(screen.getByText("520.52 USDT")).toBeVisible();
-    click("模拟OCO 买入 BTC");
+    await act(async () => { click("模拟OCO 买入 BTC"); });
     expect(run).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledWith({ action: "place", order: expect.objectContaining({
       oco: true, side: "BUY", quantity: "0.01", limit_price: "45000", stop_price: "52000",
     }) });
   });
 
-  it("locks no more than the owned quantity for a sell and clears both legs on market switch", () => {
+  it("locks no more than the owned quantity for a sell and clears both legs on market switch", async () => {
+    run.mockResolvedValue("confirmed");
     app("spot");
     click("卖出");
     click("OCO");
     change("触发价格 USDT", "45000");
     change("委托价格 USDT", "52000");
     click("100%");
-    click("模拟OCO 卖出 BTC");
+    await act(async () => { click("模拟OCO 卖出 BTC"); });
     expect(run.mock.calls[0][0].order).toMatchObject({ side: "SELL", quantity: "0.01", oco: true });
     expect(run.mock.calls[0][0].order).not.toHaveProperty("time_in_force");
     click("市价单");
-    click("模拟卖出 BTC");
+    click("100%");
+    await act(async () => { click("模拟卖出 BTC"); });
     expect(run.mock.calls[1][0].order).toEqual({
       side: "SELL", symbol: btc.symbol, product: "spot", quantity: "0.01", quoted_at: snapshot.time, time_in_force: "IOC",
     });

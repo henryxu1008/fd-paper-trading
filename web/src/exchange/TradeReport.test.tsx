@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { createPath, MemoryRouter, NavigationType, Route, Router, Routes, type To, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAuth } from "../store/auth";
 import { ExchangeProvider } from "./data";
@@ -82,6 +82,32 @@ it.each(["/orders?status=PARTIAL", "/review?source=copy"])("protects %s and pres
   renderPage(path);
   expect(await screen.findByText(path)).toBeVisible();
   expect(api.get.mock.calls.every(([url]) => url.endsWith("/markets"))).toBe(true);
+});
+
+it("keeps a newer product edit when a slower source transition commits between rapid filter changes", async () => {
+  const navigator = { createHref: (to: To) => typeof to === "string" ? to : createPath(to),
+    push: vi.fn(), replace: vi.fn(), go: vi.fn() };
+  const page = (search: string, navigationType = NavigationType.Replace) => <QueryClientProvider client={cache}>
+    <Router location={"/orders" + search} navigator={navigator} navigationType={navigationType}>
+      <ExchangeProvider><Orders /></ExchangeProvider>
+    </Router>
+  </QueryClientProvider>;
+  const view = render(page(""));
+  const choose = (name: string, value: string) =>
+    fireEvent.change(screen.getByRole("combobox", { name }), { target: { value } });
+  await screen.findByRole("combobox", { name: "订单来源" });
+  choose("订单来源", "manual");
+  choose("交易产品", "futures");
+  view.rerender(page("?source=manual"));
+  choose("订单状态", "CLOSED");
+  const last = navigator.replace.mock.calls.at(-1)![0].search;
+  expect(last).toBe("?source=manual&product=futures&status=CLOSED");
+  view.rerender(page(last));
+  expect(screen.getByRole("link", { name: "交易复盘" })).toHaveAttribute("href", "/review?source=manual&product=futures");
+  choose("订单来源", "strategy");
+  view.rerender(page("?symbol=BTCUSDT", NavigationType.Pop));
+  choose("订单状态", "FILLED");
+  expect(navigator.replace.mock.calls.at(-1)![0].search).toBe("?symbol=BTCUSDT&status=FILLED");
 });
 
 it("opens an off-page order by exact id without replacing the original filters or export", async () => {

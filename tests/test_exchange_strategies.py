@@ -237,9 +237,7 @@ async def test_strategy_only_publishes_accepted_fixed_quantity_buys(venue):
     await v.app.state.exchange_sweeper.sweep()
 
 
-async def test_cross_signal_buys_then_sells_both_isolated_positions(venue, monkeypatch):
-    v = venue
-    auth = await user(v.client)
+async def _alternating_source(v, monkeypatch):
     start = NOW - NOW % STEP
 
     def alternating_closes(symbol, end, limit):
@@ -256,6 +254,50 @@ async def test_cross_signal_buys_then_sells_both_isolated_positions(venue, monke
     alias = "Cross_" + uuid4().hex[:10]
     listing = await command(v, "/strategies/" + owner["id"] + "/publish", alias=alias, share_performance=True)
     path = "/traders/" + listing["execution"]["publication_id"] + "/copy"
+    return owner, alias, path
+
+
+async def test_lagging_publication_cannot_open_or_resume_against_the_previous_bar(venue, monkeypatch):
+    v = venue
+    _, _, path = await _alternating_source(v, monkeypatch)
+    buyer, seller = await user(v.client), await user(v.client)
+    sweep = v.app.state.exchange_sweeper.sweep
+    for auth, holding in ((buyer, True), (seller, False)):
+        v.clock.now += STEP
+        # The quote has crossed the boundary. The source hasn't yet processed
+        # the buy (first iteration) or the exit (second iteration).
+        fields = dict(auth=auth, request_id=str(uuid4()), quoted_at=v.clock.now, budget="100", fixed="15", mirror=True)
+        rejected = await command(v, path, 409, **fields)
+        assert rejected["error"]["code"] == "trader_pending"
+        state = await wallet(v, auth)
+        assert not state["copies"] and Decimal(state["available"]) == 10000
+        if not holding:
+            rejected = await command(v, paused, 409, auth=buyer, operation="resume")
+            assert rejected["error"]["code"] == "trader_pending"
+            [plan] = (await wallet(v, buyer))["copies"]
+            assert plan["status"] == "PAUSED" and plan["last_bar"] == previous
+        await sweep()
+        result = await command(v, path, **fields)
+        assert (await command(v, path, **fields))["replayed"]
+        await sweep()
+        [plan] = (await wallet(v, auth))["copies"]
+        assert plan["fills"] == int(holding) and (Decimal(plan["quantity"]) > 0) == holding
+        if holding:
+            paused, previous = "/copies/" + result["id"], plan["last_bar"]
+            await command(v, paused, auth=buyer, operation="pause")
+        else:
+            await command(v, paused, auth=buyer, operation="resume")
+            await sweep()
+            await sweep()
+            [resumed] = (await wallet(v, buyer))["copies"]
+            assert resumed["fills"] == 2 and not Decimal(resumed["quantity"])
+            assert resumed["last_bar"] == plan["last_bar"]
+
+
+async def test_cross_signal_buys_then_sells_both_isolated_positions(venue, monkeypatch):
+    v = venue
+    auth = await user(v.client)
+    owner, alias, path = await _alternating_source(v, monkeypatch)
     await command(v, path, auth=auth, quoted_at=NOW, budget="100", fixed="15")
     for fills, holding in [(1, True), (2, False)]:
         v.clock.now += STEP

@@ -13,7 +13,7 @@ import { amount, fmt, period } from "./format";
 import { useT, productLabel } from "./language";
 import { estimate, liquidationLevel, riskTier, validAmount } from "./estimate";
 import { Loading } from "./ui";
-import { Preview, SwipeRail, type Prepared } from "./SwipePreview";
+import { Preview, SellReservation, SwipeRail, type Prepared } from "./SwipePreview";
 import { useDeviceSetting } from "./device";
 import { mobileText } from "./locales/mobile";
 import { workspaceText } from "./locales/workspace";
@@ -42,13 +42,14 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
   positive: boolean;
 }) {
   const t = useT();
-  const { run, stale, unavailable, busy, checking, lastOrderRequest } = useExchange();
+  const { run, stale, unavailable, busy, checking, syncingAccount } = useExchange();
   const navigate = useNavigate();
   const { search, hash } = useLocation();
   const [input, setQty] = useState("");
   const [byCash, setByCash] = useState(false);
   const [trigger, setTrigger] = useState(chartDraft?.mode === "stop" ? chartDraft.price : undefined);
   const [quick, setQuick] = useState(!!chartDraft);
+  const [rejected, setRejected] = useState(false);
   const [bracket, setBracket] = useState(false);
   const [protect, setProtect] = useState(false);
   const [risk, setRisk] = useState<Protection>({});
@@ -61,13 +62,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
   const [draft, setDraft] = useState(standard);
   const [swipe] = useDeviceSetting(wallet.user.id, "swipe");
   const [preview, setPreview] = useState<Prepared>();
-  // Clear only the ticket that dispatched the command. Other tabs can be
-  // recovering unrelated actions while this user is still entering a size.
-  useEffect(() => {
-    if (!lastOrderRequest) return;
-    setQty("");
-    setAttempt(false);
-  }, [lastOrderRequest]);
+  const receipt = syncingAccount?.order;
+  const syncingOrder = receipt?.execution?.symbol === m.symbol && receipt.execution.product === product ? receipt : undefined;
   const { rules } = snapshot;
   const spot = product === "spot";
   const futures = product === "futures";
@@ -88,7 +84,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
   const validTicks = !points || ticks >= 1 && ticks <= 100;
   // OCO buys reserve the higher stop-side amount for both legs.
   const settings = { product, market: m, positive, leverage, limit: spotExit || (oco && positive) ? undefined : limit,
-    stop: conditional ? trigger : undefined, duration, rules, offset: ticks, execution: policy,
+    stop: conditional ? trigger : undefined, duration, rules, offset: ticks, execution: policy, protectiveSell: spotExit,
     levels: options ? undefined : positive ? snapshot.detail?.book.asks : snapshot.detail?.book.bids };
   const cashMode = byCash && !options && (!spot || positive);
   const qty = !cashMode ? input : validAmount(input) ? estimate(settings, "").sizeFor(input, 100, true) : "";
@@ -96,7 +92,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
   const capped = cashMode && validAmount(input) && calc.depthLimit != null &&
     calc.filled.eq(calc.depthLimit) && (spot ? calc.notional : calc.margin).lt(input);
   const exposure = wallet.risk?.exposure[m.symbol] ?? "0";
-  const projected = calc.notional.plus(exposure);
+  const projected = calc.riskNotional.plus(exposure);
   const tier = riskTier(rules, projected);
   const cross = futures && margin === "cross";
   const cash = wallet.risk?.spendable ?? wallet.available;
@@ -159,20 +155,33 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
 
   // Quotes may advance during the review. Keep the original timestamp for
   // expiry, but discard the review if any term or computed size changed.
-  const reviewing = !!preview && (swipe || quick) && !disabled && !checking && !invalid && preview.owner === wallet.user.id &&
+  const needsPreview = swipe || quick || rejected;
+  const reviewing = !!preview && needsPreview && !disabled && !checking && !invalid && preview.owner === wallet.user.id &&
     JSON.stringify(prepare(preview.command.order.quoted_at)) === JSON.stringify(preview.command);
   useEffect(() => {
     if (!reviewing) setPreview(undefined);
   }, [reviewing]);
+
+  // Only this mounted draft receives the outcome. A timeout hands off to
+  // original-order lookup. A rejection keeps every term for a fresh review.
+  async function dispatch(command: Prepared["command"]) {
+    const outcome = await run(command);
+    setRejected(outcome === "rejected");
+    if (outcome !== "rejected") {
+      setQty("");
+      setAttempt(false);
+    }
+  }
 
   async function submit(event?: FormEvent) {
     event?.preventDefault();
     setAttempt(true);
     if (invalid || disabled || checking || preview) return;
     const command = prepare(snapshot.time);
-    if (swipe || quick || !event) {
-      setPreview({ command, owner: wallet.user.id, price: m.mark_price ?? m.price, cash: amount(calc.cash.toFixed()) });
-    } else await run(command);
+    if (needsPreview || !event) {
+      setPreview({ command, owner: wallet.user.id, price: m.mark_price ?? m.price, cash: amount(calc.cash.toFixed()),
+        reservedAsset: spotExit ? m.base : undefined });
+    } else await dispatch(command);
   }
 
   const canQuote = !options && !conditional && !spotExit && m.open;
@@ -294,16 +303,19 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
         {t("止盈止损", "Take profit / Stop loss")}
       </label>}
       {planned && <ProtectionFields market={m} risk={risk} setRisk={setRisk} />}
+      {spotExit ? <dl className="estimate"><SellReservation quantity={validAmount(qty) ? qty : ""} asset={m.base} /></dl> :
       <dl className="estimate">
         {cashMode && <div><dt>{t("预计数量", "Est. size")}</dt><dd>{amount(qty)} {m.base}</dd></div>}
         {!policyError && (policy?.twap_slices || policy?.display_quantity) && calc.visible.gt(0) &&
           <div><dt>{t("首笔释放量", "First slice")}</dt><dd>{amount(calc.visible.toFixed())} {m.base}</dd></div>}
-        {!spotExit && !conditional && calc.left.gt(0) && <div><dt>{calc.rejected ?
+        {!conditional && calc.left.gt(0) && <div><dt>{calc.rejected ?
           t("预计整单拒绝", "Est. rejected") : calc.pending ? t("预计挂单", "Est. resting") : t("余量取消", "Unfilled · IOC")}</dt>
           <dd>{amount(calc.left.toFixed())} {m.base}</dd></div>}
         {calc.crossing && calc.filled.gt(0) && <div><dt>{t("预计成交价", "Est. fill")}</dt>
           <dd>{fmt(calc.price.toFixed(), m.precision)} {m.quote}</dd></div>}
         <div><dt>{t("名义价值", "Notional")}</dt><dd>{amount(calc.notional.toFixed())} USDT</dd></div>
+        {futures && !calc.riskNotional.eq(calc.notional) && <div><dt>{t("风险计档金额", "Risk tier basis")}</dt>
+          <dd>{amount(calc.riskNotional.toFixed())} USDT</dd></div>}
         {product === "futures" && <div><dt>{t("初始保证金", "Initial margin")}</dt><dd>{amount(calc.margin.toFixed())} USDT</dd></div>}
         {futures && tier && <div><dt>{t("维持保证金率", "Maintenance rate")}</dt><dd>{percent(tier.maintenance_rate)}</dd></div>}
         {dynamic && <div><dt>{t("预计强平价", "Est. liquidation")}</dt><dd>{t("随全仓风险变化", "Varies with cross risk")}</dd></div>}
@@ -312,7 +324,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
         {!options && <div><dt>{t("预计手续费", "Est. fee")}</dt><dd>{amount(calc.fee.toFixed())} USDT</dd></div>}
         <div><dt>{options ? t("预计权利金", "Est. premium") : calc.selling ? t("预计到账", "Est. proceeds") : t("预计占用", "Est. required")}</dt>
           <dd>{amount(calc.cash.toFixed())} USDT</dd></div>
-      </dl>
+      </dl>}
       {capped && <p className="ticket-hint">{t("已按盘口可成交数量下调，实际占用以成交为准。", "Size capped at displayed depth. Actual cost depends on fills.")}</p>}
       {visibleError && <div className="down ticket-error" role="alert">{visibleError}</div>}
       {restricted && retryRules && <p className="ticket-hint" role="alert">
@@ -326,18 +338,24 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
       {swipe && <SwipeRail disabled={disabled} open={() => void submit()} />}
       {quick && <p className="ticket-hint">{workspaceText(t)("hint")}</p>}
       <button type="submit" disabled={disabled} className={"place " + (positive ? "long" : "short")}>
-        {checking ? t("结果待核对", "Check pending result") : busy ? t("正在提交…", "Submitting…") :
+        {checking ? t("结果待核对", "Check pending result") : syncingAccount ? t("正在同步账户…", "Syncing account…") :
+          busy ? t("正在提交…", "Submitting…") :
           restricted && verifying ? t("正在核对交易纪律…", "Checking trading limits…") :
-          swipe || quick ? mobileText(t)("preview") :
+          needsPreview ? mobileText(t)("preview") :
           spotExit ? t("提交保护卖单", "Place protective sell") : t("模拟", "Practice ") + (oco ? "OCO " : "") + (positive ? labelUp : labelDown) + " " + m.base}
       </button>
+      {syncingOrder && <p className="ticket-hint" role="status">
+        {syncingOrder.event === "HOLD" ? t("已挂单", "Order placed") :
+          Number(syncingOrder.execution?.remaining) > 0 ? t("部分成交", "Partially filled") : t("已成交", "Filled")}
+        <Link className="gold" to={"/orders?order_id=" + encodeURIComponent(syncingOrder.id)}>{t("订单详情", "Order details")}</Link>
+      </p>}
       {reviewing && preview && <Preview value={preview} now={snapshot.time}
         close={() => setPreview(undefined)} confirm={() => {
           setPreview(undefined);
-          void run(preview.command);
+          void dispatch(preview.command);
         }} />}
       <p className="ticket-hint"><IconInfoCircle size={15} />
-        {policy ? <SpotHint draft={draft} limit={limit !== undefined} /> : spot ? t("逐档撮合。市价余量取消，挂单冻结资金或持仓。", "Depth fills. Market remainders cancel. Resting orders reserve funds or holdings.")
+        {spotExit ? mobileText(t)("protective") : policy ? <SpotHint draft={draft} limit={limit !== undefined} /> : spot ? t("逐档撮合。市价余量取消，挂单冻结资金或持仓。", "Depth fills. Market remainders cancel. Resting orders reserve funds or holdings.")
           : options ? t("模拟欧式期权，到期自动结算，最多损失权利金。练习费率不代表市场定价。",
             "European practice options settle at expiry. The preset premium is the maximum loss.")
           : t("模拟资金费率动态变化，正值多付空收，负值空付多收。限价单预留保证金和手续费。",
@@ -372,7 +390,7 @@ export default function OrderTicket(props: TicketProps) {
       <p>{t("登录后即可进行模拟交易", "Log in to practice trading")}</p>
       <Link className="primary" state={state} to="/login">{t("登录", "Log in")}</Link>
       <Link className="gold" state={state} to="/register">{t("没有账户？立即注册", "New here? Sign up")}</Link>
-    </div> : portfolio ? <OrderForm key={[portfolio.user.id, product, market.symbol, side, hash, props.draftRevision].join(":")}
+    </div> : portfolio ? <OrderForm key={[portfolio.user.id, portfolio.reset_at, product, market.symbol, side, hash, props.draftRevision].join(":")}
       {...props} wallet={portfolio} points={points} positive={side === directions[product][0]} />
       : <Loading retry={walletFailed ? refresh : undefined} />}
   </section>;

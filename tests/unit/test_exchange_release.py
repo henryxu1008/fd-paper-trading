@@ -28,11 +28,17 @@ def gate(monkeypatch):
 
 @pytest.fixture
 def drill(gate):
-    from exchange_release import ADJACENT, ADJACENT_SCHEMA, BASELINE, HEAD
+    from exchange_release import ADJACENT, ADJACENT_SCHEMA, BASELINE, HEAD, HISTORICAL, HISTORICAL_SCHEMA, REVIEW_BASE
 
     return dict(
         version="6.0", scope="offline", source="local_synthetic", at=NOW - 10, release=SHA,
         rollback=dict(previous=BASELINE, duration_ms=2000, total_ms=2300, disposition="rolled_back"),
+        historical=dict(previous=HISTORICAL, previous_schema=HISTORICAL_SCHEMA, current_schema=HEAD, seed_ms=4900,
+                        upgrade_ms=3600, rollback_ms=3800, reupgrade_ms=3700, ledger_checks=4, entries=5,
+                        disposition="verified"),
+        review_base=dict(previous=REVIEW_BASE, previous_schema=ADJACENT_SCHEMA, current_schema=HEAD, seed_ms=5000,
+                         upgrade_ms=3700, rollback_ms=3700, reupgrade_ms=3700, ledger_checks=4, entries=5,
+                         disposition="verified"),
         adjacent=dict(previous=ADJACENT, previous_schema=ADJACENT_SCHEMA, current_schema=HEAD, seed_ms=5000,
                       upgrade_ms=3700, rollback_ms=3700, reupgrade_ms=3700, ledger_checks=4, entries=5,
                       disposition="verified"),
@@ -67,6 +73,8 @@ def test_median_absorbs_one_pause_and_fails_consistent_slowdown(gate, drill, tri
 @pytest.mark.parametrize(("field", "value"), [
     ("scope", "target"), ("version", "5.5"), ("release", "f" * 40), ("source", "public"),
     ("at", NOW + 1), ("at", NOW - 3600),
+    ("historical.entries", 4), ("historical.previous", SHA), ("historical.previous_schema", "unknown"),
+    ("review_base.entries", 4), ("review_base.previous", SHA), ("review_base.ledger_checks", 3),
     ("adjacent.entries", 4), ("adjacent.ledger_checks", 2), ("adjacent.previous_schema", "unknown"),
     ("adjacent.previous", SHA), ("adjacent.current_schema", "unknown"), ("rollback.previous", None),
     ("rollback.disposition", "schema_only"), ("peak.errors", False), ("peak.p95_ms", "700"),
@@ -161,11 +169,11 @@ async def test_inconsistent_hit_count_is_rejected(gate, monkeypatch):
         await gate.measure(1)
 
 
-@pytest.mark.parametrize("pin", ["previous", "adjacent"])
-def test_release_must_differ_from_both_old_releases(gate, drill, pin):
-    from exchange_resilience import ADJACENT, BASELINE
+@pytest.mark.parametrize("pin", ["BASELINE", "ADJACENT", "REVIEW_BASE", "HISTORICAL"])
+def test_release_must_differ_from_all_old_releases(gate, drill, pin):
+    import exchange_resilience
 
-    drill["release"] = ADJACENT if pin == "adjacent" else BASELINE
+    drill["release"] = getattr(exchange_resilience, pin)
     with pytest.raises(gate.GateError, match="candidate_matches_previous_release"):
         gate.Drill.model_validate(drill).verify(drill["release"], NOW)
 

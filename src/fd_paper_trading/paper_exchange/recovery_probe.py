@@ -8,28 +8,39 @@ import time
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import String, func, select, text
+from sqlalchemy import String, case, func, null, select, text
 
 from ..persistence import base
 from . import acceptance, migrate
 from .accounting import inspect_wallet
-from .models import Balance, CopyPlan, Entry, Holding, Trade, Wallet
+from .discipline import Discipline
+from .models import Balance, CopyPlan, Entry, Holding, Publication, Trade, Wallet
 from .ops_identity import read_venue
 from .order_receipts import TERMINAL
-from .recovery_proof import Inventory, Observation, Snapshot
-from .venue_models import VenueOrder, VenuePosting
+from .quant_models import Decision, PortfolioPolicy, Version, VersionAction
+from .recovery_proof import SUPPORTED, Inventory, Observation, Snapshot
+from .venue_models import Control, Plan, VenueOrder, VenuePosting
 from .work_store import LEADER, MIGRATE, WORKERS
 
 
-async def _digest(session, *models):
+def _sealed(column):
+    """Project only the intentional control changes in database_backup.activate."""
+    if column.table is Control.__table__ and column.name in ("permit", "keys_version", "keys_checked_at"):
+        return null()
+    if column.table is Plan.__table__ and column.name == "status":
+        return case((column == "active", "paused"), else_=column)
+    return column
+
+
+async def _digest(session, *models, sealed=False):
     """Hash rows in key order with PostgreSQL's exact numeric and JSONB rendering."""
     digest = hashlib.sha256()
     count = 0
     for model in models:
         table = model.__table__
         digest.update((table.name + "\n").encode())
-        # The restore seal intentionally clears the venue lease.
-        columns = [c for c in table.c if not (model is VenueOrder and c.name == "busy_until")]
+        # Any non-zero lease is separately counted as an unresolved order.
+        columns = [_sealed(c) if sealed else c for c in table.c if not (model is VenueOrder and c.name == "busy_until")]
         keys = [c.collate("C") if isinstance(c.type, String) else c for c in table.primary_key]
         query = select(func.jsonb_build_array(*columns).cast(String)).order_by(*keys)
         rows = await session.stream_scalars(query.execution_options(yield_per=512))
@@ -56,8 +67,13 @@ async def _inventory(session):
     entries, ledger = await _digest(session, Entry, VenuePosting)
     orders, tickets = await _digest(session, Trade, VenueOrder)
     _, funds = await _digest(session, Wallet, Holding, Balance, CopyPlan)
+    _, strategies = await _digest(session, Publication, Version, Decision, VersionAction)
+    controls = (Discipline, PortfolioPolicy, Control, Plan)
+    _, raw = await _digest(session, *controls)
+    _, sealed = await _digest(session, *controls, sealed=True)
     return Inventory(wallets=wallets, entries=entries, orders=orders, ledger_digest=ledger,
-                     funds_digest=funds, orders_digest=tickets), failures
+                     funds_digest=funds, orders_digest=tickets, strategies_digest=strategies,
+                     controls_digest=raw, sealed_controls_digest=sealed), failures
 
 
 def _ms():
@@ -95,7 +111,7 @@ async def _inspect(database, source, mode):
         if revision == migrate.HEAD:
             if not await session.scalar(text(f"SELECT {migrate.HEALTHY_SCHEMA}")):
                 raise RuntimeError("Incomplete schema")
-        elif revision != migrate.ROLLBACK_TARGETS[-1]:
+        elif revision not in SUPPORTED:
             raise RuntimeError("Unsupported schema")
         system = await session.scalar(text("SELECT system_identifier::text FROM pg_control_system()"))
         if not system:

@@ -4,10 +4,12 @@ import asyncio
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
 from fd_paper_trading.paper_exchange.access import Login
-from fd_paper_trading.paper_exchange.models import Wallet
+from fd_paper_trading.paper_exchange.models import Entry, Wallet
+from test_exchange_journal import listing, save as annotate
 from test_exchange_bots import grid
 from test_exchange_developer import api, auth, payload
 from test_exchange_review import report
@@ -162,6 +164,58 @@ async def test_net_realized_limit_includes_conversions_and_survives_cash_reset_u
     fresh = await get(v)
     assert fresh["orders"] == 0 and Decimal(fresh["realized_pnl"]) == 0 and not fresh["blocked"]
     await submit(v, order(quoted_at=v.clock.now))
+
+
+@pytest.mark.parametrize("delay,invalid", [(2, None), (DAY, None), (DAY, "invalid")])
+async def test_incomplete_close_does_not_publish_partial_totals_or_allow_new_risk(venue, delay, invalid):
+    v = venue
+    tape = Samples(v)
+    tape.publish(0, 100)
+    opened = await submit(v, order(product="futures", side="LONG", leverage=2, quantity="2"))
+    close = "/" + opened["id"] + "/close"
+    await submit(v, manage(quantity="1"), close)
+    tape.publish(delay, 100)
+    now = v.clock.now
+    await submit(v, manage(quoted_at=now), close)
+    pending = await submit(v, order(quoted_at=now, limit_price="50", quantity="1"))
+    await submit(v, order(quoted_at=now, quantity="1"))
+    assert (await save(v, max_loss="50"))["blocked"] == []
+    async with v.app.state.db.session_factory.begin() as db:
+        final = await db.scalar(select(Entry).where(Entry.kind == "CLOSED"))
+        sequence = final.sequence
+        detail = {k: val for k, val in final.detail.items() if k != "realized_pnl"}
+        final.detail = detail if invalid is None else {**detail, "realized_pnl": invalid}
+    state = await get(v)
+    assert state["realized_pnl"] is None and state["blocked"] == ["discipline_evidence_gap"]
+    blocked = await submit(v, order(quoted_at=now), status=409)
+    assert blocked["error"]["code"] == "discipline_evidence_gap"
+    await submit(v, {"request_id": str(uuid4())}, "/" + pending["id"] + "/cancel")
+    sale = await submit(v, order(quoted_at=now, side="SELL", quantity="1"))
+    assert (await annotate(v, opened["id"]))["realized_pnl"] is None
+    assert (await annotate(v, sale["id"]))["realized_pnl"] is not None
+    journal = await listing(v)
+    assert journal["summary"]["realized_pnl"] is None
+    assert journal["by_tag"][0]["realized_pnl"] is None
+    receipt = await v.client.get(f"{BASE}/accounting/entries/{sequence}", headers=v.auth)
+    assert receipt.status_code == 200 and receipt.json()["realized_pnl"] is None
+    history = (await wallet(v))["history"]["entries"]
+    assert next(e for e in history if e["sequence"] == sequence)["realized_pnl"] is None
+    assert not (await save(v, version=1, max_orders=100))["blocked"]
+    await submit(v, order(quoted_at=now))
+    tape.publish(delay + DAY, 100)
+    assert Decimal((await get(v))["realized_pnl"]) == 0
+
+
+async def test_single_legacy_settlement_still_uses_its_own_trade_result(venue):
+    v = venue
+    await submit(v, order())
+    sale = await submit(v, order(side="SELL"))
+    before = await get(v)
+    async with v.app.state.db.session_factory.begin() as db:
+        entry = await db.scalar(select(Entry).where(Entry.kind == "SELL"))
+        entry.detail = {k: val for k, val in entry.detail.items() if k != "realized_pnl"}
+    assert await get(v) == before
+    assert Decimal((await annotate(v, sale["id"]))["realized_pnl"]) == Decimal(before["realized_pnl"])
 
 
 async def test_expiry_realized_during_the_command_blocks_that_same_command(venue):

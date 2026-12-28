@@ -2,6 +2,7 @@
 
 import heapq
 from collections.abc import Callable
+from contextlib import aclosing
 from decimal import Decimal
 from enum import IntEnum
 from itertools import count
@@ -21,6 +22,7 @@ from .catalogue import GRANT, LEVERAGES, PAIRS, Pair
 from .events import PROTECTION, check, synthetic_event
 from .matching import arrival, fill_facts, quote_depth, settle_spot, walk
 from .models import Entry, Holding, Trade, Wallet
+from .replay_window import windows
 from .rules import (
     ACTIVE, FUNDING_INTERVAL, ZERO, cash, close_amounts, is_cross, margin_cost, number,
     option_payout, option_terms, order_reserve, spot_amount,
@@ -500,16 +502,30 @@ class Exchange:
         self.active_count = len(trades)
         self.trades = trades
         self.children = []
-        queue = []
-        serial = count()
-        windows = {}
         if self.tape is not SYNTHETIC:
             for symbol in {t.symbol for t in trades}:
-                first = min(t.checked_at for t in trades if t.symbol == symbol)
-                last = self.frame(symbol, now)
-                windows[symbol] = await self.tape.replay(self.session, symbol, first, last.at) if first < last.at else []
+                self.frame(symbol, now)
+        self.monitor = CrossReplay(self.tape, trades) if any(map(is_cross, trades)) else None
+        async with aclosing(windows(self.tape, self.session, trades, self.frames, now)) as pages:
+            async for until, window in pages:
+                await self._replay(wallet, trades, until, window)
+                if not self.active_count:
+                    break
+        current = [t for t in trades if t.status in ACTIVE]
+        if self.monitor:
+            self.monitor.remember(current)
+        edges = risk.summary(self, wallet, current, now)["edges"] if self.monitor else {}
+        for trade in current:
+            if trade.status == "ACTIVE":
+                self._warn(trade, now, edges)
+        await self.session.flush()
+        return wallet, now, current
 
-        self.monitor = CrossReplay(self.tape, trades, windows) if any(map(is_cross, trades)) else None
+    async def _replay(self, wallet, trades, now, window):
+        queue = []
+        serial = count()
+        if self.monitor:
+            self.monitor.load(window.frames)
 
         def schedule(t):
             if t.status not in ACTIVE:
@@ -522,13 +538,12 @@ class Exchange:
                 elif is_cross(t) or now - t.checked_at >= 60 or (t.plan or {}).get("trail_pct"):
                     t.checked_at = now
             else:
-                for frame in windows[t.symbol]:
-                    if frame.at > t.checked_at:
-                        reason = check(t, frame)
-                        if reason:
-                            enqueue(t, frame, reason)
-                            return
-                t.checked_at = max(t.checked_at, self.frames[t.symbol].at)
+                for frame in window.after(t):
+                    reason = check(t, frame)
+                    if reason:
+                        enqueue(t, frame, reason)
+                        return
+                t.checked_at = max(t.checked_at, min(now, self.frames[t.symbol].at))
 
         def enqueue(t, frame, reason):
             # advance() checks the pre-settlement pool first. Keep all due
@@ -576,15 +591,6 @@ class Exchange:
                 trades.append(child)
                 schedule(child)
             self.children.clear()
-        current = [t for t in trades if t.status in ACTIVE]
-        if self.monitor:
-            self.monitor.remember(current)
-        edges = risk.summary(self, wallet, current, now)["edges"] if self.monitor else {}
-        for trade in current:
-            if trade.status == "ACTIVE":
-                self._warn(trade, now, edges)
-        await self.session.flush()
-        return wallet, now, current
 
     async def _manage(self, wallet, intent, now):
         trade = await self.session.scalar(

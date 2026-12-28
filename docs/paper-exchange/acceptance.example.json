@@ -6,6 +6,12 @@
     "release": "",
     "workspace_id": "",
     "source": "local_synthetic",
+    "plan": {
+      "approved_at": 0,
+      "reference": "",
+      "previous_release": "",
+      "peak_seconds": 0
+    },
     "checks": {
       "soak": {
         "passed": false,
@@ -31,6 +37,10 @@
       },
       "failover": {
         "passed": false,
+        "batch_id": "",
+        "started_at": 0,
+        "finished_at": 0,
+        "retest_of": [],
         "at": 0,
         "reference": "",
         "disposition": "taken_over",
@@ -65,6 +75,10 @@
       },
       "orders": {
         "passed": false,
+        "batch_id": "",
+        "started_at": 0,
+        "finished_at": 0,
+        "retest_of": [],
         "at": 0,
         "reference": "",
         "disposition": "verified",
@@ -72,6 +86,10 @@
       },
       "funds": {
         "passed": false,
+        "batch_id": "",
+        "started_at": 0,
+        "finished_at": 0,
+        "retest_of": [],
         "at": 0,
         "reference": "",
         "disposition": "reconciled",
@@ -79,6 +97,10 @@
       },
       "shutdown": {
         "passed": false,
+        "batch_id": "",
+        "started_at": 0,
+        "finished_at": 0,
+        "retest_of": [],
         "at": 0,
         "reference": "",
         "disposition": "stopped",
@@ -88,6 +110,10 @@
       },
       "device": {
         "passed": false,
+        "batch_id": "",
+        "started_at": 0,
+        "finished_at": 0,
+        "retest_of": [],
         "at": 0,
         "reference": "",
         "disposition": "verified",
@@ -112,6 +138,10 @@
     },
     "emulator": {
       "passed": false,
+      "batch_id": "",
+      "started_at": 0,
+      "finished_at": 0,
+      "retest_of": [],
       "at": 0,
       "reference": "",
       "disposition": "verified",
@@ -137,6 +167,7 @@
     "review": {
       "at": 0,
       "reference": "",
+      "evidence_digest": "",
       "disposition": "hold"
     }
   }

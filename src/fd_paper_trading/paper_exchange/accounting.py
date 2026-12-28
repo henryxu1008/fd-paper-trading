@@ -216,9 +216,11 @@ class Accounting:
 
     async def sweep(self):
         state = self.app.state
-        accepted = await publish(state)
+        # Refill below half full. The leader checks every two seconds even
+        # when independent consumers empty an entire page between ticks.
+        accepted = await publish(state, low_water=MAX_BACKLOG // 2)
         self.last_failures = 0
         if state.accounting_worker:
             return accepted
-        processed, self.last_failures = await drain(state, limit=MAX_BACKLOG, seconds=5)
+        processed, self.last_failures = await drain(state, limit=MAX_BACKLOG, seconds=1.5)
         return processed

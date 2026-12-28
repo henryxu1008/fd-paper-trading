@@ -11,7 +11,9 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.order-ticket .first-trade { margin: 10px 16px 0; font-size: 12px; }
+.order-ticket .first-trade { margin: 6px 12px 0; font-size: 12px; padding-block: 0; }
+.order-ticket .first-trade-title strong { font-weight: 500; }
+.order-ticket .first-trade-title > svg, .order-ticket .first-trade-title > button { flex-shrink: 0; }
 .first-trade-title, .first-trade-links { display: flex; align-items: center; gap: 6px; }
 .first-trade-title { color: var(--text); }
 .first-trade-title > svg { color: var(--gold); }

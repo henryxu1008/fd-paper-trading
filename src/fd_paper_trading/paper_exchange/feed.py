@@ -49,12 +49,14 @@ class ExchangeFeed:
         self.account = alru_cache(maxsize=256, ttl=1)(self._account)
         # A cache slot holds a committed history page, never a connection,
         # session or mutable ORM object. Each venue owns its eviction policy.
-        self._history = lru_cache(maxsize=256)(lambda owner, reset, sequence: {})
+        self._inbox = lru_cache(maxsize=1024)(lambda *stamp: {})
+        self._history = lru_cache(maxsize=1024)(lambda owner, reset, sequence: {})
 
     async def close(self):
         await self._snapshots.cache_close()
         await self.account.cache_close()
         self._history.cache_clear()
+        self._inbox.cache_clear()
 
     def stats(self):
         details = {}
@@ -82,7 +84,8 @@ class ExchangeFeed:
         async with state.db.session_factory() as session:
             exchange = Exchange(session, owner, lambda: second, state.exchange_tape)
             with state.telemetry.operation("feed.account"):
-                return await observed_portfolio(exchange, history_slot=self._history, include_user=True)
+                return await observed_portfolio(exchange, history_slot=self._history, include_user=True,
+                                                inbox_slot=self._inbox)
 
 
 async def _market_data(state, now, symbol, timeframe, limit):

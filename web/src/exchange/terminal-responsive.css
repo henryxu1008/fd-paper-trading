@@ -98,12 +98,20 @@
   .charts.expanded .chart-tools strong { width: 100%; }
   .charts.expanded .chart-tools .reset-chart { display: inline-flex; }
   .order-ticket form, .login-prompt, .order-book, .recent { padding: 14px; }
-  .order-ticket fieldset { gap: 14px; }
+  .order-ticket fieldset { gap: 7px; }
+  .order-ticket:not(.external-account) form { padding-block: 9px; }
+  .order-ticket h3 { padding-top: 9px; }
   .direction button { min-height: 38px; }
   .order-kinds button, .percentages button, .form-row select { min-height: 34px; }
   .input-row input { font-size: 16px; }
   .workspace .trade-right .depth-row { font-size: 12px; height: 23px; }
   .prints, .authenticated .trade-right .prints { max-height: 320px; }
+}
+@media (min-width: 821px) and (max-height: 840px) {
+  .workspace.spot .order-ticket:not(.external-account) fieldset { gap: 6px; }
+  .workspace.spot .order-ticket:not(.external-account) form { padding: 8px 12px 12px; }
+  .workspace.spot .order-ticket h3 { padding: 8px 12px 0; }
+  .workspace.spot .order-ticket .estimate { gap: 3px; }
 }
 @media (max-width: 450px) {
   .chart-tools button { padding-inline: 5px; }

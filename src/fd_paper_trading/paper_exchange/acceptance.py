@@ -118,13 +118,17 @@ def _check(key, item, now, site, *, platform="physical"):
     measures = {k: item[k] for k in fields}
     disposition = expected if item.get("disposition") == expected else "pending"
     valid = _within_budget(key, measures)
-    started_at = None
     if key == "device":
         if (item.get("platform") != platform or any(
                 not isinstance(item.get(field), str) or not item[field].strip()
                 for field in ("model", "android", "webview"))):
             return dict(id=key, status="invalid")
-    if key in ("soak", "peak", "restore", "rollback"):
+    if key in site_review.MANUAL:
+        run = site_review.manual_run(item, now)
+        if not run:
+            return dict(id=key, status="invalid")
+        started_at, at = run.started_at, run.finished_at
+    else:
         if key == "soak":
             result = site_review.soak(item, site)
         elif key == "peak":
@@ -146,22 +150,29 @@ def _check(key, item, now, site, *, platform="physical"):
         # Keep the observed numbers even on a discrepancy with the operator's form.
         measures.update(observed)
     passed = item.get("passed") is True and disposition == expected and valid
-    return dict(id=key, status="passed" if passed else "failed", measured_at=item["at"],
+    return dict(id=key, status="passed" if passed else "failed", measured_at=at, recorded_at=item["at"],
                 disposition=disposition, measures=measures, started_at=started_at)
 
 
-def matrix(data, source, now=None):
+def matches_site(evidence, source):
     expected = identity()
+    return (isinstance(evidence, dict) and evidence.get("version") == VERSION
+            and evidence.get("scope") == "target" and evidence.get("source") == source
+            and expected and all(evidence.get(k) == v for k, v in expected.items())
+            and source in ("public", "local_synthetic") and isinstance(evidence.get("checks"), dict))
+
+
+def blank(site):
+    return (not site["incidents"] and site["review"]["disposition"] == "hold"
+            and set(site["checks"]) == set(CHECKS)
+            and all(row["passed"] is False and not row["at"] and not row["reference"]
+                    and not row.get("started_at") and not row.get("finished_at") and row.get("observation") is None
+                    for row in [*site["checks"].values(), site["emulator"]]))
+
+
+def matrix(data, source, now=None):
     evidence = data.get("acceptance")
-    scope = "missing"
-    if evidence is not None:
-        scope = "mismatch"
-        if (isinstance(evidence, dict) and evidence.get("version") == VERSION
-                and evidence.get("scope") == "target" and evidence.get("source") == source
-                and expected and all(evidence.get(k) == v for k, v in expected.items())
-                and source in ("public", "local_synthetic")
-                and isinstance(evidence.get("checks"), dict)):
-            scope = "matched"
+    scope = "matched" if matches_site(evidence, source) else "missing" if evidence is None else "mismatch"
     site = evidence if scope == "matched" else {}
     records = site.get("checks", {})
     now = int(time()) if now is None else now
@@ -169,6 +180,7 @@ def matrix(data, source, now=None):
     emulator = _check("device", site.get("emulator"), now, site, platform="emulator")
     review = site_review.review(site, checks, now)
     return dict(version=VERSION, scope=scope, checks=checks, emulator=emulator, **review)
+
 
 async def current(source, now):
     """Offload bounded private file I/O for both the runtime and connection pages."""

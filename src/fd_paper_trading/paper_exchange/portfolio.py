@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from ..persistence.models import User
 from . import assets, copying, inbox, risk, valuation
 from .catalogue import DAY, GRANT
-from .ledger_projection import entry_record
+from .ledger_projection import entry_record, realized_amount
 from .models import Entry, EquityPoint, Trade, Wallet
 from .rules import number, threshold
 from .account_context import AccountContext, WalletObserver
@@ -18,7 +18,7 @@ from .account_context import AccountContext, WalletObserver
 
 async def history(exchange: AccountContext, before: int | None = None, section="all", leader=None, symbol=None) -> dict:
     query = (
-        select(Entry, Trade)
+        select(Entry, Trade, realized_amount())
         .outerjoin(Trade, (Trade.id == Entry.trade_id) & (Trade.user_id == Entry.user_id))
         .where(Entry.user_id == exchange.user_id)
     )
@@ -36,7 +36,7 @@ async def history(exchange: AccountContext, before: int | None = None, section="
     if symbol:
         query = query.where(or_(Trade.symbol == symbol, Entry.detail["symbol"].astext == symbol))
     rows = (await exchange.session.execute(query.order_by(Entry.sequence.desc()).limit(51))).all()
-    entries = [entry_record(entry, trade) for entry, trade in rows[:50]]
+    entries = [entry_record(*row) for row in rows[:50]]
     return {"entries": entries, "before": entries[-1]["sequence"] if len(rows) > 50 else None}
 
 
@@ -94,7 +94,7 @@ def _active(trade: Trade, mark: Decimal, fresh: bool, value: Decimal) -> dict:
 
 
 async def observed_portfolio(exchange: WalletObserver, *, positions_only=False, history_slot=None,
-                             include_user=False) -> dict:
+                             include_user=False, inbox_slot=None) -> dict:
     """Initialize once and record at most one observation per hour.
 
     A shared wallet lock protects a consistent view while allowing concurrent
@@ -114,10 +114,17 @@ async def observed_portfolio(exchange: WalletObserver, *, positions_only=False, 
     query = select(valuation.contents(wallet.user_id), observed.exists().label("observed"))
     if include_user:
         query = query.add_columns(User.email, User.is_admin, User.created_at).where(User.id == wallet.user_id)
+    if inbox_slot is not None:
+        query = query.add_columns(*inbox.summary_key(exchange))
     state = (await session.execute(query)).one()
+    badge = None
+    if inbox_slot is not None:
+        badge = inbox_slot(wallet.user_id, state.generation, state.preference, state.audible, state.alerts)
     slot = history_slot(wallet.user_id, wallet.reset_at, wallet.sequence) if history_slot and not positions_only else None
     result = await portfolio(exchange, wallet, now, positions_only=positions_only, present=state.contents,
-                             history_page=slot.get("page") if slot is not None else None)
+                             history_page=slot.get("page") if slot is not None else None,
+                             inbox_page=badge.get("page") if badge is not None else None,
+                             release_snapshot=bool(state.observed))
     if include_user:
         result["user"] = {"is_admin": state.is_admin, "id": str(wallet.user_id),
                           "email": state.email, "created_at": state.created_at.isoformat()}
@@ -125,18 +132,31 @@ async def observed_portfolio(exchange: WalletObserver, *, positions_only=False, 
         await session.execute(insert(EquityPoint).values(
             user_id=wallet.user_id, hour=hour, at=now, equity=Decimal(result["equity"]), pnl=Decimal(result["pnl"]),
         ).on_conflict_do_nothing())
-    await session.commit()
+        await session.commit()
+    if badge is not None:
+        badge.setdefault("page", result["inbox"])
     if slot is not None:
         slot.setdefault("page", result["history"])
     return result
 
 
 async def portfolio(exchange: AccountContext, wallet: Wallet, now: int, *, positions_only=False,
-                    history_page=None, present=None) -> dict:
+                    history_page=None, present=None, inbox_page=None, release_snapshot=False) -> dict:
     """Project committed balances, positions and risk without matching or writing."""
+    if not positions_only:
+        if inbox_page is None:
+            inbox_page = await inbox.summary(exchange)
+        if history_page is None:
+            history_page = await history(exchange)
     book = await valuation.snapshot(exchange, wallet, now, present=present)
-    values = valuation.evaluate(book)
+    # Keep pricing and risk on the same frame across the commit await.
     metrics = risk.summary(exchange, wallet, book.trades, now)
+    if release_snapshot:
+        # The read model is complete and our sessions keep loaded attributes.
+        # Release the wallet and pool slot before pricing/formatting. Commands
+        # and the once-per-hour observation still own their original transaction.
+        await exchange.session.commit()
+    values = valuation.evaluate(book)
     positions, active = [], []
     for holding in book.holdings:
         mark = values.marks[holding.symbol]
@@ -164,6 +184,6 @@ async def portfolio(exchange: AccountContext, wallet: Wallet, now: int, *, posit
     }
     if not positions_only:
         result["copies"] = [copying.summary(p, book.frames[p.symbol]) for p in book.plans]
-        result["inbox"] = await inbox.summary(exchange)
-        result["history"] = history_page if history_page is not None else await history(exchange)
+        result["inbox"] = inbox_page
+        result["history"] = history_page
     return result

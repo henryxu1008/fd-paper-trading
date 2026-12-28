@@ -43,7 +43,7 @@ npx playwright test --config playwright.exchange.config.ts navigation first-trad
 
 ## 运行发布验收
 
-在仓库根目录运行。先准备锁定的开发依赖、Docker、`postgres:17.2-alpine` 镜像及下表两个 Git 提交对象。浅克隆可按 [CI 工作流](../../.github/workflows/ci.yml)的方式从项目仓库补齐。使用已提交的候选版本，保持 Python 源码、资源、演练脚本、预算与依赖清单干净。报告路径必须尚不存在。
+在仓库根目录运行。先准备锁定的开发依赖、Docker、`postgres:17.2-alpine` 镜像及下表四个 Git 提交对象。浅克隆可按 [CI 工作流](../../.github/workflows/ci.yml)的方式从项目仓库补齐。使用已提交的候选版本，保持 Python 源码、资源、演练脚本、预算与依赖清单干净。报告路径必须尚不存在。
 
 ```sh
 uv run --locked lint-imports --no-cache importlinter.toml
@@ -55,8 +55,10 @@ uv run --locked python scripts/check-exchange-load.py --drill exchange-drill.jso
 | --- | --- | --- |
 | V5.1 | `940205e2d1093bad5a8b625e175f2dd61c5d3e65` | 历史数据库回退、运行旧版 API、读取账本并重新升级 |
 | V6.3 | `10a474d3c18ac17b4adfda2793372878d72a6098` | 旧版成交、挂单并写入历史 K 线，候选版追加挂单，回退旧版撤销新单，再升级验证原单回执、通知偏好、归档版本和余额 |
+| V7.3 | `3e1e4010b0807993f3f259adf5032ace63df50ea` | 评审指定的兼容基线，旧程序回退期间验证原始回执与通知偏好 |
+| V7.5 | `40d478bb045bef8f16de7e50d53c176cc4d3596f` | 直接前一版独立执行相同的四阶段并核对旧程序行为 |
 
-两个版本的源码通过 Git 导出到临时目录，使用当前 Python 依赖在隔离进程运行。在 V6.3 的 `venue_58_history` 和候选版的 `venue_70_spaces` 之间迁移，回退时保留通知偏好表、部署编号和策略成交索引。逐阶段运行对应代码，核对账本条数 3、4、5、5 和在途单数 1、2、1、1。该流程不验证旧版本的完整部署镜像。CI 从[演练脚本](../../scripts/exchange_resilience.py)读取两个版本的提交号。后续发布应更新脚本中的相邻提交、目标数据库版本、回归样本和上表。
+四个版本的源码通过 Git 导出到临时目录，使用当前 Python 依赖在隔离进程运行。保留 V6.3 的 `venue_58_history` 历史兼容测试，同时从 V7.3、V7.5 的 `venue_70_spaces` 独立执行相邻版本往返。候选版使用 `venue_751_feed`，回退时保留通知偏好表、部署编号和策略成交索引。三份四阶段结果都必须存在且与固定版本匹配。逐阶段运行对应代码，核对账本条数 3、4、5、5 和在途单数 1、2、1、1。该流程不验证旧版本的完整部署镜像。CI 从[演练脚本](../../scripts/exchange_resilience.py)读取四个版本的提交号。后续发布应更新脚本中的相邻提交、目标数据库版本、回归样本和上表。
 
 验收脚本只接受同一候选提交一小时内生成的离线演练结果。证据不完整、账务不符或超出预算均返回非零退出码。检查 CI 的 `exchange-drill-<尝试次数>` 制品，先查演练报告，再看汇总报告中的 `passed`、`failures`、`metrics`、`trials` 和 `coalesced_fraction`。CI 保留 14 天。单独运行无参数的行情压测只供排查。
 

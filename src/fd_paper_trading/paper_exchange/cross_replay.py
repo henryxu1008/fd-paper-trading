@@ -68,18 +68,22 @@ def _first_breach(balance, lots, after, until):
 
 
 class CrossReplay:
-    def __init__(self, tape, trades, windows):
+    def __init__(self, tape, trades):
         self.synthetic = tape is SYNTHETIC
         lots = cross_lots(trades)
         self.at = max((t.checked_at for t in lots), default=min(t.checked_at for t in trades))
         self.marks = {t.symbol: Decimal(t.plan["risk_mark"]) for t in lots}
         self.frames = {}
+        self.samples = deque()
+
+    def load(self, windows):
+        """Keep the pool's last observed marks and depth across page boundaries."""
         groups = defaultdict(dict)
         for symbol, history in windows.items():
             for frame in history:
                 if frame.at > self.at:
                     groups[frame.at][symbol] = frame
-        self.samples = deque(sorted(groups.items()))
+        self.samples.extend(sorted(groups.items()))
 
     def observe(self, frame: Frame):
         symbol = frame.quote.instrument_id

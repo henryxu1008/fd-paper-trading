@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from time import time
 
-from . import acceptance, recovery_proof, site_capacity, site_review
+from . import acceptance, recovery_proof, site_capacity, site_plan, site_review
 
 FILES = {"soak": "soak.json", "peak": "capacity.json", "restore": "restore.json", "rollback": "cycle.json"}
 
@@ -13,13 +13,16 @@ FILES = {"soak": "soak.json", "peak": "capacity.json", "restore": "restore.json"
 def assemble(template, folder, source, now):
     identity = acceptance.identity()
     site = acceptance.read(template)["acceptance"]
-    if (not identity or site["version"] != acceptance.VERSION or site["scope"] != "target"
-            or any(site[k] for k in identity) or site["incidents"] or site["review"]["disposition"] != "hold"
-            or set(site["checks"]) != set(acceptance.CHECKS)
-            or any(row["passed"] is not False or row["at"] or row["reference"]
-                   for row in [*site["checks"].values(), site["emulator"]])):
+    if not identity or not acceptance.blank(site):
         raise ValueError("Use a blank checklist and pin the deployment")
-    site.update(identity, source=source)
+    if site_plan.pin():
+        if not acceptance.matches_site(site, source) or site_plan.plan_digest(site) != site_plan.pin():
+            raise ValueError("Expected the pre-approved plan")
+    else:
+        # Legacy unpinned reports can only produce a blocked diagnostic draft.
+        if site["version"] != acceptance.VERSION or site["scope"] != "target" or any(site[k] for k in identity):
+            raise ValueError("Invalid template")
+        site.update(identity, source=source)
     for key, name in FILES.items():
         row = site["checks"][key]
         row.update(observation=acceptance.read(folder / name), at=now)
@@ -37,7 +40,7 @@ def assemble(template, folder, source, now):
         if not 0 <= now - at < acceptance.TTL:
             raise ValueError("Stale measurement")
         for field in acceptance.CHECKS[key][1]:
-            if field.endswith("limit_ms") or field in ("required_concurrency", "required_rps", "gap_limit_seconds"):
+            if field in site_plan.BUDGETS.get(key, ()):
                 continue
             row[field] = measured[field]
             if type(row[field]) is not int:
@@ -60,7 +63,7 @@ def main(argv=None):
             raise ValueError("Oversized draft")
         with os.fdopen(os.open(args.draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
             stream.write(payload)
-    except (KeyError, TypeError, ValueError, OSError, RecursionError):
+    except (KeyError, TypeError, ValueError, OSError, RecursionError, AttributeError):
         print("Draft unavailable. Check private inputs, deployment pins, measurement completeness and unused path.")
         return 2
     print("Draft saved on hold. Review all source reports, budgets, device checks and incidents before signing.")

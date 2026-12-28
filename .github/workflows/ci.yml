@@ -113,14 +113,16 @@ jobs:
         run: |
           uv run --locked python - <<'PY'
           import subprocess
-          from scripts.exchange_resilience import BASELINE, ADJACENT
-          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", BASELINE, ADJACENT], check=True)
+          from scripts.exchange_resilience import BASELINE, ADJACENT, REVIEW_BASE, HISTORICAL
+          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", BASELINE, ADJACENT, REVIEW_BASE, HISTORICAL], check=True)
           PY
           uv run --locked python scripts/verify-paper-recovery.py --previous-release --adjacent-release --report "$RUNNER_TEMP/exchange-drill.json"
       - name: Check ledger evidence and performance budgets
         run: uv run --locked python scripts/check-exchange-load.py --drill "$RUNNER_TEMP/exchange-drill.json" --report "$RUNNER_TEMP/exchange-release.json"
       - name: Verify concurrent orders, subscriptions and per-wallet reconciliation
         run: uv run --locked python scripts/exchange_capacity.py --profile smoke --report "$RUNNER_TEMP/exchange-capacity.json"
+      - name: Verify authenticated streams and transactions with scheduling enabled
+        run: uv run --locked python scripts/exchange_capacity.py --profile mixed --report "$RUNNER_TEMP/exchange-mixed.json"
       - name: Preserve aggregate offline measurements
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -130,6 +132,7 @@ jobs:
             ${{ runner.temp }}/exchange-drill.json
             ${{ runner.temp }}/exchange-release.json
             ${{ runner.temp }}/exchange-capacity.json
+            ${{ runner.temp }}/exchange-mixed.json
           if-no-files-found: error
           retention-days: 14
       # Keep the optional framework out of the base suite and verify its sandbox node separately.

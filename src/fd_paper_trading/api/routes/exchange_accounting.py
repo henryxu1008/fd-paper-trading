@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from ...paper_exchange.accounting import Accounting, statements
 from ...paper_exchange.models import Entry, Trade
-from ...paper_exchange.ledger_projection import entry_record
+from ...paper_exchange.ledger_projection import entry_record, realized_amount
 from ..errors import APIError
 from .exchange_security import private
 from .exchange_strategies import Venue
@@ -42,7 +42,7 @@ async def days(exchange: Venue, before: date | None = None) -> dict:
 
 @router.get("/entries/{sequence}")
 async def entry(exchange: Venue, sequence: Annotated[int, Path(ge=1, le=2**63 - 1)]) -> dict:
-    query = (select(Entry, Trade)
+    query = (select(Entry, Trade, realized_amount())
              .outerjoin(Trade, (Entry.user_id == Trade.user_id) & (Entry.trade_id == Trade.id))
              .where(Entry.user_id == exchange.user_id, Entry.sequence == sequence))
     pair = (await exchange.session.execute(query)).one_or_none()

@@ -79,6 +79,10 @@ class Telemetry:
         self.faults = Counter("paper_job_failures", "Worker and wallet failures", ("job",), registry=self.registry)
         self.healthy = Gauge("paper_job_last_success_seconds", "Last clean cycle in Unix seconds",
                              ("job",), registry=self.registry)
+        self.log_age = Gauge("paper_queue_log_oldest_seconds", "Age of oldest retained queue log",
+                             registry=self.registry)
+        self.logs_pruned = Counter("paper_queue_logs_pruned", "Committed expired queue log deletions",
+                                   registry=self.registry)
         self.alarm = Gauge("paper_alert_active", "One when an operational alert is active", ("reason",),
                            registry=self.registry)
         self.cache = Gauge("paper_cache_accesses", "Per-instance feed cache accesses since start",

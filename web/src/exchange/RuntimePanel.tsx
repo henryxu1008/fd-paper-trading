@@ -69,6 +69,7 @@ export function RuntimePanel({ platform, admin, status, quality, incidents, acce
   });
   const labels: Record<string, string> = {
     settlement: t("后台撮合", "Settlement worker"), accounting: t("资金对账", "Reconciliation"),
+    queue_retention: t("队列日志清理", "Queue log retention"),
     supervision: t("服务监测", "Service monitoring"), worker: t("对账进程", "Reconciliation worker"),
     scheduler: t("主调度器", "Scheduler"), queue: t("对账队列", "Reconciliation queue"),
     database: t("数据库", "Database"), recovery: t("待核验还原", "Pending recovery review"),

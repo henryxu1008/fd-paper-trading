@@ -3,7 +3,7 @@
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import any_, func, or_, select, update
+from sqlalchemy import any_, column, func, or_, select, table, update
 from sqlalchemy.dialects.postgresql import insert
 
 from ..errors import APIError
@@ -183,6 +183,30 @@ def _outside_quiet(minutes):
     return or_(start.is_(None), (minutes - start + 1440) % 1440 >= (end - start + 1440) % 1440)
 
 
+# The Alembic-owned projection is rebuilt from messages on upgrade. Cache
+# identities are owner-local and change in the same commit as the source rows.
+_state = table("exchange_inbox_state", column("user_id"), column("unread"), column("generation"))
+
+
+def _alert_count(user):
+    return select(func.count()).select_from(PriceAlert).where(PriceAlert.user_id == user).scalar_subquery()
+
+
+def summary_key(exchange: AccountContext):
+    """Piggyback invalidation on the existing locked portfolio probe."""
+    user = exchange.user_id
+    pref = NotificationPreference
+    # A preference can change independently of the wallet. Key the quiet
+    # boundary on the same UTC minute used by the summary, even with no writes.
+    return (
+        select(_state.c.generation).where(_state.c.user_id == user).scalar_subquery().label("generation"),
+        select(pref.revision).where(pref.user_id == user).scalar_subquery().label("preference"),
+        select(_outside_quiet(exchange.clock() // 60 % 1440)).where(
+            pref.user_id == user).scalar_subquery().label("audible"),
+        _alert_count(user).label("alerts"),
+    )
+
+
 async def summary(exchange: AccountContext) -> dict:
     user = exchange.user_id
     pref = NotificationPreference
@@ -191,11 +215,12 @@ async def summary(exchange: AccountContext) -> dict:
     allowed = (or_(pref.user_id.is_(None), Message.category == any_(pref.categories))
                & _outside_quiet((Message.occurred_at // 60) % 1440)
                & _outside_quiet(exchange.clock() // 60 % 1440))
-    unread = select(
-        func.count().label("total"), func.max(Message.id).filter(allowed).label("arrival_id"),
-    ).select_from(Message).outerjoin(pref, pref.user_id == user).where(
-        Message.user_id == user, Message.read_at.is_(None)).cte()
-    count = select(func.count()).select_from(PriceAlert).where(PriceAlert.user_id == user).scalar_subquery()
+    total = select(_state.c.unread).where(_state.c.user_id == user).scalar_subquery()
+    candidate = select(Message.id).outerjoin(pref, pref.user_id == user).where(
+        Message.user_id == user, Message.read_at.is_(None), allowed
+    ).order_by(Message.id.desc()).limit(1).correlate(None).scalar_subquery()
+    unread = select(func.coalesce(total, 0).label("total"), candidate.label("arrival_id")).cte()
+    count = _alert_count(user)
     last = select(Message.id, Message.kind, Message.detail["symbol"].astext.label("symbol"),
                   Message.detail["origin"].astext.label("origin")).where(
         Message.user_id == user).order_by(Message.id.desc()).limit(1).cte()

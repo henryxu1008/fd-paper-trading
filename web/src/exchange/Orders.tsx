@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
 import { useExchange } from "./data";
+import { useMedia } from "./useMedia";
 import { Dialog } from "./Dialog";
 import { EntryDetail } from "./EntryDetail";
 import { JournalDialog, type Change } from "./JournalEntry";
@@ -90,6 +91,7 @@ function LinkedOrder({ wallet, id, close }: { wallet: Portfolio; id: string; clo
 function OrderList({ wallet, params, write }: { wallet: Portfolio; params: ReportParams; write: (id: string) => void }) {
   const t = useT(), w = journalText(t);
   const { run, busy, unavailable } = useExchange();
+  const compact = useMedia("(max-width: 700px)");
   const [pages, setPages] = useState<number[]>([]);
   const [search, setSearch] = useSearchParams();
   const selected = search.get("order_id");
@@ -108,22 +110,28 @@ function OrderList({ wallet, params, write }: { wallet: Portfolio; params: Repor
   const items = data.items.map(row => ({ ...row, plan: active.get(row.id) ?? row.plan }));
   const current = items.find(row => row.id === selected);
   const { before } = data;
+  const state = (row: Order) => <div>
+    <span className={"order-state " + row.status}>{t(...statusLabel[row.status])}</span>
+    <SpotProgress plan={row.plan} active={resting(row)} />
+  </div>;
+  const details = (row: Order) =>
+    <button className="text-action" onClick={() => setSelected(row.id)}>{t("详情", "Details")}</button>;
   return <section className="panel activity order-list">
     <Table columns={[
       t("交易对", "Pair"), t("委托时间 (UTC)", "Placed (UTC)"), t("订单来源", "Order source"), t("方向", "Side"),
-      t("订单状态", "Status"), t("成交 / 委托量", "Filled / Ordered"), t("成交均价", "Avg. fill"),
+      ...(compact ? [] : [t("订单状态", "Status")]), t("成交 / 委托量", "Filled / Ordered"), t("成交均价", "Avg. fill"),
       t("手续费", "Fee"), t("已实现损益", "Realized P&L"), t("操作", "Action"),
     ]} rows={items.map(row => ({
       key: row.sequence,
       cells: [
-        <div><Pair symbol={row.symbol} product={row.product} /><small>{t(...productLabel[row.product])}</small></div>,
+        <div><Pair symbol={row.symbol} product={row.product} /><small>{t(...productLabel[row.product])}</small>
+          {compact && <>{state(row)}{details(row)}</>}</div>,
         <time>{dateLabel(row.created_at)}<small>{utc(row.created_at)}</small></time>,
         row.source === "bot" ? t("交易机器人", "Trading bots")
           : row.source === "strategy" ? t("个人策略", "Personal strategy") : row.source === "trader" ? t("社区跟单", "Community copy")
           : row.source === "copy" ? t("自动跟单", "Auto copy") : t("自主交易", "Manual trades"),
         <span className={["LONG", "BUY", "CALL"].includes(row.side) ? "up" : "down"}>{t(...sideLabel[row.side])}</span>,
-        <div><span className={"order-state " + row.status}>{t(...statusLabel[row.status])}</span>
-          <SpotProgress plan={row.plan} active={resting(row)} /></div>,
+        ...(compact ? [] : [state(row)]),
         <span>{amount(row.filled)} / {amount(row.quantity)}</span>,
         <div>{amount(row.price)}
           {row.limit_price && <small>{t("委托价格", "Limit price")} {amount(row.limit_price)}</small>}</div>,
@@ -131,7 +139,7 @@ function OrderList({ wallet, params, write }: { wallet: Portfolio; params: Repor
         <div className="order-buttons">
           {resting(row) && <button className="text-action" disabled={busy || unavailable}
             onClick={() => void run({ action: "cancel", id: row.id })}>{t("撤单", "Cancel")}</button>}
-          <button className="text-action" onClick={() => setSelected(row.id)}>{t("详情", "Details")}</button>
+          {!compact && details(row)}
           <button className="text-action" onClick={() => write(row.id)}>{w("title")}</button>
         </div>,
       ],

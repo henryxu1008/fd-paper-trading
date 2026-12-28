@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import time
 from bisect import bisect_left
 from contextlib import contextmanager
@@ -9,6 +10,7 @@ from math import ceil
 
 from pydantic import ValidationError
 
+from . import site_plan
 from .site_review import VERSION, Counter, Evidence
 
 # Inclusive millisecond upper bounds. The last counter records overflows.
@@ -18,8 +20,10 @@ BOUNDS = (1, 2, 5, 10, 20, 30, 40, 50, 75, 100, 125, 150, 175, 200, 250, 300,
 
 
 def binding(site):
-    """The exported aggregate must match all four deployment inputs without publishing them."""
+    """The aggregate binds the deployment and the pre-approved plan at process startup."""
     values = [site[key] for key in ("target", "release", "workspace_id", "source")]
+    if plan := site_plan.pin():
+        values.append(plan)
     return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -49,6 +53,8 @@ class Window:
         raw = os.getenv("FD_EXCHANGE_PEAK_SECONDS")
         if not raw:
             return None
+        if site_plan.pin() and not re.fullmatch(r"[a-f0-9]{64}", site_plan.pin()):
+            raise ValueError("Check the pre-approved plan digest")
         if not identity or not raw.isascii() or not raw.isdecimal() or not 30 <= int(raw) <= 3600:
             raise ValueError("Set the deployment identity and a 30–3600 second order measurement window")
         return cls(int(raw), binding(dict(identity, source=source)))

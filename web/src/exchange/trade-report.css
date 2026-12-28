@@ -16,7 +16,13 @@
 .report-actions p { margin-right: auto; }
 .report-actions button:first-of-type { min-height: 36px; }
 .report-actions button:first-of-type:hover { color: var(--gold); }
-.report-controls [role="alert"] { margin-top: 10px; font-size: 13px; }
+.trade-report > [role="alert"] { margin-top: 10px; font-size: 13px; }
+.trade-report .report-expand {
+  width: 100%; margin-top: 10px; padding: 8px 12px; min-height: 44px;
+  display: flex; align-items: center; gap: 8px; font-size: 13px;
+}
+.report-expand span { flex: 1; text-align: left; overflow-wrap: anywhere; color: var(--gold); }
+.report-expand[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
 .order-list :is(td, th) { padding-inline: 12px; }
 .order-list td small, .order-detail time { display: block; margin-top: 3px; font-size: 12px; color: var(--sub); }
 .order-buttons { gap: 6px; justify-content: flex-end; flex-wrap: nowrap; }
@@ -80,6 +86,8 @@
   .trade-report .records td:first-child { font-size: 15px; font-weight: 600; margin-bottom: 3px; }
   .trade-report .records td:first-child::before { content: none; }
   .order-list td:first-child > div, .order-list time { display: flex; align-items: center; gap: 8px; }
+  .order-list td:first-child > div { width: 100%; flex-wrap: wrap; }
+  .order-list td:first-child .text-action { min-height: 42px; margin-inline-start: auto; padding-inline: 10px; }
   .order-list td small { margin-top: 0; }
   .order-detail .ledger-event { font-size: 13px; }
 }

@@ -37,7 +37,7 @@ interface ExchangeData {
   checking: boolean;
   actionError?: string;
   placed?: Result;
-  lastOrderRequest?: string;
+  syncingAccount?: { order?: Result };
   // Only a rejected command may keep an editable confirmation form. An
   // ambiguous POST hands off to PendingResult, even if another tab resolves it.
   run: (action: Action) => Promise<"confirmed" | "pending" | "rejected">;
@@ -195,13 +195,14 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     structuralSharing: (old, next) => replaceEqualDeep(old, latestAccount(old as Portfolio | undefined, next as Portfolio)),
     queryFn: async ({ signal }) => (await api.get<Portfolio>(base + "/portfolio", { signal, timeout: 9000 })).data,
   });
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<"idle" | "sending" | "settling">("idle");
+  const busy = phase !== "idle";
   // A committed receipt may arrive before its wallet. Release the browser
   // lock immediately, but do not let a stale position seed the next command.
-  const [confirmedSequence, setConfirmedSequence] = useState(0);
-  const catchingUp = confirmedSequence > (account.data?.sequence ?? 0);
+  const [confirmed, setConfirmed] = useState<{ sequence: number; owner: string; order?: Result }>();
+  const catchingUp = !!token && confirmed && confirmed.owner === account.data?.user.id &&
+    confirmed.sequence > (account.data.sequence ?? 0);
   const [placed, setPlaced] = useState<Result>();
-  const [lastOrderRequest, setLastOrderRequest] = useState<string>();
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const running = useRef<Receipt>();
   const owner = token ? account.data?.user.id : undefined;
@@ -235,11 +236,10 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!token) client.removeQueries({ queryKey: walletKey });
     setNotice(null);
-    setConfirmedSequence(0);
+    setConfirmed(undefined);
     setPlaced(undefined);
-    setLastOrderRequest(undefined);
     running.current = undefined;
-    setBusy(false);
+    setPhase("idle");
   }, [token, client, owner]);
 
   function sameAccount(row: Receipt) {
@@ -250,7 +250,13 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   function finish(row: Receipt, result: Result | null) {
     if (!sameAccount(row) || !isCurrent(row)) return;
     const sequence = result?.sequence;
-    if (sequence) setConfirmedSequence(n => Math.max(n, sequence));
+    if (sequence) {
+      // The wallet may arrive before the Web Locks callback has returned.
+      // Keep the lock, but stop announcing an already committed POST as sending.
+      if (running.current === row) setPhase("settling");
+      setConfirmed(previous => previous?.owner === row.owner && previous.sequence >= sequence
+        ? previous : { sequence, owner: row.owner, order: row.kind === "place" ? result : undefined });
+    }
     release(row);
     if (row.kind === "place" && result) setPlaced(result);
     if (row.kind === "strategy_portfolio" || row.kind === "copy_control") {
@@ -275,7 +281,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     if (!owner || running.current || pending || catchingUp || unavailable || (stale && needsQuote)) return "rejected";
     const row = { owner, request_id: crypto.randomUUID(), kind: action.action };
     running.current = row;
-    setBusy(true);
+    setPhase("sending");
     setNotice(null);
     let unresolved = false;
     try {
@@ -285,7 +291,6 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
             action.order.symbol !== symbol || !instrument.startsWith(products[action.order.product] + "/"))) return false;
         if (running.current !== row || !sameAccount(row) || !current() || !reserve(row)) return false;
         try {
-          if (row.kind === "place") setLastOrderRequest(row.request_id);
           unresolved = true;
           const result = await send(row.request_id, action);
           if (!sameAccount(row)) return false;
@@ -316,7 +321,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     } finally {
       if (running.current === row) {
         running.current = undefined;
-        setBusy(false);
+        setPhase("idle");
       }
     }
   };
@@ -326,7 +331,8 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     resetBook: () => setBookVersion(v => v + 1),
     snapshot: symbol && !market.isFetchedAfterMount && !market.isPlaceholderData ? undefined : market.data,
     timeframe, portfolio: token ? account.data : undefined, signedIn: !!token,
-    busy: busy || !!pending || catchingUp, checking: !!pending && !busy, placed, lastOrderRequest, offline: link.offline,
+    busy: busy || !!pending || !!catchingUp, checking: !!pending && !busy, placed,
+    syncingAccount: catchingUp || phase === "settling" ? confirmed : undefined, offline: link.offline,
     actionError: notice?.error ? notice.text : undefined,
     streaming, stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,
   }}>

@@ -90,6 +90,98 @@ afterEach(() => {
 });
 
 describe("local trading experience", () => {
+  it.each([400, 429])("keeps only the rejected ticket editable after HTTP %s and requires a fresh preview", async status => {
+    const original = HTMLDialogElement.prototype.showModal;
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    try {
+      app();
+      await screen.findByRole("button", { name: "模拟买入 BTC" });
+      mock.post.mockRejectedValueOnce({ isAxiosError: true, response: { status } });
+      click("限价单");
+      enter("委托价格 USDT", "45000");
+      enter("数量 BTC", "0.001");
+      click("模拟买入 BTC");
+      const preview = await screen.findByRole("button", { name: "预览模拟订单" });
+      expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("0.001");
+      expect(screen.getByRole("textbox", { name: "委托价格 USDT" })).toHaveValue("45000");
+      enter("数量 BTC", "0.002");
+      fireEvent.click(preview);
+      expect(screen.getByRole("dialog")).toHaveTextContent("0.002");
+      expect(mock.post).toHaveBeenCalledTimes(1);
+      click("确认模拟下单");
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue(""));
+      expect(button("模拟买入 BTC")).toBeEnabled();
+      expect(mock.post).toHaveBeenCalledTimes(2);
+      expect(mock.post.mock.calls[1][1].request_id).not.toBe(mock.post.mock.calls[0][1].request_id);
+    } finally { HTMLDialogElement.prototype.showModal = original; }
+  });
+
+  it.each(["BUY", "HOLD"])("distinguishes a %s receipt from a delayed wallet and never resends", async event => {
+    app();
+    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    mock.post.mockResolvedValueOnce({ data: { event, id: "original", replayed: false, sequence: 33,
+      execution: { product: "spot", symbol: "BTCUSDT" } } });
+    enter("数量 BTC", "0.001");
+    click("模拟买入 BTC");
+    const sync = await screen.findByRole("button", { name: "正在同步账户…" });
+    expect(sync).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "正在提交…" })).toBeNull();
+    expect(screen.getByText(event === "HOLD" ? "已挂单" : "已成交")).toBeVisible();
+    expect(screen.getByRole("link", { name: "订单详情" })).toHaveAttribute("href", "/orders?order_id=original");
+    fireEvent.click(sync);
+    expect(mock.post).toHaveBeenCalledTimes(1);
+    act(() => { cache.setQueryData(["exchange", "portfolio"], { ...wallet, sequence: 33 }); });
+    expect(await screen.findByRole("button", { name: "模拟买入 BTC" })).toBeEnabled();
+    expect(screen.queryByRole("link", { name: "订单详情" })).toBeNull();
+  });
+
+  it("stops announcing submission after a receipt even when Web Locks releases last", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(navigator.locks, "request").mockImplementation(async (name, _opts, grant) => {
+      const committed = await grant!({ name, mode: "exclusive" });
+      await gate;
+      return committed;
+    });
+    account = { ...wallet, sequence: 33 };
+    app();
+    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    mock.post.mockResolvedValueOnce({ data: { event: "BUY", id: "original", replayed: true, sequence: 33,
+      execution: { product: "spot", symbol: "BTCUSDT", remaining: "0.001" } } });
+    enter("数量 BTC", "0.002");
+    click("模拟买入 BTC");
+    expect(await screen.findByRole("button", { name: "正在同步账户…" })).toBeDisabled();
+    expect(screen.getByText("部分成交")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "正在提交…" })).toBeNull();
+    await act(async () => release());
+    expect(await screen.findByRole("button", { name: "模拟买入 BTC" })).toBeEnabled();
+    expect(mock.post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["止损价 USDT", "45000"], ["移动止损 %", "2"]])("shows %s as a reservation in both ticket and preview", async (field, value) => {
+    const original = HTMLDialogElement.prototype.showModal;
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    localStorage.setItem("fd-practice:" + wallet.user.id + ":swipe", "1");
+    try {
+      app("spot", "/trade/BTCUSDT?side=sell");
+      await screen.findByRole("button", { name: "预览模拟订单" });
+      expect(screen.getByText("预计到账")).toBeVisible();
+      click("止盈止损");
+      enter(field, value);
+      enter("数量 BTC", "0.01");
+      expect(screen.getByText("冻结数量").parentElement).toHaveTextContent("0.01 BTC");
+      expect(screen.getByText("提交时到账").parentElement).toHaveTextContent("0 USDT");
+      click("预览模拟订单");
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveTextContent("等待触发");
+      expect(dialog).toHaveTextContent("触发后按当时盘口撮合");
+      expect(dialog).toHaveTextContent("提交时到账0 USDT");
+      expect(dialog).toHaveTextContent("冻结数量0.01 BTC");
+      expect(screen.queryByText("预计到账")).toBeNull();
+      expect(mock.post).not.toHaveBeenCalled();
+    } finally { HTMLDialogElement.prototype.showModal = original; }
+  });
+
   it("holds quick orders when trading limits fail, offers retry and never blocks a spot exit", async () => {
     const healthy = mock.get.getMockImplementation()!;
     mock.get.mockImplementation((url: string) => url.endsWith("/discipline")

@@ -31,6 +31,12 @@ test("local wizard, real paper lifecycle and isolated original-order verificatio
   const fills = page.getByRole("link", { name: "查看最近成交" });
   await expect(fills).toHaveAttribute("href", "/orders?symbol=BTCUSDT");
   await fills.click();
+  if (info.project.use.isMobile) {
+    const filter = page.getByRole("button", { name: /筛选条件.*BTCUSDT/ });
+    await expect(filter).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("combobox", { name: "交易对筛选" })).toHaveCount(0);
+    await filter.click();
+  }
   await expect(page.getByRole("combobox", { name: "交易对筛选" })).toHaveValue("BTCUSDT");
   await page.goto("/orders");
   await page.locator(".trade-report").getByRole("link", { name: "统一订单" }).click();

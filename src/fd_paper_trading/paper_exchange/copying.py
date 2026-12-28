@@ -161,6 +161,18 @@ class Copier:
             p.status = "RUNNING"
         return entry
 
+    def _source_pending(self, source):
+        return source.last_bar != self.end
+
+    async def _current_source(self, publication_id):
+        """Claim this bar only after its publisher has decided. No funds move on a retry."""
+        source = await strategies.source(self.exchange.session, publication_id)
+        if not source or source.user_id == self.exchange.user_id:
+            raise APIError("trader_unavailable", "Choose another active trader", 409)
+        if self._source_pending(source):
+            raise APIError("trader_pending", "Wait for the source strategy to finish this bar", 409)
+        return source
+
     async def _setup(self, intent: dict):
         if intent["action"] == "bot_start":
             return uuid4().hex, bots.setup(intent, self.exchange, self.now), intent["symbol"], ZERO
@@ -169,9 +181,7 @@ class Copier:
             spec = {"origin": "strategy", "template": run["template"], "params": run["params"]}
             return uuid4().hex, spec, run["symbol"], Decimal(run["position"])
         if intent["action"] == "trader_copy":
-            source = await strategies.source(self.exchange.session, intent["id"])
-            if not source or source.user_id == self.exchange.user_id:
-                raise APIError("trader_unavailable", "Choose another active trader", 409)
+            source = await self._current_source(intent["id"])
             spec = {"origin": "trader", "publication_id": source.id, "alias": source.alias,
                     "template": source.spec["template"], "params": strategies.public_params(source.spec)}
             # Follower size comes from their fixed USDT cap, not the publisher's quantity.
@@ -261,11 +271,17 @@ class Copier:
             plan.status, plan.reason = "PAUSED", None
             return self.record(plan, "COPY_PAUSE")
         if operation == "resume" and plan.status == "PAUSED":
-            if strategies.origin(plan) == "trader" and not await strategies.source(self.exchange.session, plan.leader):
-                raise APIError("trader_unavailable", "This trader withdrew their listing", 409)
+            exit_due = False
+            if strategies.origin(plan) == "trader":
+                source = await self._current_source(plan.leader)
+                # Do not replay paused buys. A held follower whose publisher
+                # has since gone flat still owes an exit at the next live bid.
+                exit_due = plan.quantity > 0 and plan.last_bar < self.end and not source.holding
             # A replay clock can regress while paused. Never reopen a bar
             # already claimed by this plan or its isolated shadow.
             plan.status, plan.last_bar, plan.reason = "RUNNING", max(plan.last_bar, self.end), None
+            if exit_due:
+                plan.status, plan.reason = "SELLING", "SIGNAL"
             shadow = plan.spec and plan.spec.get("shadow")
             if shadow and not shadow.get("selling"):
                 next_at = max(shadow.get("next_at", 0), plan.last_bar + STEP)
@@ -357,7 +373,7 @@ class Copier:
             return self.note(p, "waiting", reason, **context)
         observation = None
         if source:
-            if source.last_bar != self.end:
+            if self._source_pending(source):
                 return self.note(p, "waiting", "SOURCE_PENDING", **context)
             sell = not source.holding
             delta = Decimal(source.spec.get("last_buy") == self.end and not sell)

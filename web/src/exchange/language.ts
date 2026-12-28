@@ -78,6 +78,7 @@ const errors: Record<string, readonly [string, string]> = {
   plan_limit: ["策略与社区跟单最多共 10 个。", "Up to 10 strategies and trader plans."],
   alias_taken: ["昵称已被占用，请换一个。", "Nickname already taken."],
   trader_unavailable: ["此策略已撤回或无法跟随。", "This strategy is unavailable for copying."],
+  trader_pending: ["来源策略尚未完成本期结算，请稍后刷新再试。", "The source strategy is still processing this bar. Refresh and retry shortly."],
   invalid_referral: ["邀请码无效，请核对或留空。", "Check the invitation code or leave it blank."],
   no_reward: ["当前没有可领取的奖励。", "No rewards available."],
   season_changed: ["新赛季已开始，请刷新。", "Refresh for the new season."],

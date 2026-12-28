@@ -5,20 +5,18 @@ import io
 import re
 from decimal import Decimal, localcontext
 
-from sqlalchemy import Numeric, String, case, cast, func, select
-from sqlalchemy.orm import aliased
+from sqlalchemy import case, func, select
 
 from ..errors import APIError
 from ..strategy.run_stats import max_drawdown
 from .catalogue import DAY, GRANT
 from .ledger_facts import CASH_PATTERN, COPY_FILLS, FILLS, ORDER_FILLS, PRICE_STEP, SETTLEMENTS
-from .ledger_projection import entry_record, ledger_events, order_links, order_status
+from .ledger_projection import entry_record, ledger_events, order_links, order_status, realized_amount
 from .models import Entry, Trade, Wallet
 from .rules import ZERO, number
 from .account_context import AccountContext
 
 PAGE_SIZE = 30
-LEGACY_SETTLEMENTS = ("SELL", "CLOSED", "LIQUIDATED", "EXPIRED")
 ORDER_COLUMNS = (
     "id", "sequence", "created_at", "updated_at", "symbol", "product", "side", "source", "leader",
     "status", "quantity", "filled", "remaining", "limit_price", "price", "fee", "realized_pnl", "template", "alias",
@@ -42,7 +40,7 @@ def _order_query(exchange, limit, *, start, end, before, status, **filters):
         orders = orders.having(state == status)
     page = orders.order_by(first.desc()).limit(limit).subquery()
     return (
-        select(page.c.order_id, page.c.status, Entry, Trade)
+        select(page.c.order_id, page.c.status, Entry, Trade, realized_amount())
         .select_from(page).join(links, links.c.order_id == page.c.order_id)
         .join(Entry, (Entry.sequence == links.c.sequence) & (Entry.user_id == exchange.user_id))
         .outerjoin(Trade, (Trade.id == Entry.trade_id) & (Trade.user_id == Entry.user_id))
@@ -105,25 +103,14 @@ async def _orders(exchange, filters, limit=None):
     rows = await exchange.session.stream(query)
     current = state = plan = None
     entries = []
-    settled = set()
-    async for order_id, status, entry, trade in rows:
+    async for order_id, status, entry, trade, net in rows:
         if entries and order_id != current:
             yield {**_order(current, state, entries), "plan": plan}
             entries, plan = [], None
-            settled.clear()
         current, state = order_id, status
         if trade and not (trade.plan or {}).get("parent_id"):
             plan = trade.plan
-        record = entry_record(entry, trade)
-        if trade and entry.kind in SETTLEMENTS:
-            # entry_record can supply a legacy trade-level fallback. An order
-            # with previous partial exits cannot use it as a single-fill P&L.
-            if (entry.detail or {}).get("realized_pnl") is None:
-                record["realized_pnl"] = (
-                    number(trade.realized_pnl) if entry.kind in LEGACY_SETTLEMENTS and trade.id not in settled else None
-                )
-            settled.add(trade.id)
-        entries.append(record)
+        entries.append(entry_record(entry, trade, net))
     if entries:
         yield {**_order(current, state, entries), "plan": plan}
 
@@ -162,30 +149,6 @@ class EvidenceGap(APIError):
         super().__init__("evidence_gap", "Incomplete settlement evidence in this review period", 409)
 
 
-def realized_amount(*, checked=False):
-    # Event amounts already include assigned fees, funding and option premium.
-    # Trade.realized_pnl is cumulative and is only a fallback for legacy fills.
-    raw = Entry.detail["realized_pnl"].astext
-    legacy = Entry.kind.in_(LEGACY_SETTLEMENTS)
-    if not checked:
-        # Risk control and journal consumers retain their strict cast.
-        return func.coalesce(cast(raw, Numeric), case((legacy, Trade.realized_pnl)))
-    # A completed trade with earlier slices has cumulative P&L. Substituting it
-    # on its final fill would double-count earlier settlements, even when
-    # those slices fall outside the selected period.
-    other = aliased(Entry)
-    multiple = select(other.sequence).where(
-        other.user_id == Entry.user_id, other.trade_id == Entry.trade_id,
-        other.sequence != Entry.sequence, other.kind.in_(SETTLEMENTS),
-    ).exists()
-    return case(
-        (Entry.kind.not_in(SETTLEMENTS), None),
-        (raw.regexp_match(CASH_PATTERN), cast(raw, Numeric)),
-        (raw.is_(None) & legacy & ~multiple & cast(Trade.realized_pnl, String).regexp_match(CASH_PATTERN),
-         Trade.realized_pnl),
-    )
-
-
 async def _daily(exchange, wallet, start, end, filters):
     # The reset and subsequent trades can have the same clock tick. Use the
     # ledger sequence, bounded by the wallet snapshot even during concurrent writes.
@@ -196,7 +159,7 @@ async def _daily(exchange, wallet, start, end, filters):
                 Entry.user_id == exchange.user_id, Entry.kind == "RESET", Entry.sequence <= wallet.sequence,
             )
         )
-    realized = realized_amount(checked=True)
+    realized = realized_amount()
     day = Entry.occurred_at // DAY * DAY
     fills = ledger_events(
         exchange, day.label("time"), Entry.sequence, Entry.kind, Entry.fee, realized.label("net"), **filters,

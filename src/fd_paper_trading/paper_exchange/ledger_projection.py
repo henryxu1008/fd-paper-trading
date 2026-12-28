@@ -1,15 +1,40 @@
 """Shared SQL grouping and receipt projection of committed paper ledger entries."""
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import Numeric, String, case, cast, func, literal, or_, select
+from sqlalchemy.orm import aliased
 
 from ..errors import APIError
 from .account_context import AccountContext
-from .ledger_facts import COPY_FILLS, number
+from .ledger_facts import CASH_PATTERN, COPY_FILLS, SETTLEMENTS, number
 from .models import Entry, Trade
 
 
-def entry_record(entry: Entry, trade: Trade | None) -> dict:
+def realized_amount():
+    """Incremental net P&L. Only a single legacy settlement can use the trade total."""
+    raw = Entry.detail["realized_pnl"].astext
+    legacy = Entry.kind.in_(("SELL", "CLOSED", "LIQUIDATED", "EXPIRED"))
+    # Look outside the display page and the daily window for earlier slices.
+    other = aliased(Entry)
+    multiple = select(other.sequence).where(
+        other.user_id == Entry.user_id, other.trade_id == Entry.trade_id,
+        other.sequence != Entry.sequence, other.kind.in_(SETTLEMENTS),
+    ).exists()
+    return case(
+        (Entry.kind.not_in(SETTLEMENTS), None),
+        (raw.regexp_match(CASH_PATTERN), cast(raw, Numeric)),
+        (raw.is_(None) & legacy & ~multiple & cast(Trade.realized_pnl, String).regexp_match(CASH_PATTERN),
+         Trade.realized_pnl),
+    )
+
+
+def settlement_gap(kind, net):
+    """SUM ignores unknown slices. Detect those without counting unsettled orders."""
+    return func.count().filter(kind.in_(SETTLEMENTS), net.is_(None)) > 0
+
+
+def entry_record(entry: Entry, trade: Trade | None, net: Decimal | None) -> dict:
     """Use immutable execution facts, falling back to the trade for older entries."""
     record = {
         "sequence": entry.sequence, "time": entry.occurred_at, "kind": entry.kind,
@@ -25,13 +50,15 @@ def entry_record(entry: Entry, trade: Trade | None) -> dict:
         record.update(
             id=str(trade.id), product=trade.product, symbol=trade.symbol, side=trade.side,
             quantity=number(trade.quantity), price=number(price),
-            realized_pnl=number(trade.realized_pnl) if final or entry.kind == "SELL" else None,
+            realized_pnl=None,
             limit_price=number(trade.limit_price), leverage=trade.leverage,
             strike=number(trade.strike), expires_at=trade.expires_at, created_at=trade.created_at,
             entry_price=None if entry.kind in ("HOLD", "CANCEL") else number(trade.entry_price),
             collateral=number(trade.collateral) if trade.product != "spot" else None,
         )
     record.update(entry.detail or {})
+    if entry.kind in SETTLEMENTS:
+        record["realized_pnl"] = number(net)
     return record
 
 
