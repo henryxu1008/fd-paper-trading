@@ -1,8 +1,8 @@
 """Coalesce a simple spot posting within its existing SQLAlchemy transaction.
 
 Build values from the domain's staged rows, without reimplementing fills,
-fees, ledger facts or notification rules. Inventory and complex postings
-remain in the ordinary unit of work.
+fees, ledger facts or notification rules. Complex postings retain the
+ordinary unit of work.
 """
 from sqlalchemy import bindparam, inspect, select, true
 from sqlalchemy.orm.attributes import flag_dirty, set_committed_value
@@ -19,11 +19,12 @@ _created = _fields(_trade, "t_")
 _receipt = _fields(_entry, "e_", omit={"trade_id"})
 _event = _fields(_message, "m_", omit={"id"})
 _cancelled = ("status", "collateral", "finished_at")
-_wallet = Wallet.__table__
+_wallet, _holding = Wallet.__table__, Holding.__table__
+_inventory = _fields(_holding, "h_", omit={"user_id", "symbol"})
 _liquidity = bindparam("w_liquidity", type_=_wallet.c.liquidity.type)
 
 
-def _statement(*, cancel=False, notify=False):
+def _statement(*, cancel=False, fill=False, first=False):
     if cancel:
         change = (_trade.update().where(_trade.c.user_id == _receipt["user_id"],
                                         _trade.c.id == _created["id"], _trade.c.status == "PENDING")
@@ -36,19 +37,31 @@ def _statement(*, cancel=False, notify=False):
     balance = _wallet.update().where(
         _wallet.c.user_id == _receipt["user_id"], _wallet.c.sequence == _receipt["sequence"] - 1,
     ).values(available=_receipt["balance"], sequence=_receipt["sequence"])
-    if notify:
+    if fill:
         balance = balance.values(liquidity=_liquidity)
     booked = balance.returning(_wallet.c.user_id).cte("posted_wallet")
-    # Either missing RETURNING row aborts the entire transaction.
-    values = select(*_receipt.values(), posted.c.id).select_from(posted.join(booked, true()))
+    # A fill can either open a holding or adjust the row read after locking.
+    # Never upsert: unexpected presence/absence must abort the transaction.
+    changed = posted.join(booked, true())
+    if fill:
+        owner, symbol = _receipt["user_id"], _created["symbol"]
+        if first:
+            position = _holding.insert().values(user_id=owner, symbol=symbol, **_inventory)
+        else:
+            position = (_holding.update().where(_holding.c.user_id == owner, _holding.c.symbol == symbol)
+                        .values(_inventory))
+        changed = changed.join(position.returning(_holding.c.user_id).cte("posted_position"), true())
+    # A missing RETURNING row anywhere blocks the receipt and aborts the transaction.
+    values = select(*_receipt.values(), posted.c.id).select_from(changed)
     stmt = _entry.insert().from_select([*_receipt, "trade_id"], values).returning(_entry.c.sequence)
-    if notify:
+    if fill:
         stmt = stmt.add_cte(_message.insert().values(_event).cte("notification"))
     return stmt
 
 
 _HOLD = _statement()
-_FILL = _statement(notify=True)
+_FILL = _statement(fill=True)
+_OPEN = _statement(fill=True, first=True)
 _CANCEL = _statement(cancel=True)
 
 
@@ -56,7 +69,7 @@ def _values(row, fields):
     return {bind.key: getattr(row, key) for key, bind in fields.items()}
 
 
-async def post_single_spot(session, wallet: Wallet, entry: Entry) -> None:
+async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holding | None) -> None:
     """Use only in a fresh HTTP command session immediately before commit."""
     pending = session.new
     if entry not in pending or session.deleted or session.in_nested_transaction():
@@ -71,7 +84,7 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry) -> None:
     # staged rows take the normal flush path. No other owner's data is grouped.
     notification = None
     for row in pending:
-        if row is trade or row is entry or isinstance(row, Holding):
+        if row is trade or row is entry or row is holding:
             continue
         if (isinstance(row, Message) and notification is None and row.user_id == entry.user_id
                 and row.id is None and row.detail.get("sequence") == entry.sequence):
@@ -102,6 +115,12 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry) -> None:
         return
     params.update(_values(entry, _receipt))
     if notification is not None:
+        if (holding is None or holding.user_id != entry.user_id or holding.symbol != trade.symbol
+                or (holding not in pending and holding not in session.dirty)):
+            return
+        if holding in pending:
+            statement = _OPEN
+        params.update(_values(holding, _inventory))
         params.update(_values(notification, _event))
         params[_liquidity.key] = wallet.liquidity
     connection = await session.connection()
@@ -115,6 +134,7 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry) -> None:
     session.expunge(entry)
     if notification is not None:
         session.expunge(notification)
+        session.expunge(holding)
     if cancel:
         for key in _cancelled:
             set_committed_value(trade, key, getattr(trade, key))

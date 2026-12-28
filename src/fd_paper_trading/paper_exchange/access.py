@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import Request
 from sqlalchemy import BigInteger, ForeignKey, Numeric, String, UniqueConstraint, bindparam, delete, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, aliased, joinedload, lazyload, load_only, mapped_column, raiseload
+from sqlalchemy.orm import Bundle, Mapped, aliased, joinedload, lazyload, load_only, mapped_column, raiseload
 
 from ..errors import APIError
 from ..auth.security import verify_password
@@ -163,15 +163,21 @@ def _wallet_query(*, reading):
     # These endpoints consume the owner ID, and the read additionally displays
     # the profile header. No group or relationship data enters a trading command.
     columns = (User.email, User.created_at, User.is_admin) if reading else ()
-    return (select(User, Login.last_seen, Login.expires_at, aliased(Wallet, candidate))
+    principal = Bundle("principal", User.id, User.is_active, *columns)
+    return (select(principal, Login.last_seen, Login.expires_at, aliased(Wallet, candidate))
             .join_from(User, Login, Login.user_id == User.id).outerjoin_from(Login, candidate, true())
             .where(*_session(bindparam("venue"), bindparam("owner"), bindparam("grant")))
-            .options(load_only(User.id, User.is_active, *columns, raiseload=True), raiseload("*"))
             .execution_options(populate_existing=True))
 
 
 _ORDER = _wallet_query(reading=False)
 _PORTFOLIO = _wallet_query(reading=True)
+# Many logins become due in the same burst. Bind the clocks and identities at
+# execution, so the conditional update is compiled once across all owners.
+_TOUCH = (Login.__table__.update()
+          .where(*_session(bindparam("venue"), bindparam("owner"), bindparam("grant")),
+                 Login.last_seen == bindparam("previous_activity"))
+          .values(last_seen=bindparam("touched_at", callable_=lambda: now())))
 
 
 async def session_user(db: AsyncSession, instance: UUID, uid: UUID, sid: UUID, *,
@@ -198,8 +204,7 @@ async def _session_row(db, instance, uid, sid, query, touch):
         # A minute boundary elapsed while receiving the result. Release
         # the wallet before touching the session and re-reading the grant.
         await db.commit()
-    await db.execute(update(Login).where(*_session(instance, uid, sid), Login.last_seen == last)
-                     .values(last_seen=now()))
+    await db.execute(_TOUCH, dict(args, previous_activity=last))
     await db.commit()
     # The session can be revoked or another tab can touch it while waiting.
     # Re-read both the session and its owner with a fresh expiry check.

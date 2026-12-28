@@ -199,7 +199,7 @@ async def test_concurrent_placement_locks_with_grant_and_reads_post_lock_state(v
             assert receipt["sequence"] == 2 + index
             assert "exchange_sessions" in queries[0] and "FOR UPDATE SKIP LOCKED" in queries[0]
             assert sum("FOR UPDATE" in q for q in queries) == 1
-            assert "exchange_entries" in queries[1] and len(queries) <= (4 if index == 0 else 3)
+            assert "exchange_entries" in queries[1] and len(queries) <= 3
             posting, = [q for q in queries if "INSERT INTO exchange_entries" in q]
             assert "INSERT INTO exchange_trades" in posting
             assert sum("UPDATE exchange_wallets" in q for q in queries) == 1
@@ -501,7 +501,10 @@ async def test_joined_spot_sell_and_partial_fallback_use_identical_ledger_rules(
         with statements(v) as sql:
             await asyncio.create_task(submit(v, order(quantity="3")))
             await asyncio.create_task(submit(v, order(quantity="1", side="SELL")))
-        assert sum("posted_order AS" in q for q in sql) == 2
+        writes = [q for q in sql if "posted_order AS" in q]
+        assert len(writes) == 2
+        assert "INSERT INTO exchange_holdings" in writes[0]
+        assert "UPDATE exchange_holdings" in writes[1]
         tape.publish(1, 99, depth=1)
         with statements(v) as fallback:
             partial = await asyncio.create_task(submit(v, order(quantity="2", limit_price="100")))

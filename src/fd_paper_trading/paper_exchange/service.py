@@ -733,6 +733,6 @@ class Exchange:
         with self.phase("order.commit"):
             if (admitted and admitted[0] is self.session.get_transaction() and admitted[1] is wallet
                     and not previous and intent["action"] in ("place", "cancel")):
-                await post_single_spot(self.session, wallet, entry)
+                await post_single_spot(self.session, wallet, entry, self._inventory.get(symbol))
             await self.session.commit()
         return command_receipts.receipt(entry, replayed=bool(previous))
