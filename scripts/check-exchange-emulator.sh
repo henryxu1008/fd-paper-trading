@@ -13,15 +13,23 @@ trap 'if [[ $? != 0 ]]; then diagnose; fi' EXIT
 
 # sys.boot_completed can precede a usable foreground window. Leave all
 # permissions, lock protections, app dialogs and instrumentation timeouts intact.
-home=$("${device[@]}" shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
-    -c android.intent.category.HOME | tr -d '\r' | tail -1)
-[[ "$home" == */* && -n "${home%%/*}" ]]
 "${device[@]}" shell input keyevent KEYCODE_WAKEUP
 "${device[@]}" shell input keyevent KEYCODE_HOME
 stable=0
+previous=""
 for attempt in {1..60}; do
+    # The boot-time resolver can still point to Settings' FallbackHome.
+    # Follow HOME changes and count only consecutive probes of the same launcher.
+    home=$("${device[@]}" shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
+        -c android.intent.category.HOME | tr -d '\r' | tail -1)
+    if [[ "$previous" != "$home" ]]; then
+        echo "Android HOME on probe $attempt is $home"
+        previous=$home
+        stable=0
+    fi
     focus=$("${device[@]}" shell dumpsys window | grep -F 'mCurrentFocus=' || true)
-    if [[ "$focus" == *" ${home%%/*}/"* ]]; then
+    if [[ "$home" == ?*/* && "$home" != *FallbackHome* && "$home" != *ResolverActivity* &&
+          "$focus" == *" ${home%%/*}/"* ]]; then
         stable=$((stable + 1))
         if (( stable >= 3 )); then break; fi
     else
