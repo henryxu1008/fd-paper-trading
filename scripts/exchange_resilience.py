@@ -16,9 +16,11 @@ from zipfile import ZipFile
 import httpx
 
 BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
-ADJACENT = "40d478bb045bef8f16de7e50d53c176cc4d3596f"  # V7.5
+ADJACENT = "787a09070dc821f100667cdf6885003cfc8b4397"  # V7.5.2
+ADJACENT_SCHEMA = "venue_751_feed"
+PRE_FEED = "40d478bb045bef8f16de7e50d53c176cc4d3596f"  # V7.5
 REVIEW_BASE = "3e1e4010b0807993f3f259adf5032ace63df50ea"  # V7.3
-ADJACENT_SCHEMA = "venue_70_spaces"
+PRE_FEED_SCHEMA = "venue_70_spaces"
 HISTORICAL = "10a474d3c18ac17b4adfda2793372878d72a6098"  # V6.3
 HISTORICAL_SCHEMA = "venue_58_history"
 VENUE = "local_synthetic"
@@ -30,9 +32,23 @@ RELEASE_INPUTS = (
     ":(glob)src/fd_paper_trading/**/*.py", ":(glob)src/fd_paper_trading/**/*.json",
     "scripts/verify-paper-recovery.py", "scripts/exchange_resilience.py", "scripts/exchange_adjacent.py",
     "scripts/check-exchange-load.py", "scripts/exchange_release.py", "scripts/exchange-budgets.toml",
-    "scripts/exchange_capacity.py", "scripts/capacity_workload.py",
+    "scripts/exchange_capacity.py", "scripts/capacity_workload.py", "scripts/capacity_cluster.py", "scripts/capacity_streams.py",
     "pyproject.toml", "uv.lock", ".python-version",
 )
+
+
+def roundtrips():
+    """Use the same independent source/schema pairs for execution and verification."""
+    return {
+        "adjacent": (ADJACENT, ADJACENT_SCHEMA),
+        "pre_feed": (PRE_FEED, PRE_FEED_SCHEMA),
+        "review_base": (REVIEW_BASE, PRE_FEED_SCHEMA),
+        "historical": (HISTORICAL, HISTORICAL_SCHEMA),
+    }
+
+
+def release_pins():
+    return (BASELINE, *(revision for revision, _ in roundtrips().values()))
 
 
 def elapsed(start):
@@ -53,7 +69,7 @@ def checkout_revision():
             return subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
 
         revision = head()
-        if revision in (BASELINE, ADJACENT, REVIEW_BASE, HISTORICAL):
+        if revision in release_pins():
             raise CheckoutError("candidate_matches_previous_release")
         diff = subprocess.run(["git", "diff", "--quiet", "--ignore-cr-at-eol", revision, "--", *RELEASE_INPUTS],
                               cwd=ROOT)
@@ -69,7 +85,7 @@ def checkout_revision():
 
 
 @asynccontextmanager
-async def paper_app(url, *, lifespan=False, factor=None):
+async def paper_app(url, *, lifespan=False, factor=None, external_worker=False):
     from fd_paper_trading.api.app import create_app
     from fd_paper_trading.persistence.base import init_db
 
@@ -77,6 +93,7 @@ async def paper_app(url, *, lifespan=False, factor=None):
     state = app.state
     state.exchange_clock = lambda: TICK
     state.exchange_factor_key = factor
+    state.accounting_worker = external_worker
     try:
         await init_db(state.db)
         if lifespan:
@@ -267,7 +284,7 @@ async def _revision(url, downgrade):
 
 def unpack_previous(directory, revision=BASELINE):
     # Prepare immutable code before touching the disposable environment.
-    if revision not in (BASELINE, ADJACENT, REVIEW_BASE, HISTORICAL):
+    if revision not in release_pins():
         raise ValueError("Release probe requires an explicitly pinned source revision")
     directory.mkdir(exist_ok=True)
     archive = directory / "release.zip"

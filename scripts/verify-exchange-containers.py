@@ -1,5 +1,6 @@
 """Exercise the isolated Compose stack on an unused loopback port and new volumes."""
 
+import argparse
 import json
 import os
 import re
@@ -124,18 +125,74 @@ def check_roles(compose):
     assert roles == "t"
 
 
-def main():
-    env = local_env()
-    command = ["docker", "compose", "-f", "compose.exchange.yaml", "-p", "fd-check-" + uuid4().hex]
+def check_readers(compose, token, request_id, receipt):
+    # Pass the temporary login on stdin only. Exercise the browser's same-origin
+    # routes while direct health checks stay inside the shared network namespace.
+    compose("exec", "-T", "api", "python", "-c", """
+import json
+import sys
+from time import monotonic, sleep
+from urllib.request import ProxyHandler, Request, build_opener
+from websockets.sync.client import connect
 
-    def compose(*args, capture=False):
-        process = subprocess.run([*command, *args], check=True, env=env, cwd=ROOT,
+token, request_id, receipt = json.load(sys.stdin)
+http = build_opener(ProxyHandler({}))
+for port in (8082, 8083):
+    with http.open(f"http://127.0.0.1:{port}/health", timeout=5) as reply:
+        health = json.load(reply)
+        assert health["mode"] == "read_replica" and health["quotes"] == "local_synthetic"
+
+seen = set()
+deadline = monotonic() + 20
+while monotonic() < deadline:
+    query = Request("http://127.0.0.1:8080/api/v1/exchange/commands/" + request_id,
+                    headers={"Authorization": "Bearer " + token})
+    with http.open(query, timeout=5) as reply:
+        assert "no-store" in reply.headers["Cache-Control"]
+        status = json.load(reply)
+        assert status["result"] == dict(receipt, replayed=True)
+        seen.add(reply.headers["X-FD-Read-Route"])
+    if {"reader-a", "reader-b"} <= seen:
+        break
+    sleep(.25)
+else:
+    raise AssertionError("Both read processes must serve the committed receipt")
+
+with connect("ws://127.0.0.1:8080/api/v1/exchange/stream?symbol=BTCUSDT", proxy=None) as ws:
+    ws.send(json.dumps({"type": "subscribe", "token": token}))
+    frame = json.loads(ws.recv(timeout=10))
+    assert frame["account"]["user"]["id"] == status["owner_id"]
+    assert frame["account"]["sequence"] == receipt["sequence"]
+print("Authenticated gateway stream and both committed-receipt readers verified.")
+""", stdin=json.dumps([token, request_id, receipt]))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--replicas", action="store_true", help="Also verify synthetic same-origin read routing")
+    args = parser.parse_args()
+    env = local_env()
+    command = ["docker", "compose", "-f", "compose.exchange.yaml"]
+    if args.replicas:
+        command.extend(["-f", "compose.exchange.replicas.yaml"])
+    command.extend(["-p", "fd-check-" + uuid4().hex])
+
+    def compose(*parts, capture=False, stdin=None):
+        process = subprocess.run([*command, *parts], check=True, env=env, cwd=ROOT, input=stdin,
                                  stdout=subprocess.PIPE if capture else None, text=True)
         return process.stdout.strip() if capture else None
 
     compose("config", "--quiet")
     try:
         compose("build")
+        if args.replicas:
+            # Simulate outages without pausing a live application or exposing
+            # a gateway management socket. No DB or real API exists yet.
+            compose("up", "--no-build", "--detach", "--wait", "gateway")
+            probe = Path(__file__).with_name("probe-exchange-gateway.py")
+            compose("run", "--no-deps", "--rm", "-T", "--entrypoint", "python", "api", "-",
+                    stdin=probe.read_text(encoding="utf-8"))
+            compose("down", "--volumes")
         base, key_time = check_stack(compose)
         account = dict(email=f"{uuid4().hex}@example.invalid", password=secrets.token_hex(18))
         request(base, "/api/v1/auth/register", account, expected=201)
@@ -145,6 +202,8 @@ def main():
                      quoted_at=request(base, EXCHANGE + "/markets?symbol=BTCUSDT")["time"])
         first = request(base, EXCHANGE + "/orders", order, token)
         assert first["event"] == "HOLD" and not first["replayed"]
+        if args.replicas:
+            check_readers(compose, token, order["request_id"], first)
         check_roles(compose)
         service_metrics(compose, processed=True)
         compose("stop", "-t", "5", "worker")
@@ -171,7 +230,11 @@ def main():
         assert proof["target"] == env["FD_EXCHANGE_TARGET"] and proof["summary"]["samples"] >= 2
         assert proof["summary"]["errors"] == 0 and proof["scope"] == "observation" and "passed" not in proof
         request(base, EXCHANGE + "/accounting", token=token, expected=401)
+        if args.replicas:
+            request(base, EXCHANGE + "/commands/" + order["request_id"], token=token, expected=401)
         token = request(base, "/api/v1/auth/login", account)["access_token"]
+        if args.replicas:
+            check_readers(compose, token, order["request_id"], first)
         retry = request(base, EXCHANGE + "/orders", order, token)
         assert retry["replayed"] and retry["id"] == first["id"]
         after = request(base, EXCHANGE + "/accounting/reconcile", {}, token)

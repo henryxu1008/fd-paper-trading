@@ -1,0 +1,11 @@
+# Optional synthetic-only front end. The regular launcher rejects public
+# quotes together with replica ports. The API owns both child processes.
+name: fd-practice-readers
+
+services:
+  api:
+    command: ["--accounting-worker", "--replica-port", "8082", "--replica-port", "8083"]
+
+configs:
+  gateway:
+    file: ./docker/exchange/haproxy-replicas.cfg

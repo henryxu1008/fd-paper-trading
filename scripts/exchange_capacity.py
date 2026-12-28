@@ -9,20 +9,23 @@ import secrets
 import socket
 import sys
 from collections import Counter
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
-from functools import lru_cache
+from math import isfinite
 from pathlib import Path
 from time import perf_counter, process_time
 
 import aiohttp
-import orjson
 import uvicorn
 from sqlalchemy import event, text
 
+from capacity_cluster import cluster, consumers_pool, passive_reads, validate_cluster
+from capacity_streams import Subscription, market_stats, public_tick, remote_streams
 from capacity_workload import API, Workload, audit, distribution, require, seed, warmup
 from exchange_resilience import TICK, VENUE, checkout_revision, paper_app
+from fd_paper_trading import venue_loop
 from fd_paper_trading.paper_exchange.database_backup import IMAGE, isolated, pin_local_docker
+from fd_paper_trading.paper_exchange.telemetry import ORDER_PHASES, observe_order_phases
 
 
 @dataclass(frozen=True)
@@ -34,6 +37,9 @@ class Profile:
     period_seconds: int
     private: int = 0
     extra_tabs: int = 0
+    online: int = 0
+    replicas: int = 0
+    consumers: int = 0
 
 
 PROFILES = {
@@ -41,6 +47,9 @@ PROFILES = {
     "smoke": Profile(8, 4, 8, 2, 3),
     "burst": Profile(1000, 100, 500, 2, 15),
     "soak": Profile(1000, 100, 500, 60, 30),
+    "cluster": Profile(48, 8, 30, 2, 12, private=10, online=20, replicas=2, consumers=1),
+    "scale": Profile(10000, 200, 2500, 3, 30, private=500, online=1000, replicas=3, consumers=3),
+    "endurance": Profile(1000, 200, 2500, 120, 30, private=500, online=1000, replicas=3, consumers=2),
 }
 
 
@@ -52,6 +61,7 @@ class Monitor:
         self.peak_orders = self.orders = self.peak_pool = self.queries = 0
         self.connects = 0
         self.slow = Counter()
+        self.phases = {name: [] for name in ORDER_PHASES}
         self.wallet_locks = []
         self.inbox_reads = 0
         self.elapsed = self.longest = 0
@@ -63,9 +73,16 @@ class Monitor:
         self.orders += 1
         self.peak_orders = max(self.peak_orders, self.orders)
         try:
-            await self.app(scope, receive, send)
+            with observe_order_phases(self.timing):
+                await self.app(scope, receive, send)
         finally:
             self.orders -= 1
+
+    def timing(self, name, elapsed):
+        self.phases[name].append(elapsed * 1000)
+
+    def order_phases(self):
+        return {k: distribution(v) for k, v in self.phases.items() if v}
 
     def before(self, conn, cursor, statement, params, context, many):
         context.probe_start = perf_counter()
@@ -117,7 +134,7 @@ async def loopback(monitor):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         config = uvicorn.Config(monitor, lifespan="off", access_log=False, log_level="error",
-                                ws="websockets-sansio", interface="asgi3", timeout_graceful_shutdown=5,
+                                ws="websockets-sansio", ws_per_message_deflate=False, interface="asgi3", timeout_graceful_shutdown=5,
                                 timeout_keep_alive=45)
         server = uvicorn.Server(config)
         task = asyncio.create_task(server.serve(sockets=[sock]))
@@ -137,97 +154,57 @@ async def loopback(monitor):
             await task
 
 
-@lru_cache(maxsize=2)
-def public_tick(frame):
-    # All 500 sockets still read and compare every byte. Avoid parsing the same
-    # 240 candles 500 times on the server's event loop inside the load driver.
-    payload = orjson.loads(frame)
-    require(payload.keys() == {"market"}, "unexpected public frame")
-    return payload["market"]["time"]
+CHECKED = """
+    SELECT count(*) FROM exchange_reconciliations r JOIN exchange_wallets w USING (user_id)
+    WHERE w.sequence=r.verified_sequence AND r.report->>'ok'='true'
+"""
 
 
-class Subscription:
-    def __init__(self, owner=None):
-        self.owner = owner
-        self.sequence = None
-        self.deltas = 0
-        self.ready = asyncio.Event()
-        self.frames = self.updates = self.last_tick = self.max_gap = 0
-        self.updated = self.max_stall = 0
-
-    def stall(self, now):
-        return max(self.max_stall, now - self.updated)
-
-    def tick(self, frame):
-        if self.owner is None:
-            return public_tick(frame)
-        payload = orjson.loads(frame)
-        delta = "account_delta" in payload
-        key = "account_delta" if delta else "account"
-        require(payload.keys() == {"market", key}, "unexpected private frame")
-        account = payload[key]
-        require(account["user"]["id"] == str(self.owner.uid), "wrong stream owner")
-        sequence = account["sequence"]
-        require(self.sequence is None or sequence >= self.sequence, "regressing private sequence")
-        if delta:
-            require(sequence == self.sequence and "history" not in account, "invalid private delta")
-        else:
-            require(account["history"]["entries"][0]["sequence"] == sequence, "incomplete private frame")
-        self.sequence = sequence
-        self.deltas += int(delta)
-        return payload["market"]["time"]
-
-    async def read(self, client, started):
-        async with client.ws_connect(API + "/stream?symbol=BTCUSDT") as ws:
-            hello = {"type": "subscribe"}
-            if self.owner:
-                hello.update(token=self.owner.headers["Authorization"].split()[1], delta=True)
-            await ws.send_json(hello)
-            last = perf_counter()
-            while True:
-                tick = self.tick(await ws.receive_str(timeout=15))
-                now = perf_counter()
-                require(tick >= self.last_tick, "regressing market")
-                if started.is_set():
-                    self.frames += 1
-                    self.updates += tick > self.last_tick
-                    self.max_gap = max(self.max_gap, now - last)
-                    self.max_stall = self.stall(now)
-                if tick > self.last_tick or not started.is_set():
-                    self.updated = now
-                self.last_tick, last = tick, now
-                self.ready.set()
+def authenticated_users(people):
+    return len({p.uid for p in people if p.headers.get("Authorization")})
 
 
-async def exercise(state, client, profile, monitor, people):
-    private = [Subscription(person) for person in people[:profile.private] + people[:profile.extra_tabs]]
-    subscriptions = private + [Subscription() for _ in range(profile.streams - len(private))]
-    workload = Workload(client, state)
+async def exercise(state, client, profile, monitor, people, readers=(), stats=None, ports=None):
+    workload = Workload(client, state, readers)
     started = asyncio.Event()
-    async with asyncio.TaskGroup() as group:
+    remote = remote_streams(ports, people, profile) if readers else nullcontext()
+    async with remote as driver, asyncio.TaskGroup() as group:
         tasks = []
-        # Bound the handshake burst. All subscriptions must be live before the first order.
-        async with asyncio.timeout(90):
-            for offset in range(0, len(subscriptions), 25):
-                batch = subscriptions[offset:offset + 25]
-                tasks.extend(group.create_task(s.read(client, started)) for s in batch)
-                await asyncio.gather(*(s.ready.wait() for s in batch))
+        subscriptions = []
+        if not readers:
+            private = [Subscription(person) for person in people[:profile.private] + people[:profile.extra_tabs]]
+            subscriptions = private + [Subscription() for _ in range(profile.streams - len(private))]
+            async with asyncio.timeout(90):
+                for offset in range(0, len(subscriptions), 25):
+                    batch = subscriptions[offset:offset + 25]
+                    tasks.extend(group.create_task(s.read(client, started)) for s in batch)
+                    await asyncio.gather(*(s.ready.wait() for s in batch))
         await warmup(client, people[:profile.active])
+        if driver:
+            await driver.begin()
+        for sub in subscriptions:
+            sub.deltas = 0
         start, cpu = perf_counter(), process_time()
         late = 0
         started.set()
         with monitor.observe(state.db.engine.sync_engine):
             for index in range(profile.rounds):
                 async with asyncio.TaskGroup() as trades:
+                    if readers:
+                        passive = trades.create_task(passive_reads(
+                            readers, people[profile.private:profile.online], profile.period_seconds))
                     for i, person in enumerate(people[:profile.active]):
                         trades.create_task(workload.trade(person, (i + index) % 2 == 0))
+                if readers:
+                    stats["passive_reads"] += passive.result()
                 deadline = start + (index + 1) * profile.period_seconds
                 late += perf_counter() > deadline
                 # Windows event-loop timers can wake one clock tick early.
                 while (remaining := deadline - perf_counter()) > 0:
                     await asyncio.sleep(max(0.01, remaining))
                 if index == 0 or (index + 1) % 5 == 0:
-                    print(f"Round {index + 1}/{profile.rounds}, {sum(s.frames for s in subscriptions)} frames, "
+                    load = f"{len(readers)} replicas" if readers else f"{sum(s.frames for s in subscriptions)} frames"
+                    print(f"Round {index + 1}/{profile.rounds}, {load}, "
                           f"peak placements {monitor.peak_orders}, late rounds {late}, "
                           f"max place {max(workload.samples['place']):.0f} ms, new connections {monitor.connects}",
                           file=sys.stderr, flush=True)
@@ -235,22 +212,30 @@ async def exercise(state, client, profile, monitor, people):
         seconds, cpu_seconds = end - start, process_time() - cpu
         for task in tasks:
             task.cancel()
+        if readers:
+            # Snapshot progress before stopping readers or waiting for worker shutdown.
+            async with state.db.session_factory() as db:
+                at_stop = await db.scalar(text(CHECKED))
+        if driver:
+            market, private = await driver.finish()
+        else:
+            market = market_stats(subscriptions, end)
 
     active = sum(bool(p.effects) for p in people)
     require(all(s.sequence == len(s.owner.effects) + 1 and s.deltas > 0 for s in private),
             "private subscriptions did not converge")
     runtime = state.exchange_runtime
+    if readers:
+        stats["online"] = authenticated_users(people[:profile.online])
+        stats["receipt_reads"] = workload.receipt_reads
     mixed = None
     if private:
         # Capture what was verified at traffic stop and the time needed by
         # the real scheduler to finish. Never run a manual sweep for the gate.
-        checks = initial = None
+        initial = at_stop if readers else None
         while True:
             async with state.db.session_factory() as db:
-                checks = await db.scalar(text("""
-                    SELECT count(*) FROM exchange_reconciliations r JOIN exchange_wallets w USING (user_id)
-                    WHERE w.sequence=r.verified_sequence
-                """))
+                checks = await db.scalar(text(CHECKED))
                 errors = await db.scalar(text("SELECT coalesce(sum(failed),0)::bigint FROM exchange_work.audit_totals"))
             if initial is None:
                 initial = checks
@@ -261,18 +246,27 @@ async def exercise(state, client, profile, monitor, people):
                      deltas=sum(s.deltas for s in private), private_frames=sum(s.frames for s in private),
                      scheduler=runtime.leader, accounting_runs=runtime.cycles["accounting"].runs,
                      retention_runs=runtime.cycles["queue_retention"].runs,
+                     skipped_runs={k: v.skipped for k, v in runtime.cycles.items()},
                      job_failures=sum(runtime.cycles[k].failures for k in ("accounting", "queue_retention")),
                      verified_at_stop=initial, drain_ms=round((perf_counter() - end) * 1000),
                      reconciled=checks, failures=errors, seeded_unread=10000)
 
-    live = sum(s.frames >= 2 and s.updates > 0 for s in subscriptions)
-    return dict(mixed=mixed, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
+    return dict(cluster=stats, mixed=mixed, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
                 late_rounds=late,
-                http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders),
-                sql=monitor.stats(), market=dict(subscriptions=live, frames=sum(s.frames for s in subscriptions),
-                    min_frames=min(s.frames for s in subscriptions), min_updates=min(s.updates for s in subscriptions),
-                    max_stall_ms=round(max(s.stall(end) for s in subscriptions) * 1000, 2),
-                    max_gap_ms=round(max(s.max_gap for s in subscriptions) * 1000, 2)))
+                http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders,
+                          phases=monitor.order_phases()),
+                sql=monitor.stats(), market=market)
+
+
+LATENCY_GOALS = {"p50_ms": 200, "p95_ms": 500, "p99_ms": 1000}
+
+
+def latency_review(http):
+    observed = http["latency"]["place"]
+    values = [observed[p] for p in LATENCY_GOALS]
+    require(all(isfinite(x) and x > 0 for x in values) and values == sorted(values),
+            "missing or inconsistent order latency")
+    return dict(target=LATENCY_GOALS, achieved=all(observed[k] <= v for k, v in LATENCY_GOALS.items()))
 
 
 def validate(profile, report):
@@ -287,6 +281,8 @@ def validate(profile, report):
             and market["min_updates"] >= seconds // 6, "insufficient sustained market updates")
     require(http["peak_clients"] == profile.active and http["peak_server_order_requests"] == profile.active,
             f"order concurrency missed: client={http['peak_clients']} server={http['peak_server_order_requests']}")
+    if profile.replicas:
+        validate_cluster(profile, report)
     if profile == PROFILES["soak"] or profile.private:
         require(report["late_rounds"] == 0 and report["duration_seconds"] < seconds + profile.period_seconds,
                 "scheduled cadence missed")
@@ -297,7 +293,15 @@ def validate(profile, report):
                            duplicates=0, differences=0), "inconsistent ledger")
     # Budget per complete place/replay/lookup/(cancel)/portfolio workflow,
     # including session touches and hourly observations at period boundaries.
-    budget = 38 * count
+    phases = http["phases"]
+    require(set(phases) == set(ORDER_PHASES) and all(x["count"] == count for x in phases.values()),
+            "missing first-placement phase observations")
+    # Performance targets are reported separately from the correctness gate.
+    # Reject genuine regressions against the pre-optimization 30-minute reference.
+    if profile == PROFILES["soak"]:
+        observed = http["latency"]["place"]
+        require(observed["p95_ms"] <= 1308.22 and observed["p99_ms"] <= 2057.61, "order latency regression")
+    budget = 28 * count
     if profile.private:
         m = report["mixed"]
         require(m["scheduler"] and m["accounting_runs"] >= 2 and m["retention_runs"] >= 1
@@ -309,21 +313,27 @@ def validate(profile, report):
                 "missing authenticated users or delta updates")
         # Reserve a bounded reconciliation cost per changed wallet, a fixed
         # scheduler allowance per second and a read allowance per private frame.
-        budget += 45 * (profile.enrolled + count) + 20 * seconds + 6 * m["private_frames"]
-        require(report["sql"]["inbox_queries"] < m["private_frames"] and
-                report["sql"]["wallet_lock_queries"], "missing inbox reuse or wallet measurements")
+        # Only the primary is instrumented by the SQLAlchemy listeners.
+        budget += 20 * seconds
+        if not profile.replicas:
+            budget += 45 * (profile.enrolled + count) + 6 * m["private_frames"]
+            require(report["sql"]["inbox_queries"] < m["private_frames"], "missing inbox reuse")
+        require(report["sql"]["wallet_lock_queries"], "missing wallet measurements")
     require(0 < report["sql"]["statements"] <= budget, "SQL budget exceeded")
 
 
 async def run(url, profile):
-    async with paper_app(url, lifespan=bool(profile.private)) as app:
+    async with paper_app(url, lifespan=bool(profile.private), external_worker=bool(profile.replicas)) as app:
         state = app.state
         require(state.exchange_tape.name == VENUE and not state.public_quotes, "expected synthetic tape")
         epoch = perf_counter()
         state.exchange_clock = lambda: TICK + int(perf_counter() - epoch)
         monitor = Monitor(app)
-        async with loopback(monitor) as client:
-            people = await seed(state, client, profile.enrolled, profile.active)
+        # Start the worker tier at service startup so new wallets enter the
+        # live queue immediately, including during session establishment.
+        pool = consumers_pool(state, profile.consumers, epoch) if profile.replicas else nullcontext()
+        async with loopback(monitor) as client, pool as consumers:
+            people = await seed(state, client, profile.enrolled, profile.online or profile.active)
             if profile.private:
                 async with state.db.session_factory.begin() as db:
                     await db.execute(text("""
@@ -332,10 +342,17 @@ async def run(url, profile):
                     """), {"uid": people[0].uid, "ts": TICK})
                 require((await state.exchange_feed.account(people[0].uid, TICK))["inbox"]["unread"] == 10000,
                         "incomplete unread workload")
-            report = await exercise(state, client, profile, monitor, people)
+            if profile.replicas:
+                async with cluster(state, profile, epoch, consumers) as (readers, stats, ports):
+                    report = await exercise(state, client, profile, monitor, people, readers, stats, ports)
+            else:
+                report = await exercise(state, client, profile, monitor, people)
         report["ledger"] = await audit(state, people)
         validate(profile, report)
+        if profile == PROFILES["soak"] or profile == PROFILES["burst"]:
+            report["first_order_goal"] = latency_review(report["http"])
         report["environment"] = dict(system=platform.system(), python=platform.python_version(),
+                                     event_loop=type(asyncio.get_running_loop()).__module__,
                                      postgres=IMAGE, pool_size=state.settings.db_pool_size,
                                      max_overflow=state.settings.db_max_overflow)
         return report
@@ -354,11 +371,14 @@ def main():
                       FD_EXCHANGE_WORKSPACE_ID="", FD_VENUE_EVIDENCE_FILE="", FD_VENUE_EXECUTION="0", FD_EXCHANGE_VAULT="", FD_VENUE_ACCOUNTS_FILE="",
                       FD_SANDBOX_BINANCE_ENABLED="0", FD_SANDBOX_OKX_ENABLED="0",
                       FD_SANDBOX_OKX_OWNER="", FD_SANDBOX_BINANCE_STREAM="0", FD_SANDBOX_OKX_STREAM="0",
-                      JWT_SECRET=secrets.token_hex(32), JWT_EXPIRY_MINUTES="60")
+                      JWT_SECRET=secrets.token_hex(32), JWT_EXPIRY_MINUTES="120" if profile.replicas else "60")
+    from fd_paper_trading.config import get_settings
+
+    get_settings.cache_clear()
     pin_local_docker()
-    revision = checkout_revision() if args.profile == "soak" or os.environ.get("GITHUB_ACTIONS") else None
+    revision = checkout_revision() if args.profile in ("soak", "endurance") or os.environ.get("GITHUB_ACTIONS") else None
     with isolated(VENUE) as (_, url):
-        result = asyncio.run(run(url, profile))
+        result = venue_loop.run(run(url, profile))
     if revision:
         require(checkout_revision() == revision, "checkout changed during run")
     payload = json.dumps(dict(profile=args.profile, target=asdict(profile), revision=revision, status="passed", **result),

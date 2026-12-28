@@ -6,9 +6,9 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from fastapi import Request
-from sqlalchemy import BigInteger, ForeignKey, Numeric, String, UniqueConstraint, delete, select, update
+from sqlalchemy import BigInteger, ForeignKey, Numeric, String, UniqueConstraint, bindparam, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, joinedload, lazyload, mapped_column, raiseload
+from sqlalchemy.orm import Mapped, joinedload, lazyload, load_only, mapped_column, raiseload
 
 from ..errors import APIError
 from ..auth.security import verify_password
@@ -96,7 +96,8 @@ def record(db: AsyncSession, user: User, request: Request, action: str) -> None:
 
 
 def live(instance: UUID):
-    return (Login.instance == instance, Login.expires_at > now())
+    # Resolve the wall clock when the driver executes, after pool admission.
+    return Login.instance == instance, Login.expires_at > bindparam("checked_at", callable_=lambda: now(), unique=True)
 
 
 def _session(instance: UUID, uid: UUID, sid: UUID):
@@ -108,24 +109,66 @@ async def valid(db: AsyncSession, instance: UUID, uid: UUID, sid: UUID) -> bool:
     return await db.scalar(select(Login.id).where(*_session(instance, uid, sid))) is not None
 
 
-async def session_user(db: AsyncSession, instance: UUID, uid: UUID, sid: UUID) -> User | None:
+async def stream_grants(db, instance, identities, *, touch):
+    """Resolve one frame's grants without retaining credentials or positive decisions."""
+    requested = set(identities)
+
+    async def read():
+        query = (
+            select(Login.user_id, Login.id, Login.last_seen, Login.expires_at)
+            .join(User, User.id == Login.user_id)
+            .where(Login.id.in_({sid for _, sid in requested}), *live(instance), User.is_active)
+        )
+        if lease := db.info.get("replica_lease"):
+            from .supervision import CHECK_LEASE
+
+            # Verify ownership and the writer lease within one read snapshot.
+            # A former leader's sessions cannot outlive the last heartbeat poll.
+            query = query.where(CHECK_LEASE.bindparams(lease=lease).scalar_subquery())
+        rows = await db.execute(query)
+        return {(uid, sid): (seen, expiry) for uid, sid, seen, expiry in rows if (uid, sid) in requested}
+
+    grants = await read()
+    at = now()
+    due = [sid for (_, sid), (seen, _) in grants.items() if seen <= at - 60]
+    if touch and due:
+        await db.execute(update(Login).where(Login.id.in_(due), *live(instance),
+                                             Login.last_seen <= at - 60).values(last_seen=at))
+        await db.commit()
+        # Another transaction may have revoked a login while the update waited.
+        grants = await read()
+    at = now()
+    return [grants.get(identity, (0, 0))[1] > at for identity in identities]
+
+
+# Reuse SQL expression trees only. Grants, expiry and active-user state
+# are always read from PostgreSQL, including the refresh after a touch.
+_SESSION = (
+    select(User, Login.last_seen, Login.expires_at).join(Login, Login.user_id == User.id)
+    .options(joinedload(User.group), raiseload("*")).execution_options(populate_existing=True)
+    .where(*_session(bindparam("venue"), bindparam("owner"), bindparam("grant")))
+)
+_IDENTITY = _SESSION.options(load_only(User.id, User.is_active, User.group_id, raiseload=True))
+
+
+async def session_user(db: AsyncSession, instance: UUID, uid: UUID, sid: UUID, *,
+                       touch=True, identity_only=False) -> User | None:
     """Read the live session, owner and group limits in the same statement."""
-    # Only the initial check can commit a touch. Never load classic accounts,
-    # strategies or API token collections on an exchange HTTP/WS request.
-    query = (select(User, Login.last_seen).join(Login, Login.user_id == User.id)
-             .options(joinedload(User.group), raiseload("*")).execution_options(populate_existing=True))
-    row = (await db.execute(query.where(*_session(instance, uid, sid)))).one_or_none()
-    if row is None:
+    query = _IDENTITY if identity_only else _SESSION
+    args = {"venue": instance, "owner": uid, "grant": sid}
+    row = (await db.execute(query, args)).one_or_none()
+    if row is None or row[2] <= now():
         return None
-    user, last = row
-    if last > now() - 60:
+    user, last, _ = row
+    if not touch or last > now() - 60:
         return user
     await db.execute(update(Login).where(*_session(instance, uid, sid), Login.last_seen == last)
                      .values(last_seen=now()))
     await db.commit()
     # The session can be revoked or another tab can touch it while waiting.
     # Re-read both the session and its owner with a fresh expiry check.
-    return await db.scalar(query.where(*_session(instance, uid, sid)))
+    row = (await db.execute(query, args)).one_or_none()
+    return row[0] if row and row[2] > now() else None
 
 
 async def locked_user(db: AsyncSession, uid: UUID) -> User | None:

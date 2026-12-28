@@ -28,20 +28,14 @@ def gate(monkeypatch):
 
 @pytest.fixture
 def drill(gate):
-    from exchange_release import ADJACENT, ADJACENT_SCHEMA, BASELINE, HEAD, HISTORICAL, HISTORICAL_SCHEMA, REVIEW_BASE
+    from exchange_release import BASELINE, HEAD, roundtrips
 
     return dict(
         version="6.0", scope="offline", source="local_synthetic", at=NOW - 10, release=SHA,
         rollback=dict(previous=BASELINE, duration_ms=2000, total_ms=2300, disposition="rolled_back"),
-        historical=dict(previous=HISTORICAL, previous_schema=HISTORICAL_SCHEMA, current_schema=HEAD, seed_ms=4900,
-                        upgrade_ms=3600, rollback_ms=3800, reupgrade_ms=3700, ledger_checks=4, entries=5,
-                        disposition="verified"),
-        review_base=dict(previous=REVIEW_BASE, previous_schema=ADJACENT_SCHEMA, current_schema=HEAD, seed_ms=5000,
-                         upgrade_ms=3700, rollback_ms=3700, reupgrade_ms=3700, ledger_checks=4, entries=5,
-                         disposition="verified"),
-        adjacent=dict(previous=ADJACENT, previous_schema=ADJACENT_SCHEMA, current_schema=HEAD, seed_ms=5000,
-                      upgrade_ms=3700, rollback_ms=3700, reupgrade_ms=3700, ledger_checks=4, entries=5,
-                      disposition="verified"),
+        **{name: dict(previous=pin, previous_schema=schema, current_schema=HEAD, seed_ms=5000,
+                      upgrade_ms=3700, rollback_ms=3700, reupgrade_ms=3700, ledger_checks=4,
+                      entries=5, disposition="verified") for name, (pin, schema) in roundtrips().items()},
         peak=dict(requests=96, concurrency=48, errors=0, ledger_effects=12, p50_ms=530, p95_ms=700, p99_ms=920),
         failover=dict(nodes=2, duration_ms=128, duplicates=0, previous_http=503, process_restart_ms=2500,
                       disposition="taken_over"),
@@ -75,6 +69,7 @@ def test_median_absorbs_one_pause_and_fails_consistent_slowdown(gate, drill, tri
     ("at", NOW + 1), ("at", NOW - 3600),
     ("historical.entries", 4), ("historical.previous", SHA), ("historical.previous_schema", "unknown"),
     ("review_base.entries", 4), ("review_base.previous", SHA), ("review_base.ledger_checks", 3),
+    ("pre_feed.entries", 4), ("pre_feed.previous", SHA), ("pre_feed.previous_schema", "venue_751_feed"),
     ("adjacent.entries", 4), ("adjacent.ledger_checks", 2), ("adjacent.previous_schema", "unknown"),
     ("adjacent.previous", SHA), ("adjacent.current_schema", "unknown"), ("rollback.previous", None),
     ("rollback.disposition", "schema_only"), ("peak.errors", False), ("peak.p95_ms", "700"),
@@ -169,7 +164,18 @@ async def test_inconsistent_hit_count_is_rejected(gate, monkeypatch):
         await gate.measure(1)
 
 
-@pytest.mark.parametrize("pin", ["BASELINE", "ADJACENT", "REVIEW_BASE", "HISTORICAL"])
+def test_same_schema_cannot_substitute_another_binary(gate, drill):
+    from exchange_resilience import release_pins
+
+    assert tuple(pin[:7] for pin in release_pins()) == ("940205e", "787a090", "40d478b", "3e1e401", "10a474d")
+    assert drill["adjacent"]["previous_schema"] == "venue_751_feed"
+    assert drill["pre_feed"]["previous_schema"] == drill["review_base"]["previous_schema"] == "venue_70_spaces"
+    drill["pre_feed"] = drill["review_base"]
+    with pytest.raises(gate.GateError, match="pre_feed_ledger"):
+        gate.Drill.model_validate(drill).verify(SHA, NOW)
+
+
+@pytest.mark.parametrize("pin", ["BASELINE", "ADJACENT", "PRE_FEED", "REVIEW_BASE", "HISTORICAL"])
 def test_release_must_differ_from_all_old_releases(gate, drill, pin):
     import exchange_resilience
 

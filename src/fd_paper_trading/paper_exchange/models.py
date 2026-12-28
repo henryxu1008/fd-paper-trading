@@ -137,6 +137,9 @@ class Entry(ExchangeBase):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_wallets.user_id"), primary_key=True)
     sequence: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     trade_id: Mapped[UUID | None] = mapped_column(ForeignKey("exchange_trades.id"))
+    # Let the unit of work insert a new trade before its dependent entries.
+    # Historical readers use explicit joins and must never lazy-load this link.
+    trade: Mapped[Trade | None] = relationship(lazy="raise")
     request_id: Mapped[UUID | None]
     intent: Mapped[dict | None] = mapped_column(JSONB)
     kind: Mapped[str] = mapped_column(String(16))

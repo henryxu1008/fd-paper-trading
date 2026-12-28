@@ -3,7 +3,7 @@ import os
 import re
 from time import monotonic
 
-from sqlalchemy import text
+from sqlalchemy import Boolean, text
 
 from .health_codes import LAG, REASONS as REASONS
 from .work_store import LEADER
@@ -13,6 +13,15 @@ _LOCK = f"""locktype='advisory' AND granted AND mode='ExclusiveLock'
     AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
     AND classid={LEADER >> 32} AND objid={LEADER & 0xffffffff} AND objsubid=1"""
 TIMEOUT = 30
+# A pulse alone can outlive a dead backend. Its PID must still own the
+# advisory lock, and the lease must be the one given to this boot's children.
+CURRENT_LEASE = f"""SELECT EXISTS (
+    SELECT FROM exchange_work.pulse AS p
+    WHERE service='api' AND lease=$1
+        AND seen BETWEEN clock_timestamp() - interval '{TIMEOUT} seconds' AND clock_timestamp()
+        AND EXISTS (SELECT FROM pg_locks WHERE {_LOCK} AND pid=p.scheduler_pid)
+)"""
+CHECK_LEASE = text(CURRENT_LEASE.replace("$1", ":lease")).columns(current_lease=Boolean)
 PRUNE_BATCH = 2000
 PRUNE_BATCHES = 8
 PRUNE_SECONDS = 2

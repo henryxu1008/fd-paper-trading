@@ -80,3 +80,7 @@ async def start_venue(state: State, cleanup: AsyncExitStack) -> None:
     cleanup.push_async_callback(state.exchange_feed.close)
     await state.exchange_runtime.start()
     cleanup.push_async_callback(state.exchange_runtime.stop)
+    if ports := getattr(state, "replica_ports", ()):
+        from .replica import serve_replicas
+
+        await cleanup.enter_async_context(serve_replicas(state, ports))

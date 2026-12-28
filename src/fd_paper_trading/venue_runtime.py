@@ -22,6 +22,7 @@ class VenueRuntime:
     factor_key: str | None = field(repr=False)
     standby: bool = False
     accounting_worker: bool = False
+    replica_ports: tuple[int, ...] = ()
 
 
 def _file_key(path: Path, dist: Path) -> str:
@@ -54,6 +55,8 @@ def read_runtime(argv: Sequence[str] | None = None, *, environ: Mapping[str, str
     parser.add_argument("--public-quotes", action="store_true", help="Read public prices in a separate practice venue")
     parser.add_argument("--standby", action="store_true", help="Wait for leadership on an already migrated venue")
     parser.add_argument("--accounting-worker", action="store_true", help="Delegate wallet checks to separate workers")
+    parser.add_argument("--replica-port", action="append", type=int, default=[],
+                        help="Add a loopback synthetic quote and receipt reader (repeat up to six times)")
     args = parser.parse_args(argv)
     if (args.standby or args.accounting_worker) and not args.exchange:
         parser.error("Standby and separate workers require the isolated exchange")
@@ -61,6 +64,10 @@ def read_runtime(argv: Sequence[str] | None = None, *, environ: Mapping[str, str
         parser.error("Public quotes require the isolated paper exchange")
     if not 1 <= args.port <= 65535:
         parser.error("Port must be in the range 1..65535")
+    ports = args.replica_port
+    if ports and (not args.exchange or args.public_quotes or len(ports) > 6 or args.port in ports
+                  or len(set(ports)) != len(ports) or any(not 1 <= p <= 65535 for p in ports)):
+        parser.error("Read replicas require --exchange, synthetic quotes and 1-6 distinct loopback ports")
 
     dsn = env.get("PAPER_DATABASE_URL", "")
     try:
@@ -89,4 +96,4 @@ def read_runtime(argv: Sequence[str] | None = None, *, environ: Mapping[str, str
         except (OSError, ValueError, RuntimeError):
             parser.error("PAPER_TOTP_KEY_FILE must be a private, owned 0400 or 0600 Fernet file outside web assets")
     return VenueRuntime(dsn, dist, args.port, args.exchange, args.public_quotes, key,
-                        args.standby, args.accounting_worker)
+                        args.standby, args.accounting_worker, tuple(ports))

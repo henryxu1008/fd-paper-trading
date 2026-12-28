@@ -84,12 +84,11 @@ def _blocked(policy: Discipline, now: int, orders: int, pnl: Decimal | None) -> 
     return reasons
 
 
-async def refusal(exchange: AccountContext, intent: dict, now: int) -> APIError | None:
-    """Call with the wallet locked, after settlement and request replay checks."""
-    if not _adds_risk(intent):
-        return None
-    policy = await exchange.session.get(Discipline, exchange.user_id, populate_existing=True)
-    if policy is None:
+async def refusal(
+    exchange: AccountContext, intent: dict, now: int, policy: Discipline | None,
+) -> APIError | None:
+    """Policy comes from the locked snapshot. Count usage after all due settlements."""
+    if policy is None or not _adds_risk(intent):
         return None
     # Most wallets have no policy. Cooldown-only accounts need no ledger scan.
     orders, pnl = await _usage(exchange, now) if policy.max_orders or policy.max_loss else (0, ZERO)

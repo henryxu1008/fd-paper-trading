@@ -2,6 +2,11 @@ name: Exchange capacity
 
 on:
   workflow_dispatch:
+    inputs:
+      distributed:
+        description: Include 10k-wallet burst and 60-minute distributed run
+        type: boolean
+        default: false
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
@@ -10,11 +15,15 @@ permissions:
 
 jobs:
   exchange-soak:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.body, '[exchange-soak]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.body, '[exchange-soak]') || contains(github.event.pull_request.body, '[exchange-scale]')
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON((inputs.distributed || contains(github.event.pull_request.body, '[exchange-scale]')) && '["soak","scale","endurance"]' || '["soak"]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 100
     concurrency:
-      group: exchange-soak-${{ github.event.pull_request.number || github.ref }}
+      group: exchange-${{ matrix.profile }}-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
@@ -28,15 +37,15 @@ jobs:
           uv python install 3.12
           uv sync --locked
           docker pull postgres:17.2-alpine
-      - name: Exercise 500 loopback streams and 100 concurrent placements for 30 minutes
+      - name: Run ${{ matrix.profile }} against an isolated deployment
         run: |
-          # Each client and the local server hold their own file descriptors.
+          # The primary, workers, readers and load clients all use loopback.
           if [ "$(ulimit -Sn)" -lt 4096 ]; then ulimit -Sn 4096; fi
-          uv run --locked python scripts/exchange_capacity.py --profile soak --report "$RUNNER_TEMP/exchange-soak.json"
+          uv run --locked python scripts/exchange_capacity.py --profile "${{ matrix.profile }}" --report "$RUNNER_TEMP/exchange-${{ matrix.profile }}.json"
       - name: Preserve aggregate measurements
         uses: actions/upload-artifact@v4
         with:
-          name: exchange-soak-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/exchange-soak.json
+          name: exchange-${{ matrix.profile }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/exchange-${{ matrix.profile }}.json
           if-no-files-found: error
           retention-days: 30

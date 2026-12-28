@@ -3,10 +3,11 @@
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import any_, column, func, or_, select, table, update
+from sqlalchemy import any_, column, func, or_, select, table, true, update
 from sqlalchemy.dialects.postgresql import insert
 
 from ..errors import APIError
+from ..persistence.models import User
 from .account_context import AccountContext, WalletObserver
 from .catalogue import PAIRS, Pair
 from .market import first_crossing
@@ -194,46 +195,54 @@ def _alert_count(user):
 
 def summary_key(exchange: AccountContext):
     """Piggyback invalidation on the existing locked portfolio probe."""
-    user = exchange.user_id
+    return key_columns(exchange.user_id, exchange.clock())
+
+
+def key_columns(user, now):
     pref = NotificationPreference
     # A preference can change independently of the wallet. Key the quiet
     # boundary on the same UTC minute used by the summary, even with no writes.
     return (
         select(_state.c.generation).where(_state.c.user_id == user).scalar_subquery().label("generation"),
         select(pref.revision).where(pref.user_id == user).scalar_subquery().label("preference"),
-        select(_outside_quiet(exchange.clock() // 60 % 1440)).where(
+        select(_outside_quiet(now // 60 % 1440)).where(
             pref.user_id == user).scalar_subquery().label("audible"),
         _alert_count(user).label("alerts"),
     )
 
 
 async def summary(exchange: AccountContext) -> dict:
-    user = exchange.user_id
+    pages = await summary_rows(exchange.session, [exchange.user_id], exchange.clock())
+    return badge(pages[exchange.user_id])
+
+
+async def summary_rows(db, users, now):
+    """Choose the newest event and newest eligible alert independently per user."""
     pref = NotificationPreference
-    # Select the newest eligible unread event across the entire batch. A later
-    # muted fill must not hide a risk warning in the same stream update.
     allowed = (or_(pref.user_id.is_(None), Message.category == any_(pref.categories))
                & _outside_quiet((Message.occurred_at // 60) % 1440)
-               & _outside_quiet(exchange.clock() // 60 % 1440))
-    total = select(_state.c.unread).where(_state.c.user_id == user).scalar_subquery()
-    candidate = select(Message.id).outerjoin(pref, pref.user_id == user).where(
-        Message.user_id == user, Message.read_at.is_(None), allowed
-    ).order_by(Message.id.desc()).limit(1).correlate(None).scalar_subquery()
-    unread = select(func.coalesce(total, 0).label("total"), candidate.label("arrival_id")).cte()
-    count = _alert_count(user)
-    last = select(Message.id, Message.kind, Message.detail["symbol"].astext.label("symbol"),
-                  Message.detail["origin"].astext.label("origin")).where(
-        Message.user_id == user).order_by(Message.id.desc()).limit(1).cte()
-    row = (await exchange.session.execute(select(
-        unread.c.total.label("unread"), count.label("alerts"),
-        func.coalesce(select(last.c.id).scalar_subquery(), 0).label("latest_id"),
-        select(last.c.kind).scalar_subquery().label("kind"), select(last.c.symbol).scalar_subquery().label("symbol"),
-        select(last.c.origin).scalar_subquery().label("origin"),
-        pref, unread.c.arrival_id, Message.kind.label("arrival_kind"),
-        Message.detail["symbol"].astext.label("arrival_symbol"), Message.detail["origin"].astext.label("arrival_origin"),
-    ).select_from(unread).outerjoin(pref, pref.user_id == user)
-        .outerjoin(Message, Message.id == unread.c.arrival_id))).mappings().one()
+               & _outside_quiet(now // 60 % 1440))
+    # LIMIT must be per owner. Each lateral lookup can stop at one index hit.
+    recent = select(Message.id, Message.kind, Message.detail["symbol"].astext.label("symbol"),
+                    Message.detail["origin"].astext.label("origin")).where(
+        Message.user_id == User.id).order_by(Message.id.desc()).limit(1).correlate(User, pref)
+    last = recent.lateral()
+    arrival = recent.where(Message.read_at.is_(None), allowed).lateral()
+    query = (select(
+        User.id.label("owner"), func.coalesce(_state.c.unread, 0).label("unread"),
+        _alert_count(User.id).label("alerts"), func.coalesce(last.c.id, 0).label("latest_id"),
+        last.c.kind, last.c.symbol, last.c.origin, pref, arrival.c.id.label("arrival_id"),
+        arrival.c.kind.label("arrival_kind"), arrival.c.symbol.label("arrival_symbol"),
+        arrival.c.origin.label("arrival_origin"),
+    ).select_from(User).outerjoin(pref, pref.user_id == User.id)
+        .outerjoin(_state, _state.c.user_id == User.id).outerjoin(last, true()).outerjoin(arrival, true())
+        .where(User.id.in_(users)))
+    return {row["owner"]: row for row in (await db.execute(query)).mappings()}
+
+
+def badge(row):
     result = dict(row)
+    result.pop("owner")
     result["preferences"] = preferences(result.pop("NotificationPreference"))
     result["arrival"] = {k: result.pop("arrival_" + k) for k in ("id", "kind", "symbol", "origin")}
     if result["arrival"]["id"] is None:

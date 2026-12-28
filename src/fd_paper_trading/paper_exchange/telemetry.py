@@ -3,7 +3,8 @@
 import asyncio
 from collections import Counter as Counts, deque
 from contextlib import contextmanager
-from time import monotonic
+from contextvars import ContextVar
+from time import monotonic, perf_counter
 
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
@@ -14,6 +15,21 @@ from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, gene
 from starlette.responses import JSONResponse
 
 from ..errors import APIError
+
+
+ORDER_PHASES = ("order.auth", "order.wallet", "order.prepare", "order.risk", "order.match", "order.commit")
+# Optional in-process observation owned by the offline load driver. Never
+# derive the sink or metric labels from client headers, bodies or identifiers.
+_phase_sink = ContextVar("order_phase_sink", default=None)
+
+
+@contextmanager
+def observe_order_phases(sink):
+    token = _phase_sink.set(sink)
+    try:
+        yield
+    finally:
+        _phase_sink.reset(token)
 
 
 class RecentSpans(SpanExporter):
@@ -75,6 +91,11 @@ class Telemetry:
         self.tracer = self.provider.get_tracer("paper-exchange")
         self.durations = Histogram("paper_operation_seconds", "Elapsed seconds by operation and outcome",
                                    ("operation", "result"), registry=self.registry)
+        phases = Histogram("paper_order_phase_seconds", "Time spent in each order stage, including rejected attempts",
+                           ("phase",), registry=self.registry)
+        self._phases = {name: phases.labels(name) for name in ORDER_PHASES}
+        self.conflicts = Counter("paper_queue_conflicts", "Aborted reconciliation transactions",
+                                 ("stage",), registry=self.registry)
         self.skips = Counter("paper_job_skips", "Missed or overlapping cycles", ("job",), registry=self.registry)
         self.faults = Counter("paper_job_failures", "Worker and wallet failures", ("job",), registry=self.registry)
         self.healthy = Gauge("paper_job_last_success_seconds", "Last clean cycle in Unix seconds",
@@ -89,6 +110,18 @@ class Telemetry:
                            ("scope", "outcome"), registry=self.registry)
         self.compute = Gauge("paper_compute_jobs", "Work admitted, including disconnected clients",
                              ("queue",), registry=self.registry)
+
+    @contextmanager
+    def phase(self, name):
+        metric = self._phases[name]
+        start = perf_counter()
+        try:
+            yield
+        finally:
+            elapsed = perf_counter() - start
+            metric.observe(elapsed)
+            if (sink := _phase_sink.get()) is not None:
+                sink(name, elapsed)
 
     @contextmanager
     def operation(self, name, *, context=None):

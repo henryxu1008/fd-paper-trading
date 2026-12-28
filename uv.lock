@@ -322,6 +322,15 @@ wheels = [
 ]
 
 [[package]]
+name = "async-batcher"
+version = "0.3.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/3e/38/00360a82cdc4c0001b6228e6ddb1b4cf93619ab91aba9abb09dc7c713239/async_batcher-0.3.1.tar.gz", hash = "sha256:f6c750f5a879be35e6b49a2e04ca9f2bbfc24527654ae72025e42262a4545043", size = 50080, upload-time = "2026-12-26T22:28:41.819Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f4/5c/b94a9394d80caf42656e17b44cf88336a4b07046420c3960aed45d40f4fc/async_batcher-0.3.1-py3-none-any.whl", hash = "sha256:64eb90567013d03ca3e491f0cff3d817cafce0f9e44a75c016b57af87c964122", size = 62497, upload-time = "2026-12-26T22:28:40.452Z" },
+]
+
+[[package]]
 name = "async-lru"
 version = "2.5.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1195,6 +1204,7 @@ dev = [
     { name = "apscheduler" },
     { name = "asgi-lifespan" },
     { name = "asgiref" },
+    { name = "async-batcher" },
     { name = "async-lru" },
     { name = "cryptography" },
     { name = "django" },
@@ -1222,6 +1232,7 @@ paper-exchange = [
     { name = "aiohttp" },
     { name = "apscheduler" },
     { name = "asgiref" },
+    { name = "async-batcher" },
     { name = "async-lru" },
     { name = "cryptography" },
     { name = "django" },
@@ -1276,6 +1287,7 @@ dev = [
     { name = "apscheduler", specifier = ">=3.11.2,<4" },
     { name = "asgi-lifespan", specifier = ">=2.1.0" },
     { name = "asgiref", specifier = ">=3.8,<4" },
+    { name = "async-batcher", specifier = "==0.3.1" },
     { name = "async-lru", specifier = ">=2.0.5,<3" },
     { name = "cryptography", specifier = ">=46" },
     { name = "django", specifier = ">=5.2,<5.3" },
@@ -1303,6 +1315,7 @@ paper-exchange = [
     { name = "aiohttp", specifier = ">=3.12,<4" },
     { name = "apscheduler", specifier = ">=3.11.2,<4" },
     { name = "asgiref", specifier = ">=3.8,<4" },
+    { name = "async-batcher", specifier = "==0.3.1" },
     { name = "async-lru", specifier = ">=2.0.5,<3" },
     { name = "cryptography", specifier = ">=46" },
     { name = "django", specifier = ">=5.2,<5.3" },
