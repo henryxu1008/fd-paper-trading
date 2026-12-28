@@ -1,7 +1,7 @@
 """Instance-local OpenTelemetry spans and Prometheus metrics for the simulator."""
 
 import asyncio
-from collections import deque
+from collections import Counter as Counts, deque
 from contextlib import contextmanager
 from time import monotonic
 
@@ -21,9 +21,12 @@ class RecentSpans(SpanExporter):
 
     def __init__(self):
         self.rows = deque(maxlen=192)
+        self.truncated = False
 
     def export(self, spans):
         for span in spans:
+            if len(self.rows) == self.rows.maxlen:
+                self.truncated = True
             self.rows.appendleft({
                 "trace": format_trace_id(span.context.trace_id),
                 "id": format_span_id(span.context.span_id),
@@ -34,6 +37,27 @@ class RecentSpans(SpanExporter):
                 "result": span.attributes.get("result", "ok"),
             })
         return SpanExportResult.SUCCESS
+
+    def quality(self):
+        """Use one copy of the local span buffer for both statistics and evidence."""
+        retained = list(self.rows)
+        # TraceRequests assigns route templates only after matching a request.
+        # Drop child operations, jobs, unmatched paths and the dashboard's own
+        # polling. Do not mix external worker pulses with local HTTP durations.
+        items = []
+        for row in retained:
+            _, matched, path = row["operation"].partition(" /")
+            if matched and row["parent"] is None and path.partition("/")[0] != "admin":
+                items.append(row)
+        counts = Counts(row["result"] for row in items)
+        times = [row["at"] for row in items]
+        durations = sorted(row["duration_ms"] for row in items)
+        size = len(items)
+        return dict(retained=len(retained), capacity=self.rows.maxlen, truncated=self.truncated,
+                    sampled=size, ok=counts["ok"], rejected=counts["rejected"],
+                    cancelled=counts["cancelled"], errors=counts["error"],
+                    p95_ms=durations[(95 * size - 1) // 100] if size else None,
+                    oldest=min(times, default=None), newest=max(times, default=None), items=items)
 
 
 class Telemetry:

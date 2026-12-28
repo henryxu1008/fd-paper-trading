@@ -54,11 +54,16 @@ def ledger_events(exchange: AccountContext, *columns, symbol, product, source):
     return query
 
 
+def manual_order_key():
+    """Root id for one paper order across partial child executions."""
+    return func.coalesce(Trade.plan["parent_id"].astext, cast(Trade.id, String))
+
+
 def order_links(exchange, *columns, order_id=None, order_ids=None, **filters):
     # A partial GTC fill creates a child trade. The parent owns the residual and
     # the cancel endpoint. Group BEFORE paging so even late closes stay together.
     parent = Trade.plan["parent_id"].astext
-    key = func.coalesce(parent, cast(Trade.id, String), literal("copy-") + cast(Entry.sequence, String))
+    key = func.coalesce(manual_order_key(), literal("copy-") + cast(Entry.sequence, String))
     links = ledger_events(
         exchange, Entry.sequence, key.label("order_id"), Trade.status,
         ((Trade.plan["time_in_force"].astext == "IOC")
@@ -80,7 +85,7 @@ def order_links(exchange, *columns, order_id=None, order_ids=None, **filters):
             except ValueError:
                 raise APIError("not_found", "Order not found", 404) from None
             order_id = (
-                select(func.coalesce(parent, cast(Trade.id, String)))
+                select(manual_order_key())
                 .where(Trade.user_id == exchange.user_id, Trade.id == trade_id)
                 .correlate(None).scalar_subquery()
             )

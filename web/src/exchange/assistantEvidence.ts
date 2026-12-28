@@ -4,21 +4,29 @@ export type Fact = { key: string; value: string; unit: string };
 type Fields = { at: number; symbol: string | null; reference: string; reason: string; facts: Fact[] };
 export type Evidence = Fields & (
   | { kind: "order"; status: string; product: Product; side: Side | null; benchmark?: "arrival" | "signal_close" | null }
-  | { kind: "strategy"; status: string; template: Template; params: Record<string, number>; version: number }
+  | { kind: "strategy"; status: string; template: Template; params: Record<string, number>; version: number;
+      release?: string | null; fill_order?: string | null }
   | { kind: "day" }
 );
 export type Citation = {
+  sequence?: number; reference?: string;
   source: "market" | "portfolio" | "review" | "strategies" | "orders" | "plans"; at: number;
   start: number | null; provider: Market["source"] | "local_synthetic" | null;
 };
 export type Answer = {
   owner_id: string;
-  intent: "market" | "portfolio" | "review" | "strategy" | "orders" | "explain" | "anomalies" | "report" | "unknown";
+  intent: "diagnosis" | "compare" | "behavior" | "market" | "portfolio" | "review" | "strategy" | "orders" | "explain" | "anomalies" | "report" | "unknown";
   at: number; symbol: string | null; engine: "local" | "ollama" | "fallback";
   source: "local_synthetic" | "public"; facts: Fact[]; findings: string[];
   draft: StrategySpec | null; citations: Citation[]; records?: Evidence[];
 };
-export type Focus = { kind: "order" | "strategy"; reference: string };
+export type Focus = { kind: "order" | "strategy"; reference: string } | { kind: "pair"; ids: [string, string] };
+
+export function selection(target?: Focus) {
+  if (!target) return {};
+  if (target.kind === "pair") return { compare_ids: target.ids };
+  return target.kind === "order" ? { order_id: target.reference } : { plan_id: target.reference };
+}
 export type Turn = { question: string; symbol: string; answer: Answer; focus?: Focus };
 
 // Links carry only a record selector. Never carry a question, trading instructions

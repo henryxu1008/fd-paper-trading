@@ -166,3 +166,125 @@ it("pages through scheduled events independently of the announcement cursor", as
   fireEvent.click(screen.getByText("上一页"));
   expect(screen.getByText("BTC meetup")).toBeVisible();
 });
+
+function reportData() {
+  const fills_by_kind = [
+    { kind: "BUY", fills: 1, fees: "0.10000001", traders: 1, missing_fees: 0 },
+    { kind: "SELL", fills: 2, fees: "0.31999999", traders: 1, missing_fees: 1 },
+  ];
+  const totals = { ...stats, active: 2, logins: 2, orders: 2, filled_orders: 1, first_traders: 1,
+    returning_traders: 0, strategy_users: 0, strategy_starts: 0, missing_fees: 1 };
+  return { days: 7, as_of: wallet.time, start: wallet.time - 1000, snapshot: "a".repeat(64), totals, fills_by_kind,
+    daily: [{ day: wallet.time, ...totals, fills_by_kind }] };
+}
+
+it("reconciles exact fee values, separates activity from fills and binds exports to the visible snapshot", async () => {
+  portal = { ...portal, role: "analyst", permissions: ["analytics", "analytics_export"] };
+  const report = reportData();
+  api.get.mockImplementation(async path => {
+    if (path.endsWith(".csv")) throw { isAxiosError: true, response: { status: 409 } };
+    return { data: path.endsWith("/portal") ? portal : report };
+  });
+  open();
+  fireEvent.click(await screen.findByText("用户行为"));
+  expect(screen.getByRole("button", { name: /再次成交账户/ })).toHaveTextContent("0");
+  fireEvent.click(screen.getByText("委托与策略"));
+  expect(screen.getByRole("button", { name: /有成交的委托/ })).toHaveTextContent("1");
+  expect(screen.getByText(/手续费仅合计有记录/)).toBeVisible();
+  fireEvent.click(screen.getByText("笔数和费用合计一致"));
+  expect(screen.getByText("BUY")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "导出 CSV" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("报表记录已变化");
+  expect(api.get).toHaveBeenCalledWith("/exchange/admin/analytics.csv", expect.objectContaining({
+    params: { days: 7, as_of: wallet.time, snapshot: report.snapshot },
+  }));
+});
+
+it("will not download aggregates with a mismatched ledger breakdown", async () => {
+  portal = { ...portal, role: "analyst", permissions: ["analytics", "analytics_export"] };
+  const report = reportData();
+  report.daily[0].fills++;
+  api.get.mockImplementation(async path => ({ data: path.endsWith("/portal") ? portal : report }));
+  open();
+  expect(await screen.findByRole("alert")).toHaveTextContent("汇总与明细不符");
+  expect(screen.getByRole("button", { name: "导出 CSV" })).toBeDisabled();
+});
+
+function monitor() {
+  return {
+    time: wallet.time, source: "local_synthetic", worker: { status: "ok", last: null, failures: 0 }, counts: {}, quotes: {},
+    platform: { jobs: {}, alerts: ["settlement"], compute: {}, cache: {} },
+    incidents: [{ code: "settlement", observable: true, active: true, status: "open", next: "acknowledge",
+      revision: 0, actor: null, reason: null, updated_at: null }],
+    quality: { sampled: 1, ok: 1, errors: 0, rejected: 0, cancelled: 0, p95_ms: 12, truncated: true,
+      items: [{ id: "a", trace: "b".repeat(32), result: "ok", operation: "GET /portfolio", at: wallet.time, duration_ms: 12 }] },
+  };
+}
+
+it("keeps quality rows fixed while inspecting them and denies incident actions and metrics to viewers", async () => {
+  portal = { ...portal, role: "auditor", permissions: ["runtime"] };
+  let data = monitor();
+  api.get.mockImplementation(async path => ({ data: path.endsWith("/portal") ? portal : data }));
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: /核对请求样本/ }));
+  const quality = within(screen.getByRole("region", { name: "服务质量" }));
+  expect(quality.getByText("GET /portfolio")).toBeVisible();
+  expect(screen.queryByText("确认告警")).toBeNull();
+  expect(screen.queryByText("导出指标")).toBeNull();
+  data = { ...data, incidents: [], quality: { ...data.quality, items: [], sampled: 0, ok: 0 } };
+  await act(async () => client.invalidateQueries({ queryKey: ["exchange", "portfolio", "admin"] }));
+  // Wait for the surrounding dashboard to render the next poll before
+  // checking that the open sample still belongs to the previous poll.
+  await screen.findByText("没有待处理的异常");
+  expect(quality.getByText("GET /portfolio")).toBeVisible();
+  fireEvent.click(quality.getByRole("button", { name: /核对请求样本/ }));
+  expect(await quality.findByText("暂无可核对的请求样本")).toBeVisible();
+});
+
+it("invalidates stale incident approvals and sends the exact current revision with password confirmation", async () => {
+  portal = { ...portal, role: "admin", permissions: ["runtime", "incident_manage", "metrics_export"] };
+  let data = monitor();
+  api.get.mockImplementation(async path => ({ data: path.endsWith("/portal") ? portal : data }));
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "确认告警" }));
+  data = { ...data, incidents: [{ ...data.incidents[0], revision: 8, status: "acknowledged", next: "handle" }] };
+  await act(async () => client.invalidateQueries({ queryKey: ["exchange", "portfolio", "admin"] }));
+  expect(await screen.findByText(/告警已更新/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "确认操作" })).toBeDisabled();
+  fireEvent(screen.getByRole("dialog"), new Event("close"));
+  fireEvent.click(screen.getByRole("button", { name: "记录处置" }));
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.change(dialog.getByLabelText("操作原因"), { target: { value: "reviewed worker logs" } });
+  fireEvent.change(dialog.getByLabelText(/密码/), { target: { value: "test-only" } });
+  fireEvent.click(dialog.getByRole("button", { name: "确认操作" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0].slice(0, 2)).toEqual(["/exchange/admin/incidents", {
+    code: "settlement", operation: "handle", revision: 8, request_id: expect.any(String),
+    password: "test-only", reason: "reviewed worker logs",
+  }]);
+  expect(client.getMutationCache().getAll()).toHaveLength(0);
+});
+
+it("discards a metrics export when the interactive session changes before completion", async () => {
+  portal = { ...portal, role: "auditor", permissions: ["runtime", "metrics_export"] };
+  const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  let resolve!: (value: { data: Blob }) => void;
+  const create = vi.fn().mockReturnValue("blob:local");
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = create; });
+  try {
+    api.get.mockImplementation(async path => {
+      if (path.endsWith("/metrics")) return new Promise(done => { resolve = done; });
+      return { data: path.endsWith("/portal") ? portal : monitor() };
+    });
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "导出指标" }));
+    await waitFor(() => expect(resolve).toBeTypeOf("function"));
+    act(() => useAuth.getState().setToken("other"));
+    await act(async () => resolve({ data: new Blob(["test"]) }));
+    expect(create).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  } finally {
+    save.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});

@@ -1,14 +1,15 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ColorType, createChart, CrosshairMode, type UTCTimestamp } from "lightweight-charts";
 import { amount, fmt, utc } from "./format";
-import { htmlLang, useLanguage, useT } from "./language";
+import { insightsText } from "./locales/insights";
+import { errorCode, htmlLang, useLanguage, useT } from "./language";
 import { dateLabel, net, TradeReport, useReport, type ReportParams } from "./TradeReport";
 import type { Portfolio } from "./types";
 import { Loading } from "./ui";
 import { Protected, Table } from "./Wallet";
 
 interface Totals {
-  realized_pnl: string; fees: string; fills: number; closed: number; wins: number; losses: number;
+  realized_pnl: string; fees: string | null; fills: number; closed: number; wins: number; losses: number;
 }
 interface Daily extends Totals { time: number; cumulative_pnl: string }
 interface ReviewData {
@@ -84,10 +85,12 @@ function DailyResults({ rows }: { rows: Daily[] }) {
 function Results({ wallet, params }: { wallet: Portfolio; params: ReportParams }) {
   const t = useT();
   const query = useReport<ReviewData>("review", wallet, params);
+  if (errorCode(query.error) === "evidence_gap") return <p className="empty down" role="alert">{insightsText(t)("evidence_gap")}</p>;
   if (!query.data) return <Loading retry={query.isError ? () => void query.refetch() : undefined} />;
   const { summary: s, daily, reset_at, start, end } = query.data;
   return <>
     <section className="panel review-summary">
+      {s.fees == null && <p className="gold">{insightsText(t)("fee_gap")}</p>}
       <dl>
         <div><dt>{t("已实现净损益", "Net realized P&L")} · USDT</dt><dd>{net(s.realized_pnl)}</dd></div>
         <div><dt>{t("成交笔数", "Fills")}</dt><dd>{s.fills}</dd></div>

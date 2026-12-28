@@ -8,7 +8,8 @@ import {
 } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { AssistantAnswer } from "./AssistantAnswer";
-import { selectedRecord, type Answer, type Focus, type Turn } from "./assistantEvidence";
+import { InsightTools, FocusLabel } from "./AssistantInsights";
+import { selectedRecord, selection, type Answer, type Focus, type Turn } from "./assistantEvidence";
 import { words } from "./assistantText";
 import { useExchange } from "./data";
 import { pairName, utc } from "./format";
@@ -86,10 +87,13 @@ function Workspace({ owner }: { owner: string }) {
     try {
       const { data } = await api.post<Answer>("/exchange/assistant", {
         question: text, symbol: ticker, use_model: useModel,
-        ...(target && { [target.kind === "order" ? "order_id" : "plan_id"]: target.reference }),
+        ...selection(target),
       }, { signal: controller.signal, timeout: 30000 });
       if (controller.signal.aborted) return;
-      if (data.owner_id !== owner) {
+      const wrongPair = target?.kind === "pair" && data.records?.length &&
+        (data.intent !== "compare" || data.records.length !== 2 ||
+          data.records.some((row, i) => row.kind !== "strategy" || row.reference !== target.ids[i]));
+      if (data.owner_id !== owner || wrongPair) {
         setError("owner");
         return;
       }
@@ -124,7 +128,7 @@ function Workspace({ owner }: { owner: string }) {
       <div>
         <form className="ai-compose" onSubmit={event => { event.preventDefault(); void ask(question, symbol, focus); }}>
           {focus && <div className="ai-selected">
-            <span>{w(focus.kind === "order" ? "orderScope" : "planScope")} <code>{focus.reference}</code></span>
+            <FocusLabel target={focus} />
             <button type="button" disabled={busy} aria-label={w("clearTarget")} onClick={() => prepare()}><IconX size={17} /></button>
           </div>}
           <textarea aria-label={w("question")} rows={3} maxLength={500} ref={entry} disabled={busy}
@@ -150,6 +154,7 @@ function Workspace({ owner }: { owner: string }) {
               {w("consent")}</label>{model && <p>{w("consentHint")}</p>}
           </div>}
         </form>
+        {!focus && <InsightTools busy={busy} ask={(prompt, pair) => void ask(prompt, symbol, pair)} />}
         <div className="ai-output" ref={output} aria-live="polite">
           {busy ? <p role="status">{w("busy")}</p> : error ? <p role="alert">{error === "owner" ? w("check") : localError(error, t)}</p>
             : current ? <AssistantAnswer turn={current} owner={owner} edit={() => prepare(current)}
@@ -189,5 +194,5 @@ function Workspace({ owner }: { owner: string }) {
 }
 
 export default function Assistant() {
-  return <Protected>{wallet => <Workspace key={wallet.user.id} owner={wallet.user.id} />}</Protected>;
+  return <Protected>{wallet => <Workspace key={wallet.user.id + "/" + wallet.reset_at} owner={wallet.user.id} />}</Protected>;
 }

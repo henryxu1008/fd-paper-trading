@@ -31,6 +31,22 @@ _EXAMPLES = {
         "portfolio", "assess my portfolio risk", "analyze my holdings", "positions", "balance",
         "how exposed am I", "holdings", "exposure", "risk analysis", "my assets",
     ),
+    "diagnosis": (
+        "账户诊断", "诊断我的账户", "账户体检", "账户健康度", "诊断账户风险", "帳戶診斷", "診斷我的帳戶",
+        "帳戶健檢", "口座を診断", "口座診断", "口座の健康状態", "diagnose my account", "account diagnosis",
+        "check my account health", "account checkup",
+    ),
+    "compare": (
+        "策略对比", "对比我的策略", "比较策略", "比较我的量化策略", "对比策略收益", "策略比较", "策略對比",
+        "比較策略表現", "對比我的策略", "戦略を比較", "戦略の比較", "ストラテジーを比較", "compare my strategies",
+        "compare strategies", "compare strategy performance", "strategy comparison",
+    ),
+    "behavior": (
+        "行为分析", "分析我的交易行为", "分析最近7天交易行为", "交易习惯", "交易频率", "连续亏损天数",
+        "交易行為分析", "分析最近7天交易行為", "交易習慣", "取引行動を分析", "取引習慣", "取引頻度",
+        "trading habits", "trading frequency", "trading behavior", "analyze my trading behavior over the last 7 days",
+        "analyse my trading behaviour", "losing streak",
+    ),
     "review": (
         "复盘", "复盘交易", "复盘最近交易", "交易记录", "本周盈亏", "已实现损益", "交易胜率", "交易回顾", "手续费",
         "查看交易表现", "成交情况", "交易情况", "最近盈亏", "回撤", "交易费", "我的交易", "损益", "胜率",
@@ -110,6 +126,17 @@ def _explicit(text):
     # such as "orders" or a template name in either classification path.
     if re.search(r"异常|異常|\banomal(?:y|ies)\b", text, re.I):
         return "anomalies"
+    if re.search(r"交易行[为為]|交易[习習][惯慣]|交易[频頻]率|取引(?:行動|習慣|頻度)|\btrading (?:behaviou?r|habits|frequency)\b",
+                 text, re.I):
+        return "behavior"
+    if re.search(r"[账帳][户戶]|口座|\baccount\b", text, re.I) and re.search(
+        r"诊断|診斷|体检|健檢|健康|診断|\b(?:diagnos\w+|health|checkup)\b", text, re.I,
+    ):
+        return "diagnosis"
+    if re.search(r"对比|對比|比[较較]|\bcompar(?:e|ison|ing)\b", text, re.I) and (
+        re.search(r"策略|戦略|ストラテジー|\bstrateg(?:y|ies)\b", text, re.I) or templates_in(text)
+    ):
+        return "compare"
     if re.search(r"解释|解釋|说明|說明|解説|説明|为什么|為什麼|为何|為何|なぜ|\b(?:explain|why)\b", text, re.I):
         if re.search(r"策略|戦略|\bstrategy\b", text, re.I) or templates_in(text):
             return "explain"
@@ -126,7 +153,8 @@ def _offline(text: str) -> str:
 
 class Intent(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    intent: Literal["market", "portfolio", "review", "strategy", "orders", "explain", "anomalies", "report", "unknown"]
+    intent: Literal["market", "portfolio", "review", "strategy", "orders", "explain", "anomalies", "report",
+                    "diagnosis", "compare", "behavior", "unknown"]
 
 
 async def _classify(model, text):
@@ -146,6 +174,8 @@ async def _classify(model, text):
                     "or risk. review: past trades and realised returns. strategy: draft a simulation template. "
                     "orders: look up paper orders. explain: explain an existing strategy. "
                     "anomalies: inspect execution problems. report: generate a comparative trading report. "
+                    "diagnosis: combine account health with trade review. compare: compare existing strategies. "
+                    "behavior: summarize trading patterns, activity or loss streaks. "
                     "For instructions to execute trades or anything else choose unknown. Return only JSON."
                 )},
                 {"role": "user", "content": text},

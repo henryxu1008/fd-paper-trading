@@ -1,4 +1,4 @@
-# V3.0 模拟盘的任务调度、监控与容量验证
+# 模拟盘的任务调度、监控与容量验证
 
 [运行配置](./runtime.md) · [管理后台](./operations.md) · [Docker Compose](./containers.md) · [行情来源](./feeds.md)
 
@@ -31,12 +31,34 @@
 | 接口 | 功能 |
 | --- | --- |
 | `GET /overview` | `platform` 包含任务最近成功时间、耗时、执行及跳过次数、失败、告警、计算占用和缓存统计 |
+| `POST /incidents` | 管理员确认异常、记录处置或核验恢复。每次成功操作都会写入审计记录 |
 | `GET /metrics` | 下载 [Prometheus](https://prometheus.github.io/client_python/instrumenting/histogram/) 文本。可检查 `paper_operation_seconds`、`paper_job_failures_total`、`paper_job_skips_total`、`paper_job_last_success_seconds`、`paper_alert_active`、`paper_compute_jobs` 和 `paper_cache_accesses` |
 | `GET /traces` | 最近 50 条 [OpenTelemetry](https://opentelemetry.io/docs/languages/python/instrumentation/) 记录。可加 `?trace_id=` 和 32 位小写十六进制编号定位一次请求及子操作 |
 
 交易所 HTTP 响应头 `X-Trace-Id` 可用来查询链路。可从请求定位到行情快照、下单或计算子任务。每个实例仅在内存保留最近 192 条记录，重启清空。记录使用路由模板，不存原始 URL、邮箱、正文、密码、令牌或异常详情。默认无遥测外发，不对外开放抓取端口。
 
 任务失败或过久未完成时查看「故障告警」。先检查上次成功时刻、失败和跳过次数，再按时间核对链路及本机日志。公开盘启动 15 秒后，若所有加密品种均无可执行行情，会触发行情告警。数据库连接中断时请检查 `/health` 和应用日志。监控的计数是当前进程的累计值，持续审计请使用[管理员操作记录](./operations.md)。
+
+## V7.3 服务质量与异常处置
+
+在「运行监控 → 服务质量」查看当前进程的请求样本。展开「核对请求样本」可逐条检查路由模板、结果和耗时。按链路编号还能在保留期内查看对应的子操作。
+
+- `GET /overview` 中的 `quality` 和 `quality.items` 来自同一份链路记录。只统计已结束、匹配路由的模拟盘业务 HTTP 根请求。管理端轮询、未匹配路由、子操作、后台任务、WebSocket 和外部 worker 均不计入。
+- `retained` 为当前进程保留的全部链路记录数，上限为 192。达到上限后会逐条移除旧记录，`truncated` 表示已发生移除。`sampled` 为其中符合统计条件的请求数，等于成功、拒绝、取消、错误四项之和。HTTP 4xx 算拒绝，5xx 算错误。
+- P95 使用全部样本的毫秒耗时，按升序取第 `ceil(0.95 × sampled)` 条。起止时间为样本中最早和最晚的请求开始时间。没有样本时，时间和 P95 都为空。样本覆盖时长随负载变化，持续可用性应另查[独立监控](./operations-resilience.md)。
+
+### 从告警到恢复
+
+1. `incidents` 汇集任务和服务当前的告警，以及已经确认但仍未关闭的记录。未确认的告警随原始监控状态更新。查看监控需要 `runtime` 权限，管理员和审计员都可以查看。
+2. 只有管理员具备 `incident_manage` 权限。先确认告警，核对任务、心跳或队列，再记录实际处置措施。记录操作不会重启进程、变动资金、清除告警或触发交易。
+3. 原始检查恢复后再核验。提交时服务器重新读取监控。仍有告警、检查未启用或任务尚未开始时不能核验关闭。已确认的异常在服务恢复后仍须完成处置和核验。关闭后同类告警再次出现时需要重新确认。
+4. 按 `incident/<告警代码>` 在[操作审计](./operations.md)中查找历史。例如 `incident/worker` 的确认、处置、核验分别对应 `incident_acknowledge`、`incident_handle`、`incident_verify`。每个事件保留操作者、原因、时间、前后版本及当时的告警和观测状态。
+
+每次提交都要复核当前密码，填写操作原因，附上告警代码 `code`、动作 `operation`、当前版本 `revision` 和请求编号 `request_id`。动作取最新记录的 `next`。同一操作者重试原请求只返回原回执。多名管理员同时操作相同版本时，只能有一次生效。遇到 HTTP 409 时刷新并重新核对。
+
+下载后台 `/metrics` 的 Prometheus 文本需要独立的 `metrics_export` 权限，当前授予管理员和审计员。每次成功生成下载文件会记录 `metrics_export` 审计事件，并使用[个人导出额度](./workspaces.md)。将原文件的 SHA-256 与事件中保存的摘要对照，可核对该次导出的内容。独立 observer 的回环采集端点继续按原有方式运行。
+
+[异常和质量监控回归](../../tests/test_exchange_incidents.py)在本机隔离数据库验证角色权限、并发确认、请求重放、复发与恢复、下载审计和链路样本口径。
 
 ## 并发对照
 

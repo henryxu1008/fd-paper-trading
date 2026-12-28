@@ -37,7 +37,7 @@ function openPage(route: string, admin = false) {
       case "/exchange/portfolio": return { data: account };
       case "/exchange/community/portal": return { data: {
         role: admin ? "admin" : "member", announcements: [], activities: [],
-        permissions: admin ? ["users", "roles", "audit", "audit_export", "runtime", "operations",
+        permissions: admin ? ["users", "roles", "audit", "audit_export", "runtime", "incident_manage", "metrics_export", "operations",
           "analytics", "analytics_export", "support", "moderation"] : [],
       } };
       case "/exchange/security": return { data: { sessions: [here, other], recovery_enabled: false,

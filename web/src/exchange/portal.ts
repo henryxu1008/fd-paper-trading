@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 
 export type Role = "member" | "operator" | "analyst" | "auditor" | "moderator" | "support" | "admin";
-type Permission = "users" | "roles" | "runtime" | "audit" | "audit_export" | "support" |
+type Permission = "users" | "roles" | "runtime" | "incident_manage" | "metrics_export" | "audit" | "audit_export" | "support" |
   "moderation" | "operations" | "analytics" | "analytics_export";
 
 export type Publication = {

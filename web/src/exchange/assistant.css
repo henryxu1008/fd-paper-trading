@@ -108,3 +108,24 @@
   .ai-answer dl { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .ai-answer footer button { min-height: 36px; }
 }
+
+.ai-insights { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0; }
+.ai-insights > button { display:flex; align-items:center; justify-content:center; gap:6px; border-radius:8px;
+  padding:9px 12px; border:1px solid var(--line); font-size:14px; min-height:40px; }
+.ai-insights > button:hover { background:var(--raised); border-color:var(--sub); }
+.ai-insights > button svg { color:var(--gold); flex:none; }
+.ai-compare-select label { display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--line); padding:10px 0; }
+.ai-compare-select label input[type=checkbox] { width:18px; height:18px; accent-color:var(--gold); }
+.ai-compare-select small, .ai-matrix small { display:block; font-weight:400; color:var(--sub); margin-top:4px; }
+.ai-matrix { overflow:auto; margin-top:16px; font-size:13px; font-variant-numeric:tabular-nums; }
+.ai-matrix table { width:100%; border-spacing:0; text-align:right; white-space:nowrap; }
+.ai-matrix th, .ai-matrix td { padding:10px; border-bottom:1px solid var(--line); }
+.ai-matrix tr > th:first-child { position:sticky; left:0; text-align:left; background:var(--panel); color:var(--sub); padding-left:0; }
+.ai-matrix thead th { background:var(--raised); }
+.ai-matrix tbody tr:last-child { font-weight:600; }
+.ai-release { overflow-wrap:anywhere; margin-bottom:12px; }
+@media (max-width:560px) {
+  .ai-insights > button { flex:1 1 auto; font-size:13px; padding:8px; min-height:44px; }
+  .ai-matrix { font-size:12px; }
+  .ai-matrix th, .ai-matrix td { padding:8px 5px; }
+}

@@ -6,6 +6,7 @@ import Decimal from "decimal.js";
 import { api } from "../api/client";
 import { validAssetAmount } from "./AssetActions";
 import { AdminCommand, AssignRole, rights, roleLabels } from "./AdminCommand";
+import { serviceDeskLabel } from "./locales/serviceDesk";
 import { Analytics, type AnalyticsReport } from "./Analytics";
 import { Governance, type Content } from "./Governance";
 import { usePortal, portalKey, type Role, type Portal } from "./portal";
@@ -22,7 +23,8 @@ type User = {
 type Action = "disable" | "enable" | "revoke" | "credit" | "debit";
 type Audit = {
   id: number; actor: string; target: string; action: Action | "grant_admin" | "revoke_admin" | "social_hide" | "social_dismiss"
-    | "set_role" | "settings" | "announcement" | "activity" | "analytics_export" | "audit_export";
+    | "set_role" | "settings" | "announcement" | "activity" | "analytics_export" | "audit_export"
+    | "incident_acknowledge" | "incident_handle" | "incident_verify" | "metrics_export";
   reason: string; change: string; amount?: string | null; time: number;
 };
 type Users = { total: number; active: number; users: User[]; next: number | null };
@@ -37,6 +39,8 @@ function balance(value: string | null) {
 }
 
 const labels: Record<Audit["action"], [string, string]> = {
+  incident_acknowledge: serviceDeskLabel("incident_acknowledge"), incident_handle: serviceDeskLabel("incident_handle"),
+  incident_verify: serviceDeskLabel("incident_verify"), metrics_export: serviceDeskLabel("metrics_export"),
   disable: ["停用账户", "Disable account"], enable: ["启用账户", "Enable account"],
   revoke: ["撤销登录与 API 令牌", "Revoke sessions and API tokens"],
   credit: ["增加练习金", "Credit practice funds"], debit: ["扣减练习金", "Debit practice funds"],
@@ -189,7 +193,10 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
             void cache.invalidateQueries({ queryKey: portalKey(admin.id) });
           } else refresh();
         }} />
-        : "worker" in data ? <Monitor value={data} admin={admin.id} /> : "users" in data ? <Table
+        : "worker" in data ? <Monitor value={data} admin={admin.id} access={{
+          manage: can("incident_manage"), exportMetrics: can("metrics_export"), email: admin.email,
+          refresh: () => { setNotice(t("操作已完成", "Action completed")); refresh(); },
+        }} /> : "users" in data ? <Table
         columns={[t("用户", "User"), t("状态", "Status"), t("活跃会话", "Sessions"), t("注册日期", "Registered") + " (UTC)",
           t("交易账户余额", "Trading cash") + " (USDT)", t("资金账户", "Funding") + " (USDT)"]}
         rows={data.users.map(user => ({ key: user.id, cells: [

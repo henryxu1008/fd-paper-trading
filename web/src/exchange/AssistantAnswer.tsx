@@ -8,6 +8,8 @@ import { labels } from "./strategyInputs";
 import { templateName } from "./strategyLabels";
 import { ordersPath, reviewPath, versionsPath, type Turn } from "./assistantEvidence";
 import { factValue, Figures, Records } from "./AssistantRecords";
+import { insightsText } from "./locales/insights";
+import { FocusLabel, insightFinding } from "./AssistantInsights";
 import { recordText } from "./locales/assistantRecords";
 
 function References({ turn }: { turn: Turn }) {
@@ -26,11 +28,13 @@ function References({ turn }: { turn: Turn }) {
     <h3><IconClock size={15} />{w("refs")} · UTC</h3>
     {answer.citations.map((citation, i) => {
       const { source, at, start, provider } = citation;
-      const to = source === "review" ? reviewPath(answer.symbol, start, at) : paths[source];
+      const to = source === "review" ? reviewPath(answer.symbol, start, at)
+        : source === "orders" && citation.reference ? ordersPath(answer.symbol, citation.reference) : paths[source];
       const period = source === "review" && comparisons.length > 1
-        ? " · " + w(citation === comparisons[0] ? "current" : "prior") : "";
+        ? " · " + (citation === comparisons[0] ? w("current")
+          : answer.intent === "behavior" ? insightsText(t)("lossPeriod") : w("prior")) : "";
       return <Link key={i} to={to}>
-        <span>{w(source)}{period}{provider && " · " + sourceName(provider, t)} <IconArrowUpRight size={14} /></span>
+        <span>{w(source)}{period}{citation.sequence != null && " #" + citation.sequence}{provider && " · " + sourceName(provider, t)} <IconArrowUpRight size={14} /></span>
         <time>{start != null && utc(start, true) + " → "}{utc(at, true)}</time>
       </Link>;
     })}
@@ -51,10 +55,12 @@ export function AssistantAnswer({ turn, owner, edit, repeat }: {
       <span className="ai-engine">{w(engine === "ollama" ? engine : "local")}</span>
     </header>
     <blockquote>{question}
-      {turn.focus && <small>{w(turn.focus.kind === "order" ? "orderScope" : "planScope")} · {turn.focus.reference}</small>}
+      {turn.focus && <small><FocusLabel target={turn.focus} /></small>}
     </blockquote>
     {engine === "fallback" && <p className="ai-warning">{w("fallback")}</p>}
     <div className="ai-takeaways">{answer.findings.map(key => {
+      const insight = insightFinding(t, intent, key);
+      if (insight) return <span key={key} className={key === "truncated" ? undefined : "ai-warning"}>{insight} </span>;
       if (key === "truncated") return <span key={key}>{recordText(t)(intent === "explain"
         ? "truncatedPlans" : intent === "review" || intent === "report" ? "truncatedDays" : "truncatedOrders")} </span>;
       const pair = findings[key];
@@ -67,7 +73,9 @@ export function AssistantAnswer({ turn, owner, edit, repeat }: {
     <Figures facts={facts} />
     {facts.some(f => f.key === "prior_pnl") && <small>{w("comparison")}</small>}
     {(intent === "orders" || intent === "anomalies") && !turn.focus && <small>{w("orderRange")}</small>}
-    {answer.records && <Records records={answer.records} />}
+    {intent === "behavior" && !!answer.records?.length && <small>{insightsText(t)("method")}</small>}
+    {intent === "compare" && !!answer.records?.length && <small>{insightsText(t)("rule")}</small>}
+    {answer.records && <Records records={answer.records} comparison={intent === "compare"} />}
     {intent === "strategy" && draft && <section className="ai-draft">
       <h3>{templateName(draft.template, t)} · {draft.symbol}</h3>
       <dl><div><dt>{w("budget")}</dt><dd>{amount(draft.budget)} USDT</dd></div>

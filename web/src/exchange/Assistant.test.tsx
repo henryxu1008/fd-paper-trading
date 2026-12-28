@@ -9,8 +9,11 @@ import type { Answer } from "./assistantEvidence";
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../api/client", () => ({ api }));
 let owner = wallet.user.id;
+let round = 0;
+let plans: object[] = [];
+const originalDialog = HTMLDialogElement.prototype.showModal;
 vi.mock("./data", () => ({
-  useExchange: () => ({ signedIn: true, snapshot: quotes, portfolio: { ...wallet, user: { ...wallet.user, id: owner } } }),
+  useExchange: () => ({ signedIn: true, snapshot: quotes, portfolio: { ...wallet, copies: plans, reset_at: round, user: { ...wallet.user, id: owner } } }),
 }));
 let cache: QueryClient;
 const answer: Answer = {
@@ -33,6 +36,9 @@ function ask(text: string) {
 beforeEach(() => {
   cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   owner = wallet.user.id;
+  round = 0;
+  plans = [];
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   api.get.mockImplementation(async (url: string) => ({ data: url.endsWith("/strategies")
     ? { templates: [{ id: "dca" }] } : { model_available: true } }));
   api.post.mockResolvedValue({ data: answer });
@@ -40,6 +46,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  HTMLDialogElement.prototype.showModal = originalDialog;
   cache.clear();
   vi.restoreAllMocks();
   vi.resetAllMocks();
@@ -171,4 +178,77 @@ it("links an individual day and both comparison periods with the same symbol", a
     "/review?start=2026-02-01&end=2026-02-01&symbol=BTCUSDT");
   expect(screen.getByRole("link", { name: /上期同期/ })).toHaveAttribute("href",
     "/review?start=2026-01-19&end=2026-01-25&symbol=BTCUSDT");
+});
+
+it("compares only explicitly chosen personal releases, preserves the pair on retry and clears it on reset", async () => {
+  const next = "e78f54a6-d29e-4984-9b45-2aca2691c70f";
+  const one = { id, origin: "strategy", status: "RUNNING", symbol: "BTCUSDT", template: "dca", version: 1, budget: "80" };
+  plans = [one, { ...one, id: next, status: "PAUSED", symbol: "ETHUSDT" }, { ...one, origin: "trader", id: "foreign" }];
+  api.post.mockResolvedValue({ data: {
+    ...answer, intent: "compare", symbol: null, facts: [], citations: [],
+    findings: ["incomplete_release", "small_sample", "mixed_symbols"],
+    records: [next, id].map((reference, i) => ({
+      kind: "strategy", reference, reason: "no_evidence", status: "RUNNING", template: "dca",
+      version: 1, symbol: i ? "BTCUSDT" : "ETHUSDT", params: { interval_bars: 6 }, at: quotes.time,
+      release: i ? reference : undefined, fill_order: i ? "copy-31" : null,
+      facts: i ? [{ key: "realized_pnl", value: "-1.2", unit: "USDT" }] : [],
+    })),
+  } });
+  const view = render(<Page />);
+  fireEvent.click(screen.getByRole("button", { name: "指定两条策略" }));
+  expect(screen.getAllByRole("checkbox", { name: /USDT/ })).toHaveLength(2);
+  fireEvent.click(screen.getByRole("checkbox", { name: /ETHUSDT/ }));
+  const compare = screen.getByRole("button", { name: /对比选中策略/ });
+  expect(compare).toBeDisabled();
+  fireEvent.click(screen.getByRole("checkbox", { name: /BTCUSDT/ }));
+  fireEvent.click(compare);
+  expect(await screen.findByRole("table")).toHaveTextContent("—-1.2 USDT");
+  expect(screen.getByRole("link", { name: "回查模拟成交" })).toHaveAttribute("href", "/orders?order_id=copy-31");
+  expect(screen.getByText(/样本不足以排名/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "重新分析" }));
+  await screen.findByRole("table");
+  expect(api.post.mock.calls).toHaveLength(2);
+  for (const [url, payload] of api.post.mock.calls) {
+    expect(url).toBe("/exchange/assistant");
+    expect(payload).toMatchObject({ compare_ids: [next, id], use_model: false });
+  }
+  round++;
+  view.rerender(<Page />);
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.queryByText("本次提问")).toBeNull();
+});
+
+it("labels the loss streak period separately from the full behavior window and links missing evidence", async () => {
+  const at = Date.UTC(2026, 3, 20, 8) / 1000;
+  api.post.mockResolvedValueOnce({ data: { ...answer, intent: "behavior", facts: [
+    { key: "loss_streak", value: "2", unit: "" }], findings: ["truncated"],
+    citations: [{ source: "review", at, start: at - 6 * 86400 },
+      { source: "review", at: at - 86400, start: at - 3 * 86400 }] } });
+  render(<Page />);
+  fireEvent.click(screen.getByRole("button", { name: "交易行为" }));
+  expect(await screen.findByRole("link", { name: /最长连续亏损区间/ })).toHaveAttribute("href",
+    "/review?start=2026-04-17&end=2026-04-19&symbol=BTCUSDT");
+  expect(screen.queryByText(/上期同期/)).toBeNull();
+  api.post.mockResolvedValueOnce({ data: { ...answer, intent: "diagnosis", findings: ["evidence_gap"],
+    facts: [{ key: "up_shock", value: "-9", unit: "USDT" }],
+    citations: [{ source: "orders", at, reference: "copy-81", sequence: 81 }] } });
+  fireEvent.click(screen.getByRole("button", { name: "账户诊断" }));
+  await screen.findByText(/部分平仓缺少可靠/);
+  expect(screen.getByRole("link", { name: /#81/ })).toHaveAttribute("href", "/order-center?environment=paper&q=copy-81");
+  expect(screen.getByText("价格上涨 5% 时权益变动")).toBeVisible();
+  expect(screen.queryByText("胜率")).toBeNull();
+});
+
+it("does not present a different pair from the same owner's previous comparison", async () => {
+  const base = { origin: "strategy", status: "RUNNING", symbol: "BTCUSDT", template: "dca", budget: "80" };
+  plans = [{ ...base, id }, { ...base, id: "a6cf096e-bd4f-4464-ad76-e4b6a5958076", symbol: "ETHUSDT" }];
+  api.post.mockResolvedValueOnce({ data: { ...answer, intent: "compare", records: [
+    { kind: "strategy", reference: id }, { kind: "strategy", reference: "not-selected" },
+  ] } });
+  render(<Page />);
+  fireEvent.click(screen.getByRole("button", { name: "指定两条策略" }));
+  for (const check of screen.getAllByRole("checkbox", { name: /USDT/ })) fireEvent.click(check);
+  fireEvent.click(screen.getByRole("button", { name: /对比选中策略/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法核对");
+  expect(screen.queryByRole("table")).toBeNull();
 });

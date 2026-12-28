@@ -1,3 +1,4 @@
+import { insightsText } from "./locales/insights";
 import type { Translate } from "./language";
 
 type Text = [string, string];
@@ -138,4 +139,5 @@ export const findings: Record<string, Text> = {
   clarify: ["请说明要解读的行情、持仓或交易记录，或指定策略模板。", "Ask about a market, your positions or trades, or name a strategy template."],
 };
 
-export const words = (t: Translate) => (key: keyof typeof messages) => t(...messages[key]);
+export const words = (t: Translate) => (key: keyof typeof messages | "diagnosis" | "compare" | "behavior") =>
+  key === "diagnosis" || key === "compare" || key === "behavior" ? insightsText(t)(key) : t(...messages[key]);
