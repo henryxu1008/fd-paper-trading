@@ -25,8 +25,9 @@ from sqlalchemy import func, select, text
 from ..persistence.base import create_database
 from .accounting import inspect_wallet
 from .authenticator import Authenticator
+from .models import Entry, Holding, Trade, Wallet
+from .ops_identity import VENUE_IDENTITY, verify_venue
 from .restore_seal import SEAL
-from .models import Entry, Holding, Trade, VenueConfig, Wallet
 
 DATABASE = "paper_trading_local"
 IMAGE = "postgres:17.2-alpine"
@@ -36,6 +37,13 @@ LIMIT = 128 * 1024 * 1024
 
 class BackupError(RuntimeError):
     pass
+
+
+def _require_venue(row, source):
+    try:
+        verify_venue(row, source, legacy=True)
+    except (RuntimeError, ValueError) as exc:
+        raise BackupError(str(exc)) from None
 
 
 def _docker(*args, data=None, env=None, timeout=300):
@@ -69,9 +77,10 @@ class Instance:
                        "-v", "ON_ERROR_STOP=1", "-Atc", statement).decode().strip()
 
     def require_source(self, database=DATABASE):
-        actual = self.sql("SELECT source FROM exchange_venue WHERE id = 1", database)
-        if actual != self.source:
-            raise BackupError("The source of the database does not match the selected venue.")
+        # Check the original before dump or activation and every staging copy
+        # before it can advance to reconciliation or a database swap.
+        actual = self.sql(VENUE_IDENTITY, database)
+        _require_venue(json.loads(actual or "null"), self.source)
 
     def require_offline(self):
         if self.app_port is not None:
@@ -326,8 +335,7 @@ async def audit_restored(url, source, factor_key=None):
     try:
         async with database.session_factory.begin() as session:
             await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-            if await session.scalar(select(VenueConfig.source)) != source:
-                raise BackupError("Recovered source differs from the requested venue.")
+            _require_venue(await session.scalar(text(VENUE_IDENTITY)), source)
             for factor in await session.scalars(select(Authenticator).where(Authenticator.last_counter.is_not(None))):
                 try:
                     if not factor_key or not Fernet(factor_key).decrypt(factor.sealed_seed).startswith(factor.user_id.bytes):

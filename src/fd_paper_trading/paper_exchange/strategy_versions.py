@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select, tuple_
 
 from ..errors import APIError
-from . import plan_diagnostics, strategies, strategy_decisions as decisions
+from . import plan_diagnostics, strategies, strategy_attribution, strategy_decisions as decisions
 from .order_receipts import TERMINAL
 from .leaders import STEP, completed_bars
 from .models import ARCHIVED_STRATEGY, CopyPlan, Wallet
@@ -166,9 +166,12 @@ async def change(exchange, pid, operation, payload):
     return dict(result, replayed=False)
 
 
-async def history(exchange, pid, before=None):
-    from .strategy_attribution import observations
+async def performance(exchange, pid, before=None, as_of=None):
+    plan = await _plan(exchange, pid)
+    return await strategy_attribution.performance(exchange.session, plan, before, as_of)
 
+
+async def history(exchange, pid, before=None):
     db = exchange.session
     plan = await _plan(exchange, pid)
     versions = await _versions(db, plan)
@@ -182,9 +185,9 @@ async def history(exchange, pid, before=None):
         VersionAction.plan_id == pid, VersionAction.owner == plan.user_id,
     ).order_by(VersionAction.at.desc(), VersionAction.request_id).limit(20))
     records = [dict(kind=x.kind, version=x.result["version"], previous=x.result["previous"], at=x.at) for x in changes]
-    page = await observations(db, plan, before)
+    page = await strategy_attribution.observations(db, plan, before)
     return dict(plan_id=pid, current=plan.spec.get("version", 1), release=decisions.release(plan), versions=live,
-                diagnostics=plan.diagnostics or [],
+                diagnostics=plan_diagnostics.history(plan),
                 status=plan.status, published=bool(plan.publication), changes=records, review_id=_review(plan, versions),
                 shadow=dict(version=shadow["program"]["version"], cash=shadow["cash"], quantity=shadow["quantity"],
                             selling=shadow.get("selling", False), last_bar=shadow["last_bar"],

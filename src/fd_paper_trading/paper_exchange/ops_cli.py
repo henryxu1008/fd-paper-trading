@@ -12,12 +12,8 @@ from sqlalchemy import text
 
 from ..persistence.base import create_database, is_local_paper_database
 from . import migrate
+from .ops_identity import read_venue
 from .work_store import WORKERS
-
-
-async def _source(conn, source):
-    if await conn.scalar(text("SELECT source FROM exchange_venue WHERE id=1")) != source:
-        raise RuntimeError("Venue source mismatch")
 
 
 async def worker(database, source, *, once=False):
@@ -37,9 +33,9 @@ async def worker(database, source, *, once=False):
             await guard.execution_options(isolation_level="AUTOCOMMIT")
             await guard.execute(text("SELECT pg_advisory_lock_shared(:key)"), {"key": WORKERS})
             try:
-                await _source(guard, source)
                 if await migrate.current(guard) != migrate.HEAD:
                     raise RuntimeError("Unsupported venue schema")
+                await read_venue(guard, source)
                 while True:
                     await guard.execute(text("SELECT 1"))
                     count, failures = await drain(state, ident)
@@ -68,7 +64,6 @@ async def run(database, source, args):
         return await observe(database, source, target=args.target, release=args.release, path=args.report,
                              duration=args.duration_seconds, interval=args.interval_seconds)
     async with database.engine.begin() as connection:
-        await _source(connection, source)
         if args.operation in ("rehearse", "rollback"):
             plan = await migrate.rollback_plan(connection, source, args.target)
             print(json.dumps(dict(operation=args.operation, preflight=plan)), flush=True)
@@ -76,6 +71,10 @@ async def run(database, source, args):
             revision = await execute(connection, source, args.target)
         elif args.operation == "status":
             revision = await migrate.current(connection)
+            workspace = await read_venue(connection, source, legacy=revision != migrate.HEAD)
+            if revision == migrate.HEAD:
+                print(json.dumps(dict(operation=args.operation, revision=revision, workspace_id=str(workspace))))
+                return 0
         else:
             revision = await migrate.migrate(connection, source)
     print(json.dumps(dict(operation=args.operation, revision=revision)))

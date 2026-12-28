@@ -41,19 +41,20 @@ def _adds_risk(intent: dict) -> bool:
     if action == "asset":
         # Converting USDT to crypto enters the same spot book as a buy.
         return intent["operation"] == "convert" and intent["to_asset"] in assets.CRYPTO
-    if action == "copy_control":
+    if action in ("copy_control", "strategy_portfolio"):
         return intent["operation"] == "resume"
     return action in {"copy_start", "strategy_start", "trader_copy", "bot_start"}
 
 
 async def _usage(exchange: AccountContext, now: int) -> tuple[int, Decimal]:
-    # Only the command receipt carries request_id. In particular, neither the
-    # separate initial hold of a partial fill nor its later slices count again.
+    # Every resumed plan creates exactly one COPY_RESUME entry, even when a
+    # portfolio command shares a single request_id. Count other commands only
+    # on the receipt, so a partial order's slices do not count again.
     start = now - now % DAY
-    command = Entry.request_id.is_not(None) & or_(
-        Entry.kind.in_(("BUY", "OPEN", "PREMIUM", "COPY_START", "COPY_RESUME")),
+    command = (Entry.kind == "COPY_RESUME") | (Entry.request_id.is_not(None) & or_(
+        Entry.kind.in_(("BUY", "OPEN", "PREMIUM", "COPY_START")),
         (Entry.kind == "HOLD") & (Trade.side != "SELL"),
-    )
+    ))
     # Resetting practice funds starts a new review period, not a new UTC day.
     # Keep both sides of a reset, and omit plan-level PnL and cash transfers.
     query = (
@@ -89,6 +90,10 @@ async def refusal(exchange: AccountContext, intent: dict, now: int) -> APIError 
         return None
     # Most wallets have no policy. Cooldown-only accounts need no ledger scan.
     orders, pnl = await _usage(exchange, now) if policy.max_orders or policy.max_loss else (0, ZERO)
+    if intent["action"] == "strategy_portfolio":
+        # _blocked checks the count immediately before one addition. Verify
+        # the entire batch fits before accepting any part of it.
+        orders += len(intent["plans"]) - 1
     # The command day follows the venue tick. A cooldown lasts whole seconds
     # even on the two-second synthetic tape.
     blocked = _blocked(policy, exchange.clock(), orders, pnl)

@@ -2,7 +2,7 @@ import { EvidenceTime, ExecutionDiagnostics, SourceOrder } from "./ExecutionDiag
 import { amount } from "./format";
 import { copyReason, sideLabel, useT, type Translate } from "./language";
 import { automationText } from "./locales/automation";
-import { diagnosticReason, diagnosticText } from "./locales/diagnostics";
+import { diagnosticReason, diagnosticSource, diagnosticText } from "./locales/diagnostics";
 import type { PlanDiagnostic } from "./types";
 
 function decision(row: PlanDiagnostic, t: Translate) {
@@ -27,8 +27,7 @@ function Evidence({ row }: { row: PlanDiagnostic }) {
       {row.sample != null && <span>{w("sample")} <EvidenceTime at={row.sample} /></span>}
       {row.depth_event_at !== undefined && <span>{w("depth")} {row.depth_event_at == null
         ? <strong className="gold">{w("unverified")}</strong> : <EvidenceTime at={row.depth_event_at} />}</span>}
-      {row.source && <span>{w("source")} <b>{row.source === "public" || row.source === "local_synthetic" || row.source === "binance_spot"
-        ? w(row.source) : w("unverified")}</b></span>}
+      {row.source && <span>{w("source")} <b>{diagnosticSource(row.source, t)}</b></span>}
       {row.signal != null && <span>{a("signal")} <b>{amount(row.signal)}</b></span>}
       {row.quantity != null && <span>{a(shadow ? "trialFill" : "filled")} <b>
         {row.side && t(...sideLabel[row.side])} {amount(row.quantity)}</b></span>}

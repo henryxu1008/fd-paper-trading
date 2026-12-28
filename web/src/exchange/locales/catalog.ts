@@ -1,6 +1,8 @@
 import { firstTradeJa } from "./firstTrade";
 import { navigationJa } from "./navigation";
 import { terminalJa } from "./terminal";
+import { strategyPlatformJa } from "./strategyPlatform";
+import { resourcesJa } from "./resources";
 import core from "./ja.json";
 import { stressJa } from "./stress";
 import { deskJa } from "./desk";
@@ -32,4 +34,5 @@ import { tradingAccountsJa } from "./tradingAccounts";
 export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
   ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa,
-  ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa, ...firstTradeJa, ...navigationJa, ...terminalJa };
+  ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa, ...firstTradeJa, ...navigationJa, ...terminalJa,
+  ...strategyPlatformJa, ...resourcesJa };

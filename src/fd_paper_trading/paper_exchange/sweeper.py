@@ -2,9 +2,8 @@
 
 import asyncio
 import logging
-from itertools import batched
 
-from sqlalchemy import BigInteger, or_, select
+from sqlalchemy import BigInteger, func, literal, or_, select
 
 from ..persistence.models import User
 from . import inbox
@@ -16,6 +15,53 @@ from .service import Exchange
 from .strategies import origin
 
 log = logging.getLogger(__name__)
+MAX_WORKERS = 4
+
+
+async def _dispatch(owners, settle):
+    """Bound task and connection counts without a barrier every four wallets."""
+    queue = iter(sorted(owners))
+
+    async def run():
+        for owner in queue:
+            await settle(owner)
+
+    async with asyncio.TaskGroup() as workers:
+        for _ in range(min(MAX_WORKERS, len(owners))):
+            workers.create_task(run())
+
+
+async def _advance(copier: Copier, follow: bool) -> bool:
+    """Serialize one portfolio's book consumption and isolate failed plan writes."""
+    db = copier.exchange.session
+    plans = await active(copier.exchange)
+    # Exit work gets first access to remaining depth. Otherwise preserve the
+    # deterministic start time and leader ordering of the active portfolio.
+    plans.sort(key=lambda p: p.status not in ("EXITING", "SELLING"))
+    failed = False
+    for plan in plans:
+        try:
+            if (origin(plan) == "trader") != follow:
+                continue
+            # The outer wallet lock stays held. SQLAlchemy flushes prior
+            # settlement before SAVEPOINT and the plan's writes on release.
+            async with db.begin_nested():
+                await copier.advance(plan)
+        except Exception:
+            failed = True
+            log.exception("Could not advance a local exchange plan")
+            # Rollback expires changed ORM state. Explicitly reload both the
+            # ledger sequence and consumed depth before the next plan runs.
+            await db.refresh(copier.wallet)
+            # Even a failed flush of private retry evidence must not undo
+            # settlement or poison the next plan's transaction.
+            try:
+                async with db.begin_nested():
+                    await db.refresh(plan)
+                    copier.note(plan, "waiting", "EXECUTION_RETRY")
+            except Exception:
+                log.exception("Could not record retry diagnostics for a local exchange plan")
+    return failed
 
 
 class ExchangeSweeper:
@@ -33,7 +79,9 @@ class ExchangeSweeper:
                 CopyPlan.take_pct.is_not(None), follower & withdrawn,
                 (CopyPlan.status == "RUNNING") & (
                     (CopyPlan.spec["bot"].astext == "grid") | (CopyPlan.last_bar < now - now % STEP)
-                    | (CopyPlan.spec["shadow"]["next_at"].astext.cast(BigInteger) <= now)
+                    # Compare numeric JSON directly. A malformed schedule must
+                    # not abort discovery for the entire venue with a cast error.
+                    | (CopyPlan.spec["shadow"]["next_at"] <= func.to_jsonb(literal(now, BigInteger)))
                 )),
         )
         async with factory() as session:
@@ -48,10 +96,9 @@ class ExchangeSweeper:
     async def sweep(self) -> tuple[int, int]:
         factory = self.app.state.db.session_factory
         owners, watching, copying, followers = await self._pending()
-        failed = 0
+        failed = set()
 
         async def settle(owner, follow=False):
-            nonlocal failed
             try:
                 async with factory() as session:
                     # The queue is only a hint. An operator may have disabled
@@ -66,22 +113,15 @@ class ExchangeSweeper:
                     wallet, timestamp, _ = await exchange.synchronize()
                     if owner in watching and not follow:
                         await inbox.advance(exchange, timestamp)
-                    if automate:
-                        copier = Copier(exchange, wallet, timestamp)
-                        for plan in await active(exchange):
-                            if (origin(plan) == "trader") == follow:
-                                await copier.advance(plan)
+                    if automate and await _advance(Copier(exchange, wallet, timestamp), follow):
+                        failed.add(owner)
                     await session.commit()
             except Exception:
-                failed += 1
+                failed.add(owner)
                 log.exception("Could not settle a local exchange wallet")
 
-        # Limit task creation as well as connections. A large account list
-        # must not spawn a blocked coroutine per owner on every tick.
-        for group in batched(owners, 4):
-            await asyncio.gather(*(settle(owner) for owner in group))
+        await _dispatch(owners, settle)
         # Copy only committed decisions. Keep subscriber transactions separate
         # so reciprocal follows never lock two published strategies for writes.
-        for group in batched(followers, 4):
-            await asyncio.gather(*(settle(owner, follow=True) for owner in group))
-        return len(owners | followers), failed
+        await _dispatch(followers, lambda owner: settle(owner, follow=True))
+        return len(owners | followers), len(failed)

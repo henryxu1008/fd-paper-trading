@@ -49,6 +49,8 @@ def summary(plan: CopyPlan, frame: Frame) -> dict:
         settings = bots.summary(plan.spec, plan.last_bar, plan.status)
     elif plan.spec:
         settings = {"params": plan.spec["params"]}
+        if strategies.origin(plan) == "strategy":
+            settings.update(version=plan.spec.get("version", 1), release=str(decisions.release(plan)))
     return {
         **strategies.metadata(plan), **settings,
         "id": str(plan.id), "leader": plan.leader, "symbol": plan.symbol, "status": plan.status,
@@ -185,8 +187,8 @@ class Copier:
     async def start(self, intent: dict):
         budget, fixed, stop, take = funding(intent)
         plans = await active(self.exchange)
-        if intent["action"] != "copy_start" and sum(p.spec is not None for p in plans) >= 10:
-            raise APIError("plan_limit", "Up to ten funded strategy or trader plans", 409)
+        if intent["action"] != "copy_start" and sum(p.spec is not None for p in plans) >= strategies.MAX_FUNDED_PLANS:
+            raise APIError("plan_limit", f"Up to {strategies.MAX_FUNDED_PLANS} funded strategy or trader plans", 409)
         leader, spec, symbol, position = await self._setup(intent)
         if any(p.leader == leader for p in plans):
             raise APIError("already_copying", "An active plan already exists", 409)
@@ -221,6 +223,31 @@ class Copier:
         plan = next((p for p in await active(self.exchange) if str(p.id) == intent["id"]), None)
         if not plan:
             raise APIError("not_found", "Unknown active plan", 404)
+        return await self._control(plan, intent)
+
+    async def portfolio(self, intent: dict):
+        """Check every selection under the wallet lock before changing any of them."""
+        requested = {row["id"]: row for row in intent["plans"]}
+        if len(requested) != len(intent["plans"]):
+            raise APIError("copy_state", "Each strategy can only be selected once", 409)
+        selected = [p for p in await active(self.exchange)
+                    if str(p.id) in requested and strategies.origin(p) == "strategy"]
+        if not selected or len(selected) != len(requested):
+            raise APIError("not_found", "Unknown personal strategy", 404)
+        expected = "RUNNING" if intent["operation"] == "pause" else "PAUSED"
+        if self.wallet.sequence != intent["expected_sequence"] or any(
+            p.status != expected or requested[str(p.id)]["release"] != str(decisions.release(p))
+            or requested[str(p.id)]["last_bar"] != p.last_bar for p in selected
+        ):
+            raise APIError("copy_state", "Review the current strategy portfolio again", 409)
+        # Preserve each plan's normal lifecycle entry, including publication
+        # withdrawal. The final sequence is the receipt for the entire command.
+        for plan in selected:
+            entry = await self._control(plan, intent)
+        entry.detail = {**entry.detail, "portfolio_ids": [str(p.id) for p in selected]}
+        return entry
+
+    async def _control(self, plan: CopyPlan, intent: dict):
         operation = intent["operation"]
         if operation == "publish":
             fields = await strategies.publish(self.exchange.session, plan, intent["alias"], self.now,
@@ -236,12 +263,15 @@ class Copier:
         if operation == "resume" and plan.status == "PAUSED":
             if strategies.origin(plan) == "trader" and not await strategies.source(self.exchange.session, plan.leader):
                 raise APIError("trader_unavailable", "This trader withdrew their listing", 409)
-            plan.status, plan.last_bar, plan.reason = "RUNNING", self.end, None
+            # A replay clock can regress while paused. Never reopen a bar
+            # already claimed by this plan or its isolated shadow.
+            plan.status, plan.last_bar, plan.reason = "RUNNING", max(plan.last_bar, self.end), None
             shadow = plan.spec and plan.spec.get("shadow")
             if shadow and not shadow.get("selling"):
-                plan.spec = dict(plan.spec, shadow=dict(shadow, next_at=self.end + STEP))
+                next_at = max(shadow.get("next_at", 0), plan.last_bar + STEP)
+                plan.spec = dict(plan.spec, shadow=dict(shadow, next_at=next_at))
             if plan.spec and plan.spec.get("bot") == "grid":
-                bots.resume(plan, self.exchange.frame(plan.symbol, self.now), self.now)
+                bots.resume(plan, self.exchange.frame(plan.symbol, self.now), max(self.now, plan.last_bar))
             return self.record(plan, "COPY_RESUME")
         if operation != "stop" or plan.status == "EXITING":
             raise APIError("copy_state", "The plan has changed", 409)

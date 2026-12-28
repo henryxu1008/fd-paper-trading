@@ -11,6 +11,7 @@ from ...paper_exchange.catalogue import PAIRS
 from ...paper_exchange.review import orders, orders_csv, review, review_csv
 from ...paper_exchange.service import Exchange, resolve_pair
 from ...paper_exchange.stress import stress
+from .exchange_workspace import export_slot
 from .paper_exchange import _OrderId, _Symbol, _exchange
 
 router = APIRouter(prefix="/exchange", tags=["local paper exchange"])
@@ -74,7 +75,7 @@ async def order_history(
     return await orders(exchange, filters.model_dump())
 
 
-@router.get("/orders.csv")
+@router.get("/orders.csv", dependencies=[Depends(export_slot)])
 async def export_orders(
     filters: Annotated[OrderFilters, Query()], exchange: Exchange = Depends(_exchange),
 ) -> StreamingResponse:
@@ -91,7 +92,7 @@ async def trading_review(
     return await review(exchange, **filters.model_dump())
 
 
-@router.get("/review.csv")
+@router.get("/review.csv", dependencies=[Depends(export_slot)])
 async def export_review(
     filters: Annotated[ReviewFilters, Query()], exchange: Exchange = Depends(_exchange),
 ) -> Response:

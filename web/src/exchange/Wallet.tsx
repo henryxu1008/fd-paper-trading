@@ -11,6 +11,7 @@ import { amount, pairName, routeFor, signed, tone, utc } from "./format";
 import { sideLabel, useT } from "./language";
 import { templateName } from "./strategyLabels";
 import { LanguageSelect } from "./LanguageSelect";
+import { PersonalSpace } from "./PersonalSpace";
 import { InstallButton } from "./Install";
 import { AssetIcon, Loading } from "./ui";
 import { AssetOverview } from "./AssetOverview";
@@ -284,6 +285,7 @@ export function ProfilePage() {
       <div><dt>{t("模式", "Mode")}</dt><dd>{t("本机模拟交易", "Local simulation")}</dd></div>
       <div><dt>{t("显示语言", "Language")}</dt><dd><LanguageSelect label={t("显示语言", "Display language")} /></dd></div>
     </dl>
+    <PersonalSpace owner={wallet.user.id} />
     <Link className="primary" to="/wallet">{t("我的钱包", "Wallet")}</Link>
     <div className="profile-links">
       <Link className="outline" to="/orders">{t("订单中心", "Order center")}</Link>

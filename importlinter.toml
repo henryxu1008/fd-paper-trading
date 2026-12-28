@@ -180,3 +180,17 @@ forbidden_modules = [
     "fd_paper_trading.paper_exchange.observer",
     "sqlalchemy", "fastapi", "httpx", "aiohttp", "pybotters",
 ]
+
+[[tool.importlinter.contracts]]
+name = "Resource limits and deployment identity stay independent of trading and storage"
+type = "forbidden"
+source_modules = [
+    "fd_paper_trading.rate_limit",
+    "fd_paper_trading.paper_exchange.workspace",
+    "fd_paper_trading.paper_exchange.deployment",
+]
+forbidden_modules = [
+    "fd_paper_trading.execution", "fd_paper_trading.marketdata",
+    "fd_paper_trading.paper_exchange.service", "fd_paper_trading.api",
+    "fd_paper_trading.persistence", "httpx", "sqlalchemy", "fastapi",
+]

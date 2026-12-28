@@ -21,6 +21,7 @@ from ...persistence.models import User
 from ..errors import APIError
 from .exchange_governance import Approval, allow, router as governance
 from .exchange_security import DB, private
+from .exchange_workspace import export_slot
 from .paper_exchange import _Money
 
 router = APIRouter(prefix="/exchange/admin", tags=["local administration"], dependencies=[Depends(private)])
@@ -133,7 +134,7 @@ async def traces(db: DB, admin: Monitor, request: Request,
     return {"items": [s for s in spans if not trace_id or s["trace"] == trace_id][:50]}
 
 
-@router.get("/audit.csv")
+@router.get("/audit.csv", dependencies=[Depends(export_slot)])
 async def download_audit(db: DB, admin: Exporter, filters: Annotated[AuditFilters, Query()]) -> Response:
     body = await audit_csv(db, filters)
     await record_export(db, admin, "audit_export", "audit.csv", filters.model_dump(mode="json", exclude={"q"}))

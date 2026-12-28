@@ -23,6 +23,7 @@ from ...paper_exchange.rules import PREMIUM_RATES, number
 from ...paper_exchange.service import Exchange, resolve_pair
 from ...persistence.models import User
 from ..errors import APIError
+from .exchange_workspace import export_slot
 from .exchange_security import DB, Owner, private
 from .ws import stream_identity
 
@@ -227,40 +228,58 @@ async def stream(socket: WebSocket, symbol: _Symbol | None = None, timeframe: st
             await socket.close(code=4400)
             return
         token = hello.get("token")
-        previous = None
-        while True:
-            if state.exchange_runtime.scheduler and not state.exchange_runtime.leader:
-                await socket.close(code=1013)
-                return
-            started = asyncio.get_running_loop().time()
-            market = await state.exchange_feed.market_snapshot(state.exchange_clock(), symbol, timeframe, 240)
-            if token is None:
-                message = market.public_text
-            else:
-                identity = await stream_identity(socket, token)
-                if not identity:
-                    await socket.close(code=4401)
-                    return
-                account = await state.exchange_feed.account(identity[0], state.exchange_clock())
-                # Existing clients continue to get full frames. A delta always
-                # refers to this socket's last full sequence, never another user.
-                message = market.private_text(account, delta=hello.get("delta") is True and previous == account["sequence"])
-                previous = account["sequence"]
-            await asyncio.wait_for(socket.send_text(message), 5)
-            # A buffered send can succeed after a tab has gone away. Consume
-            # disconnects before doing more market and wallet work for it.
-            delay = max(0.1, 1 - (asyncio.get_running_loop().time() - started))
-            try:
-                async with asyncio.timeout(delay):
-                    while True:
-                        if (await socket.receive())["type"] == "websocket.disconnect":
-                            return
-            except TimeoutError:
-                continue
+        if token is None:
+            await _frames(socket, symbol, timeframe, hello)
+            return
+        identity = await stream_identity(socket, token)
+        if not identity:
+            await socket.close(code=4401)
+            return
+        with state.workspace_limits.streams.claim(identity[0]):
+            await _frames(socket, symbol, timeframe, hello, identity[0])
     except (WebSocketDisconnect, TimeoutError):
         return
-    except (ValueError, APIError):
+    except APIError as exc:
+        await socket.close(code=4429 if exc.status_code == 429 else 4400)
+    except ValueError:
         await socket.close(code=4400)
+
+
+async def _frames(socket, symbol, timeframe, hello, owner=None):
+    state = socket.app.state
+    previous = None
+    while True:
+        if state.exchange_runtime.scheduler and not state.exchange_runtime.leader:
+            await socket.close(code=1013)
+            return
+        started = asyncio.get_running_loop().time()
+        market = await state.exchange_feed.market_snapshot(state.exchange_clock(), symbol, timeframe, 240)
+        if owner is None:
+            message = market.public_text
+        else:
+            # Authenticate once on admission and again before each later
+            # private frame. Never change the owner of a granted slot.
+            if previous is not None:
+                identity = await stream_identity(socket, hello["token"])
+                if not identity or identity[0] != owner:
+                    await socket.close(code=4401)
+                    return
+            account = await state.exchange_feed.account(owner, state.exchange_clock())
+            # Existing clients continue to get full frames. A delta always
+            # refers to this socket's last full sequence, never another user.
+            message = market.private_text(account, delta=hello.get("delta") is True and previous == account["sequence"])
+            previous = account["sequence"]
+        await asyncio.wait_for(socket.send_text(message), 5)
+        # A buffered send can succeed after a tab has gone away. Consume
+        # disconnects before doing more market and wallet work for it.
+        delay = max(0.1, 1 - (asyncio.get_running_loop().time() - started))
+        try:
+            async with asyncio.timeout(delay):
+                while True:
+                    if (await socket.receive())["type"] == "websocket.disconnect":
+                        return
+        except TimeoutError:
+            continue
 
 
 @router.get("/following")
@@ -353,7 +372,7 @@ async def ledger(
     return await history(exchange, before, section, leader, symbol)
 
 
-@router.get("/history.csv")
+@router.get("/history.csv", dependencies=[Depends(export_slot)])
 async def download_history(
     section: _Section = "all", leader: str | None = None, symbol: _Symbol | None = None,
     exchange: Exchange = Depends(_exchange),

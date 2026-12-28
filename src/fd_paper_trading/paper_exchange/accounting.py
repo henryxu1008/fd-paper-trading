@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..errors import APIError
-from ..execution.service import RateLimiter
+from ..rate_limit import RateLimiter
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB
 from .ledger import Books, Inventory, Lot, Replay

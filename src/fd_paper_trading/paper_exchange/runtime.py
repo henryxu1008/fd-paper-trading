@@ -18,6 +18,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from . import supervision, vault_runtime as vault
 from .work_store import LEADER as _LEADER
+from .deployment import verify_workspace
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +134,9 @@ class Runtime:
                                    WHERE id=1 AND source=$1 AND version_num=$2)
                 """, self.state.db.exchange_source, HEAD):
                     raise RuntimeError("Incompatible venue source or schema")
+                # Standby skips init_db. Check the same pin on the connection
+                # holding the election lock before starting any work.
+                verify_workspace(await conn.fetchval("SELECT workspace_id FROM exchange_venue WHERE id=1"))
                 lease = uuid4()
                 await supervision.elect(conn, lease, self.state.accounting_worker)
                 if self.scheduler and self.state.public_quotes:

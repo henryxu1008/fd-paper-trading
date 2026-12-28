@@ -76,6 +76,7 @@ services:
     environment:
       PAPER_PORT: "8081"
       EXCHANGE_QUOTE_SOURCE: "${EXCHANGE_QUOTE_SOURCE:-synthetic}"
+      FD_EXCHANGE_WORKSPACE_ID: "${FD_EXCHANGE_WORKSPACE_ID:-}"
     volumes:
       - login:/venue-login:ro
       - keys:/venue-keys
@@ -111,6 +112,7 @@ services:
     environment:
       EXCHANGE_SERVICE: worker
       EXCHANGE_QUOTE_SOURCE: "${EXCHANGE_QUOTE_SOURCE:-synthetic}"
+      FD_EXCHANGE_WORKSPACE_ID: "${FD_EXCHANGE_WORKSPACE_ID:-}"
     volumes:
       - worker-login:/worker-login:ro
 
@@ -120,6 +122,7 @@ services:
     environment:
       EXCHANGE_SERVICE: observer
       EXCHANGE_QUOTE_SOURCE: "${EXCHANGE_QUOTE_SOURCE:-synthetic}"
+      FD_EXCHANGE_WORKSPACE_ID: "${FD_EXCHANGE_WORKSPACE_ID:-}"
     volumes:
       - observer-login:/observer-login:ro
 

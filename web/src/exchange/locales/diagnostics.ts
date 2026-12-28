@@ -57,6 +57,7 @@ const labels = {
   UNKNOWN_DEPTH_TIME: ["盘口时间未核实，等待新盘口", "Depth time unverified. Waiting for a new book", "板時刻が未確認です。新しい板を待機中"],
   PRE_CLOSE_DEPTH: ["盘口事件早于收盘，等待新盘口", "Depth event predates close. Waiting for a new book", "確定前の板情報です。新しい板を待機中"],
   CANDLES_MISSING: ["等待完整 K 线", "Waiting for complete candles", "足データの取得待ち"],
+  EXECUTION_RETRY: ["本轮执行失败，等待重新调度", "Run failed. Waiting for the next cycle", "実行に失敗しました。次の処理を待機中"],
   SOURCE_PENDING: ["等待来源策略", "Waiting for the source strategy", "元の戦略を待機中"],
   NOT_DUE: ["尚未到计划时间", "Not due yet", "予定時刻前"],
   NO_SIGNAL: ["本期未触发交易", "No trade triggered this period", "今回は取引条件に達しませんでした"],
@@ -87,3 +88,6 @@ export const diagnosticText = (t: Translate) => (key: keyof typeof labels) => {
 };
 export const diagnosticReason = (key: string, t: Translate) => Object.hasOwn(labels, key)
   ? diagnosticText(t)(key as keyof typeof labels) : diagnosticText(t)("unknown");
+export const diagnosticSource = (source: string | null, t: Translate) => diagnosticText(t)(
+  source === "public" || source === "local_synthetic" || source === "binance_spot" ? source : "unverified"
+);
