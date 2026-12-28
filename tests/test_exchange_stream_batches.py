@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -255,6 +255,38 @@ async def test_socket_rechecks_before_sending_first_private_frame(venue, monkeyp
         await routes.stream(socket)
         socket.send_text.assert_not_awaited()
         socket.close.assert_awaited_once_with(code=expected)
+        assert state.workspace_limits.streams.usage(owner)["used"] == 0
+    finally:
+        await state.exchange_feed.close()
+
+
+@pytest.mark.parametrize("closed", [True, False])
+async def test_replica_transport_lost_during_send_releases_both_slots_without_delivery(venue, monkeypatch, closed):
+    state = venue.app.state
+    token = venue.auth["Authorization"].split()[1]
+    owner, _ = jwt_identity(token, state.exchange_instance)
+    await wallet(venue)
+    bus = SimpleNamespace(reserve=AsyncMock(return_value=("control", 1)), release=AsyncMock(), delivered=Mock())
+    monkeypatch.setattr(state, "replication", bus, raising=False)
+    monkeypatch.setattr(state, "exchange_replica", True, raising=False)
+    monkeypatch.setattr(state.exchange_feed, "granted", AsyncMock(return_value=True))
+    error = RuntimeError(f"unable to perform operation on <TCPTransport closed={closed} "
+                         "reading=False 0x3c93f710>; the handler is closed")
+    socket = SimpleNamespace(app=venue.app, state=SimpleNamespace(), accept=AsyncMock(), close=AsyncMock(),
+                             send_text=AsyncMock(side_effect=error), receive=AsyncMock(),
+                             receive_json=AsyncMock(return_value={"type": "subscribe", "token": token}))
+    try:
+        if closed:
+            await routes.stream(socket)
+        else:
+            with pytest.raises(RuntimeError) as caught:
+                await routes.stream(socket)
+            assert caught.value is error
+        socket.send_text.assert_awaited_once()
+        socket.receive.assert_not_awaited()
+        socket.close.assert_not_awaited()
+        bus.delivered.assert_not_called()
+        bus.release.assert_awaited_once_with("control", 1, owner)
         assert state.workspace_limits.streams.usage(owner)["used"] == 0
     finally:
         await state.exchange_feed.close()

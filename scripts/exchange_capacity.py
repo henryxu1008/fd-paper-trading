@@ -21,7 +21,7 @@ from sqlalchemy import event, func, select, text
 
 from capacity_cluster import cluster, consumers_pool, passive_reads, validate_cluster
 from capacity_streams import Subscription, market_stats, public_tick, remote_streams
-from capacity_workload import API, Workload, audit, distribution, require, seed, warmup
+from capacity_workload import API, Workload, audit, distribution, http_pool, require, seed, warmup
 from exchange_resilience import TICK, VENUE, checkout_revision, paper_app
 from fd_paper_trading import venue_loop
 from fd_paper_trading.paper_exchange.database_backup import IMAGE, isolated, pin_local_docker
@@ -42,6 +42,8 @@ class Profile:
     replicas: int = 0
     consumers: int = 0
 
+
+PRIMARY_IDLE_SECONDS = 45
 
 PROFILES = {
     "mixed": Profile(64, 12, 24, 3, 10, private=12, extra_tabs=2),
@@ -136,7 +138,7 @@ async def loopback(monitor):
         port = sock.getsockname()[1]
         config = uvicorn.Config(monitor, lifespan="off", access_log=False, log_level="error",
                                 ws="websockets-sansio", ws_per_message_deflate=False, interface="asgi3", timeout_graceful_shutdown=5,
-                                timeout_keep_alive=45)
+                                timeout_keep_alive=PRIMARY_IDLE_SECONDS)
         server = uvicorn.Server(config)
         task = asyncio.create_task(server.serve(sockets=[sock]))
         try:
@@ -146,7 +148,7 @@ async def loopback(monitor):
                     await asyncio.sleep(0.01)
             async with aiohttp.ClientSession(
                 base_url=f"http://127.0.0.1:{port}", trust_env=False,
-                connector=aiohttp.TCPConnector(limit=0, keepalive_timeout=45),
+                connector=http_pool(PRIMARY_IDLE_SECONDS),
                 timeout=aiohttp.ClientTimeout(total=40),
             ) as client:
                 yield client

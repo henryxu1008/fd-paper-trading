@@ -31,6 +31,7 @@ from .routes import paper_exchange
 from .routes.exchange_security import DB, private
 
 log = logging.getLogger(__name__)
+HTTP_IDLE_SECONDS = 5
 
 
 async def _receipt(request: Request, request_id: UUID):
@@ -108,7 +109,8 @@ def _serve(listener, url, instance, lease, clock):
         tick, epoch = clock
         app.state.exchange_clock = lambda: tick + int(perf_counter() - epoch)
     config = uvicorn.Config(app, host="127.0.0.1", access_log=False, log_level="warning",
-                            ws_per_message_deflate=False, timeout_graceful_shutdown=3)
+                            ws_per_message_deflate=False, timeout_graceful_shutdown=3,
+                            timeout_keep_alive=HTTP_IDLE_SECONDS)
 
     async def run():
         server = uvicorn.Server(config)

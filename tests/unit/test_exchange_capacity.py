@@ -65,6 +65,57 @@ def test_partial_or_invalid_measurements_are_not_baselines(capacity, measurement
         capacity.validate(profile, measurements)
 
 
+@pytest.mark.parametrize("role", ["primary", "replica", "old-replica"])
+async def test_http_pool_retires_idle_connections_before_server_close(capacity, role, monkeypatch):
+    import asyncio
+    from time import monotonic
+
+    import aiohttp
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from fd_paper_trading.api.replica import HTTP_IDLE_SECONDS
+
+    # Hold two different sockets open and let both look connected until
+    # the next request crosses the server's idle deadline. No wall sleeps.
+    server_idle = capacity.PRIMARY_IDLE_SECONDS if role == "primary" else HTTP_IDLE_SECONDS
+    shift = 0
+    monkeypatch.setattr(aiohttp.connector, "monotonic", lambda: monotonic() + shift)
+    warm = set()
+    paired = asyncio.Event()
+    stale = []
+
+    async def receipt(request):
+        if not shift:
+            warm.add(request.transport)
+            if len(warm) == 2:
+                paired.set()
+            await paired.wait()
+        elif request.transport in warm:
+            stale.append(request.transport)
+            request.transport.close()
+        return web.Response(text="ok")
+
+    app = web.Application()
+    app.router.add_get("/", receipt)
+    pool = (aiohttp.TCPConnector(limit=0, keepalive_timeout=45) if role == "old-replica"
+            else capacity.http_pool(server_idle))
+    async with asyncio.timeout(10), TestServer(app) as server, aiohttp.ClientSession(connector=pool) as client:
+        async def read():
+            async with client.get(server.make_url("/")) as response:
+                assert await response.text() == "ok"
+
+        await asyncio.gather(read(), read())
+        shift = server_idle
+        if role == "old-replica":
+            with pytest.raises((aiohttp.ServerDisconnectedError, aiohttp.ClientOSError)):
+                await read()
+            assert set(stale) == warm
+        else:
+            await read()
+            assert len(warm) == 2 and not stale
+
+
 def test_budget_and_percentiles(capacity):
     from capacity_workload import distribution
 

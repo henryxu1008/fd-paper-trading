@@ -1,6 +1,7 @@
 """Loopback-only paper venue. Public quotes, authenticated account operations."""
 
 import asyncio
+import re
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -278,7 +279,15 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
             await socket.close(code=1013)
             return
         async with asyncio.timeout(5):
-            await socket.send_text(message)
+            try:
+                await socket.send_text(message)
+            except RuntimeError as exc:
+                # Uvicorn SansIO can write after uvloop queued a disconnect.
+                # Only translate that transport failure, never ASGI state errors.
+                if not re.fullmatch(r"unable to perform operation on <TCPTransport closed=True "
+                                    r"reading=False 0x[0-9a-fA-F]+>; the handler is closed", str(exc)):
+                    raise
+                raise WebSocketDisconnect(code=1006) from exc
         if owner and getattr(state, "exchange_replica", False) and (bus := getattr(state, "replication", None)):
             bus.delivered(owner)
         # A buffered send can succeed after a tab has gone away. Consume

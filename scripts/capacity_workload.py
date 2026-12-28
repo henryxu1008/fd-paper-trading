@@ -7,6 +7,7 @@ from math import ceil
 from time import perf_counter
 from uuid import UUID, uuid4
 
+import aiohttp
 from sqlalchemy import insert, select
 
 from fd_paper_trading.auth.security import hash_exchange_password
@@ -16,6 +17,12 @@ from fd_paper_trading.paper_exchange.models import Entry, Wallet
 from fd_paper_trading.persistence.models import User
 
 API = "/api/v1/exchange"
+
+
+def http_pool(server_idle_seconds):
+    # Release idle sockets before Uvicorn does. Two stale sockets can
+    # exhaust even aiohttp's built-in reconnect for an idempotent GET.
+    return aiohttp.TCPConnector(limit=0, keepalive_timeout=server_idle_seconds - 2)
 
 
 def require(ok, message):
