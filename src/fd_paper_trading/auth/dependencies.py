@@ -65,12 +65,16 @@ async def resolve_user(request: Request, session: AsyncSession, *, identity_only
         user = await user_from_jwt(session, token, request, identity_only=identity_only)
 
     if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise invalid_credentials()
     return user
+
+
+def invalid_credentials() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 def jwt_identity(token: str, instance: uuid.UUID | None) -> tuple[uuid.UUID, uuid.UUID | None] | None:

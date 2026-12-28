@@ -12,6 +12,7 @@ from ..paper_exchange import acceptance, site_capacity
 from ..paper_exchange.accounting import Accounting
 from ..paper_exchange.feed import ExchangeFeed
 from ..paper_exchange.laboratory import Laboratory
+from ..paper_exchange.order_reads import OrderReads
 from ..paper_exchange.runtime import Runtime
 from ..paper_exchange.sweeper import ExchangeSweeper
 from ..paper_exchange.tape import SYNTHETIC
@@ -59,6 +60,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     state.accounting_worker = False
     state.exchange_accounting = Accounting(app)
     state.exchange_feed = ExchangeFeed(state)
+    state.order_reads = OrderReads(state)
     state.exchange_runtime = Runtime(app)
     app.add_middleware(TraceRequests, telemetry=state.telemetry)
     for module in (
@@ -78,6 +80,7 @@ async def start_venue(state: State, cleanup: AsyncExitStack) -> None:
     cleanup.push_async_callback(state.exchange_workshop.drain)
     cleanup.push_async_callback(state.exchange_lab.close)
     cleanup.push_async_callback(state.exchange_feed.close)
+    cleanup.push_async_callback(state.order_reads.close)
     await state.exchange_runtime.start()
     cleanup.push_async_callback(state.exchange_runtime.stop)
     if ports := getattr(state, "replica_ports", ()):

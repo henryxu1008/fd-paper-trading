@@ -148,7 +148,7 @@ async def change(exchange, pid, operation, payload):
             program = dict(template=target.definition["template"], params=target.definition["params"],
                            version=number, release=str(uuid4()))
             plan.spec = dict(plan.spec, shadow=dict(program=program, last_bar=0, **decisions.balances(plan)))
-            frame = exchange.frame(plan.symbol, now).require()
+            frame = exchange.frame(plan.symbol, now).require(now)
             await decisions.advance_shadow(exchange, wallet, plan, end, frame, now=now, starting=True)
         elif operation == "stop":
             check(shadow and shadow["program"]["version"] == number)

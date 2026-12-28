@@ -6,12 +6,14 @@ import { useSessionMutation } from "./sessionMutation";
 import { IncidentBoard, ServiceQuality, SpanList, type Span, type MonitorAccess, type ServiceData } from "./ServiceDesk";
 import { downloadBlob, exportError } from "./CsvButton";
 import { useT } from "./language";
-import { utc } from "./format";
+import { fmt, utc } from "./format";
 
 type Status = "ok" | "starting" | "stopped" | "delayed" | "error";
 type Job = {
   status: Status; duration_ms: number; last_ok: number | null; runs: number; skipped: number; failures: number;
+  max_duration_ms?: number; max_start_gap_ms?: number; overruns?: number;
 };
+const elapsed = (ms?: number) => ms != null && Number.isFinite(ms) ? fmt(ms, 0) + " ms" : "—";
 export interface Platform {
   jobs: Record<string, Job>; alerts: string[];
   services?: {
@@ -130,9 +132,12 @@ export function RuntimePanel({ platform, admin, status, quality, incidents, acce
         <span className={job.status === "ok" ? "up" : "down"}>{status[job.status]}</span></header>
         <dl>{[
           [t("最近成功", "Last success"), job.last_ok ? utc(job.last_ok) + " UTC" : "—"],
-          [t("本次耗时", "Last duration"), job.runs ? job.duration_ms + " ms" : "—"],
-          [t("运行次数", "Runs"), job.runs], [t("跳过", "Skipped"), job.skipped],
-          [t("失败次数", "Failures"), job.failures],
+          [t("本次耗时", "Last duration"), job.runs ? elapsed(job.duration_ms) : "—"],
+          [t("最长耗时", "Longest run"), job.runs ? elapsed(job.max_duration_ms) : "—"],
+          [t("最长启动间隔", "Longest start gap"), job.runs > 1 ? elapsed(job.max_start_gap_ms) : "—"],
+          [t("超周期次数", "Runs over interval"), fmt(job.overruns, 0)],
+          [t("运行次数", "Runs"), fmt(job.runs, 0)], [t("跳过", "Skipped"), fmt(job.skipped, 0)],
+          [t("失败次数", "Failures"), fmt(job.failures, 0)],
         ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       </article>)}</div>
     <div className="ops-groups">

@@ -39,6 +39,10 @@ forbidden_modules = [
 name = "Read projections and session checks cannot import command orchestration"
 type = "forbidden"
 source_modules = [
+    "fd_paper_trading.paper_exchange.order_reads",
+    "fd_paper_trading.paper_exchange.order_book",
+    "fd_paper_trading.paper_exchange.settlement_due",
+    "fd_paper_trading.paper_exchange.risk",
     "fd_paper_trading.paper_exchange.recovery_hold",
     "fd_paper_trading.paper_exchange.account_context",
     "fd_paper_trading.paper_exchange.review",

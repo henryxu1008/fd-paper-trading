@@ -6,12 +6,16 @@ all cross lots with unreserved trading cash, never other assets or plan budgets.
 
 from collections import defaultdict
 from decimal import Decimal
+from functools import cached_property
+from uuid import UUID
 
 from ..errors import APIError
 from .catalogue import MAINTENANCE, PAIRS
 from .models import Trade
 from .rules import CASH_STEP, FUNDING_RATE, ZERO, cash, futures_value, is_cross, number, threshold
 
+# Local teaching parameter, independent of the user's what-if scenario.
+STRESS_PCT = Decimal(5)
 _TIERS = (
     (Decimal("50000"), 100, MAINTENANCE),
     (Decimal("250000"), 50, Decimal("0.01")),
@@ -90,40 +94,95 @@ def margin_warning(equity: Decimal, required: Decimal) -> bool:
 class Pool:
     """Value and maintain the pool using each symbol's last observed mark."""
 
-    def __init__(self, cash_balance: Decimal, lots: list[Trade], marks: dict[str, Decimal]):
+    def __init__(self, cash_balance: Decimal, lots: list[Trade], marks: dict[str, Decimal],
+                 *, values: dict[UUID, Decimal] | None = None, stale: bool = False):
+        self.stale = stale
+        self.cash_balance = cash_balance
         self.equity = cash_balance
         self.maintenance = ZERO
         self.collateral = ZERO
         self.offset = ZERO
-        slope = defaultdict(Decimal)
+        self.marks = marks
+        self.slope = defaultdict(Decimal)
+        self.exiting = False
         for t in lots:
             mark = marks[t.symbol]
-            self.equity += futures_value(t, mark)
+            self.equity += futures_value(t, mark) if values is None else values[t.id]
             self.maintenance += maintenance(t, mark)
             self.collateral += t.collateral
             self.offset += Decimal(t.plan.get("cross_offset", "0"))
+            self.exiting |= t.plan.get("exit") == "LIQUIDATED"
             side = 1 if t.side == "LONG" else -1
             rate = Decimal(t.plan["maintenance_rate"])
-            slope[t.symbol] += (side - rate) * t.quantity / PAIRS[t.symbol].quote_per_usdt
+            self.slope[t.symbol] += (side - rate) * t.quantity / PAIRS[t.symbol].quote_per_usdt
         self.buffer = self.equity - self.maintenance
-        # Do not let a withdrawal or a new trade spend cash covering a loss.
-        self.free = max(ZERO, min(cash_balance, cash(self.buffer - CASH_STEP),
-                                  self.equity - self.collateral)) if lots else cash_balance
-        self.edges = {}
-        for symbol, sensitivity in slope.items():
-            edge = marks[symbol] - self.buffer / sensitivity if sensitivity else ZERO
-            self.edges[symbol] = edge if edge > 0 else None
+
+    @cached_property
+    def stress_losses(self) -> dict[str, Decimal]:
+        """Each symbol moves independently against its net maintenance surplus.
+
+        Aggregate both sides before taking abs. Opposite symbols never offset.
+        Round each requirement up so its breakdown adds to the reserved total.
+        """
+        return {symbol: cash(abs(slope) * self.marks[symbol] * STRESS_PCT / 100, debit=True)
+                for symbol, slope in self.slope.items()}
+
+    @cached_property
+    def stress_reserve(self) -> Decimal:
+        return sum(self.stress_losses.values(), ZERO)
+
+    @cached_property
+    def portfolio_margin(self) -> Decimal:
+        return max(self.collateral, cash(self.maintenance, debit=True) + self.stress_reserve)
+
+    @property
+    def free(self) -> Decimal:
+        # Protect both the original collateral and the independent shock.
+        # This is a cash-release rule. Replay still liquidates at buffer <= 0.
+        if not self.slope:
+            return self.cash_balance
+        if self.stale or self.exiting:
+            return ZERO
+        return max(ZERO, min(self.cash_balance, cash(self.buffer - CASH_STEP),
+                             self.equity - self.portfolio_margin))
+
+    def protection(self) -> dict:
+        return {
+            "spendable": number(self.free), "stale": self.stale,
+            "cross_collateral": number(self.collateral), "stress_pct": number(STRESS_PCT),
+            "stress_reserve": number(self.stress_reserve), "portfolio_margin": number(self.portfolio_margin),
+            "stress_deficit": number(max(ZERO, self.portfolio_margin - self.equity)),
+        }
+
+    @cached_property
+    def edges(self) -> dict[str, Decimal | None]:
+        # A replay searching only for a breach need not calculate any edges.
+        result = {}
+        for symbol, sensitivity in self.slope.items():
+            edge = self.marks[symbol] - self.buffer / sensitivity if sensitivity else ZERO
+            result[symbol] = edge if edge > 0 else None
+        return result
 
     def ratio(self) -> Decimal:
         return cash(100 * self.maintenance / self.equity) if self.equity > 0 else Decimal(100)
 
 
-def summary(exchange, wallet, trades, now: int) -> dict:
+def cross_pool(exchange, wallet, trades, now: int) -> Pool | None:
+    """A command needs one cross-only snapshot per distinct wallet state."""
+    lots = cross_lots(trades)
+    if not lots:
+        return None
+    frames = {symbol: exchange.frame(symbol, now) for symbol in {t.symbol for t in lots}}
+    marks = {symbol: frame.checked_mark() for symbol, frame in frames.items()}
+    return Pool(wallet.available, lots, marks, stale=any(not f.usable(now) for f in frames.values()))
+
+
+def summary(exchange, wallet, trades, now: int, *, values: dict[UUID, Decimal] | None = None) -> dict:
     per_symbol = defaultdict(Decimal)
     marks = {}
     rates = {}
     isolated_margin = notional = required = ZERO
-    stale = warning = blocked = False
+    stale = warning = False
     lots = cross_lots(trades)
     for trade in trades:
         if trade.product != "futures" or trade.status not in ("ACTIVE", "PENDING"):
@@ -134,25 +193,26 @@ def summary(exchange, wallet, trades, now: int) -> dict:
             rates[trade.symbol] = number(funding_rate(frame.book))
         if trade.status != "ACTIVE":
             continue
-        mark = marks[trade.symbol] = frame.mark
+        mark = marks[trade.symbol] = frame.checked_mark()
         notional += mark * trade.quantity / PAIRS[trade.symbol].quote_per_usdt
-        mm = maintenance(trade, mark)
-        required += mm
         if is_cross(trade):
-            stale |= not frame.tradable
-            blocked |= trade.plan.get("exit") == "LIQUIDATED"
+            stale |= not frame.usable(now)
         else:
+            mm = maintenance(trade, mark)
+            required += mm
             isolated_margin += trade.collateral
-            warning |= margin_warning(futures_value(trade, mark), mm)
-    pool = Pool(wallet.available, lots, marks)
+            value = futures_value(trade, mark) if values is None else values[trade.id]
+            warning |= margin_warning(value, mm)
+    pool = Pool(wallet.available, lots, marks, values=values, stale=stale)
+    required += pool.maintenance
     ratio = pool.ratio() if lots else None
     return {
         "funding_rates": rates, "cross_equity": number(pool.equity),
         "cross_maintenance": number(cash(pool.maintenance, debit=True)),
         "cross_ratio": number(ratio), "isolated_margin": number(isolated_margin), "cross_offset": number(pool.offset),
         "maintenance": number(cash(required, debit=True)), "notional": number(cash(notional)),
-        "spendable": number(ZERO if stale or blocked else pool.free), "stale": stale,
-        "warning": warning or blocked or stale or (ratio is not None and margin_warning(pool.equity, pool.maintenance)),
+        **pool.protection(),
+        "warning": warning or pool.exiting or stale or (ratio is not None and margin_warning(pool.equity, pool.maintenance)),
         "exposure": {key: number(cash(value, debit=True)) for key, value in per_symbol.items()},
         "edges": {key: number(value) for key, value in pool.edges.items()},
     }

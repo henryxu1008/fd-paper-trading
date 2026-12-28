@@ -90,3 +90,28 @@ it("lets the account retry with a fresh quote and shows cash-only portfolios", a
   fireEvent.click(screen.getByRole("button", { name: "重新试算" }));
   expect(await screen.findByText(/当前没有持仓/)).toBeVisible();
 });
+
+it("separates cash, cross protection and per-lot edges on a stale hedge", async () => {
+  const cross = { ratio: "20", stale: true, stress_pct: "5", cross_collateral: "70", stress_reserve: "85",
+    spendable: "0", portfolio_margin: "105", stress_deficit: "5" };
+  api.post.mockResolvedValue({ data: {
+    ...report, rows: [{ ...row, fresh: false, linear_net: "-5", stress_reserve: "85", gross: "2500" }],
+    gross: "2500", linear_net: "-5",
+    assets: { available: "922", funding_account: "100", converted: "621", reserved: "30", copy_value: "11" },
+    cross, projected_cross: { ...cross, ratio: "30", equity: "95", maintenance: "28.5", stress_deficit: "10" },
+    positions: [{ id: "99dd124c-sample", symbol: "BTCUSDT", margin_mode: "cross", side: "LONG",
+      quantity: "0.05", entry: "50000", leverage: 50, rate: "0.005", collateral: "50", offset: "0",
+      value: "40", maintenance: "12.5", projected_maintenance: "11.25", change: "-250",
+      direction: "above", liquidation_price: "55000", projected_liquidation_price: "52600", fresh: false }],
+  } });
+  renderPage();
+  expect(await screen.findByText(/全仓行情异常/)).toBeVisible();
+  expect(screen.getByText(/组合保证金缺口/)).toHaveTextContent("5 → 10");
+  expect(screen.getByText("0 → 0")).toBeVisible();
+  fireEvent.click(screen.getByText("查看权益构成"));
+  expect(screen.getByText("621")).toBeVisible();
+  fireEvent.click(screen.getByText(/99dd124c/));
+  expect(screen.getByText("≥ 55,000 → ≥ 52,600")).toBeVisible();
+  expect(screen.getByText("12.5 → 11.25")).toBeVisible();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});

@@ -153,11 +153,12 @@ export function RiskMonitor({ risk, stale }: { risk: AccountRisk; stale: boolean
   const t = useT();
   const delayed = stale || risk.stale;
   const ratio = risk.cross_ratio;
+  const deficit = Number(risk.stress_deficit) > 0;
   const status = delayed ? t("估值待更新", "Awaiting fresh prices") : risk.warning ?
-    t("强平风险预警", "Liquidation warning") : t("正常", "Normal");
+    t("强平风险预警", "Liquidation warning") : deficit ? t("组合保证金不足", "Portfolio margin shortfall") : t("正常", "Normal");
   return <section className="risk-monitor" aria-label={t("合约风险", "Contract risk")}>
     <div className="risk-title"><IconShieldCheck size={17}/>{t("合约风险", "Contract risk")}
-      <span className={delayed ? "gold" : risk.warning ? "down" : "up"}>{status}</span>
+      <span className={delayed ? "gold" : risk.warning ? "down" : deficit ? "gold" : "up"}>{status}</span>
     </div>
     <dl>
       <div><dt>{t("全仓风险率", "Cross risk ratio")}</dt><dd>{ratio === null ? "—" : fmt(ratio, 6, true) + "%"}</dd>
@@ -165,6 +166,11 @@ export function RiskMonitor({ risk, stale }: { risk: AccountRisk; stale: boolean
           value={Number(ratio)} aria-label={t("全仓风险率", "Cross risk ratio")} />}</div>
       <div><dt>{t("全仓权益", "Cross equity")}</dt><dd>{amount(risk.cross_equity)}</dd></div>
       <div><dt>{t("全仓维持保证金", "Cross maintenance")}</dt><dd>{amount(risk.cross_maintenance)}</dd></div>
+      {ratio !== null && risk.portfolio_margin && <>
+        <div><dt>{t("组合保证金", "Portfolio margin")}</dt><dd>{amount(risk.portfolio_margin)}</dd></div>
+        <div><dt>{t("全仓压力缓冲", "Cross stress buffer")} · ±{amount(risk.stress_pct)}%</dt>
+          <dd>{amount(risk.stress_reserve)}</dd></div>
+      </>}
       <div><dt>{t("逐仓保证金", "Isolated margin")}</dt><dd>{amount(risk.isolated_margin)}</dd></div>
       {Number(risk.cross_offset) > 0 && <div><dt>{t("全仓待抵扣", "Cross offset")}</dt><dd>{amount(risk.cross_offset)}</dd></div>}
       <div><dt>{t("合约名义价值", "Contract notional")}</dt><dd>{amount(risk.notional)}</dd></div>

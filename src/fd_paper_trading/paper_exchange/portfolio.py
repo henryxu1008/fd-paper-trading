@@ -8,7 +8,7 @@ from sqlalchemy import or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 
 from ..persistence.models import User
-from . import assets, copying, inbox, risk, valuation
+from . import assets, copying, inbox, order_book, risk, valuation
 from .catalogue import DAY, GRANT
 from .ledger_projection import entry_record, realized_amount
 from .models import Entry, EquityPoint, Trade, Wallet
@@ -168,20 +168,19 @@ async def portfolio(exchange: AccountContext, wallet: Wallet, now: int, *, posit
         if history_page is None:
             history_page = await history(exchange)
     book = await valuation.snapshot(exchange, wallet, now, present=present)
-    # Keep pricing and risk on the same frame across the commit await.
-    metrics = risk.summary(book, wallet, book.trades, now)
     if release_snapshot:
         # The read model is complete and our sessions keep loaded attributes.
         # Release the wallet and pool slot before pricing/formatting. Commands
         # and the once-per-hour observation still own their original transaction.
         await exchange.session.commit()
-    return project(exchange.tape.name, book, now, metrics, history_page, inbox_page, positions_only=positions_only)
+    return project(exchange.tape.name, book, now, history_page, inbox_page, positions_only=positions_only)
 
 
-def project(source, book, now, metrics, history_page, inbox_page, *, positions_only=False):
+def project(source, book, now, history_page, inbox_page, *, positions_only=False):
     """Format one complete valuation without depending on a session or socket."""
     wallet = book.wallet
     values = valuation.evaluate(book)
+    metrics = risk.summary(book, wallet, book.trades, now, values=values.trades)
     positions, active = [], []
     for holding in book.holdings:
         mark = values.marks[holding.symbol]
@@ -194,7 +193,7 @@ def project(source, book, now, metrics, history_page, inbox_page, *, positions_o
         })
     for trade in reversed(book.trades):
         frame = book.frames[trade.symbol]
-        item = _active(trade, frame.mark, frame.tradable, values.trades[trade.id])
+        item = _active(trade, frame.mark, frame.usable(now), values.trades[trade.id])
         if trade.product == "futures":
             item.update(risk.position(trade, metrics))
         active.append(item)
@@ -208,6 +207,7 @@ def project(source, book, now, metrics, history_page, inbox_page, *, positions_o
         "holdings": positions, "active": active,
     }
     if not positions_only:
+        result["matching"] = order_book.project(book, now, source)
         result["copies"] = [copying.summary(p, book.frames[p.symbol]) for p in book.plans]
         result["inbox"] = inbox_page
         result["history"] = history_page

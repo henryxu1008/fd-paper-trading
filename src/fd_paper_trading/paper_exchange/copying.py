@@ -202,7 +202,7 @@ class Copier:
         leader, spec, symbol, position = await self._setup(intent)
         if any(p.leader == leader for p in plans):
             raise APIError("already_copying", "An active plan already exists", 409)
-        frame = self.exchange.frame(symbol, self.now).require()
+        frame = self.exchange.frame(symbol, self.now).require(self.now)
         if intent["mirror"] and position > 0 and not after_close(frame, self.end):
             raise APIError("feed_stale", "Waiting for depth after the candle close", 409)
         p = CopyPlan(id=uuid4(), user_id=self.wallet.user_id, symbol=symbol, leader=leader, spec=spec,
@@ -299,7 +299,7 @@ class Copier:
             return self.finish(plan)
         entry = self.record(plan, "COPY_EXIT")
         frame = self.exchange.frame(plan.symbol, self.now)
-        if frame.tradable:
+        if frame.usable(self.now):
             self.fill(plan, frame, False)
         else:
             self.note(plan, "waiting", "FEED_STALE", frame=frame)
@@ -326,7 +326,7 @@ class Copier:
                 and not (shadow and shadow.get("next_at", 0) <= self.now)):
             return
         frame = self.exchange.frame(p.symbol, self.now)
-        if not frame.tradable:
+        if not frame.usable(self.now):
             if shadow and p.status in ("RUNNING", "SELLING") and shadow.get("next_at", 0) <= self.now:
                 self.note(p, "waiting", "FEED_STALE", shadow=True, frame=frame,
                           bar_end=shadow["last_bar"] if shadow.get("selling") else self.end)

@@ -16,7 +16,8 @@ from zipfile import ZipFile
 import httpx
 
 BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
-ADJACENT = "787a09070dc821f100667cdf6885003cfc8b4397"  # V7.5.2
+ADJACENT = "275778f5a98a3bafe4ac418cac856145d269f62f"  # V7.7
+PRE_REPLICAS = "787a09070dc821f100667cdf6885003cfc8b4397"  # V7.5.2
 ADJACENT_SCHEMA = "venue_751_feed"
 PRE_FEED = "40d478bb045bef8f16de7e50d53c176cc4d3596f"  # V7.5
 REVIEW_BASE = "3e1e4010b0807993f3f259adf5032ace63df50ea"  # V7.3
@@ -33,6 +34,7 @@ RELEASE_INPUTS = (
     "scripts/verify-paper-recovery.py", "scripts/exchange_resilience.py", "scripts/exchange_adjacent.py",
     "scripts/check-exchange-load.py", "scripts/exchange_release.py", "scripts/exchange-budgets.toml",
     "scripts/exchange_capacity.py", "scripts/capacity_workload.py", "scripts/capacity_cluster.py", "scripts/capacity_streams.py",
+    "scripts/exchange_kernels.py", "scripts/risk_kernel.py",
     "pyproject.toml", "uv.lock", ".python-version",
 )
 
@@ -41,6 +43,7 @@ def roundtrips():
     """Use the same independent source/schema pairs for execution and verification."""
     return {
         "adjacent": (ADJACENT, ADJACENT_SCHEMA),
+        "pre_replicas": (PRE_REPLICAS, "venue_751_feed"),
         "pre_feed": (PRE_FEED, PRE_FEED_SCHEMA),
         "review_base": (REVIEW_BASE, PRE_FEED_SCHEMA),
         "historical": (HISTORICAL, HISTORICAL_SCHEMA),
@@ -104,6 +107,7 @@ async def paper_app(url, *, lifespan=False, factor=None, external_worker=False):
     finally:
         if not lifespan:
             await state.exchange_runtime.stop()
+            await state.order_reads.close()
             await state.exchange_lab.close()
             state.telemetry.provider.shutdown()
         await state.db.engine.dispose()

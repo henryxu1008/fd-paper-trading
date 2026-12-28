@@ -66,7 +66,7 @@ def warn(exchange: AccountContext, trade: Trade, now: int, frame: Frame, *, edge
         if not 0 < trade.expires_at - now <= lead:
             return
         _emit(exchange, "OPTION_DUE", "option", now, expires_at=trade.expires_at, **details)
-    elif trade.product == "futures" and frame.tradable and session_open(exchange.tape, PAIRS[trade.symbol], now):
+    elif trade.product == "futures" and frame.usable(now) and session_open(exchange.tape, PAIRS[trade.symbol], now):
         edge = threshold(trade) if edge is None else edge
         if edge is None or abs(frame.mark - edge) * 100 > frame.mark * 2:
             return
@@ -94,7 +94,7 @@ async def alerts(exchange: AccountContext) -> list[dict]:
 
 async def create(exchange: WalletObserver, pair: Pair, direction: str, target: Decimal) -> dict:
     _, now = await exchange._lock()
-    frame = exchange.frame(pair.symbol, now).require()
+    frame = exchange.frame(pair.symbol, now).require(now)
     if not session_open(exchange.tape, pair, now):
         raise APIError("market_closed", "Market is closed", 409)
     if (target <= 0 or target % pair.price_step or

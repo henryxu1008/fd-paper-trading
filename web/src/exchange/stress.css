@@ -47,6 +47,17 @@
 .stress-margin { justify-content: space-between; }
 .stress-margin span { color: var(--sub); overflow-wrap: anywhere; }
 .stress-margin b { color: var(--text); margin-left: 6px; }
+.portfolio-margin { padding: 20px 24px; }
+.portfolio-margin h3 { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; font-size: 15px; }
+.portfolio-margin dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; margin: 12px 0; }
+.portfolio-margin dd { margin-top: 4px; font-weight: 600; overflow-wrap: anywhere; }
+.portfolio-margin p { margin: 8px 0; }
+.portfolio-margin summary { cursor: pointer; padding-block: 10px; min-height: 40px; overflow-wrap: anywhere; }
+.portfolio-margin summary::marker { color: var(--gold); }
+.portfolio-margin summary:focus-visible { outline: 2px solid var(--gold); }
+.margin-lot + .margin-lot { border-top: 1px solid var(--line); }
+.margin-lot summary span, .margin-lot summary strong { margin-left: 10px; }
+.margin-lot dl { padding: 12px; border-radius: 6px; margin-top: 0; background: var(--bg); }
 .stress-exposures { overflow: hidden; }
 .stress-exposures > header p { margin-top: 5px; }
 .stress-exposures :is(td, th) { padding-inline: 12px; }
@@ -59,6 +70,9 @@
 }
 @media (max-width: 700px) {
   .stress { gap: 12px; }
+  .portfolio-margin { padding: 16px 14px; }
+  .portfolio-margin dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .margin-lot summary span, .margin-lot summary strong { display: block; margin: 6px 0 0 16px; }
   .stress-control, .stress-impact, .stress-exposures > header, .stress-margin { padding: 16px 14px; }
   .stress-control { gap: 12px 8px; }
   .stress-presets { width: 100%; }

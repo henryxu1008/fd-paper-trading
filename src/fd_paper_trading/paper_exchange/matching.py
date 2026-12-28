@@ -8,22 +8,11 @@ from ..marketdata.provider import Quote
 from .catalogue import PAIRS, QUANTITY_STEP, Pair
 from .ledger_facts import COPY_FILLS, FILLS, ORDER_FILLS, PRICE_STEP
 from .models import CopyPlan, Holding, Wallet
+from .order_book import available_levels, depth_usage
 from .rules import ZERO, cash, number, spot_amount
-from .tape import SYNTHETIC, Frame
+from .tape import Frame
 
 ENGINE = SimFillEngine()
-
-
-def depth_usage(wallet: Wallet, frame: Frame, buy: bool):
-    """Read one side's consumed levels for matching and simulated queue priority."""
-    symbol = frame.quote.instrument_id
-    key = symbol + (":ask" if buy else ":bid")
-    usage = (wallet.liquidity or {}).get(key, {})
-    at = usage.get("at")
-    if at is not None and frame.source == SYNTHETIC.name and not PAIRS[symbol].is_open(at):
-        # Normalize legacy weekend cursors written with publication time.
-        at = PAIRS[symbol].last_tick(at)
-    return key, dict(usage["sizes"]) if at == frame.depth_at else {}
 
 
 def average_price(cost: Decimal, amount: Decimal) -> Decimal:
@@ -32,15 +21,12 @@ def average_price(cost: Decimal, amount: Decimal) -> Decimal:
 
 def quote_depth(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: Decimal | None = None):
     """Stage a depth change. Rejecting a fill never requires reversing consumption."""
+    if size <= ZERO:
+        return FillResult("OPEN", [], ZERO, None), wallet.liquidity
     key, consumed = depth_usage(wallet, frame, buy)
     fills = []
     amount = cost = ZERO
-    for level in frame.book["asks" if buy else "bids"]:
-        price = Decimal(level["price"])
-        used = Decimal(consumed.get(level["price"], "0"))
-        available = Decimal(str(level["quantity"])) - used
-        if available <= 0:
-            continue
+    for price, available, raw, used in available_levels(frame, buy, consumed):
         quote = Quote(frame.quote.instrument_id, price, price, frame.at)
         fill = ENGINE.compute_fill(quote, "BUY" if buy else "SELL", "LIMIT" if limit else "MARKET",
                                    min(available, size - amount), limit)
@@ -49,12 +35,12 @@ def quote_depth(wallet: Wallet, frame: Frame, buy: bool, size: Decimal, limit: D
         fills.extend(fill.fills)
         amount += fill.filled_quantity
         cost += price * fill.filled_quantity
-        consumed[level["price"]] = number(used + fill.filled_quantity)
+        consumed[price] = raw, number(used + fill.filled_quantity)
         if amount == size:
             break
     if not amount:
         return FillResult("OPEN", [], ZERO, None), wallet.liquidity
-    liquidity = {**(wallet.liquidity or {}), key: {"at": frame.depth_at, "sizes": consumed}}
+    liquidity = {**(wallet.liquidity or {}), key: {"at": frame.depth_at, "sizes": dict(consumed.values())}}
     avg = average_price(cost, amount)
     return FillResult("FILLED" if amount == size else "PARTIALLY_FILLED", fills, amount, avg), liquidity
 

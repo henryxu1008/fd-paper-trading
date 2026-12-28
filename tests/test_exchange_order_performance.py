@@ -14,7 +14,7 @@ from fd_paper_trading.paper_exchange.service import Exchange
 from fd_paper_trading.paper_exchange.tape import SYNTHETIC, _synthetic_depth
 from fd_paper_trading.paper_exchange.telemetry import ORDER_PHASES, observe_order_phases
 from test_exchange_risk import Samples
-from test_paper_exchange import NOW, order, submit, venue, wallet
+from test_paper_exchange import BTC, NOW, order, submit, user, venue, wallet
 
 
 @contextmanager
@@ -46,6 +46,13 @@ async def test_spot_statement_budget_and_single_write_per_new_trade(venue, resti
     timings.clear()
     with observe_order_phases(timings.__setitem__), statements(v) as replay:
         assert await submit(v, payload) == dict(receipt, replayed=True)
+    retries = v.app.state.order_reads
+    assert not timings and retries.recovered == retries.batches == 1
+    assert all(sql.startswith(("WITH", "SELECT")) for sql in replay)
+    retries.recent.clear()  # another process, TTL expiry or a replaced hint
+    with observe_order_phases(timings.__setitem__), statements(v) as cold:
+        assert await submit(v, payload) == dict(receipt, replayed=True)
+    assert len(cold) <= 3
     assert tuple(timings) == ("order.admission", "order.auth", "order.wallet", "order.prepare", "order.commit")
     assert receipt["event"] == ("HOLD" if resting else "BUY")
     assert len(first) <= (6 if resting else 8)
@@ -92,14 +99,112 @@ async def test_order_auth_does_not_cache_grants_or_touch_expired_sessions(venue,
     timings = {}
     with observe_order_phases(timings.__setitem__), statements(v) as denied:
         await submit(v, payload, status=401)
+    assert not timings and v.app.state.order_reads.recovered == 0
+    assert len(denied) == 1 and denied[0].startswith("WITH") and "exchange_sessions" in denied[0]
+    v.app.state.order_reads.recent.clear()
+    with observe_order_phases(timings.__setitem__), statements(v) as expired:
+        await submit(v, payload, status=401)
     assert list(timings) == ["order.admission", "order.auth"]
-    assert len(denied) == 1 and denied[0].startswith("SELECT")
+    assert len(expired) == 1 and expired[0].startswith("SELECT")
 
 
 async def _waiting(limiter, count):
     async with asyncio.timeout(5):
         while limiter.statistics().tasks_waiting != count:
             await asyncio.sleep(.01)
+
+
+async def test_retry_batch_isolates_owners_and_preserves_command_policy(venue, monkeypatch):
+    v, state = venue, venue.app.state
+    v.clock.freeze_access(monkeypatch)
+    other = await user(v.client)
+    payload = order()
+    original = await submit(v, payload)
+    unrelated = await submit(v, payload, auth=other)
+    assert unrelated["id"] != original["id"] and not unrelated["replayed"]
+    assert await submit(v, payload) == dict(original, replayed=True)
+    second = order()
+    await submit(v, second, auth=other)
+    uid = UUID((await wallet(v, other))["user"]["id"])
+    async with state.db.session_factory.begin() as db:
+        await db.execute(update(Login).where(Login.user_id == uid).values(expires_at=1))
+
+    # An independent read can finish while every write permit is occupied.
+    slots = state.workspace_limits.placements
+    slots.total_tokens = 1
+    async with slots, asyncio.timeout(5):
+        ok, conflict, _ = await asyncio.gather(
+            submit(v, payload), submit(v, dict(payload, quantity="0.02"), status=409),
+            submit(v, second, auth=other, status=401))
+        assert ok == dict(original, replayed=True)
+        assert conflict["error"]["code"] == "idempotency_conflict"
+        assert state.order_reads.recovered == 1
+    state.exchange_runtime.retired = True
+    await submit(v, payload, status=503)
+    state.exchange_runtime.retired = False
+    monkeypatch.setattr(type(state.exchange_limiter), "allow", lambda self, uid: False)
+    await submit(v, payload, status=429)
+    assert state.order_reads.recovered == 1
+
+
+async def test_full_retry_queue_falls_back_without_skipping_auth_or_settlement(venue, monkeypatch):
+    from async_batcher.exceptions import QueueFullException
+
+    async def full(_):
+        raise QueueFullException("busy")
+
+    v, state = venue, venue.app.state
+    payload = order()
+    original = await submit(v, payload)
+    uid = UUID((await wallet(v))["user"]["id"])
+    monkeypatch.setattr(state.order_reads.reads, "process", full)
+    slots = state.workspace_limits.placements
+    slots.total_tokens = 1
+    async with slots:
+        blocked = asyncio.create_task(submit(v, payload))
+        await _waiting(slots, 1)
+    assert await blocked == dict(original, replayed=True)
+    async with state.db.session_factory.begin() as db:
+        await db.execute(update(Login).where(Login.user_id == uid).values(expires_at=1))
+    await submit(v, payload, status=401)
+    assert state.order_reads.recovered == 0 and slots.borrowed_tokens == 0
+
+
+async def test_retry_observes_a_writer_and_refreshes_old_sessions(venue, monkeypatch):
+    v, state = venue, venue.app.state
+    clock = v.clock.freeze_access(monkeypatch)
+    uid = UUID((await wallet(v))["user"]["id"])
+    payload = order()
+    original = await submit(v, payload)
+    slots = state.workspace_limits.placements
+    slots.total_tokens = 1
+    async with slots:
+        async with state.db.session_factory.begin() as db:
+            await db.execute(text("SELECT FROM exchange_wallets WHERE user_id=:uid FOR UPDATE"), {"uid": uid})
+            blocked = asyncio.create_task(submit(v, payload))
+            await _waiting(slots, 1)
+    assert await blocked == dict(original, replayed=True)
+    clock.advance(61)
+    with statements(v) as queries:
+        assert await submit(v, payload) == dict(original, replayed=True)
+    assert any(q.startswith("UPDATE exchange_sessions") for q in queries)
+    assert state.order_reads.recovered == 0
+    assert await submit(v, payload) == dict(original, replayed=True)
+    assert state.order_reads.recovered == 1
+
+
+async def test_retry_settles_due_work_before_returning_the_original_receipt(venue):
+    from fd_paper_trading.paper_exchange.market import price_at
+
+    v, state = venue, venue.app.state
+    limit = price_at(BTC, NOW) - 50 + BTC.price(BTC.spread_ticks)
+    payload = order(limit_price=str(limit))
+    original = await submit(v, payload)
+    v.clock.advance(3600)
+    assert await submit(v, payload) == dict(original, replayed=True)
+    assert state.order_reads.recovered == 0
+    async with state.db.session_factory() as db:
+        assert await db.scalar(text("SELECT sequence FROM exchange_wallets")) == 3
 
 
 async def test_queued_orders_are_fifo_and_cancel_without_using_a_session(venue):

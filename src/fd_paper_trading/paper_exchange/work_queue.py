@@ -1,5 +1,6 @@
 """Durable, coalesced wallet checks. Trading instructions are never accepted by this queue."""
 import asyncio
+import logging
 from datetime import timedelta
 from random import uniform
 from time import monotonic
@@ -16,11 +17,13 @@ from . import supervision
 from .work_store import AUDIT, STALE, TASKS, WORKERS, queries
 
 BATCH = 20
+PAGE_SECONDS = 5.0
 PUBLISH_PAGE = 128
 PUBLISH_SECONDS = 1.0
 MAX_BACKLOG = 512
 CHANGE_LEAD_SECONDS = 30
 _CARRIER = TraceContextTextMapPropagator()
+log = logging.getLogger(__name__)
 
 
 async def _store(session):
@@ -50,10 +53,15 @@ async def publish(state, *, low_water=MAX_BACKLOG):
             # One bounded scan per refill, even when the queue is empty.
             # Unlike strict changed-first priority a finite lead lets old
             # periodic checks catch up during continuous trading.
+            # Let PostgreSQL plan an anti join instead of projecting the
+            # view's per-wallet "queued" flag.
+            await supervision.prepare_schedule_scan(session)
             candidates = (await session.scalars(text("""
-                SELECT user_id FROM exchange_work.wallet_schedule
-                WHERE NOT queued AND (changed OR due_at <= :now OR checked_at > :now)
-                ORDER BY due_at - CASE WHEN changed THEN :lead ELSE 0 END, due_at, user_id
+                SELECT s.user_id FROM exchange_work.wallet_schedule AS s
+                WHERE (changed OR due_at <= :now OR checked_at > :now)
+                    AND NOT EXISTS (SELECT FROM exchange_work.fd_pgqueuer AS q
+                                    WHERE q.dedupe_key = s.user_id::text)
+                ORDER BY due_at - CASE WHEN changed THEN :lead ELSE 0 END, due_at, s.user_id
                 LIMIT :size
             """), {"now": now, "size": capacity, "lead": CHANGE_LEAD_SECONDS})).all()
             accepted = 0
@@ -86,12 +94,49 @@ class ClaimConflict(Exception):
     """The queue changed before any job was claimed, so no receipt is due."""
 
 
-async def consume(state, worker):
+class SplitBatch(Exception):
+    """A multi-wallet transaction rolled back. Reclaim jobs individually to isolate the error."""
+
+
+def _owner(job):
+    if job.entrypoint != AUDIT or not job.payload or len(job.payload) != 16:
+        raise ValueError("Invalid task")
+    return UUID(bytes=job.payload)
+
+
+def _sample(span, context, started, failed):
+    current = span.get_span_context()
+    parent = trace.get_current_span(context).get_span_context()
+    return dict(failed=failed, trace=trace.format_trace_id(current.trace_id),
+                span=trace.format_span_id(current.span_id),
+                parent=trace.format_span_id(parent.span_id) if parent.is_valid else None,
+                duration_ms=round((monotonic() - started) * 1000))
+
+
+async def _page(state, session, queue, worker, jobs):
+    """Only persistent consumers batch. The receipt and all reports commit together."""
+    started = monotonic()
+    owners = [_owner(job) for job in jobs]
+    if len(set(owners)) != len(owners):
+        raise ValueError("Duplicate owner")
+    accounting = state.exchange_accounting
+    inputs = await accounting.prefetch(session, owners)
+    for job, owner in zip(jobs, owners, strict=True):
+        context = _context(job.headers)
+        with state.telemetry.operation("queue.reconcile", context=context) as span:
+            await accounting.reconcile(session, owner, flat=inputs.get(owner))
+    await session.flush()
+    await queue.log_jobs([(job, "successful", None) for job in jobs])
+    await supervision.record_attempt(session, worker, False, processed=len(jobs))
+    return dict(_sample(span, context, started, False), processed=len(jobs))
+
+
+async def consume(state, worker, *, page_size=1):
     # A contender can commit between the repeatable-read snapshot and the
     # dequeue. Retry only a transaction PostgreSQL has explicitly aborted.
     for attempt in range(3):
         try:
-            return await _consume(state, worker, retry_conflict=attempt < 2)
+            return await _consume(state, worker, retry_conflict=attempt < 2, page_size=page_size)
         except (DBAPIError, PostgresError, ClaimConflict) as exc:
             busy = isinstance(exc, ClaimConflict)
             if not busy and not _conflict(exc):
@@ -104,7 +149,16 @@ async def consume(state, worker):
             await asyncio.sleep(uniform(.002, .012) * 2**attempt)
 
 
-async def _consume(state, worker, *, retry_conflict=False):
+async def _claim(queue, worker, page_size):
+    try:
+        return await queue.dequeue(page_size, TASKS, worker, None, STALE)
+    except (DBAPIError, PostgresError) as exc:
+        if _conflict(exc):
+            raise ClaimConflict from exc
+        raise
+
+
+async def _consume(state, worker, *, retry_conflict=False, page_size=1):
     """Commit claim, accounting checkpoint and PgQueuer acknowledgement together.
 
     SKIP LOCKED keeps a competing worker out even for a long-running replay.
@@ -113,12 +167,31 @@ async def _consume(state, worker, *, retry_conflict=False):
     async with state.db.session_factory.begin() as session:
         await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         queue = await _store(session)
+        # Leave sparse queues to independent consumers. This is only a hint;
+        # PgQueuer still owns ordering, SKIP LOCKED, eligibility and receipts.
+        if page_size > 1 and not await session.scalar(text(
+            "SELECT EXISTS (SELECT FROM exchange_work.fd_pgqueuer OFFSET :offset)"
+        ), {"offset": page_size - 1}):
+            page_size = 1
+        # A large history must not pin other wallets to its replay. Bound
+        # the multi-claim through acknowledgement, outside transaction exit
+        # so that timeout always rolls back before a fresh individual claim.
         try:
-            jobs = await queue.dequeue(1, TASKS, worker, None, STALE)
-        except (DBAPIError, PostgresError) as exc:
-            if _conflict(exc):
-                raise ClaimConflict from exc
+            async with asyncio.timeout(PAGE_SECONDS if page_size > 1 else None):
+                jobs = await _claim(queue, worker, page_size)
+                if len(jobs) > 1:
+                    with state.telemetry.operation("queue.batch"):
+                        return await _page(state, session, queue, worker, jobs)
+        except ClaimConflict:
             raise
+        except Exception as exc:
+            if page_size == 1:
+                raise
+            if _conflict(exc):
+                state.telemetry.conflicts.labels("transaction").inc()
+            # Do not acknowledge or charge failed attempts to innocent
+            # neighbors. Start the original per-wallet flow from scratch.
+            raise SplitBatch from exc
         if not jobs:
             return None
         job, started = jobs[0], monotonic()
@@ -127,9 +200,7 @@ async def _consume(state, worker, *, retry_conflict=False):
         with state.telemetry.operation("queue.reconcile", context=context) as span:
             try:
                 async with session.begin_nested():
-                    if job.entrypoint != AUDIT or not job.payload or len(job.payload) != 16:
-                        raise ValueError("Invalid task")
-                    await state.exchange_accounting.reconcile(session, UUID(bytes=job.payload))
+                    await state.exchange_accounting.reconcile(session, _owner(job))
                     await session.flush()
             except Exception as exc:
                 # Rolling back a savepoint cannot refresh a repeatable-read
@@ -147,12 +218,7 @@ async def _consume(state, worker, *, retry_conflict=False):
                 # on the next producer pass. Never advance it after a failure.
                 await queue.log_jobs([(job, "exception" if failed else "successful", None)])
             await supervision.record_attempt(session, worker, failed)
-            current = span.get_span_context()
-            parent = trace.get_current_span(context).get_span_context()
-            return dict(failed=failed, trace=trace.format_trace_id(current.trace_id),
-                        span=trace.format_span_id(current.span_id),
-                        parent=trace.format_span_id(parent.span_id) if parent.is_valid else None,
-                        duration_ms=round((monotonic() - started) * 1000))
+            return _sample(span, context, started, failed)
 
 
 async def drain(state, worker=None, *, limit=BATCH, seconds=None, defer_busy=False):
@@ -160,11 +226,20 @@ async def drain(state, worker=None, *, limit=BATCH, seconds=None, defer_busy=Fal
     deadline = monotonic() + seconds if seconds is not None else None
     count = failures = 0
     last = None
-    for _ in range(limit):
+    batch = defer_busy and state.accounting_worker and seconds is None
+    while count < limit:
         if count and deadline is not None and monotonic() >= deadline:
             break
         try:
-            result = await consume(state, worker)
+            if batch:
+                result = await consume(state, worker, page_size=min(BATCH, limit - count))
+            else:
+                result = await consume(state, worker)
+        except SplitBatch as exc:
+            reason = "timeout" if isinstance(exc.__cause__, TimeoutError) else "error"
+            log.warning("Reconciliation page rolled back (%s), retrying individual jobs", reason)
+            batch = False
+            continue
         except ClaimConflict:
             # No job entered this transaction. Allow a persistent consumer
             # to end its batch and re-poll, while manual probes report busy.
@@ -173,7 +248,7 @@ async def drain(state, worker=None, *, limit=BATCH, seconds=None, defer_busy=Fal
             raise
         if result is None:
             break
-        count += 1
+        count += result.get("processed", 1)
         failures += int(result["failed"])
         last = result
     await supervision.worker_pulse(state, worker, count, failures, last)

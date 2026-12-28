@@ -31,10 +31,24 @@ class Frame:
         # a break. Public publications already deduplicate depth serials.
         return self.quote.ts_event if self.source == SyntheticTape.name else self.at
 
-    def require(self) -> "Frame":
-        if not self.tradable:
+    def require(self, now: int) -> "Frame":
+        if not self.usable(now):
             raise APIError("feed_stale", "No fresh executable depth. Cancellation remains available.", 409)
         return self
+
+    def _valid_mark(self) -> bool:
+        return self.mark.is_finite() and 0 < self.mark < 10**12
+
+    def checked_mark(self) -> Decimal:
+        """A delayed observation may indicate value. An invalid mark cannot."""
+        if not self._valid_mark():
+            raise APIError("feed_stale", "No valid mark for this position", 409)
+        return self.mark
+
+    def usable(self, now: int) -> bool:
+        bid, ask = self.quote.bid, self.quote.ask
+        return (self.tradable and self.at <= now and self._valid_mark() and bid.is_finite() and ask.is_finite()
+                and 0 < bid < ask)
 
 
 def close_wait(frame: Frame, end: int) -> str | None:

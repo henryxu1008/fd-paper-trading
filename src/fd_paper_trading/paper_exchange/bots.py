@@ -30,7 +30,7 @@ def setup(intent: dict, exchange: AccountContext, now: int) -> dict:
     symbol = intent["symbol"]
     if symbol not in SYMBOLS:
         raise APIError("invalid_strategy", "Only spot crypto pairs support automation")
-    frame = exchange.frame(symbol, now).require()
+    frame = exchange.frame(symbol, now).require(now)
     if intent["bot"] == "dca":
         return {"origin": "bot", "bot": "dca", "interval_bars": intent["interval_bars"]}
 
@@ -74,7 +74,7 @@ def summary(spec: dict, last_bar: int, status: str = "RUNNING") -> dict:
 def resume(plan: CopyPlan, frame: Frame, now: int) -> None:
     """No retroactive buys across a pause. Preserve all previously filled lots."""
     plan.last_bar = now
-    ask = frame.require().quote.ask
+    ask = frame.require(now).quote.ask
     plan.spec = {**plan.spec, "armed": [ask > Decimal(x) for x in plan.spec["levels"][:-1]]}
 
 

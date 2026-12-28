@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from sqlalchemy import select, text
 
 from ..persistence.models import User
-from . import assets, copying, inbox, portfolio, risk, valuation
+from . import assets, copying, inbox, portfolio, valuation
 from .models import Balance, CopyPlan, EquityPoint, Holding, Trade, Wallet
 
 
@@ -41,8 +41,7 @@ class _View:
         book.currencies.extend(assets.currency_values(self.balances))
         symbols = {item.symbol for items in (book.holdings, book.trades, book.plans) for item in items}
         book.frames.update((symbol, tape.frame(symbol, now)) for symbol in symbols)
-        metrics = risk.summary(book, book.wallet, book.trades, now)
-        result = portfolio.project(tape.name, book, now, metrics, self.page["page"], self.badge["page"])
+        result = portfolio.project(tape.name, book, now, self.page["page"], self.badge["page"])
         result["user"] = dict(id=str(book.wallet.user_id), email=self.row.email, is_admin=self.row.is_admin,
                               created_at=self.row.created_at.isoformat())
         return result

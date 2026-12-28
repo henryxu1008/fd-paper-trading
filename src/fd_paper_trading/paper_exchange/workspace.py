@@ -44,8 +44,8 @@ class WorkspaceLimits:
     """Separate pools keep long downloads and calculations off the order path."""
 
     def __init__(self, *, pool_size=0):
-        # Bound active placements without expanding the DB pool. AnyIO hands
-        # a released token to a waiting task before a new replay can take it.
+        # FIFO for primary trading requests sharing the same connection pool.
+        # Confirmed read-only retries have a separate bounded dispatcher.
         self.placements = CapacityLimiter(min(24, pool_size) if pool_size > 0 else 24)
         self.exports = Slots(per_owner=1, total=4)
         self.export_rate = RateLimiter(rate=1, burst=8)

@@ -186,6 +186,8 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
         for sub in subscriptions:
             sub.deltas = 0
         first_hour = state.exchange_clock() // 3600
+        retries = state.order_reads
+        recovered, batches = retries.recovered, retries.batches
         start, cpu = perf_counter(), process_time()
         late = 0
         started.set()
@@ -260,13 +262,17 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                      scheduler=runtime.leader, accounting_runs=runtime.cycles["accounting"].runs,
                      retention_runs=runtime.cycles["queue_retention"].runs,
                      skipped_runs={k: v.skipped for k, v in runtime.cycles.items()},
-                     job_failures=sum(runtime.cycles[k].failures for k in ("accounting", "queue_retention")),
+                     cycle_health={k: dict(runs=v.runs, failures=v.failures, overruns=v.overruns,
+                                           max_duration_ms=v.max_duration_ms, max_start_gap_ms=v.max_start_gap_ms)
+                                   for k, v in runtime.cycles.items()},
+                     job_failures=sum(v.failures for v in runtime.cycles.values()),
                      verified_at_stop=initial, drain_ms=round((perf_counter() - end) * 1000),
                      reconciled=checks, failures=errors, seeded_unread=10000)
 
     return dict(cluster=stats, mixed=mixed, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
                 late_rounds=late,
                 http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders,
+                          retry_batches=retries.batches - batches, confirmed_retries=retries.recovered - recovered,
                           phases=monitor.order_phases()),
                 sql=monitor.stats(), market=market)
 
@@ -280,6 +286,50 @@ def latency_review(http):
     require(all(isfinite(x) and x > 0 for x in values) and values == sorted(values),
             "missing or inconsistent order latency")
     return dict(target=LATENCY_GOALS, achieved=all(observed[k] <= v for k, v in LATENCY_GOALS.items()))
+
+
+# Same-host Linux reference from the three independent V7.7 CI jobs.
+# Do not mix short Windows bursts or standalone kernel samples into it.
+REFERENCE_77 = {
+    "soak": (497.63, 1421.34, None),
+    "scale": (3973.67, 8192.39, 25),
+    "endurance": (1623.47, 6182.05, 404),
+}
+
+
+def contention(profile, report):
+    http = report["http"]
+    queue = http["phases"]["order.admission"]["p95_ms"]
+    replay = http["latency"]["replay"]["p95_ms"]
+    require(all(isfinite(v) and v > 0 for v in (queue, replay)), "missing contention samples")
+    ref_queue, ref_retry, ref_skips = REFERENCE_77[profile]
+    values = dict(admission_p95_ms=queue, replay_p95_ms=replay)
+    reference = dict(admission_p95_ms=ref_queue, replay_p95_ms=ref_retry)
+    if ref_skips is not None:
+        values["skipped"] = sum(report["mixed"]["skipped_runs"].values())
+        reference["skipped"] = ref_skips
+    return dict(reference=reference, observed=values, improved={k: v < reference[k] for k, v in values.items()})
+
+
+def validate_reads(http, count):
+    # Every trade in these drills immediately retries exactly once. A
+    # competing writer can legitimately require the full settlement path.
+    reads, confirmed = http.get("retry_batches", 0), http.get("confirmed_retries", 0)
+    require(type(reads) is int and type(confirmed) is int and 0 < reads <= count
+            and 0 < confirmed <= min(64 * reads, count), "invalid retry batch counts")
+
+
+def validate_cycles(mixed):
+    health, skipped = mixed.get("cycle_health", {}), mixed.get("skipped_runs", {})
+    require({"settlement", "accounting", "queue_retention", "webhooks", "supervision"} <= health.keys() == skipped.keys(),
+            "missing scheduler observations")
+    for name, row in health.items():
+        metrics = ("failures", "runs", "overruns", "max_duration_ms", "max_start_gap_ms")
+        require(type(skipped[name]) is int and skipped[name] >= 0
+                and all(type(row.get(field)) is int and row[field] >= 0 for field in metrics)
+                and row["failures"] == 0 and row["runs"] > 0 and row["overruns"] <= row["runs"]
+                and (row["runs"] == 1 or row["max_start_gap_ms"] > 0),
+                f"invalid scheduler observations for {name}")
 
 
 def validate(profile, report):
@@ -315,9 +365,11 @@ def validate(profile, report):
         observed = http["latency"]["place"]
         require(observed["p95_ms"] <= 1308.22 and observed["p99_ms"] <= 2057.61,
                 f"order latency regression: {observed}, phases={phases}, sql={report['sql']}")
+    validate_reads(http, count)
     budget = 28 * count
     if profile.private:
         m = report["mixed"]
+        validate_cycles(m)
         require(m["scheduler"] and m["accounting_runs"] >= 2 and m["retention_runs"] >= 1
                 and m["job_failures"] == 0 and m["failures"] == 0
                 and m["reconciled"] == profile.enrolled and 0 <= m["drain_ms"] <= 60000,
@@ -378,6 +430,10 @@ def publish(profile_name, revision, result, path):
     payload = dict(profile=profile_name, target=asdict(profile), revision=revision, **result)
     try:
         validate(profile, result)
+        if profile_name in REFERENCE_77:
+            review = payload["contention"] = contention(profile_name, result)
+            if result["environment"]["system"] == "Linux":
+                require(review["improved"]["replay_p95_ms"], f"replay regression: {review}")
     except RuntimeError:
         if path:
             path.write_text(json.dumps(dict(payload, status="failed"), indent=2) + "\n", encoding="utf-8")

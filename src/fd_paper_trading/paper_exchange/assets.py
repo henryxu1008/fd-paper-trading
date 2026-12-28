@@ -47,7 +47,7 @@ async def convert(exchange: AssetWriter, wallet: Wallet, intent: dict, amount: D
             raise APIError("invalid_conversion", "Crypto conversion requires a USDT side")
         buy = src == "USDT"
         pair = CRYPTO[dst if buy else src]
-        frame = exchange.frame(pair.symbol, now).require()
+        frame = exchange.frame(pair.symbol, now).require(now)
         if buy and amount > wallet.available:
             raise APIError("insufficient_usdt", "Insufficient available balance")
         if buy and amount < 10:
