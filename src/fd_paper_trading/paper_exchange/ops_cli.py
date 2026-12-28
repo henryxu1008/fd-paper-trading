@@ -18,9 +18,10 @@ from .work_store import WORKERS
 
 
 async def worker(database, source, *, once=False, lanes=1, clock=None, stop=None):
+    from . import supervision
     from .accounting import Accounting
     from .telemetry import Telemetry
-    from .work_queue import drain
+    from .work_queue import drain, has_work
 
     # No web application, security keys, trading client or scheduling loop.
     if lanes not in range(1, 9) or (once and lanes != 1):
@@ -28,17 +29,29 @@ async def worker(database, source, *, once=False, lanes=1, clock=None, stop=None
     state = SimpleNamespace(db=database, exchange_clock=clock or (lambda: int(time.time())), accounting_worker=True,
                             exchange_tape=SimpleNamespace(name=source), telemetry=Telemetry())
     state.exchange_accounting = Accounting(SimpleNamespace(state=state))
+    ready = asyncio.Event()
+    waiting = 0
 
     # Independent queue receipts, sessions and audit_totals rows per lane.
     async def consume():
+        nonlocal waiting
         ident = uuid4()
+        count = 0
         while stop is None or not stop.is_set():
+            if lanes > 1 and not count:
+                waiting += 1
+                try:
+                    await ready.wait()
+                finally:
+                    waiting -= 1
+                if stop is not None and stop.is_set():
+                    return
             count, failures = await drain(state, ident, defer_busy=not once)
             if once:
                 print(json.dumps(dict(processed=count, failed=failures)))
                 return 2 if failures else 0
-            if not count:
-                await asyncio.sleep(.5 if lanes > 1 else 2)
+            if not count and lanes == 1:
+                await asyncio.sleep(2)
 
     try:
         async with database.engine.connect() as guard:
@@ -55,9 +68,24 @@ async def worker(database, source, *, once=False, lanes=1, clock=None, stop=None
                 async with asyncio.TaskGroup() as group:
                     for _ in range(lanes):
                         group.create_task(consume())
+                    # Register initial waiters before the first probe.
+                    await asyncio.sleep(0)
                     while stop is None or not stop.is_set():
-                        await guard.execute(text("SELECT 1"))
-                        await asyncio.sleep(1)
+                        if lanes == 1:
+                            await guard.execute(text("SELECT 1"))
+                            await asyncio.sleep(1)
+                            continue
+                        # Reuse the migration guard for the process-wide
+                        # probe. A broken guard still cancels the task group.
+                        if await has_work(guard):
+                            ready.set()
+                            ready = asyncio.Event()
+                        elif waiting:
+                            # Preserve a prior failure and trace. Do not
+                            # report an idle poll while every lane is busy.
+                            await supervision.worker_pulse(state, state.exchange_accounting.worker_id, 0, 0, None)
+                        await asyncio.sleep(.5)
+                    ready.set()  # let parked lanes observe normal shutdown
                 return 0
             finally:
                 # Never return a session-level advisory lock to the SQLAlchemy pool.

@@ -1,7 +1,6 @@
 """Loopback-only paper venue. Public quotes, authenticated account operations."""
 
 import asyncio
-from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -319,21 +318,6 @@ async def change_follow(
     return {"id": leader, "enabled": choice.enabled}
 
 
-@asynccontextmanager
-async def _slot(request: Request, *, placement=False):
-    state = request.app.state
-    # Take no session, quota, price or wallet lock while waiting. The normal
-    # get_session dependency finishes before the permit is returned.
-    async with AsyncExitStack() as cleanup:
-        with state.telemetry.phase("order.admission") if placement else nullcontext():
-            try:
-                async with asyncio.timeout(30):
-                    await cleanup.enter_async_context(state.workspace_limits.placements)
-            except TimeoutError:
-                raise APIError("busy", "Trading capacity temporarily exhausted", 503) from None
-        yield
-
-
 def _require_primary(state):
     runtime = state.exchange_runtime
     if runtime.retired or (runtime.scheduler and not runtime.leader):
@@ -341,7 +325,7 @@ def _require_primary(state):
 
 
 async def trade_slot(request: Request):
-    async with _slot(request):
+    async with request.app.state.workspace_limits.trading():
         _require_primary(request.app.state)
         yield
 
@@ -350,8 +334,7 @@ async def trade_slot(request: Request):
 async def command_status(request_id: UUID, owner: Owner, db: DB) -> dict:
     """Absence is inconclusive. An in-flight command may still commit after this read."""
     entry = await command_receipts.lookup(db, owner.id, request_id)
-    return dict(owner_id=owner.id, request_id=request_id,
-                result=command_receipts.receipt(entry, replayed=True) if entry else None)
+    return command_receipts.status(owner.id, request_id, entry)
 
 
 @router.get("/portfolio", dependencies=[Depends(trade_slot)])
@@ -455,39 +438,46 @@ def _confirm_session(request, token, identity, expires):
     request.state.exchange_session_id = identity[1]
 
 
-async def _admit_order(request: Request, payload: Annotated[Spot | Futures | Options, Field(discriminator="product")]):
+async def _order_principal(request, session, token):
     state = request.app.state
-    retries = state.order_reads
-    if payload.request_id in retries.recent:
-        token = _bearer_token(request)
-        identity = jwt_identity(token, state.exchange_instance)
-        if identity:
-            checked = await retries.check(*identity, payload.request_id)
-            if checked is not None:
-                _confirm_session(request, token, identity, checked.expires)
-                yield payload, checked.entry
-                return
-    async with _slot(request, placement=True):
-        yield payload, None
+    crowded = state.workspace_limits.placements.borrowed_tokens > 1
+    identity = jwt_identity(token, state.exchange_instance) if crowded else None
+    if identity:
+        result = await access.order_owner(session, state.exchange_instance, *identity)
+        if not result or jwt_identity(token, state.exchange_instance) != identity:
+            raise invalid_credentials()
+        request.state.exchange_session_id = identity[1]
+        return result
+    return (await resolve_user(request, session, identity_only=True)).id, None
 
 
 @router.post("/orders")
-async def place(request: Request, order=Depends(_admit_order), session: AsyncSession = Depends(get_session)) -> dict:
-    payload, previous = order
+async def place(request: Request, payload: Annotated[Spot | Futures | Options, Field(discriminator="product")]) -> dict:
     state = request.app.state
-    with state.telemetry.phase("order.auth") if previous is None else nullcontext():
-        if previous is not None:
-            owner = previous.user_id
-        else:
-            owner = (await resolve_user(request, session, identity_only=True)).id
-        _require_primary(state)
-        access.check_order_quota(state, owner)
+    token = _bearer_token(request)
+    # Only use this identity as a hint. A queued write authenticates afresh.
+    identity = jwt_identity(token, state.exchange_instance)
+    if identity:
+        checked = await state.order_reads.check(*identity, payload.request_id)
+        if checked is not None:
+            _confirm_session(request, token, identity, checked.expires)
+            _require_primary(state)
+            access.check_order_quota(state, identity[0])
+            return await submit_local_order(request, payload, None, previous=checked.entry)
 
-    exchange = Exchange(session, owner, state.exchange_clock, state.exchange_tape, phase=state.telemetry.phase)
-    return await submit_local_order(request, payload, exchange, previous=previous)
+    # Release the permit after commit or rollback, before the network send.
+    async with state.workspace_limits.trading(placement_phase=state.telemetry.phase("order.admission")):
+        async with state.db.session_factory() as session:
+            with state.telemetry.phase("order.auth"):
+                owner, locked = await _order_principal(request, session, token)
+                _require_primary(state)
+                access.check_order_quota(state, owner)
+            exchange = Exchange(session, owner, state.exchange_clock, state.exchange_tape,
+                                phase=state.telemetry.phase, locked=locked)
+            return await submit_local_order(request, payload, exchange)
 
 
-async def submit_local_order(request: Request, payload: Spot | Futures | Options, exchange: Exchange,
+async def submit_local_order(request: Request, payload: Spot | Futures | Options, exchange: Exchange | None,
                              *, previous: Entry | None = None) -> dict:
     """Both HTTP adapters provide an independently authenticated, rate-limited owner."""
     state = request.app.state
@@ -502,8 +492,9 @@ async def submit_local_order(request: Request, payload: Spot | Futures | Options
             result = command_receipts.receipt(previous, replayed=True)
             state.order_reads.recovered += 1
         else:
+            assert exchange is not None
             result = await orders_for(exchange, "local").place(payload.request_id, fields)
-            state.order_reads.recent[payload.request_id] = exchange.user_id
+            state.order_reads.recent[exchange.user_id, payload.request_id] = True
         if "order_sample" in request.scope:
             request.scope["order_sample"]["replayed"] = result.get("replayed")
         return result

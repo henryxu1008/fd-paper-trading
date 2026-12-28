@@ -1,10 +1,12 @@
 """Round-trip budgets and concurrency invariants for paper order preparation."""
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import UUID
 
+import httpx
 import pytest
 from sqlalchemy import event, text, update
 
@@ -49,7 +51,7 @@ async def test_spot_statement_budget_and_single_write_per_new_trade(venue, resti
     retries = v.app.state.order_reads
     assert not timings and retries.recovered == retries.batches == 1
     assert all(sql.startswith(("WITH", "SELECT")) for sql in replay)
-    retries.recent.clear()  # another process, TTL expiry or a replaced hint
+    retries.recent.clear()  # another process, TTL expiry or an evicted hint
     with observe_order_phases(timings.__setitem__), statements(v) as cold:
         assert await submit(v, payload) == dict(receipt, replayed=True)
     assert len(cold) <= 3
@@ -114,6 +116,32 @@ async def _waiting(limiter, count):
             await asyncio.sleep(.01)
 
 
+async def test_slow_http_receiver_does_not_hold_a_trading_permit(venue):
+    started, release = asyncio.Event(), asyncio.Event()
+    slots = venue.app.state.workspace_limits.placements
+    slots.total_tokens = 1
+
+    async def delayed(scope, receive, send):
+        async def hold(message):
+            if message["type"] == "http.response.start":
+                started.set()
+                await release.wait()
+            await send(message)
+        await venue.app(scope, receive, hold)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=delayed), base_url="http://test") as client:
+        slow = SimpleNamespace(client=client, auth=venue.auth)
+        async with asyncio.timeout(8), asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(submit(slow, order()))
+            try:
+                await started.wait()
+                assert not slots.borrowed_tokens and not first.done()
+                assert (await submit(venue, order()))["sequence"] == 3
+            finally:
+                release.set()
+        assert first.result()["sequence"] == 2
+
+
 async def test_retry_batch_isolates_owners_and_preserves_command_policy(venue, monkeypatch):
     v, state = venue, venue.app.state
     v.clock.freeze_access(monkeypatch)
@@ -122,7 +150,11 @@ async def test_retry_batch_isolates_owners_and_preserves_command_policy(venue, m
     original = await submit(v, payload)
     unrelated = await submit(v, payload, auth=other)
     assert unrelated["id"] != original["id"] and not unrelated["replayed"]
-    assert await submit(v, payload) == dict(original, replayed=True)
+    # A shared request ID must not evict the other owner's retry hint.
+    async with state.workspace_limits.placements, asyncio.timeout(5):
+        assert await submit(v, payload) == dict(original, replayed=True)
+        assert await submit(v, payload, auth=other) == dict(unrelated, replayed=True)
+        assert state.order_reads.recovered == 2
     second = order()
     await submit(v, second, auth=other)
     uid = UUID((await wallet(v, other))["user"]["id"])
@@ -138,13 +170,55 @@ async def test_retry_batch_isolates_owners_and_preserves_command_policy(venue, m
             submit(v, second, auth=other, status=401))
         assert ok == dict(original, replayed=True)
         assert conflict["error"]["code"] == "idempotency_conflict"
-        assert state.order_reads.recovered == 1
+        assert state.order_reads.recovered == 3
     state.exchange_runtime.retired = True
     await submit(v, payload, status=503)
     state.exchange_runtime.retired = False
     monkeypatch.setattr(type(state.exchange_limiter), "allow", lambda self, uid: False)
     await submit(v, payload, status=429)
-    assert state.order_reads.recovered == 1
+    assert state.order_reads.recovered == 3
+
+
+async def test_concurrent_placement_locks_with_grant_and_reads_post_lock_state(venue, monkeypatch):
+    v, state = venue, venue.app.state
+    clock = v.clock.freeze_access(monkeypatch)
+    await wallet(v)
+    async with state.workspace_limits.placements:
+        for index, payload in enumerate((order(), order(limit_price="100", quantity="0.02", post_only=True))):
+            with statements(v) as queries:
+                receipt = await asyncio.create_task(submit(v, payload))
+            assert receipt["sequence"] == 2 + index
+            assert "exchange_sessions" in queries[0] and "FOR UPDATE SKIP LOCKED" in queries[0]
+            assert sum("FOR UPDATE" in q for q in queries) == 1
+            assert "exchange_entries" in queries[1] and len(queries) <= (7 if index == 0 else 5)
+        clock.advance(61)
+        with statements(v) as refreshed:
+            await asyncio.create_task(submit(v, order()))
+        assert sum("UPDATE exchange_sessions" in q for q in refreshed) == 1
+        assert sum("SKIP LOCKED" in q for q in refreshed) == 2
+    assert (await wallet(v))["sequence"] == 4
+
+
+async def test_retry_batch_yields_to_queued_placement_before_opening_its_snapshot(venue):
+    v, state = venue, venue.app.state
+    previous = order()
+    original = await submit(v, previous)
+    limits = state.workspace_limits
+    slots = limits.placements
+    slots.total_tokens = 1
+    async with slots:
+        with statements(v) as queued:
+            first = asyncio.create_task(submit(v, order()))
+            await _waiting(slots, 1)
+            repeats = [asyncio.create_task(submit(v, previous)) for _ in range(4)]
+            await _waiting(slots, 2)
+            assert limits.queued_placements == 1
+            assert not queued
+    assert (await first)["sequence"] == 3
+    assert await asyncio.gather(*repeats) == [dict(original, replayed=True)] * 4
+    assert state.order_reads.yielded == 1
+    assert not limits.queued_placements and not slots.borrowed_tokens
+    assert (await wallet(v))["sequence"] == 3
 
 
 async def test_full_retry_queue_falls_back_without_skipping_auth_or_settlement(venue, monkeypatch):
@@ -275,7 +349,8 @@ async def test_settle_pending_buys_before_spending_the_new_inventory(venue):
 
 
 @pytest.mark.parametrize("scenario", ["replay", "restrict", "sell"])
-async def test_waiter_sees_the_receipt_policy_and_holding_committed_while_locking(venue, scenario):
+@pytest.mark.parametrize("contended", [False, True])
+async def test_waiter_sees_the_receipt_policy_and_holding_committed_while_locking(venue, scenario, contended):
     v = venue
     owner = UUID((await wallet(v))["user"]["id"])
     state = v.app.state
@@ -290,7 +365,8 @@ async def test_waiter_sees_the_receipt_policy_and_holding_committed_while_lockin
         db.add(Discipline(user_id=owner, version=1, cooldown_until=NOW + 60))
         await db.flush()
         incoming = {"replay": payload, "restrict": order(), "sell": order(side="SELL", quantity="0.005")}
-        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        limiter = state.workspace_limits.placements if contended else nullcontext()
+        async with limiter, asyncio.timeout(10), asyncio.TaskGroup() as tasks:
             waiter = tasks.create_task(submit(v, incoming[scenario], status=409 if scenario == "restrict" else 200))
             blocked = text("SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted "
                            "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")

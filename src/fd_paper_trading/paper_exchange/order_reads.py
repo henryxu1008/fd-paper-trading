@@ -8,12 +8,14 @@ from async_batcher.exceptions import QueueFullException
 from cachetools import TTLCache
 from sqlalchemy import ARRAY, Uuid, and_, any_, bindparam, func, select
 
+from ..errors import APIError
 from ..persistence.models import User
 from . import access
 from .access import Login
 from .models import Entry, Trade, Wallet
 from .rules import ACTIVE
 from .settlement_due import needs_tick
+from .supervision import CHECK_LEASE
 from .tape import SYNTHETIC
 
 
@@ -35,8 +37,8 @@ _PENDING = select(Trade.user_id, Trade.status, Trade.product, Trade.checked_at, 
 _keys = func.unnest(_owners, _logins, bindparam("commands", type_=ARRAY(Uuid))).table_valued(
     "owner", "sid", "command").render_derived()
 _RECEIPTS = (
-    select(Entry, Login.id, Login.expires_at).select_from(_keys)
-    .join(Entry, and_(Entry.user_id == _keys.c.owner, Entry.request_id == _keys.c.command))
+    select(_keys.c.owner, _keys.c.sid, _keys.c.command, Entry, Login.expires_at).select_from(_keys)
+    .outerjoin(Entry, and_(Entry.user_id == _keys.c.owner, Entry.request_id == _keys.c.command))
     .join(Login, and_(Login.user_id == _keys.c.owner, Login.id == _keys.c.sid))
     .join(User, User.id == Login.user_id)
     .where(*access.live(_instance), User.is_active)
@@ -59,14 +61,14 @@ class OrderReads:
             self._read, max_queue_time=.002, max_batch_size=64, max_queue_size=512,
             concurrency=1, discard_cancelled=True, log_exceptions=False, processor_context=Context(),
         )
-        self.batches = self.recovered = 0
+        self.batches = self.recovered = self.yielded = 0
 
     async def close(self):
         await self.reads.stop()
         self.recent.clear()
 
     async def check(self, owner: UUID, sid: UUID, command: UUID):
-        if self.state.exchange_tape is not SYNTHETIC or self.recent.get(command) != owner:
+        if self.state.exchange_tape is not SYNTHETIC or (owner, command) not in self.recent:
             return None
         with self.state.telemetry.operation("order.retry"):
             try:
@@ -75,6 +77,17 @@ class OrderReads:
                 return None  # use the ordinary bounded admission path
 
     async def _read(self, keys):
+        limits = self.state.workspace_limits
+        if limits.queued_placements:
+            # Early completions immediately generate retries and downstream
+            # lookups. Give waiting placements their turn before taking a
+            # connection or snapshot. Subsequent batches can drain directly.
+            self.yielded += 1
+            async with limits.trading():
+                return await self._probe(keys)
+        return await self._probe(keys)
+
+    async def _probe(self, keys):
         state = self.state
         self.batches += 1
         # Only the recent owner of a signed request can reach this query.
@@ -107,7 +120,43 @@ class OrderReads:
         eligible = [key for key in keys if key[0] not in due]
         if not eligible:
             return {}
-        owners, logins, commands = zip(*eligible, strict=True)
-        params = dict(owners=owners, logins=logins, commands=commands, instance=state.exchange_instance)
-        return {(entry.user_id, sid, entry.request_id): Checked(entry, expires)
-                for entry, sid, expires in await db.execute(_RECEIPTS, params)}
+        found = await _lookup(db, eligible, state.exchange_instance)
+        return {key: row for key, row in found.items() if row.entry is not None}
+
+
+async def _lookup(db, keys, instance):
+    # Each triple comes from a distinct request. A valid grant with a missing
+    # receipt is different from a missing or revoked grant.
+    owners, logins, commands = zip(*keys, strict=True)
+    params = dict(owners=owners, logins=logins, commands=commands, instance=instance)
+    return {(owner, sid, command): Checked(entry, expires)
+            for owner, sid, command, entry, expires in await db.execute(_RECEIPTS, params)}
+
+
+class ReplicaReceipts:
+    """One read-only snapshot per group of lookups. No hints or wallet locks."""
+
+    def __init__(self, state):
+        self.state = state
+        self.reads = AsyncBatcher.from_callable(
+            self._read, max_queue_time=.003, max_batch_size=64, max_queue_size=512,
+            concurrency=2, discard_cancelled=True, log_exceptions=False, processor_context=Context(),
+        )
+
+    async def close(self):
+        await self.reads.stop()
+
+    async def lookup(self, owner, sid, command):
+        try:
+            return await self.reads.process((owner, sid, command))
+        except QueueFullException:
+            raise APIError("busy", "Read capacity temporarily exhausted", 503) from None
+
+    async def _read(self, keys):
+        state = self.state
+        async with state.db.session_factory.begin() as db:
+            bus = state.replication
+            if not bus.leader or not await db.scalar(CHECK_LEASE, {"lease": bus.lease}):
+                raise APIError("unavailable", "Writer lease unavailable", 503)
+            found = await _lookup(db, set(keys), state.exchange_instance)
+        return [found.get(key) for key in keys]

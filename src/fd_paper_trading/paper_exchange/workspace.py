@@ -1,5 +1,6 @@
 """Admission limits for one elected practice venue."""
-from contextlib import contextmanager
+import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from uuid import UUID
 
 from anyio import CapacityLimiter, WouldBlock
@@ -45,12 +46,31 @@ class WorkspaceLimits:
 
     def __init__(self, *, pool_size=0):
         # FIFO for primary trading requests sharing the same connection pool.
-        # Confirmed read-only retries have a separate bounded dispatcher.
+        # One batch may yield to already queued placements without turning
+        # every retry back into an individual writer.
+        self.queued_placements = 0
         self.placements = CapacityLimiter(min(24, pool_size) if pool_size > 0 else 24)
         self.exports = Slots(per_owner=1, total=4)
         self.export_rate = RateLimiter(rate=1, burst=8)
         self.compute = Slots(per_owner=2, total=8)
         self.streams = Slots(per_owner=6, total=1024)
+
+    @asynccontextmanager
+    async def trading(self, *, placement_phase=None):
+        # No session, quote or quota is retained while waiting. Only time
+        # acquisition, and keep cleanup outside the deadline.
+        async with AsyncExitStack() as cleanup:
+            with placement_phase or nullcontext():
+                placement = int(placement_phase is not None)
+                self.queued_placements += placement
+                try:
+                    async with asyncio.timeout(30):
+                        await cleanup.enter_async_context(self.placements)
+                except TimeoutError:
+                    raise APIError("busy", "Trading capacity temporarily exhausted", 503) from None
+                finally:
+                    self.queued_placements -= placement
+            yield
 
     def usage(self, owner: UUID) -> dict:
         return {name: slots.usage(owner) for name, slots in (

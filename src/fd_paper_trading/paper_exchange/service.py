@@ -88,8 +88,9 @@ def _next_funding(ts: int) -> int:
 
 class Exchange:
     def __init__(self, session: AsyncSession, user_id: UUID, clock: Callable[[], int], tape: Tape = SYNTHETIC,
-                 *, phase: Callable[[str], AbstractContextManager] = nullcontext):
+                 *, phase: Callable[[str], AbstractContextManager] = nullcontext, locked: Wallet | None = None):
         self.phase = phase
+        self._admitted = (session.get_transaction(), locked) if locked is not None else None
         self._inventory: dict[str, Holding | None] = {}
         self.session = session
         self.user_id = user_id
@@ -103,7 +104,15 @@ class Exchange:
         return self.frames[symbol]
 
     async def _lock(self) -> tuple[Wallet, int]:
-        wallet = await self.session.scalar(_LOCK, {"owner": self.user_id})
+        wallet = None
+        if self._admitted is not None:
+            transaction, row = self._admitted
+            self._admitted = None
+            if (transaction is not None and transaction is self.session.get_transaction()
+                    and row in self.session and row.user_id == self.user_id):
+                wallet = row
+        if wallet is None:
+            wallet = await self.session.scalar(_LOCK, {"owner": self.user_id})
         if wallet is None:
             # Enrollment and account management lock the user before the wallet.
             # Acquire the FK lock before competing for the new wallet's unique

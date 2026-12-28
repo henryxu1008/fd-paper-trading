@@ -15,9 +15,11 @@ from fastapi import Depends, FastAPI, Request
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from .. import venue_loop
-from ..auth.dependencies import _bearer_token, user_from_jwt
+from ..auth.dependencies import _bearer_token, jwt_identity
 from ..errors import APIError
+from ..paper_exchange import access, command_receipts
 from ..paper_exchange.feed import ExchangeFeed
+from ..paper_exchange.order_reads import ReplicaReceipts
 from ..paper_exchange.replication import Replication
 from ..paper_exchange.supervision import CHECK_LEASE
 from ..paper_exchange.tape import SYNTHETIC
@@ -26,22 +28,25 @@ from ..paper_exchange.workspace import WorkspaceLimits
 from ..persistence import base
 from .errors import api_error_handler
 from .routes import paper_exchange
-from .routes.exchange_security import DB, private, session_owner
+from .routes.exchange_security import DB, private
 
 log = logging.getLogger(__name__)
 
 
-async def _reader(request: Request, db: DB):
-    # Only interactive sessions signed by the current parent are accepted.
-    # Avoid the regular API-token last-use update and interactive row lock.
+async def _receipt(request: Request, request_id: UUID):
     state = request.app.state
     if not state.replication.leader:
         raise APIError("unavailable", "Writer lease unavailable", 503)
     token = _bearer_token(request)
-    user = await user_from_jwt(db, token, request) if token else None
-    if user is None or not user.is_active:
+    identity = jwt_identity(token, state.exchange_instance)
+    if identity is None:
         raise APIError("unauthorized", "Session expired", 401)
-    return user
+    result = await state.receipts.lookup(*identity, request_id)
+    if not state.replication.leader:
+        raise APIError("unavailable", "Writer lease unavailable", 503)
+    if result is None or result.expires <= access.now() or jwt_identity(token, state.exchange_instance) != identity:
+        raise APIError("unauthorized", "Session expired", 401)
+    return command_receipts.status(identity[0], request_id, result.entry)
 
 
 async def _current(request: Request, db: DB):
@@ -57,6 +62,7 @@ async def _lifespan(app):
         cleanup.push_async_callback(state.db.engine.dispose)
         cleanup.callback(state.telemetry.provider.shutdown)
         cleanup.push_async_callback(state.exchange_feed.close)
+        cleanup.push_async_callback(state.receipts.close)
         await state.replication.start()
         cleanup.push_async_callback(state.replication.close)
         yield
@@ -83,10 +89,10 @@ def create_replica(database_url: str, *, instance: UUID, lease: UUID) -> FastAPI
     state.exchange_feed = ExchangeFeed(state)
     state.exchange_runtime = state.replication = Replication(state, lease)
     app.add_exception_handler(APIError, api_error_handler)
-    app.dependency_overrides[session_owner] = _reader
+    state.receipts = ReplicaReceipts(state)
     app.add_api_websocket_route("/api/v1/exchange/stream", paper_exchange.stream)
-    app.add_api_route("/api/v1/exchange/commands/{request_id}", paper_exchange.command_status,
-                      methods=["GET"], dependencies=[Depends(private), Depends(_current)])
+    app.add_api_route("/api/v1/exchange/commands/{request_id}", _receipt,
+                      methods=["GET"], dependencies=[Depends(private)])
 
     @app.get("/health", dependencies=[Depends(_current)])
     async def health():

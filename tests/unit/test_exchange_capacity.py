@@ -34,7 +34,7 @@ def capacity(monkeypatch):
 def measurements(capacity):
     return dict(
         active=4, duration_seconds=6,
-        http=dict(retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
+        http=dict(deferred_batches=1, retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
                   phases={name: {"count": 8} for name in capacity.ORDER_PHASES},
                   latency={k: {"count": 4 if k == "cancel" else 8}
                            for k in ("place", "lookup", "replay", "cancel", "portfolio")}),
@@ -47,7 +47,7 @@ def measurements(capacity):
 @pytest.mark.parametrize(("path", "bad"), [
     ("active", 3), ("duration_seconds", 5.9), ("http.peak_clients", 3),
     ("http.peak_server_order_requests", 2), ("http.errors", 1),
-    ("http.retry_batches", 0), ("http.confirmed_retries", 9),
+    ("http.deferred_batches", 5), ("http.deferred_batches", -1), ("http.retry_batches", 0), ("http.confirmed_retries", 9),
     ("http.latency.cancel.count", 3), ("http.latency.replay.count", 7),
     ("market.subscriptions", 7), ("market.min_frames", 1), ("market.min_updates", 0), ("market.max_stall_ms", 15000),
     ("ledger.wallets", 7), ("ledger.command_effects", 13), ("ledger.duplicates", 1),

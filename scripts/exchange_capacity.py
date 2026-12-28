@@ -187,7 +187,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
             sub.deltas = 0
         first_hour = state.exchange_clock() // 3600
         retries = state.order_reads
-        recovered, batches = retries.recovered, retries.batches
+        recovered, batches, yielded = retries.recovered, retries.batches, retries.yielded
         start, cpu = perf_counter(), process_time()
         late = 0
         started.set()
@@ -272,6 +272,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
     return dict(cluster=stats, mixed=mixed, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
                 late_rounds=late,
                 http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders,
+                          deferred_batches=retries.yielded - yielded,
                           retry_batches=retries.batches - batches, confirmed_retries=retries.recovered - recovered,
                           phases=monitor.order_phases()),
                 sql=monitor.stats(), market=market)
@@ -315,7 +316,9 @@ def validate_reads(http, count):
     # Every trade in these drills immediately retries exactly once. A
     # competing writer can legitimately require the full settlement path.
     reads, confirmed = http.get("retry_batches", 0), http.get("confirmed_retries", 0)
+    deferred = http.get("deferred_batches")
     require(type(reads) is int and type(confirmed) is int and 0 < reads <= count
+            and type(deferred) is int and 0 <= deferred <= reads
             and 0 < confirmed <= min(64 * reads, count), "invalid retry batch counts")
 
 

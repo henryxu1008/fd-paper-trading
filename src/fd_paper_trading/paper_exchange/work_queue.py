@@ -26,6 +26,11 @@ _CARRIER = TraceContextTextMapPropagator()
 log = logging.getLogger(__name__)
 
 
+async def has_work(guard):
+    """An empty queue needs no claim. Leave all eligibility decisions to PgQueuer."""
+    return await guard.scalar(text("SELECT EXISTS (SELECT FROM exchange_work.fd_pgqueuer)"))
+
+
 async def _store(session):
     # Start the SQLAlchemy transaction before borrowing its asyncpg transport.
     # Also exclude an offline schema rollback until this transaction ends.
