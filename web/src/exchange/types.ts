@@ -49,6 +49,7 @@ export type PositionMode = "hedge" | "one_way";
 export type RiskTier = { limit: string; max_leverage: number; maintenance_rate: string };
 export type AccountRisk = {
   cross_equity: string; cross_maintenance: string; cross_ratio: string | null; cross_offset?: string;
+  portfolio_margin?: string; stress_reserve?: string; stress_pct?: string; stress_deficit?: string;
   isolated_margin: string; maintenance: string; notional: string; spendable: string;
   warning: boolean; stale: boolean; exposure: Record<string, string>;
 };
@@ -78,6 +79,15 @@ export interface Candle {
 }
 
 export interface Level { price: string; quantity: number; total: number }
+type ConsumedDepth = { at: number; sizes: Record<string, string> };
+export interface MatchingBook {
+  asks?: ConsumedDepth;
+  bids?: ConsumedDepth;
+  queue?: {
+    id: string; side: Exclude<Side, "PUT" | "CALL">; price: string;
+    visible: string; ahead: string; external: string;
+  }[];
+}
 export interface Print { price: string; quantity: number; side: "BUY" | "SELL"; time: number; serial?: number }
 export interface Detail {
   symbol: string;
@@ -275,6 +285,8 @@ export type Arrival = {
 };
 
 export interface Portfolio {
+  source?: Snapshot["source"];
+  matching?: Record<string, MatchingBook>;
   risk?: AccountRisk;
   inbox?: { unread: number; latest_id: number; alerts: number; kind?: Arrival["kind"] | null; symbol?: string | null;
     origin?: Origin; preferences?: NotificationPreferences; arrival?: Arrival | null };

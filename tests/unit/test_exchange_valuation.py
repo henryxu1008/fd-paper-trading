@@ -1,5 +1,6 @@
 """Pure pricing checks independent of the database and market providers."""
 
+from dataclasses import replace
 from decimal import Decimal
 from uuid import uuid4
 
@@ -7,7 +8,7 @@ import pytest
 
 from fd_paper_trading.api.errors import APIError
 from fd_paper_trading.marketdata.provider import Quote
-from fd_paper_trading.paper_exchange import events, risk, stress
+from fd_paper_trading.paper_exchange import events, portfolio, risk, stress, valuation
 from fd_paper_trading.paper_exchange.models import Trade, Wallet
 from fd_paper_trading.paper_exchange.tape import Frame
 from fd_paper_trading.paper_exchange.valuation import Snapshot, evaluate
@@ -62,3 +63,52 @@ def test_marks_obey_contract_precision_without_requiring_an_executable_tick():
     assert changed.marks["BTCUSDT"] == (Decimal("100.123456789123") * Decimal("1.0123")).quantize(Decimal("1e-12"))
     with pytest.raises(APIError, match="Scenario price"):
         evaluate(book("LONG", mark="0.000000000001"), {"BTCUSDT": Decimal("-99.99")})
+
+
+@pytest.mark.parametrize("mark", ["NaN", "Infinity", "-1", "0", "1000000000000"])
+def test_unpriceable_marks_never_turn_into_zero_exposure_or_default_funds(mark):
+    sample = book("LONG", cross=True, mark=mark)
+    for check in (lambda: stress.project(sample, 1, Decimal(1), {}),
+                  lambda: risk.cross_pool(sample, sample.wallet, sample.trades, 1),
+                  lambda: sample.frames["BTCUSDT"].require(1)):
+        with pytest.raises(APIError) as error:
+            check()
+        assert error.value.code == "feed_stale"
+
+
+@pytest.mark.parametrize("anomaly", ["crossed", "future", "stale"])
+def test_anomalous_depth_freezes_the_same_cash_in_projection_and_command(anomaly):
+    sample = book("LONG", cross=True)
+    frame = sample.frames["BTCUSDT"]
+    sample.frames["BTCUSDT"] = replace(
+        frame, tradable=anomaly != "stale", at=2 if anomaly == "future" else 1,
+        quote=replace(frame.quote, bid=frame.quote.ask) if anomaly == "crossed" else frame.quote,
+    )
+    report = stress.project(sample, 1, Decimal(1), {})
+    pool = risk.cross_pool(sample, sample.wallet, sample.trades, 1)
+    assert pool.stale and pool.free == Decimal(report["cross"]["spendable"]) == 0
+    assert not report["positions"][0]["fresh"]
+    with pytest.raises(APIError):
+        sample.frames["BTCUSDT"].require(1)
+
+
+def test_shared_valuation_prices_each_position_once_per_distinct_scenario(monkeypatch):
+    sample = book("LONG", "SHORT", cross=True)
+    sample.wallet.net_flow = Decimal(0)
+    calls = []
+    price = valuation.futures_value
+
+    def track(trade, mark):
+        calls.append((trade.id, mark))
+        return price(trade, mark)
+
+    monkeypatch.setattr(valuation, "futures_value", track)
+    monkeypatch.setattr(risk, "futures_value", track)
+    portfolio.project("local_synthetic", sample, 1, None, None, positions_only=True)
+    assert len(calls) == len(set(calls)) == 2
+    calls.clear()
+    stress.project(sample, 1, Decimal(0), {})
+    assert len(calls) == len(set(calls)) == 2
+    calls.clear()
+    stress.project(sample, 1, Decimal(-10), {})
+    assert len(calls) == len(set(calls)) == 4

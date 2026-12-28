@@ -1,9 +1,32 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { IconArrowDown, IconArrowUp } from "@tabler/icons-react";
 import Decimal from "decimal.js";
-import { fmt, pairName, utc } from "./format";
-import { useT } from "./language";
-import type { Detail, Level, Market } from "./types";
+import { amount, fmt, pairName, utc } from "./format";
+import { sideLabel, useT } from "./language";
+import type { Detail, Level, Market, MatchingBook } from "./types";
+
+// A private frame can lead or lag the market feed. Never transfer debits
+// between publications, or mutate the public snapshot in the query cache.
+export function remainingDetail(detail: Detail, market: Market, matching?: MatchingBook): Detail {
+  if (!matching || market.symbol !== detail.symbol) return detail;
+  const at = market.sample ?? market.observed_at;
+  function subtract(rows: Level[], used?: MatchingBook["asks"]): Level[] {
+    if (!used || used.at !== at) return rows;
+    const levels: Level[] = [];
+    let total = new Decimal(0);
+    for (const row of rows) {
+      const available = new Decimal(row.quantity).minus(used.sizes[new Decimal(row.price).toFixed()] ?? 0);
+      if (available.lte(0)) continue;
+      total = total.plus(available);
+      levels.push({ price: row.price, quantity: available.toNumber(), total: total.toNumber() });
+    }
+    return levels;
+  }
+  const asks = subtract(detail.book.asks, matching.asks);
+  const bids = subtract(detail.book.bids, matching.bids);
+  return asks === detail.book.asks && bids === detail.book.bids ? detail : { ...detail, book: { asks, bids } };
+}
 
 // Round away from the spread, including fractional ticks. Grouping changes
 // the view only. Execution estimates always use the original depth.
@@ -24,6 +47,11 @@ export function groupLevels(levels: Level[], asks: boolean, precision: number, t
   });
 }
 
+function depthSize(value: number) {
+  // A consumed last lot can be smaller than four decimal places.
+  return fmt(value, value < 0.0001 ? 6 : 4);
+}
+
 function Depth({ levels, asks, precision, choose }: {
   levels: Level[]; asks?: boolean; precision: number; choose?: (price: string) => void;
 }) {
@@ -34,7 +62,7 @@ function Depth({ levels, asks, precision, choose }: {
       const contents = <>
         <i style={{ width: (level.total / total * 100) + "%" }} />
         <span className={asks ? "down" : "up"}>{fmt(level.price, precision)}</span>
-        <span>{fmt(level.quantity, 4)}</span><span>{fmt(level.total, 4)}</span>
+        <span>{depthSize(level.quantity)}</span><span>{depthSize(level.total)}</span>
       </>;
       return choose ? <button key={i} type="button" className="depth-row"
         title={t("填入限价", "Use limit price")} onClick={() => choose(level.price)}>{contents}</button> :
@@ -43,7 +71,34 @@ function Depth({ levels, asks, precision, choose }: {
   </div>;
 }
 
-export function OrderBook({ market, detail, choose }: { market: Market; detail: Detail; choose?: (price: string) => void }) {
+function Queue({ rows, market }: { rows: NonNullable<MatchingBook["queue"]>; market: Market }) {
+  const t = useT();
+  return <details className="personal-queue">
+    <summary>{t("我的排队", "My queue")} · {rows.length}</summary>
+    <p>{t("前方数量只统计本账户同方向、优先级更高的可见挂单。模拟市场排队量另列。",
+      "Ahead counts my higher-priority visible orders on this side. Simulated external volume is shown separately.")}</p>
+    <div>
+      <div className="depth-row depth-title">
+        <span>{t("限价", "Limit")}</span><span>{t("展示量", "Visible")}</span><span>{t("前方数量", "Ahead")}</span>
+      </div>
+      {rows.map(row => <div className="queue-entry" key={row.id}>
+        <div className="depth-row">
+          <span><Link className={row.side === "BUY" || row.side === "LONG" ? "up" : "down"}
+            to={"/orders?order_id=" + encodeURIComponent(row.id)} title={t("订单详情", "Order details")}>
+            {t(...sideLabel[row.side])} {fmt(row.price, market.precision)}
+          </Link></span>
+          <span>{amount(row.visible)}</span><span>{amount(row.ahead)}</span>
+        </div>
+        {Number(row.external) > 0 && <small>{t("模拟市场排队量", "Simulated queue ahead")} · {amount(row.external)} {market.base}</small>}
+      </div>)}
+    </div>
+  </details>;
+}
+
+export function OrderBook({ market, detail, choose, queue, adjusted }: {
+  market: Market; detail: Detail; choose?: (price: string) => void;
+  queue?: MatchingBook["queue"]; adjusted?: boolean;
+}) {
   const t = useT();
   const { book, trades } = detail;
   const [ticks, setTicks] = useState(1);
@@ -62,6 +117,8 @@ export function OrderBook({ market, detail, choose }: { market: Market; detail: 
           {[1, 10, 100].map(n => <option key={n} value={n}>{step.mul(n).toFixed()}</option>)}
         </select>
       </div>
+      {adjusted && <small>{t("已扣除本账户用量", "Remaining depth for this account")}</small>}
+      {!!queue?.length && <Queue market={market} rows={queue} />}
       <div className="depth-row depth-title">
         <span>{t("价格", "Price")} ({market.quote})</span><span>{t("数量", "Size")} ({market.base})</span>
         <span>{t("累计", "Total")}</span>

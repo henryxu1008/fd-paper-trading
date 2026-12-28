@@ -1,6 +1,7 @@
 """Private, price-independent reconciliation and UTC statements for the local venue."""
 
 import asyncio
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException
 from uuid import UUID, uuid4
@@ -23,6 +24,8 @@ from .work_queue import MAX_BACKLOG, drain, publish
 PAGE = 31
 FULL_INTERVAL = 3600
 REFRESH = 60
+_PAGE_ROWS = 512
+_JOURNAL = select(Entry, Trade).outerjoin(Trade, (Trade.user_id == Entry.user_id) & (Trade.id == Entry.trade_id))
 
 
 class Reconciliation(ExchangeBase):
@@ -47,6 +50,15 @@ class Statement(ExchangeBase):
     payload: Mapped[dict] = mapped_column(JSONB)
 
 
+@dataclass
+class _FlatWallet:
+    """Transaction-local inputs, never reused across snapshots or wallet owners."""
+    wallet: Wallet
+    current: Reconciliation | None
+    entries: list = field(default_factory=list)
+    statements: dict = field(default_factory=dict)
+
+
 def _utc(ts: int):
     return datetime.fromtimestamp(ts, UTC).date()
 
@@ -64,17 +76,34 @@ def _readable(row: Statement) -> bool:
         return False
 
 
+def _inventory(uid):
+    """Use identical inventory predicates for loading and proving absence."""
+    funded = or_(CopyPlan.status != "STOPPED", CopyPlan.cash != 0, CopyPlan.quantity != 0, CopyPlan.cost_basis != 0)
+    # Select only inventory columns. Loading the plan entity would also join
+    # the community publication, outside the worker's read permissions.
+    plans = select(CopyPlan.id, CopyPlan.symbol, CopyPlan.quantity, CopyPlan.cost_basis, CopyPlan.cash)
+    return (
+        select(Holding).where(Holding.user_id == uid),
+        select(Balance).where(Balance.user_id == uid),
+        select(Trade).where(Trade.user_id == uid, Trade.status.in_(ACTIVE)),
+        plans.where(CopyPlan.user_id == uid, funded),
+    )
+
+
+def _cash(wallet):
+    return Books(wallet.available, wallet.funding, wallet.net_flow), {}
+
+
 async def _actual(session, wallet):
     # Use nominal locked capital and units. No tick, mark, order advancement or fee accrual.
-    uid = wallet.user_id
-    actual = Books(wallet.available, wallet.funding, wallet.net_flow)
-    locks = {}
-    for row in await session.scalars(select(Holding).where(Holding.user_id == uid)):
+    actual, locks = _cash(wallet)
+    holdings, balances, trades, plans = _inventory(wallet.user_id)
+    for row in await session.scalars(holdings):
         actual.holdings[row.symbol] = Inventory(row.symbol, row.quantity, row.cost_basis)
         locks[row.symbol] = row.locked
-    for row in await session.scalars(select(Balance).where(Balance.user_id == uid)):
+    for row in await session.scalars(balances):
         actual.currencies[row.asset] = row.amount
-    for row in await session.scalars(select(Trade).where(Trade.user_id == uid, Trade.status.in_(ACTIVE))):
+    for row in await session.scalars(trades):
         lots = actual.orders if row.status == "PENDING" else actual.positions
         lot = lots[str(row.id)] = Lot(row.symbol, row.side, row.product, row.quantity, row.collateral)
         if row.status == "ACTIVE":
@@ -83,28 +112,13 @@ async def _actual(session, wallet):
             lot.realized = row.realized_pnl or ZERO
             if is_cross(row):
                 actual.cross_debt += Decimal(row.plan.get("cross_offset", "0"))
-    funded = or_(CopyPlan.status != "STOPPED", CopyPlan.cash != 0, CopyPlan.quantity != 0, CopyPlan.cost_basis != 0)
-    # Select only inventory columns. Loading the plan entity would also join
-    # the community publication, outside the worker's read permissions.
-    plans = select(CopyPlan.id, CopyPlan.symbol, CopyPlan.quantity, CopyPlan.cost_basis, CopyPlan.cash)
-    for row in await session.execute(plans.where(CopyPlan.user_id == uid, funded)):
+    for row in await session.execute(plans):
         actual.plans[str(row.id)] = Inventory(row.symbol, row.quantity, row.cost_basis, row.cash)
     return actual, locks
 
 
-async def _inspect(session: AsyncSession, wallet: Wallet, previous=None, *, full=True):
-    uid = wallet.user_id
-    prior = None
-    if not full and "settlement" in previous.report:
-        last = await session.scalar(select(Statement).where(Statement.user_id == uid)
-                                    .order_by(Statement.day.desc()).limit(1))
-        if (last and _readable(last) and last.payload["last_sequence"] == previous.verified_sequence
-                and last.payload.get("snapshot") == previous.report["snapshot"]):
-            prior = last.payload
-    replay = Replay(prior, previous.verified_sequence if previous else 0, previous.report if prior else None)
-    statement = (select(Entry, Trade)
-                 .outerjoin(Trade, (Trade.user_id == Entry.user_id) & (Trade.id == Entry.trade_id))
-                 .where(Entry.user_id == uid, Entry.sequence > replay.sequence)
+async def _stream_journal(session, uid, replay):
+    statement = (_JOURNAL.where(Entry.user_id == uid, Entry.sequence > replay.sequence)
                  .order_by(Entry.sequence).execution_options(yield_per=512))
     stream = await session.stream(statement)
     try:
@@ -113,14 +127,37 @@ async def _inspect(session: AsyncSession, wallet: Wallet, previous=None, *, full
             await asyncio.to_thread(replay.apply, batch)
     finally:
         await stream.close()
+
+
+async def _inspect(session: AsyncSession, wallet: Wallet, previous=None, *, full=True, flat=None):
+    uid = wallet.user_id
+    prior = None
+    if not full and "settlement" in previous.report:
+        if flat:
+            last = max(flat.statements.values(), key=lambda row: row.day, default=None)
+        else:
+            last = await session.scalar(select(Statement).where(Statement.user_id == uid)
+                                        .order_by(Statement.day.desc()).limit(1))
+        if (last and _readable(last) and last.payload["last_sequence"] == previous.verified_sequence
+                and last.payload.get("snapshot") == previous.report["snapshot"]):
+            prior = last.payload
+    replay = Replay(prior, previous.verified_sequence if previous else 0, previous.report if prior else None)
+    if flat:
+        replay.apply([pair for pair in flat.entries if pair[0].sequence > replay.sequence])
+    else:
+        await _stream_journal(session, uid, replay)
     replay.close_day()
-    archived = select(Statement).where(Statement.user_id == uid)
     if prior:
-        archived = archived.where(Statement.day >= date.fromisoformat(prior["day"]))
-    existing = {row.day: row for row in await session.scalars(archived)}
+        # last is the maximum day in this snapshot and its payload day was verified.
+        existing = {last.day: last}
+    elif flat:
+        existing = flat.statements
+    else:
+        archived = select(Statement).where(Statement.user_id == uid)
+        existing = {row.day: row for row in await session.scalars(archived)}
     if previous:
         replay.check_statements({day: row.payload for day, row in existing.items()})
-    actual, locks = await _actual(session, wallet)
+    actual, locks = _cash(wallet) if flat else await _actual(session, wallet)
     report = replay.compare(wallet, actual, locks)
     return report, replay.days, existing
 
@@ -154,6 +191,32 @@ class Accounting:
         self._slots = asyncio.Semaphore(2)
         self._manual = RateLimiter(rate=0.5, burst=4)
 
+    @staticmethod
+    async def prefetch(session, owners):
+        if not owners:
+            return {}
+        # Prove every inventory collection inspected by _actual is empty within
+        # this same repeatable-read snapshot. Longer histories still stream.
+        query = (select(Wallet, Reconciliation).outerjoin(Reconciliation)
+                 .where(Wallet.user_id.in_(owners), Wallet.sequence <= _PAGE_ROWS // len(owners),
+                        *(~table.exists() for table in _inventory(Wallet.user_id))))
+        page = {wallet.user_id: _FlatWallet(wallet, current) for wallet, current in await session.execute(query)}
+        if not page:
+            return page
+        entries = _JOURNAL.where(Entry.user_id.in_(page)).order_by(Entry.user_id, Entry.sequence)
+        for index, pair in enumerate(await session.execute(entries.limit(_PAGE_ROWS + 1))):
+            # Detect even unexpected rows beyond the claimed ledger sequence.
+            # Never feed a truncated batch to Replay.
+            if index == _PAGE_ROWS:
+                return {}
+            page[pair[0].user_id].entries.append(pair)
+        saved = select(Statement).where(Statement.user_id.in_(page)).limit(_PAGE_ROWS + 1)
+        for index, row in enumerate(await session.scalars(saved)):
+            if index == _PAGE_ROWS:
+                return {}
+            page[row.user_id].statements[row.day] = row
+        return page
+
     async def report(self, owner: UUID, *, force=False, background=False):
         if force and not self._manual.allow(owner):
             raise APIError("rate_limited", "Please wait before repeating a full reconciliation", 429)
@@ -176,23 +239,28 @@ class Accounting:
             await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             return await self.reconcile(session, owner, force=force, background=background)
 
-    async def reconcile(self, session, owner, *, force=False, background=True):
+    async def reconcile(self, session, owner, *, force=False, background=True, flat=None):
         """Caller owns the repeatable-read transaction and, for background work, its queue receipt."""
         state = self.app.state
-        wallet = await session.get(Wallet, owner)
+        if flat:
+            if flat.wallet.user_id != owner or flat.wallet not in session:
+                raise ValueError("Invalid reconciliation snapshot")
+            wallet, current = flat.wallet, flat.current
+        else:
+            query = select(Wallet, Reconciliation).outerjoin(Reconciliation).where(Wallet.user_id == owner)
+            wallet, current = (await session.execute(query)).one_or_none() or (None, None)
         now = state.exchange_clock()
         if wallet is None:
             return dict(ok=True, issue_count=0, sequence=0, checked_at=now, checks=[], issues=[],
                         source=state.exchange_tape.name, snapshot=Books().snapshot(), days=[])
-        current = await session.get(Reconciliation, owner)
         full = (force or not current or "settlement" not in current.report or not 0 <= now - current.full_at < FULL_INTERVAL
                 or _utc(current.checked_at) != _utc(now) or current.sequence > wallet.sequence)
         if full or current.sequence != wallet.sequence or now - current.checked_at >= REFRESH:
             full = full or not current.report["ok"]
-            result, days, existing = await _inspect(session, wallet, current, full=full)
+            result, days, existing = await _inspect(session, wallet, current, full=full, flat=flat)
             if not result["ok"] and not full:
                 # Recover source sequences for holdings or orders before the checkpoint.
-                result, days, existing = await _inspect(session, wallet, current)
+                result, days, existing = await _inspect(session, wallet, current, flat=flat)
                 full = True
             if not current:
                 current = Reconciliation(user_id=owner)
@@ -208,7 +276,8 @@ class Accounting:
                         session.add(Statement(user_id=owner, day=day, payload=payload))
                     elif existing[day].payload != payload:
                         existing[day].payload = payload
-                await session.flush()
+                if not flat:
+                    await session.flush()
         if not background:
             public = {k: v for k, v in current.report.items() if k != "settlement"}
             return {**public, "checked_at": current.checked_at, "source": state.exchange_tape.name,

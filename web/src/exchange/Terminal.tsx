@@ -13,7 +13,7 @@ import { WatchGroups, useWatchGroup } from "./WatchGroups";
 import { TerminalTools, Comparison, useDesk } from "./Desk";
 import TradingChart from "./TradingChart";
 import { ticketSide, tradeSymbol } from "./routes";
-import { OrderBook } from "./OrderBook";
+import { OrderBook, remainingDetail } from "./OrderBook";
 import OrderTicket from "./OrderTicket";
 import { useTicketDraft } from "./ticketDraft";
 import { AccountSwitch, ExternalAccount, useTradingAccount, type Directory } from "./TradingAccounts";
@@ -100,6 +100,9 @@ function Workspace(props: Props & { directory: Directory }) {
     timeframe: detail.timeframe, paper, onRestore: resetDraft });
   const group = useMemo(() => new ChartGroup(), [detail.timeframe, market.symbol]);
   const options = product === "options";
+  const matching = paper && signedIn && !options && !walletFailed && portfolio?.source === snapshot.source
+    ? portfolio.matching?.[market.symbol] : undefined;
+  const executable = remainingDetail(detail, market, matching);
   const canPick = paper && signedIn && !options && market.open && !busy && !checking && !stale && !unavailable;
   const side = ticketSide(product, search);
   useLayoutEffect(() => {
@@ -114,7 +117,8 @@ function Workspace(props: Props & { directory: Directory }) {
     { id: "order", text: t("交易", "Trade") }, { id: "chart", text: t("图表", "Chart") },
     { id: "book", text: t("盘口", "Book") }, { id: "markets", text: t("市场", "Markets") },
   ];
-  const ticket = paper ? <OrderTicket key={revision} chartDraft={chartDraft} product={product} snapshot={snapshot}
+  const ticket = paper ? <OrderTicket key={revision} chartDraft={chartDraft} product={product}
+    snapshot={executable === detail ? snapshot : { ...snapshot, detail: executable }}
     market={market} limit={limit} setLimit={setLimit} blocked={discipline.data?.blocked?.[0]}
     verifying={discipline.isPending} retryRules={discipline.isError ? () => void discipline.refetch() : undefined} />
     : <ExternalAccount directory={directory} product={product} market={market} stale={walletFailed} />;
@@ -161,7 +165,7 @@ function Workspace(props: Props & { directory: Directory }) {
       <div className="trade-right">
         {signedIn && portfolio && <AccountSwitch directory={directory} wallet={portfolio} busy={busy || checking} />}
         {sideTicket && ticket}
-        {!options && <OrderBook market={market} detail={detail} choose={canPick ? price => {
+        {!options && <OrderBook market={market} detail={executable} queue={matching?.queue} adjusted={executable !== detail} choose={canPick ? price => {
           pickChart(price, "limit");
           focusTicket();
         } : undefined} />}

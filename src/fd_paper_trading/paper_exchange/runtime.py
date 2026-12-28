@@ -33,6 +33,9 @@ class Cycle:
     at: int | None = None
     last_ok: int | None = None
     duration_ms: int = 0
+    max_duration_ms: int = 0
+    max_start_gap_ms: int = 0
+    overruns: int = 0
     processed: int | None = None
     runs: int = 0
     failures: int = 0
@@ -82,6 +85,7 @@ class Runtime:
         self.scheduler = None
         self.started = None
         self._active = set()
+        self._last_start = {}
         self._leased = set()
         self._retiring = None
         self._connection = None
@@ -170,6 +174,7 @@ class Runtime:
             if self.state.public_quotes:
                 await self.state.exchange_tape.start(self.app)
             self.started = self.state.exchange_clock()
+            self._last_start.clear()
             self.scheduler = AsyncIOScheduler(timezone=UTC)
             self.scheduler.add_listener(self._skip, EVENT_JOB_MAX_INSTANCES | EVENT_JOB_MISSED)
             for name, job in self.cycles.items():
@@ -273,6 +278,10 @@ class Runtime:
         task = asyncio.current_task()
         self._active.add(task)
         start = monotonic()
+        previous = self._last_start.get(name)
+        if previous is not None:
+            job.max_start_gap_ms = max(job.max_start_gap_ms, round((start - previous) * 1000))
+        self._last_start[name] = start
         count, failures = None, 0
         try:
             with self.metrics.operation("job." + name) as span:
@@ -294,7 +303,10 @@ class Runtime:
             self._active.discard(task)
             job.running = False
         job.at = self.state.exchange_clock()
-        job.duration_ms = round((monotonic() - start) * 1000)
+        elapsed = monotonic() - start
+        job.duration_ms = round(elapsed * 1000)
+        job.max_duration_ms = max(job.max_duration_ms, job.duration_ms)
+        job.overruns += int(elapsed >= job.interval)
         job.processed, job.failed = count, failures
         job.runs += 1
         job.failures += failures

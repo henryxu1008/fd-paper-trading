@@ -160,6 +160,7 @@ async def venue(exchange_database_url):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             yield SimpleNamespace(client=client, auth=await user(client), clock=clock, app=app)
     finally:
+        await app.state.order_reads.close()
         await app.state.exchange_lab.close()
         await app.state.db.engine.dispose()
 

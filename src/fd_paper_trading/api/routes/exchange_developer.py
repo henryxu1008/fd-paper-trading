@@ -90,12 +90,12 @@ async def order_detail(exchange: Read, order_id: Annotated[str, Path(min_length=
 
 # Only these three commands are exposed. The shared command adapters retain
 # strict schemas, validation, quote age, request identity and telemetry.
-@router.post("/orders")
+@router.post("/orders", dependencies=[Depends(trading.trade_slot)])
 async def place_order(
     request: Request, exchange: Trade,
     payload: Annotated[trading.Spot | trading.Futures | trading.Options, Field(discriminator="product")],
 ) -> dict:
-    receipt = await trading.place(request, payload, exchange)
+    receipt = await trading.submit_local_order(request, payload, exchange)
     # The web receipt for a plain partial limit identifies its first fill.
     # Expose the cancellable order consistently without rewriting the ledger.
     parent_id = (receipt["execution"] or {}).get("parent_id")
@@ -104,11 +104,11 @@ async def place_order(
     return receipt
 
 
-@router.post("/orders/{order_id}/cancel")
+@router.post("/orders/{order_id}/cancel", dependencies=[Depends(trading.trade_slot)])
 async def cancel_order(order_id: UUID, payload: trading.Command, exchange: Trade) -> dict:
-    return await trading.cancel(order_id, payload, exchange)
+    return await orders_for(exchange, "local").cancel(order_id, request_id=payload.request_id)
 
 
 @router.post("/orders/{order_id}/close")
 async def close_order(order_id: UUID, payload: trading.Close, exchange: Trade) -> dict:
-    return await trading.close(order_id, payload, exchange)
+    return await trading.close_local_order(order_id, payload, exchange)

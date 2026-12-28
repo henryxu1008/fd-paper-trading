@@ -4,12 +4,23 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..errors import APIError
 from .models import Entry
 
 
 async def lookup(session: AsyncSession, owner: UUID, request_id: UUID) -> Entry | None:
     # Never synchronize a wallet, settle a position, or create an account on a lookup.
     return await session.scalar(select(Entry).where(Entry.user_id == owner, Entry.request_id == request_id))
+
+
+def status(owner: UUID, request_id: UUID, entry: Entry | None) -> dict:
+    return dict(owner_id=owner, request_id=request_id,
+                result=receipt(entry, replayed=True) if entry else None)
+
+
+def verify_intent(entry: Entry, intent: dict) -> None:
+    if entry.intent != intent:
+        raise APIError("idempotency_conflict", "Request ID already belongs to another action", 409)
 
 
 def receipt(entry: Entry, *, replayed: bool) -> dict:

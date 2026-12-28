@@ -34,7 +34,7 @@ def capacity(monkeypatch):
 def measurements(capacity):
     return dict(
         active=4, duration_seconds=6,
-        http=dict(peak_clients=4, peak_server_order_requests=4, errors=0,
+        http=dict(deferred_batches=1, retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
                   phases={name: {"count": 8} for name in capacity.ORDER_PHASES},
                   latency={k: {"count": 4 if k == "cancel" else 8}
                            for k in ("place", "lookup", "replay", "cancel", "portfolio")}),
@@ -47,6 +47,7 @@ def measurements(capacity):
 @pytest.mark.parametrize(("path", "bad"), [
     ("active", 3), ("duration_seconds", 5.9), ("http.peak_clients", 3),
     ("http.peak_server_order_requests", 2), ("http.errors", 1),
+    ("http.deferred_batches", 5), ("http.deferred_batches", -1), ("http.retry_batches", 0), ("http.confirmed_retries", 9),
     ("http.latency.cancel.count", 3), ("http.latency.replay.count", 7),
     ("market.subscriptions", 7), ("market.min_frames", 1), ("market.min_updates", 0), ("market.max_stall_ms", 15000),
     ("ledger.wallets", 7), ("ledger.command_effects", 13), ("ledger.duplicates", 1),
@@ -62,6 +63,57 @@ def test_partial_or_invalid_measurements_are_not_baselines(capacity, measurement
     target[field] = bad
     with pytest.raises(RuntimeError):
         capacity.validate(profile, measurements)
+
+
+@pytest.mark.parametrize("role", ["primary", "replica", "old-replica"])
+async def test_http_pool_retires_idle_connections_before_server_close(capacity, role, monkeypatch):
+    import asyncio
+    from time import monotonic
+
+    import aiohttp
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from fd_paper_trading.api.replica import HTTP_IDLE_SECONDS
+
+    # Hold two different sockets open and let both look connected until
+    # the next request crosses the server's idle deadline. No wall sleeps.
+    server_idle = capacity.PRIMARY_IDLE_SECONDS if role == "primary" else HTTP_IDLE_SECONDS
+    shift = 0
+    monkeypatch.setattr(aiohttp.connector, "monotonic", lambda: monotonic() + shift)
+    warm = set()
+    paired = asyncio.Event()
+    stale = []
+
+    async def receipt(request):
+        if not shift:
+            warm.add(request.transport)
+            if len(warm) == 2:
+                paired.set()
+            await paired.wait()
+        elif request.transport in warm:
+            stale.append(request.transport)
+            request.transport.close()
+        return web.Response(text="ok")
+
+    app = web.Application()
+    app.router.add_get("/", receipt)
+    pool = (aiohttp.TCPConnector(limit=0, keepalive_timeout=45) if role == "old-replica"
+            else capacity.http_pool(server_idle))
+    async with asyncio.timeout(10), TestServer(app) as server, aiohttp.ClientSession(connector=pool) as client:
+        async def read():
+            async with client.get(server.make_url("/")) as response:
+                assert await response.text() == "ok"
+
+        await asyncio.gather(read(), read())
+        shift = server_idle
+        if role == "old-replica":
+            with pytest.raises((aiohttp.ServerDisconnectedError, aiohttp.ClientOSError)):
+                await read()
+            assert set(stale) == warm
+        else:
+            await read()
+            assert len(warm) == 2 and not stale
 
 
 def test_budget_and_percentiles(capacity):
@@ -141,7 +193,7 @@ def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, measurem
     measurements["market"].update(subscriptions=500, min_frames=1700, min_updates=850)
     measurements["ledger"].update(wallets=1000, command_effects=9000)
     http = measurements["http"]
-    http.update(peak_clients=100, peak_server_order_requests=100)
+    http.update(retry_batches=600, confirmed_retries=6000, peak_clients=100, peak_server_order_requests=100)
     for stage in http["phases"].values():
         stage["count"] = 6000
     http["latency"]["place"].update(p50_ms=300, p95_ms=740, p99_ms=1112)
@@ -190,7 +242,9 @@ def test_subscribe_validates_owner_delta_and_inflight_sql(capacity):
 
 def test_mixed_requires_scheduler_private_deltas_and_verified_wallets(capacity, measurements):
     profile = capacity.Profile(8, 4, 8, 2, 3, private=4, extra_tabs=1)
-    mixed = dict(private_streams=5, owners=4, deltas=12, private_frames=30, scheduler=True,
+    jobs = ["settlement", "accounting", "queue_retention", "webhooks", "supervision"]
+    health = {n: dict(runs=3, failures=0, max_duration_ms=5, max_start_gap_ms=2001, overruns=0) for n in jobs}
+    mixed = dict(skipped_runs=dict.fromkeys(jobs, 0), cycle_health=health, private_streams=5, owners=4, deltas=12, private_frames=30, scheduler=True,
                  retention_runs=3, job_failures=0, accounting_runs=3, reconciled=8, drain_ms=500, failures=0, seeded_unread=10000)
     measurements.update(mixed=mixed, late_rounds=0)
     measurements["sql"].update(inbox_queries=6, wallet_lock_queries={"count": 12})
@@ -202,6 +256,12 @@ def test_mixed_requires_scheduler_private_deltas_and_verified_wallets(capacity, 
                        ("reconciled", 7), ("drain_ms", 60001), ("scheduler", False), ("seeded_unread", 10), ("accounting_runs", 1)):
         with pytest.raises(RuntimeError):
             capacity.validate(profile, dict(measurements, mixed={**mixed, key: value}))
+    for bad in (dict(skipped_runs={}), dict(skipped_runs={**mixed["skipped_runs"], "settlement": -1}),
+                dict(cycle_health={**health, "settlement": dict(health["settlement"], failures=1)}),
+                dict(cycle_health={**health, "settlement": dict(health["settlement"], max_duration_ms=float("inf"))}),
+                dict(cycle_health={**health, "webhooks": dict(health["webhooks"], overruns=4)})):
+        with pytest.raises(RuntimeError, match="scheduler"):
+            capacity.validate(profile, dict(measurements, mixed={**mixed, **bad}))
     measurements["sql"]["inbox_queries"] = 30
     with pytest.raises(RuntimeError):
         capacity.validate(profile, measurements)
@@ -237,6 +297,21 @@ def test_online_count_excludes_duplicate_and_unauthenticated_users(capacity):
     first = SimpleNamespace(uid=uuid4(), headers={"Authorization": "fixture"})
     second = SimpleNamespace(uid=uuid4(), headers={})
     assert capacity.authenticated_users([first, first, second]) == 1
+
+
+def test_contention_is_compared_only_with_the_matching_scenario(capacity, measurements):
+    http = measurements["http"]
+    http["phases"]["order.admission"]["p95_ms"] = 1800
+    http["latency"]["replay"]["p95_ms"] = 500
+    measurements["mixed"] = {"skipped_runs": {"settlement": 10, "accounting": 15}}
+    assert capacity.contention("scale", measurements)["improved"] == {
+        "admission_p95_ms": True, "replay_p95_ms": True, "skipped": False}
+    assert capacity.contention("endurance", measurements)["improved"] == {
+        "admission_p95_ms": False, "replay_p95_ms": True, "skipped": True}
+    for invalid in (0, float("inf"), float("nan")):
+        http["latency"]["replay"]["p95_ms"] = invalid
+        with pytest.raises(RuntimeError, match="contention"):
+            capacity.contention("soak", measurements)
 
 
 def test_target_is_distinct_from_measured_capacity(capacity):

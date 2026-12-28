@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from fd_paper_trading.api.replica import create_replica
@@ -101,6 +101,37 @@ async def test_replica_only_exposes_authenticated_receipts_and_read_only_snapsho
                     assert event["code"] == 4401
                     break
             assert (await client.get(path, headers=v.auth)).status_code == 401
+
+
+async def test_receipt_batch_joins_each_owner_and_live_session_in_one_snapshot(venue):
+    v = venue
+    other = await user(v.client)
+    key = order()
+    mine = await submit(v, key)
+    theirs = await submit(v, dict(key, quantity="0.002"), auth=other)
+    uid = UUID((await wallet(v, other))["user"]["id"])
+    path = BASE + "/commands/" + key["request_id"]
+    async with sibling(v) as (reader, client):
+        statements = []
+        engine = reader.state.db.engine.sync_engine
+
+        def count(conn, cursor, statement, parameters, context, executemany):
+            if "exchange_entries" in statement:
+                statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", count)
+        try:
+            results = await asyncio.gather(*(client.get(path, headers=h) for h in (v.auth, other) * 5))
+            assert [r.json()["result"] for r in results] == [dict(x, replayed=True) for x in (mine, theirs)] * 5
+            assert 0 < len(statements) < len(results)
+            assert all("exchange_sessions" in q and "FOR UPDATE" not in q for q in statements)
+            async with v.app.state.db.session_factory.begin() as db:
+                await db.execute(delete(Login).where(Login.user_id == uid))
+            ok, denied = await asyncio.gather(client.get(path, headers=v.auth), client.get(path, headers=other))
+            assert ok.json()["result"] == dict(mine, replayed=True)
+            assert denied.status_code == 401
+        finally:
+            event.remove(engine, "before_cursor_execute", count)
 
 
 async def test_replica_streams_record_hourly_equity_only_for_connected_owners(venue):

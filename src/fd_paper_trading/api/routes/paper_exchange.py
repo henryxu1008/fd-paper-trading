@@ -1,7 +1,7 @@
 """Loopback-only paper venue. Public quotes, authenticated account operations."""
 
 import asyncio
-from contextlib import AsyncExitStack
+import re
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -13,12 +13,12 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...auth.dependencies import get_current_user, get_session, jwt_identity, resolve_user
+from ...auth.dependencies import _bearer_token, get_current_user, get_session, invalid_credentials, jwt_identity, resolve_user
 from ...paper_exchange import access, command_receipts, inbox
 from ...paper_exchange.catalogue import TIMEFRAMES
 from ...paper_exchange.execution import orders_for
 from ...paper_exchange.leaders import EXAMPLES, leaderboard
-from ...paper_exchange.models import Following
+from ...paper_exchange.models import Entry, Following
 from ...paper_exchange.portfolio import export_csv, history, observed_portfolio, performance
 from ...paper_exchange.replication import shared_stream
 from ...paper_exchange.rules import PREMIUM_RATES, number
@@ -279,7 +279,15 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
             await socket.close(code=1013)
             return
         async with asyncio.timeout(5):
-            await socket.send_text(message)
+            try:
+                await socket.send_text(message)
+            except RuntimeError as exc:
+                # Uvicorn SansIO can write after uvloop queued a disconnect.
+                # Only translate that transport failure, never ASGI state errors.
+                if not re.fullmatch(r"unable to perform operation on <TCPTransport closed=True "
+                                    r"reading=False 0x[0-9a-fA-F]+>; the handler is closed", str(exc)):
+                    raise
+                raise WebSocketDisconnect(code=1006) from exc
         if owner and getattr(state, "exchange_replica", False) and (bus := getattr(state, "replication", None)):
             bus.delivered(owner)
         # A buffered send can succeed after a tab has gone away. Consume
@@ -319,15 +327,26 @@ async def change_follow(
     return {"id": leader, "enabled": choice.enabled}
 
 
-@router.get("/commands/{request_id}", dependencies=[Depends(private)])
+def _require_primary(state):
+    runtime = state.exchange_runtime
+    if runtime.retired or (runtime.scheduler and not runtime.leader):
+        raise APIError("unavailable", "Scheduler unavailable", 503)
+
+
+async def trade_slot(request: Request):
+    async with request.app.state.workspace_limits.trading():
+        _require_primary(request.app.state)
+        yield
+
+
+@router.get("/commands/{request_id}", dependencies=[Depends(private), Depends(trade_slot)])
 async def command_status(request_id: UUID, owner: Owner, db: DB) -> dict:
     """Absence is inconclusive. An in-flight command may still commit after this read."""
     entry = await command_receipts.lookup(db, owner.id, request_id)
-    return dict(owner_id=owner.id, request_id=request_id,
-                result=command_receipts.receipt(entry, replayed=True) if entry else None)
+    return command_receipts.status(owner.id, request_id, entry)
 
 
-@router.get("/portfolio")
+@router.get("/portfolio", dependencies=[Depends(trade_slot)])
 async def wallet(
     response: Response, exchange: Exchange = Depends(_exchange), user: User = Depends(get_current_user),
 ) -> dict:
@@ -422,57 +441,85 @@ async def change_assets(
     return await exchange.execute(payload.request_id, {"action": "asset", **fields})
 
 
-async def _admit_order(request: Request):
-    state = request.app.state
-    # Take no session, quota, price or wallet lock while waiting. The normal
-    # get_session dependency finishes before the permit is returned.
-    async with AsyncExitStack() as cleanup:
-        with state.telemetry.phase("order.admission"):
-            try:
-                async with asyncio.timeout(30):
-                    await cleanup.enter_async_context(state.workspace_limits.placements)
-            except TimeoutError:
-                raise APIError("busy", "Order capacity temporarily exhausted", 503) from None
-        yield
+def _confirm_session(request, token, identity, expires):
+    if expires <= access.now() or jwt_identity(token, request.app.state.exchange_instance) != identity:
+        raise invalid_credentials()
+    request.state.exchange_session_id = identity[1]
 
 
-async def _order_exchange(request: Request, _slot: None = Depends(_admit_order),
-                          session: AsyncSession = Depends(get_session)) -> Exchange:
+async def _order_principal(request, session, token):
     state = request.app.state
-    with state.telemetry.phase("order.auth"):
-        user = await resolve_user(request, session, identity_only=True)
-        runtime = state.exchange_runtime
-        if runtime.retired or (runtime.scheduler and not runtime.leader):
-            raise APIError("unavailable", "Scheduler unavailable", 503)
-        await _limit_orders(request, user)
-    return Exchange(session, user.id, state.exchange_clock, state.exchange_tape, phase=state.telemetry.phase)
+    crowded = state.workspace_limits.placements.borrowed_tokens > 1
+    identity = jwt_identity(token, state.exchange_instance) if crowded else None
+    if identity:
+        result = await access.order_owner(session, state.exchange_instance, *identity)
+        if not result or jwt_identity(token, state.exchange_instance) != identity:
+            raise invalid_credentials()
+        request.state.exchange_session_id = identity[1]
+        return result
+    return (await resolve_user(request, session, identity_only=True)).id, None
 
 
 @router.post("/orders")
-async def place(
-    request: Request,
-    payload: Annotated[Spot | Futures | Options, Field(discriminator="product")],
-    exchange: Exchange = Depends(_order_exchange),
-) -> dict:
+async def place(request: Request, payload: Annotated[Spot | Futures | Options, Field(discriminator="product")]) -> dict:
+    state = request.app.state
+    token = _bearer_token(request)
+    # Only use this identity as a hint. A queued write authenticates afresh.
+    identity = jwt_identity(token, state.exchange_instance)
+    if identity:
+        checked = await state.order_reads.check(*identity, payload.request_id)
+        if checked is not None:
+            _confirm_session(request, token, identity, checked.expires)
+            _require_primary(state)
+            access.check_order_quota(state, identity[0])
+            return await submit_local_order(request, payload, None, previous=checked.entry)
+
+    # Release the permit after commit or rollback, before the network send.
+    async with state.workspace_limits.trading(placement_phase=state.telemetry.phase("order.admission")):
+        async with state.db.session_factory() as session:
+            with state.telemetry.phase("order.auth"):
+                owner, locked = await _order_principal(request, session, token)
+                _require_primary(state)
+                access.check_order_quota(state, owner)
+            exchange = Exchange(session, owner, state.exchange_clock, state.exchange_tape,
+                                phase=state.telemetry.phase, locked=locked)
+            return await submit_local_order(request, payload, exchange)
+
+
+async def submit_local_order(request: Request, payload: Spot | Futures | Options, exchange: Exchange | None,
+                             *, previous: Entry | None = None) -> dict:
+    """Both HTTP adapters provide an independently authenticated, rate-limited owner."""
+    state = request.app.state
     if isinstance(payload, Options) and payload.duration not in PREMIUM_RATES:
         raise APIError("invalid_duration", "Unsupported expiry")
     fields = payload.model_dump(mode="json", exclude={"request_id"}, exclude_none=True)
     if isinstance(payload, Spot):
         fields.setdefault("limit_price", None)  # V1 idempotency payload
-    with request.app.state.telemetry.operation("order.execute"):
-        result = await orders_for(exchange, "local").place(payload.request_id, fields)
+    with state.telemetry.operation("order.execute"):
+        if previous is not None:
+            command_receipts.verify_intent(previous, {**fields, "action": "place"})
+            result = command_receipts.receipt(previous, replayed=True)
+            state.order_reads.recovered += 1
+        else:
+            assert exchange is not None
+            result = await orders_for(exchange, "local").place(payload.request_id, fields)
+            state.order_reads.recent[exchange.user_id, payload.request_id] = True
         if "order_sample" in request.scope:
             request.scope["order_sample"]["replayed"] = result.get("replayed")
         return result
 
 
-@router.post("/orders/{order_id}/cancel", dependencies=[Depends(_limit_orders)])
+@router.post("/orders/{order_id}/cancel", dependencies=[Depends(trade_slot), Depends(_limit_orders)])
 async def cancel(order_id: UUID, payload: Command, exchange: Exchange = Depends(_exchange)) -> dict:
     return await orders_for(exchange, "local").cancel(order_id, request_id=payload.request_id)
 
 
 @router.post("/orders/{order_id}/close", dependencies=[Depends(_limit_orders)])
 async def close(order_id: UUID, payload: Close, exchange: Exchange = Depends(_exchange)) -> dict:
+    return await close_local_order(order_id, payload, exchange)
+
+
+async def close_local_order(order_id: UUID, payload: Close, exchange: Exchange) -> dict:
     return await exchange.execute(payload.request_id, {
         "action": "close", "id": str(order_id), "quoted_at": payload.quoted_at,
         **({"quantity": payload.quantity} if payload.quantity is not None else {}),

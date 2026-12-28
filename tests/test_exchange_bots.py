@@ -208,6 +208,9 @@ async def test_grid_gap_buy_partial_sell_pause_and_restart_conserve_wallet(venue
 async def test_dca_does_not_consume_a_due_period_until_both_clocks_reach_the_close(venue, monkeypatch):
     v = venue
     book = v.app.state.exchange_tape = TestBook()
+    # This fixture publishes every second, including end + 1. Its inherited
+    # two-second synthetic grid would date that receipt before publication.
+    monkeypatch.setattr(book, "tick", 1)
     await command(v, "/bots", symbol="BTCUSDT", quoted_at=NOW, budget="100", fixed="40",
                   bot="dca", interval_bars=1)
     end = v.clock.now = (NOW // STEP + 1) * STEP
@@ -219,6 +222,10 @@ async def test_dca_does_not_consume_a_due_period_until_both_clocks_reach_the_clo
 
     monkeypatch.setattr(book, "frame", delayed)
     sweep = v.app.state.exchange_sweeper.sweep
+    published, event = end + 1, end
+    assert (await sweep())[1] == 0
+    [waiting] = (await wallet(v))["copies"]
+    assert waiting["fills"] == 0 and waiting["next_at"] == end
     for published, event in ((end - 1, end), (end, end - 1), (end + 1, 0), (end + 1, end - 1)):
         v.clock.now = max(end, published)
         assert (await sweep())[1] == 0
@@ -226,8 +233,10 @@ async def test_dca_does_not_consume_a_due_period_until_both_clocks_reach_the_clo
         assert plan["fills"] == 0 and plan["next_at"] == end
     for event in (end, end + 1):
         assert (await sweep())[1] == 0
-        [plan] = (await wallet(v))["copies"]
+        state = await wallet(v)
+        [plan] = state["copies"]
         assert plan["fills"] == 1 and plan["next_at"] == end + STEP
+        assert state["history"]["entries"][0]["time"] == published == v.clock.now
 
 
 async def test_fixed_dca_skips_missed_closes_and_respects_protection_while_paused(venue):

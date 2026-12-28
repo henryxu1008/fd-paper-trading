@@ -99,6 +99,19 @@ body.chart-open { overflow: hidden; }
 .order-book, .recent { padding: 14px; }
 .order-book h3, .recent h3 { font-size: 14px; margin-bottom: 12px; }
 .order-book h3 small { font-size: 12px; font-weight: normal; }
+.personal-queue { font-size: 12px; margin-block: 4px; border-block: 1px solid var(--line); }
+.personal-queue summary { cursor: pointer; color: var(--gold); padding-block: 10px; }
+.personal-queue p, .personal-queue small { color: var(--sub); line-height: 1.45; }
+.personal-queue > div { max-height: 185px; overflow: auto; }
+.personal-queue .queue-entry { margin-block: 5px; }
+.personal-queue a {
+  display: inline-flex; align-items: center; min-height: 32px; max-width: 100%;
+  white-space: normal; text-decoration: underline; text-underline-offset: 3px;
+}
+.workspace .order-book .personal-queue .depth-row {
+  grid-template-columns: minmax(0,1.5fr) repeat(2,minmax(0,1fr));
+  height: auto; overflow-wrap: anywhere;
+}
 .depth-row {
   position: relative;
   display: grid;
@@ -140,6 +153,7 @@ button.depth-row:hover { background: #ffffff14; }
 .pair-scope :is(a, label) { min-height: 32px; }
 .activity a.order-details { display: block; font-size: 12px; width: fit-content; margin-top: 4px; }
 @media (pointer: coarse) {
+  .personal-queue a { min-height: 44px; }
   .workspace .trade-right .order-book button.depth-row { height: 34px; }
   .best-prices button, .pair-scope :is(a, label), .book-header select { min-height: 40px; }
 }

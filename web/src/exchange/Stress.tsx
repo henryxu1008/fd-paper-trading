@@ -7,6 +7,7 @@ import { amount, fmt, signed, tone, utc } from "./format";
 import { categoryLabel, localError, useT } from "./language";
 import type { Category, Portfolio } from "./types";
 import { Protected, Table } from "./Wallet";
+import { PortfolioMargin, type RiskSnapshot } from "./PortfolioMargin";
 import "./stress.css";
 
 interface Scenario {
@@ -17,17 +18,14 @@ interface Scenario {
 interface Exposure {
   symbol: string; category: Category; mark: string; projected: string; fresh: boolean; open: boolean;
   spot: string; long: string; short: string; plans: string; options: string;
+  linear_net?: string; gross?: string; option_notional?: string; stress_reserve?: string;
   shock_pct: string; change: string; warnings: number; breaches: number;
 }
 
-interface Margin {
-  equity: string; maintenance: string; ratio: string; breach: boolean; warning: boolean; exiting: boolean;
-}
-
-interface Report {
+interface Report extends RiskSnapshot {
   time: number; sequence: number; equity: string; projected: string; change: string;
   changes: Record<"spot" | "futures" | "options" | "copy_value", string>;
-  cross: Margin | null; projected_cross: Margin | null; rows: Exposure[];
+  rows: Exposure[];
 }
 
 const valid = (v: string) => /^[+-]?(?:0|[1-9]\d?)(?:\.\d{1,2})?$/.test(v);
@@ -118,10 +116,15 @@ function ExposureTable({ rows, draft, setDraft }: {
       key: row.symbol,
       cells: [
         <div className="stress-name"><b>{row.symbol}</b> <small>{t(...categoryLabel[row.category])}</small>
+          {row.gross && <small>{t("总敞口", "Gross")} {amount(row.gross)} · {t("线性净敞口", "Linear net")} {amount(row.linear_net)}</small>}
+          {Number(row.stress_reserve) > 0 && <small>{t("全仓压力缓冲", "Cross stress buffer")} {amount(row.stress_reserve)}</small>}
           {!!row.breaches && <small className="down">{t("逐仓触线或强平中", "Isolated at liquidation or exiting")} ×{row.breaches}</small>}
           {!!row.warnings && <small className="gold">{t("逐仓风险率达到 80%", "Isolated risk reached 80%")} ×{row.warnings}</small>}
         </div>,
-        amount(row.spot), amount(row.plans), amount(row.long), amount(row.short), amount(row.options),
+        amount(row.spot), amount(row.plans), amount(row.long), amount(row.short),
+        <div className="stress-name">{amount(row.options)}
+          {Number(row.option_notional) > 0 && <small>{t("标的名义金额", "Underlying notional")} {amount(row.option_notional)}</small>}
+        </div>,
         <input aria-label={row.symbol + " " + t("单独涨跌幅 (%)", "Override (%)")} maxLength={6}
           value={draft.overrides[row.symbol] ?? ""} placeholder={draft.shock_pct}
           onChange={e => override(row.symbol, e.target.value)} />,
@@ -177,6 +180,7 @@ function Analysis({ wallet }: { wallet: Portfolio }) {
       query.data && <>
         <Impact data={query.data} />
         <MarginRisk data={query.data} />
+        <PortfolioMargin data={query.data} />
         <ExposureTable rows={query.data.rows} draft={draft} setDraft={setDraft} />
         {query.data.rows.length > 0 && <div className="stress-end">
           <p>{t("标记价与情景价使用各品种的报价币种。金额均为模拟 USDT。", "Marks and scenario prices use the instrument’s quote currency. Values are in practice USDT.")}</p>

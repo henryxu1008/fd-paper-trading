@@ -123,6 +123,8 @@ jobs:
           uv run --locked python scripts/verify-paper-recovery.py --previous-release --adjacent-release --report "$RUNNER_TEMP/exchange-drill.json"
       - name: Check ledger evidence and performance budgets
         run: uv run --locked python scripts/check-exchange-load.py --drill "$RUNNER_TEMP/exchange-drill.json" --report "$RUNNER_TEMP/exchange-release.json"
+      - name: Benchmark matching, depth, portfolio and stress workloads
+        run: uv run --locked python scripts/exchange_kernels.py --report "$RUNNER_TEMP/exchange-kernels.json"
       - name: Verify concurrent orders, subscriptions and per-wallet reconciliation
         run: uv run --locked python scripts/exchange_capacity.py --profile smoke --report "$RUNNER_TEMP/exchange-capacity.json"
       - name: Verify authenticated streams and transactions with scheduling enabled
@@ -140,6 +142,7 @@ jobs:
             ${{ runner.temp }}/exchange-capacity.json
             ${{ runner.temp }}/exchange-mixed.json
             ${{ runner.temp }}/exchange-cluster.json
+            ${{ runner.temp }}/exchange-kernels.json
           if-no-files-found: error
           retention-days: 14
       # Keep the optional framework out of the base suite and verify its sandbox node separately.

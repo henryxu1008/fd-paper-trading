@@ -96,7 +96,8 @@ class CrossReplay:
             return balance
         if any(t.plan.get("exit") == "LIQUIDATED" for t in lots):
             return ZERO
-        if not self.synthetic and any(t.symbol not in self.frames or self.frames[t.symbol].at != ts for t in lots):
+        if not self.synthetic and any(t.symbol not in self.frames or self.frames[t.symbol].at != ts
+                                      or not self.frames[t.symbol].usable(ts) for t in lots):
             # Never spend additional collateral on a gap using an unconfirmed
             # cross mark from a different publication.
             return ZERO

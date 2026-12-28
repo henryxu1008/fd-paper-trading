@@ -603,6 +603,24 @@ describe("local trading experience", () => {
       time_in_force: "GTC", twap_slices: 10, twap_interval: 15,
     });
   });
+  it("uses private remaining depth for the book and FOK preview and separates simulated queue size", async () => {
+    account = { ...wallet, source: quotes.source, matching: { BTCUSDT: {
+      asks: { at: quotes.time, sizes: { "50001.25": "0.999999" } },
+      queue: [{ id: "first", side: "BUY", price: "49000", visible: "0.02", ahead: "0", external: "0.07" }],
+    } } };
+    app();
+    const buy = await screen.findByRole("button", { name: "模拟买入 BTC" });
+    const book = screen.getByText("已扣除本账户用量").closest("section")!;
+    expect(book.querySelector(".ask-levels")).toHaveTextContent("0.000001");
+    fireEvent.click(within(book).getByText("我的排队 · 1"));
+    expect(within(book).getByText("模拟市场排队量 · 0.07 BTC")).toBeVisible();
+    expect(within(book).getByRole("link", { name: /买入/ })).toHaveAttribute("href", "/orders?order_id=first");
+    fireEvent.change(screen.getByRole("combobox", { name: "执行方式" }), { target: { value: "FOK" } });
+    enter("数量 BTC", "0.01");
+    fireEvent.click(buy);
+    expect(screen.getByRole("alert")).toHaveTextContent("不足以全部成交");
+    expect(mock.post).not.toHaveBeenCalled();
+  });
   it("submits market FOK explicitly, hides split controls and shows IOC cancellation", async () => {
     app();
     const buy = await screen.findByRole("button", { name: "模拟买入 BTC" });

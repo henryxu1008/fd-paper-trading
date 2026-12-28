@@ -12,10 +12,34 @@ from .leaders import STEP
 from .models import CopyPlan, PriceAlert, Publication, Trade
 from .rules import ACTIVE
 from .service import Exchange
+from .settlement_due import needs_tick
 from .strategies import origin
+from .tape import SYNTHETIC
 
 log = logging.getLogger(__name__)
 MAX_WORKERS = 4
+
+
+async def _trade_owners(session, tape, now, owners):
+    active = Trade.status.in_(ACTIVE)
+    if tape is not SYNTHETIC:
+        owners.update(await session.scalars(select(Trade.user_id).where(active).distinct()))
+        return
+    now -= now % tape.tick
+    query = select(Trade.user_id, Trade.product, Trade.status, Trade.limit_price, Trade.symbol,
+                   Trade.side, Trade.plan, Trade.checked_at).where(active)
+    result = await session.stream(query.execution_options(yield_per=256))
+    try:
+        async for rows in result.partitions(256):
+            for trade in rows:
+                if trade.user_id not in owners and needs_tick(trade, now):
+                    owners.add(trade.user_id)
+            # Cooperate with the writer even when the driver has buffered
+            # multiple partitions. A candidate is always read again under lock.
+            if len(rows) == 256:
+                await asyncio.sleep(0)
+    finally:
+        await result.close()
 
 
 async def _dispatch(owners, settle):
@@ -89,8 +113,8 @@ class ExchangeSweeper:
             for user_id, copies_user in await session.execute(due):
                 (followers if copies_user else copying).add(user_id)
             watching = set(await session.scalars(select(PriceAlert.user_id).distinct()))
-            owners = watching.union(copying, await session.scalars(
-                select(Trade.user_id).where(Trade.status.in_(ACTIVE)).distinct()))
+            owners = watching.union(copying)
+            await _trade_owners(session, self.app.state.exchange_tape, now, owners)
         return owners, watching, copying, followers
 
     async def sweep(self) -> tuple[int, int]:

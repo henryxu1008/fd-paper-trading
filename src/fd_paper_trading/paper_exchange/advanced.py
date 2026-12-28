@@ -8,8 +8,9 @@ from decimal import Decimal
 
 from ..errors import APIError
 from .catalogue import PAIRS, QUANTITY_STEP, TICK
-from .matching import depth_usage, walk
+from .matching import walk
 from .models import Trade, Wallet
+from .order_book import available_levels, depth_usage
 from .rules import ZERO, number
 from .tape import Frame
 
@@ -35,12 +36,11 @@ def _ahead(orders, trade, frame, wallet):
     if peer:
         # One simulated external queue per price. Internal FIFO is enforced separately.
         return peer.plan["queue_ahead"]
-    side = "bid" if trade.side == "BUY" else "ask"
-    _, sizes = depth_usage(wallet, frame, side == "ask")
-    for level in frame.book[side + "s"]:
-        if Decimal(level["price"]) == trade.limit_price:
-            consumed = sizes.get(level["price"], "0")
-            return number(max(ZERO, Decimal(str(level["quantity"])) - Decimal(consumed)))
+    asks = trade.side == "SELL"
+    _, sizes = depth_usage(wallet, frame, asks)
+    for price, remaining, _, _ in available_levels(frame, asks, sizes):
+        if price == trade.limit_price:
+            return number(remaining)
     return "0"
 
 
@@ -132,18 +132,3 @@ def after_fill(trade: Trade, filled: Decimal, remaining: Decimal, ts: int, seque
         visible = min(remaining, Decimal(plan["display_quantity"]))
         plan = {**plan, "priority_at": ts, "queued_at_sequence": sequence}
     trade.plan = {**plan, "visible_quantity": number(visible)}
-
-
-def priority(trade: Trade, ts: int, reason: str):
-    """Protect risk events, then rank resting spot limits by side, price and FIFO."""
-    plan = trade.plan or {}
-    group, price = 0, ZERO
-    at = plan.get("priority_at", trade.created_at)
-    if trade.product == "spot" and trade.limit_price and reason != "OCO_STOP":
-        group = 1 if trade.side == "SELL" else 2
-        price = trade.limit_price if trade.side == "SELL" else -trade.limit_price
-        # Enqueue a new TWAP tip when it becomes visible, not at the time
-        # its parent was created. Persist the same time in release().
-        if plan.get("twap_slices") and not Decimal(plan["visible_quantity"]):
-            at = ts
-    return group, price, at, plan.get("queued_at_sequence", 0)

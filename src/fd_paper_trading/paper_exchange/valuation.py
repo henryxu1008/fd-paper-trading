@@ -85,7 +85,7 @@ class Valuation:
 
 def evaluate(book: Snapshot, shocks: dict[str, Decimal] | None = None) -> Valuation:
     """Percentage shocks change marks only. No execution, settlement or plan signals."""
-    marks = {symbol: frame.mark for symbol, frame in book.frames.items()}
+    marks = {symbol: frame.checked_mark() for symbol, frame in book.frames.items()}
     if shocks:
         for symbol, pct in shocks.items():
             # Preserve sub-tick hypothetical moves within the contract precision.

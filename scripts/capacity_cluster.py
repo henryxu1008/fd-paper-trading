@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from fd_paper_trading import venue_loop
 
-from capacity_workload import API, require
+from capacity_workload import API, http_pool, require
 from exchange_resilience import TICK, VENUE
 
 LANES = 4
@@ -82,13 +82,13 @@ async def _restart(children, clients):
 
 @asynccontextmanager
 async def cluster(state, profile, epoch, consumers):
-    from fd_paper_trading.api.replica import serve_replicas
+    from fd_paper_trading.api.replica import HTTP_IDLE_SECONDS, serve_replicas
 
     async with AsyncExitStack() as stack:
         children = await stack.enter_async_context(serve_replicas(state, [0] * profile.replicas, clock=(TICK, epoch)))
         clients = [await stack.enter_async_context(aiohttp.ClientSession(
             base_url=f"http://127.0.0.1:{port}", trust_env=False,
-            connector=aiohttp.TCPConnector(limit=0, keepalive_timeout=45),
+            connector=http_pool(HTTP_IDLE_SECONDS),
             timeout=aiohttp.ClientTimeout(total=30))) for port in children]
         restart = await _restart(children, clients)
         pids = {p.pid for p in children.values()}

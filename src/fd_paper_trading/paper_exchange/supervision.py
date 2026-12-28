@@ -54,14 +54,14 @@ async def heartbeat(connection, lease, healthy):
     """, lease, healthy)
 
 
-async def record_attempt(db, worker, failed):
+async def record_attempt(db, worker, failed, *, processed=1):
     # A separate row per worker avoids a shared write hotspot in repeatable
     # read. Both the retry and the final acknowledgement use this transaction.
     await db.execute(text("""
         INSERT INTO exchange_work.audit_totals AS t (worker, processed, failed)
-        VALUES (:worker, 1, :failed) ON CONFLICT (worker) DO UPDATE
-        SET processed=t.processed+1, failed=t.failed+EXCLUDED.failed, updated_at=clock_timestamp()
-    """), {"worker": worker, "failed": int(failed)})
+        VALUES (:worker, :processed, :failed) ON CONFLICT (worker) DO UPDATE
+        SET processed=t.processed+EXCLUDED.processed, failed=t.failed+EXCLUDED.failed, updated_at=clock_timestamp()
+    """), {"worker": worker, "processed": processed, "failed": int(failed)})
 
 
 async def worker_pulse(state, worker, processed, failed, sample):
@@ -134,7 +134,15 @@ async def maintain(state):
     return removed
 
 
+async def prepare_schedule_scan(db):
+    # Queue churn can inflate planner estimates until the next ANALYZE.
+    # JIT compilation alone can exhaust a producer or observer's budget.
+    # Never change the session default when returning this pooled connection.
+    await db.execute(text("SET LOCAL jit = off"))
+
+
 async def summary(db, *, include_leader=False):
+    await prepare_schedule_scan(db)
     row = (await db.execute(text("SELECT * FROM exchange_work.service_health"))).mappings().one()
     alerts = []
     if not row.elected or not row.api_ok or row.api_age is None or not 0 <= row.api_age <= TIMEOUT:

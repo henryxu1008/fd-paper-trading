@@ -175,6 +175,16 @@ describe("paper margin controls and estimates", () => {
     expect(screen.getByText("估值待更新")).toBeVisible();
   });
 
+  it("distinguishes a portfolio cash shortfall from a liquidation warning", () => {
+    const current = { ...risk, cross_ratio: "30", spendable: "0", portfolio_margin: "547.5",
+      stress_pct: "5", stress_reserve: "497.5", stress_deficit: "3" };
+    render(<RiskMonitor risk={current} stale={false} />);
+    expect(screen.getByText("组合保证金不足")).toBeVisible();
+    expect(screen.getByText("547.5")).toBeVisible();
+    expect(screen.getByText(/全仓压力缓冲/)).toHaveTextContent("±5%");
+    expect(screen.queryByText("强平风险预警")).toBeNull();
+  });
+
   it("uses the recorded maintenance, mode and paid rate in the ledger", () => {
     render(<EntryDetail onClose={vi.fn()} entry={{
       sequence: 5, time: snapshot.time, kind: "FUNDING", amount: "0", balance: "9500", symbol: btc.symbol,
