@@ -1,5 +1,8 @@
 import { useEffect, useRef } from "react";
 import { IconX } from "@tabler/icons-react";
+import { Link } from "react-router-dom";
+import { diagnosticText } from "./locales/diagnostics";
+import { platformText } from "./locales/strategyPlatform";
 import { amount, pairName, tone, utc } from "./format";
 import { useExchange } from "./data";
 import { percent } from "./ContractRisk";
@@ -108,7 +111,17 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
       </details>}
       {(e.id || e.copy_id || e.request_id) && <dl className="ledger-ids">
         {e.id && <><dt>{t("订单编号", "Order ID")}</dt><dd>{e.id}</dd></>}
-        {e.copy_id && <><dt>{t("跟单编号", "Plan ID")}</dt><dd>{e.copy_id}</dd></>}
+        {e.copy_id && (e.origin === "strategy" ? <>
+          <dt>{platformText(t)("strategyId")}</dt><dd><Link className="gold"
+            to={"/strategies?tab=versions&plan=" + encodeURIComponent(e.copy_id)}>{e.copy_id}</Link></dd>
+          {e.strategy_release && e.strategy_version != null && <>
+            <dt>{diagnosticText(t)("release")}</dt><dd>v{e.strategy_version} · {e.strategy_release}</dd>
+          </>}
+          {!!e.portfolio_ids?.length && <>
+            <dt>{platformText(t)("batch")}</dt><dd>{e.portfolio_ids.map(id =>
+              <div key={id}><Link className="gold" to={"/strategies?tab=versions&plan=" + encodeURIComponent(id)}>{id}</Link></div>)}</dd>
+          </>}
+        </> : <><dt>{t("跟单编号", "Plan ID")}</dt><dd>{e.copy_id}</dd></>)}
         {e.parent_id && <><dt>{t("原委托", "Original order")}</dt><dd>{e.parent_id}</dd></>}
         {e.request_id && <><dt>{t("请求编号", "Request ID")}</dt><dd>{e.request_id}</dd></>}</dl>}
     </div>

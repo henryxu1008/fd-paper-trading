@@ -646,6 +646,8 @@ class Exchange:
                 entry = await Copier(self, wallet, now).start(intent)
             elif intent["action"] == "copy_control":
                 entry = await Copier(self, wallet, now).control(intent)
+            elif intent["action"] == "strategy_portfolio":
+                entry = await Copier(self, wallet, now).portfolio(intent)
             elif intent["action"] == "reward":
                 from .community import claim
 

@@ -54,6 +54,7 @@ export function useExchange() {
 async function send(request_id: string, action: Action) {
   const url = action.action === "asset" ? "/assets" :
     action.action === "strategy_start" ? "/strategies" :
+    action.action === "strategy_portfolio" ? "/strategies/portfolio" :
     action.action === "bot_start" ? "/bots" :
     action.action === "strategy_publish" ? "/strategies/" + encodeURIComponent(action.id) + "/publish" :
     action.action === "strategy_unpublish" ? "/strategies/" + encodeURIComponent(action.id) + "/unpublish" :
@@ -135,7 +136,9 @@ function useStream(key: MarketKey, token: string | null,
         if (event.code === 4401) {
           void cache.invalidateQueries({ queryKey: walletKey });
         } else if (event.code !== 4400) {
-          retry = window.setTimeout(connect, backoffDelay(attempts++));
+          // Over-quota tabs retain HTTP polling. Give closed tabs time to
+          // release a stream instead of retrying the subscription in a loop.
+          retry = window.setTimeout(connect, event.code === 4429 ? 30000 : backoffDelay(attempts++));
         }
       };
     };
@@ -246,6 +249,9 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     if (sequence) setConfirmedSequence(n => Math.max(n, sequence));
     release(row);
     if (row.kind === "place" && result) setPlaced(result);
+    if (row.kind === "strategy_portfolio" || row.kind === "copy_control") {
+      void client.invalidateQueries({ queryKey: ["exchange", "versions", row.owner] });
+    }
     if (!result) {
       setNotice({ text: t("已解除待核对状态，请留意后续流水。", "Pending check cleared. Monitor your ledger."), error: false });
     } else {

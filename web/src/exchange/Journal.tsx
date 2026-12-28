@@ -5,7 +5,7 @@ import { IconChevronLeft, IconChevronRight, IconDownload, IconEdit, IconRestore 
 import { isAxiosError } from "axios";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
-import { downloadBlob } from "./CsvButton";
+import { downloadBlob, exportError } from "./CsvButton";
 import { useExchange } from "./data";
 import { fmt, pairName, utc } from "./format";
 import { emotions, JournalDialog, validJournalTag, type Change, type Emotion, type JournalItem } from "./JournalEntry";
@@ -58,7 +58,7 @@ function FiltersPanel({ initial, apply, canExport }: {
       });
       if (token === useAuth.getState().token) downloadBlob(csv.data, "journal.csv");
     } catch (err) {
-      setError(isAxiosError(err) && err.response?.status === 422 ? w("limit") : t("导出失败", "Export failed"));
+      setError(isAxiosError(err) && err.response?.status === 422 ? w("limit") : exportError(err, t));
     } finally { setDownloading(false); }
   }
   return <form className="panel report-controls" onSubmit={submit} autoComplete="off">

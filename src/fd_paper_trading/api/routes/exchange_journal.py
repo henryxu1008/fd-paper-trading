@@ -11,6 +11,7 @@ from ...paper_exchange import journal
 from ...paper_exchange.service import Exchange, resolve_pair
 from .exchange_review import _download
 from .exchange_security import private, session_owner
+from .exchange_workspace import export_slot
 from .paper_exchange import _Symbol, _exchange
 
 router = APIRouter(prefix="/exchange/journal", tags=["practice journal"],
@@ -87,7 +88,7 @@ async def search(filters: Filters, exchange: Venue) -> dict:
     return await journal.search(exchange, filters)
 
 
-@router.post("/export")
+@router.post("/export", dependencies=[Depends(export_slot)])
 async def download(filters: Filters, exchange: Venue) -> Response:
     return Response(await journal.export_csv(exchange, filters), media_type="text/csv", headers=_download("journal"))
 

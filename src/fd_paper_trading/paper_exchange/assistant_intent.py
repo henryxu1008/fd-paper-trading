@@ -156,8 +156,8 @@ async def _classify(model, text):
 
 
 class Assistant(BoundedJobs):
-    def __init__(self, telemetry):
-        super().__init__("assistant", telemetry, capacity=2, rate=1, burst=10)
+    def __init__(self, telemetry, *, pool=None):
+        super().__init__("assistant", telemetry, pool=pool, capacity=2, rate=1, burst=10)
         model = os.environ.get("PAPER_ASSISTANT_MODEL", "")
         self.model = model if re.fullmatch(r"[\w.-]+(?::[\w.-]+)?", model) and "cloud" not in model.lower() else None
 

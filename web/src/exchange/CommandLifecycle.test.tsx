@@ -23,7 +23,7 @@ const account: Portfolio = { ...wallet, sequence: 4, active: [{
 const owner = account.user.id;
 const { showModal, close } = HTMLDialogElement.prototype;
 let client: QueryClient;
-let socket: { onmessage?: (event: { data: string }) => void };
+let socket: { onmessage?: (event: { data: string }) => void; onclose?: (event: { code: number }) => void };
 
 function Form({ initial }: { initial: PositionAction | "deposit" }) {
   const { portfolio, snapshot, busy, stale, streaming } = useExchange();
@@ -75,6 +75,24 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   Object.assign(HTMLDialogElement.prototype, { showModal, close });
+});
+
+it("continues polling after a private stream quota refusal without a reconnect loop", async () => {
+  vi.useFakeTimers();
+  try {
+    mount(<Form initial="close" />);
+    const first = socket;
+    act(() => first.onclose!({ code: 4429 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+    expect(socket).toBe(first);
+    expect(api.get.mock.calls.filter(([path]) => path.endsWith("/portfolio")).length).toBeGreaterThan(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(socket).not.toBe(first);
+    expect(api.post).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
 });
 
 it.each(["deposit", "close", "margin"] as const)("retires a %s form after a lost response", async initial => {

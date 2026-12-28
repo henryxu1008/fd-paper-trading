@@ -19,6 +19,7 @@ import type { Market, Portfolio, StrategySpec, Template } from "./types";
 import "./leaders.css";
 import "./strategies.css";
 import { StrategyVersions, type CandidateEditor } from "./StrategyVersions";
+import { StrategyPortfolio } from "./StrategyPortfolio";
 import { automationText } from "./locales/automation";
 
 interface Result {
@@ -251,7 +252,10 @@ function Center({ wallet }: { wallet: Portfolio }) {
             {t("分享策略", "Share strategy")} · {p.alias}<IconArrowUpRight size={16} />
           </Link>)}
       </div>}
-      {plans.length ? <CopyPlans plans={plans} /> : <div className="empty panel">
+      {plans.length ? <>
+        <StrategyPortfolio key={wallet.reset_at} plans={plans} sequence={wallet.sequence} />
+        <CopyPlans plans={plans} />
+      </> : <div className="empty panel">
         <p>{t("还没有运行中的策略。", "You have no active strategies.")}</p>
         <button className="primary" onClick={() => setParams({})}>{t("策略回测", "Backtest")}</button>
       </div>}

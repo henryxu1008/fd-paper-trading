@@ -54,6 +54,25 @@ class Publish(Command):
     share_performance: StrictBool = False
 
 
+class SelectedPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    release: UUID
+    last_bar: StrictInt = Field(ge=0)
+
+
+class PortfolioControl(Command):
+    operation: Literal["pause", "resume"]
+    expected_sequence: StrictInt = Field(ge=1)
+    plans: list[SelectedPlan] = Field(min_length=1, max_length=strategies.MAX_FUNDED_PLANS)
+
+
+@router.post("/strategies/portfolio", dependencies=_Writes)
+async def portfolio_control(payload: PortfolioControl, owner: Owner, exchange: Venue) -> dict:
+    fields = payload.model_dump(mode="json", exclude={"request_id"})
+    return await exchange.execute(payload.request_id, {"action": "strategy_portfolio", **fields})
+
+
 @router.get("/strategies")
 async def templates(exchange: Venue) -> dict:
     return strategies.catalog()
@@ -133,6 +152,15 @@ class Sample(BaseModel):
 @router.get("/strategies/archive")
 async def archived_strategies(owner: Owner, exchange: Venue, before: UUID | None = None) -> dict:
     return await versions.archive(exchange, before)
+
+
+@router.get("/strategies/{plan_id}/performance")
+async def performance(request: Request, plan_id: UUID, owner: Owner, exchange: Venue,
+                      before: int | None = Query(None, ge=1, le=2**63 - 1),
+                      as_of: int | None = Query(None, ge=0, le=2**63 - 1)) -> dict:
+    # A single page aggregates the full release history at a fixed watermark.
+    with request.app.state.workspace_limits.compute.claim(owner.id):
+        return await versions.performance(exchange, plan_id, before, as_of)
 
 
 @router.get("/strategies/{plan_id}/versions")

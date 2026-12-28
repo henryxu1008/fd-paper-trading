@@ -22,6 +22,8 @@ from .social_models import Item, Profile
 from .strategy_parameters import PARAM_LIMITS, SCAN_LIMIT, SYMBOLS, validate
 from .tape import Tape
 
+MAX_FUNDED_PLANS = 10
+
 
 def catalog() -> dict:
     return {

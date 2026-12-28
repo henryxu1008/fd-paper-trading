@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from starlette.datastructures import State
 
-from ..execution.service import RateLimiter
+from ..rate_limit import RateLimiter
 from ..paper_exchange.accounting import Accounting
 from ..paper_exchange.feed import ExchangeFeed
 from ..paper_exchange.laboratory import Laboratory
@@ -15,13 +15,14 @@ from ..paper_exchange.runtime import Runtime
 from ..paper_exchange.sweeper import ExchangeSweeper
 from ..paper_exchange.tape import SYNTHETIC
 from ..paper_exchange.telemetry import Telemetry, TraceRequests
+from ..paper_exchange.workspace import WorkspaceLimits
 from ..paper_exchange.workshop import Workshop
 from ..persistence.base import ExchangeBase
 from .routes import (
     exchange_accounting, exchange_admin, exchange_assistant, exchange_bots, exchange_community,
     exchange_connections, exchange_developer, exchange_discipline, exchange_journal,
     exchange_order_center, exchange_research, exchange_review, exchange_security, exchange_social,
-    exchange_strategies, exchange_support, exchange_venues, exchange_webhooks, paper_exchange,
+    exchange_strategies, exchange_support, exchange_venues, exchange_webhooks, exchange_workspace, paper_exchange,
 )
 
 
@@ -47,9 +48,11 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     state.developer_limiter = RateLimiter(rate=5, burst=15)
     state.developer_owner_limiter = RateLimiter(rate=10, burst=30)
     state.telemetry = Telemetry()
-    state.exchange_workshop = Workshop(state.telemetry)
-    state.exchange_lab = Laboratory(state.db.session_factory, state.exchange_tape, state.telemetry)
-    state.exchange_assistant = exchange_assistant.Assistant(state.telemetry)
+    state.workspace_limits = WorkspaceLimits()
+    pool = state.workspace_limits.compute
+    state.exchange_workshop = Workshop(state.telemetry, pool=pool)
+    state.exchange_lab = Laboratory(state.db.session_factory, state.exchange_tape, state.telemetry, pool=pool)
+    state.exchange_assistant = exchange_assistant.Assistant(state.telemetry, pool=pool)
     state.exchange_sweeper = ExchangeSweeper(app)
     state.accounting_worker = False
     state.exchange_accounting = Accounting(app)
@@ -57,7 +60,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     state.exchange_runtime = Runtime(app)
     app.add_middleware(TraceRequests, telemetry=state.telemetry)
     for module in (
-        paper_exchange, exchange_social, exchange_accounting, exchange_review, exchange_security,
+        paper_exchange, exchange_workspace, exchange_social, exchange_accounting, exchange_review, exchange_security,
         exchange_admin, exchange_support, exchange_strategies, exchange_research, exchange_bots,
         exchange_community, exchange_assistant, exchange_developer, exchange_webhooks,
         exchange_journal, exchange_discipline, exchange_connections, exchange_venues, exchange_order_center,

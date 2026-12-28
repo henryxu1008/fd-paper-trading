@@ -164,6 +164,9 @@ export interface Execution {
   alias?: string;
   leader?: string;
   copy_id?: string;
+  strategy_release?: string;
+  strategy_version?: number;
+  portfolio_ids?: string[];
   plan_pnl?: string;
   copy_cash?: string;
   copy_change?: string;
@@ -236,6 +239,8 @@ export interface PlanDiagnostic {
   side?: "BUY" | "SELL"; quantity?: string; cash_change?: string; fee?: string;
 }
 export interface CopyPlan {
+  release?: string;
+  version?: number;
   diagnostics?: PlanDiagnostic[];
   bot_settings?: BotSettings;
   grid?: { buy: string; sell: string; quantity: string; armed: boolean }[];
@@ -308,6 +313,8 @@ export type Action =
   | ({ action: "strategy_start"; quoted_at: number; mirror: boolean; stop_pct?: string; take_pct?: string } & StrategySpec)
   | { action: "strategy_publish"; id: string; alias: string; share_performance?: boolean }
   | { action: "strategy_unpublish"; id: string }
+  | { action: "strategy_portfolio"; operation: "pause" | "resume"; expected_sequence: number;
+      plans: { id: string; release: string; last_bar: number }[] }
   | { action: "trader_copy"; id: string; budget: string; fixed: string; stop_pct?: string; take_pct?: string; mirror: boolean; quoted_at: number }
   | { action: "copy_start"; leader: string; budget: string; fixed?: string; stop_pct?: string; take_pct?: string; mirror: boolean; quoted_at: number }
   | { action: "copy_control"; id: string; operation: "pause" | "resume" | "stop" }

@@ -7,6 +7,7 @@ from prometheus_client import CollectorRegistry, Gauge, start_http_server
 from sqlalchemy import text
 
 from .health_codes import REASONS
+from .ops_identity import read_venue
 from .supervision import summary
 
 
@@ -41,8 +42,7 @@ async def poll(database, source, *, include_leader=False):
     try:
         async with asyncio.timeout(4), database.session_factory.begin() as db:
             await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-            if await db.scalar(text("SELECT source FROM exchange_venue WHERE id=1")) != source:
-                raise RuntimeError("Venue mismatch")
+            await read_venue(db, source, legacy=True)
             return await summary(db, include_leader=include_leader)
     except Exception:
         return {"alerts": ["database"]}

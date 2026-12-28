@@ -32,9 +32,9 @@ async def scan(tape: Tape, intent: dict, end: int) -> dict:
 
 
 class Workshop(BoundedJobs):
-    def __init__(self, telemetry=None):
-        super().__init__("scan", telemetry)
-        self.previews = BoundedJobs("preview", telemetry, rate=5, burst=15)
+    def __init__(self, telemetry=None, *, pool=None):
+        super().__init__("scan", telemetry, pool=pool)
+        self.previews = BoundedJobs("preview", telemetry, pool=pool, rate=5, burst=15)
 
     async def preview(self, owner: UUID, tape: Tape, intent: dict, end: int) -> dict:
         return await self.previews.submit(owner, strategies.backtest, tape, intent, end)

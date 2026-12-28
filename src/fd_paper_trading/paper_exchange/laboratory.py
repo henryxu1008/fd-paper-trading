@@ -71,13 +71,13 @@ def _manifest(histories: list[History]) -> tuple[str, list[dict]]:
 
 
 class Laboratory:
-    def __init__(self, sessions, tape, telemetry=None):
+    def __init__(self, sessions, tape, telemetry=None, *, pool=None):
         self.sessions = sessions
-        self.reads = BoundedJobs("archive", telemetry)
+        self.reads = BoundedJobs("archive", telemetry, pool=pool)
         # Inspecting local recording metadata must not compete with a long-running download
         # for the same owner's archive slot.
-        self.recordings = BoundedJobs("recording_quality", telemetry, rate=2, burst=8)
-        self.runs = BoundedJobs("research", telemetry)
+        self.recordings = BoundedJobs("recording_quality", telemetry, pool=pool, rate=2, burst=8)
+        self.runs = BoundedJobs("research", telemetry, pool=pool)
         # Spawn avoids inheriting PostgreSQL sockets and the live market cache on Linux.
         self.workers = ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn"))
         self.archive = Archive(sessions, tape, self.workers)

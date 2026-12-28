@@ -5,13 +5,14 @@ from contextlib import nullcontext
 from uuid import UUID
 
 from ..errors import APIError
-from ..execution.service import RateLimiter
+from ..rate_limit import RateLimiter
 
 
 class BoundedJobs:
     """Per-instance admission control, independent of order and wallet limits."""
 
-    def __init__(self, name, telemetry=None, *, capacity: int = 2, rate=0.5, burst=4):
+    def __init__(self, name, telemetry=None, *, capacity: int = 2, rate=0.5, burst=4, pool=None):
+        self.pool = pool
         self.telemetry = telemetry
         self.name = name
         self.capacity = capacity
@@ -24,8 +25,10 @@ class BoundedJobs:
 
         async def compute():
             meter = self.telemetry
-            with (meter.operation("compute." + self.name) if meter else nullcontext()):
-                return await job(*args)
+            # A disconnected caller must not return capacity while CPU work runs.
+            with (self.pool.claim(owner) if self.pool else nullcontext()):
+                with (meter.operation("compute." + self.name) if meter else nullcontext()):
+                    return await job(*args)
 
         task = asyncio.create_task(compute(), name="compute." + self.name)
         self.pending[owner] = task

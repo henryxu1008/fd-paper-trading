@@ -18,6 +18,7 @@ import { automationText } from "./locales/automation";
 import { diagnosticText } from "./locales/diagnostics";
 import { qualityText } from "./locales/executionQuality";
 import { PlanDiagnostics } from "./PlanDiagnostics";
+import { StrategyPerformance } from "./StrategyPerformance";
 import type { CopyPlan, Portfolio, StrategySpec, Template } from "./types";
 import "./strategyVersions.css";
 
@@ -186,7 +187,7 @@ export function StrategyVersions({ plans, user, editor }: VersionProps & { plans
     </div>}
     {archive.isError || archive.isPaused ? <Loading retry={() => void archive.refetch()} />
       : archive.isPending && !selected && <Loading />}
-    {selected ? <StrategyHistory key={selected} id={selected} user={user} editor={editor} />
+    {selected ? <StrategyHistory key={user.id + "/" + selected} id={selected} user={user} editor={editor} />
       : archive.isSuccess && <div className="empty panel"><p>{w("createFirst")}</p>
         <button className="primary" onClick={() => setParams({})}>{t("策略回测", "Backtest")}</button></div>}
   </>;
@@ -294,6 +295,7 @@ function StrategyHistory({ id, user, editor }: VersionProps & { id: string }) {
       {editor({ base: current, disabled: locked || editing !== data.review_id,
         save: draft => void send("versions", { template: draft.template, params: draft.params }, editing) })}
     </>}
+    <StrategyPerformance owner={user.id} planId={id} symbol={current.symbol} />
     <section className="panel">
       <header><h2>{w("timeline")}</h2><span>4h · UTC</span></header>
       <p>{w("methodology")}</p>

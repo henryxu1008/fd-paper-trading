@@ -130,6 +130,8 @@ class Entry(ExchangeBase):
     __tablename__ = "exchange_entries"
     __table_args__ = (
         UniqueConstraint("user_id", "request_id", name="uq_exchange_entry_request"),
+        Index("ix_exchange_copy_receipts", "user_id", text("(detail->>'copy_id')"), "sequence",
+              postgresql_where=text("trade_id IS NULL")),
     )
 
     user_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_wallets.user_id"), primary_key=True)
@@ -160,6 +162,7 @@ class VenueConfig(ExchangeBase):
     __table_args__ = (CheckConstraint("id = 1"),)
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     source: Mapped[str] = mapped_column(String(32))
+    workspace_id: Mapped[UUID] = mapped_column(server_default=text("gen_random_uuid()"))
 
 
 class Publication(ExchangeBase):

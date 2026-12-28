@@ -8,12 +8,14 @@ from sqlalchemy import text
 
 from ..persistence.base import is_local_paper_database
 from .work_store import LEADER, MIGRATE, WORKERS
+from .ops_identity import VENUE_IDENTITY, read_venue, verify_venue
 
 BASE = "venue_51"
-HEAD = "venue_651_operations"
-ROLLBACK_TARGETS = (BASE, "venue_58_history", "venue_64_notifications")
+HEAD = "venue_70_spaces"
+ROLLBACK_TARGETS = (BASE, "venue_58_history", "venue_64_notifications", "venue_651_operations")
 REVISIONS = (BASE, "venue_54", "venue_55", "venue_55_risk_quant", "venue_552_archive",
-             "venue_553_replacements", "venue_57_diagnostics", "venue_58_history", "venue_64_notifications", HEAD)
+             "venue_553_replacements", "venue_57_diagnostics", "venue_58_history", "venue_64_notifications",
+             "venue_651_operations", HEAD)
 # Alembic installs module proxies while a command is running. Avoid
 # overlapping commands on independent venues in the same event loop.
 _commands = asyncio.Lock()
@@ -22,7 +24,10 @@ _commands = asyncio.Lock()
 # Shared with the leader's admission query. A marker alone is insufficient
 # after an interrupted or incomplete operator restore.
 HEALTHY_SCHEMA = """
-    to_regclass('exchange_work.fd_pgqueuer') IS NOT NULL
+    EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_venue')
+            AND attname='workspace_id' AND atttypid='uuid'::regtype AND attnotnull AND NOT attisdropped)
+    AND to_regclass('ix_exchange_copy_receipts') IS NOT NULL
+    AND to_regclass('exchange_work.fd_pgqueuer') IS NOT NULL
     AND to_regclass('exchange_work.fd_pgqueuer_log') IS NOT NULL
     AND to_regclass('exchange_work.pulse') IS NOT NULL
     AND to_regclass('exchange_work.recovery') IS NOT NULL
@@ -79,9 +84,13 @@ async def migrate(connection, source, target=HEAD):
     if target not in REVISIONS or source not in ("local_synthetic", "public"):
         raise ValueError("Invalid venue or revision")
     await serialize(connection)
-    if await connection.scalar(text("SELECT source FROM exchange_venue WHERE id=1")) != source:
+    row = await connection.scalar(text(VENUE_IDENTITY))
+    if not row or row.get("source") != source:
         raise ValueError("Venue source mismatch")
     before = await current(connection)
+    # Check the selected database before any revision changes, including
+    # direct downgrades and upgrades of older schemas retaining the identity.
+    verify_venue(row, source, legacy=before != HEAD)
     if before == target:
         if target == HEAD and not await connection.scalar(text(f"SELECT {HEALTHY_SCHEMA}")):
             raise RuntimeError("Missing venue infrastructure")
@@ -96,6 +105,8 @@ async def migrate(connection, source, target=HEAD):
         await connection.run_sync(_run, target, down)
     if await current(connection) != target:
         raise RuntimeError("Venue migration did not reach the requested revision")
+    if target == HEAD:
+        await read_venue(connection, source)
     return target
 
 
@@ -111,7 +122,8 @@ async def rollback_plan(connection, source, target):
     return dict(current=HEAD, target=target, queue_depth=depth,
                 queue="drain_then_remove" if target == BASE else "preserve",
                 permissions="pause_affected_plans_revoke_affected_permits" if target == BASE else "preserve",
-                preferences="active" if target == "venue_64_notifications" else "preserved_inactive",
+                preferences="active" if target in ("venue_64_notifications", "venue_651_operations")
+                else "preserved_inactive",
                 pending_recovery=await connection.scalar(text("SELECT count(*) FROM exchange_work.recovery")),
                 missing_orders=await connection.scalar(text(
                     "SELECT coalesce(sum(missing_orders),0)::bigint FROM exchange_work.recovery")))

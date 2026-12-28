@@ -9,6 +9,7 @@ from pydantic import Field, StrictBool, StringConstraints
 from ...paper_exchange import access, governance, operations, permissions
 from ...persistence.models import User
 from .exchange_security import DB, Owner
+from .exchange_workspace import export_slot
 from .paper_exchange import Command
 
 router = APIRouter()
@@ -94,7 +95,7 @@ async def report(request: Request, db: DB, actor: Analyst, days: Days = "30") ->
     return await operations.analytics(db, request.app.state.exchange_clock(), int(days))
 
 
-@router.get("/analytics.csv")
+@router.get("/analytics.csv", dependencies=[Depends(export_slot)])
 async def export(request: Request, db: DB, actor: Exporter, days: Days = "30") -> Response:
     report = await operations.analytics(db, request.app.state.exchange_clock(), int(days))
     body = operations.analytics_csv(report)
