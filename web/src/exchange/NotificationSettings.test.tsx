@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { useAuth } from "../store/auth";
 import { NotificationSettings } from "./NotificationSettings";
@@ -10,7 +10,7 @@ const api = vi.hoisted(() => ({ put: vi.fn() }));
 vi.mock("../api/client", () => ({ api }));
 const refresh = vi.fn();
 let portfolio: ReturnType<typeof snapshot>;
-vi.mock("./data", () => ({ useExchange: () => ({ portfolio, walletFailed: false, refresh }) }));
+vi.mock("./data", () => ({ useExchange: () => ({ portfolio, walletFailed: false, hidden: document.hidden, refresh }) }));
 function snapshot(latest_id: number, id: number | null) {
   const arrival: Arrival | null = id ? { id, kind: "LIQUIDATION_RISK", symbol: "ETHUSDT" } : null;
   return { user: { id: "a" }, inbox: { latest_id, unread: 2, arrival } };
@@ -23,6 +23,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
   localStorage.clear();
@@ -99,4 +101,48 @@ it("uses eligible arrivals, advances past muted events, and ignores initial and 
   view.rerender(node());
   expect(screen.queryByRole("status")).toBeNull();
   expect(postMessage).toHaveBeenCalledOnce();
+});
+
+function retryBridge() {
+  const postMessage = vi.fn((message: string) => {
+    window.fdPaperDelivery!.onmessage!(new MessageEvent("message", { data: message.replace("notify:", "retry:") }));
+  });
+  vi.stubGlobal("fdPaperDevice", { postMessage: vi.fn() });
+  vi.stubGlobal("fdPaperDelivery", { postMessage, onmessage: null });
+  return postMessage;
+}
+
+it.each(["read", "muted", "logout", "switch", "still-unread"])("rechecks permission and ownership before retries (%s)", async state => {
+  vi.useFakeTimers();
+  const send = retryBridge();
+  const node = () => <MemoryRouter><NewMessage /></MemoryRouter>;
+  const view = render(node());
+  portfolio = snapshot(11, 11);
+  view.rerender(node());
+  await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+  expect(send).toHaveBeenCalledOnce();
+  if (state === "read") portfolio = { ...portfolio, inbox: { ...portfolio.inbox, unread: 0 } };
+  if (state === "muted") portfolio = snapshot(11, null);
+  if (state === "logout") useAuth.getState().logout();
+  if (state === "switch") portfolio = { ...snapshot(88, 88), user: { id: "b" } };
+  view.rerender(node());
+  await act(async () => { await vi.advanceTimersByTimeAsync(18000); });
+  expect(send).toHaveBeenCalledTimes(state === "still-unread" ? 3 : 1);
+  expect(localStorage.getItem("fd-practice:a:notified")).toBeNull();
+});
+
+it("holds an unread Android reminder in the background and sends once on foreground", () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const send = vi.fn();
+  vi.stubGlobal("fdPaperDevice", { postMessage: send });
+  const node = () => <MemoryRouter><NewMessage /></MemoryRouter>;
+  const view = render(node());
+  portfolio = snapshot(11, 11);
+  view.rerender(node());
+  expect(send).not.toHaveBeenCalled();
+  hidden.mockReturnValue(false);
+  view.rerender(node());
+  expect(send.mock.calls).toEqual([["notify"]]);
+  view.rerender(node());
+  expect(send).toHaveBeenCalledOnce();
 });

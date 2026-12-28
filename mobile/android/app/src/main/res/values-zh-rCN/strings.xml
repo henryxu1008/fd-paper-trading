@@ -24,4 +24,10 @@
     <string name="notice">有新消息，请打开应用查看。</string>
     <string name="offline">无法连接本机模拟盘端口 %1$d。请检查电脑端服务和 USB 端口转发。重新连接不会提交订单。</string>
     <string name="retry">重新连接</string>
+    <string name="stop_alerts">关闭本机通知</string>
+    <string name="to_public">当前为合成行情，切换到公开行情</string>
+    <string name="to_synthetic">当前为公开行情，切换到合成行情</string>
+    <string name="connecting">正在连接模拟盘…</string>
+    <string name="connection_failed">模拟盘暂时无法连接</string>
+    <string name="reconnecting">停留在此页面，%1$d 秒后自动重试。</string>
 </resources>

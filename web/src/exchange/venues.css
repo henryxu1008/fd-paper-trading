@@ -90,10 +90,6 @@
 .restore-review { border-inline-start: 3px solid var(--gold); padding-inline: 14px 0; margin: 12px 0; }
 .live-confirm .restore-consent { display: flex; align-items: flex-start; gap: 10px; line-height: 1.55; }
 .live-confirm .restore-consent input { width: 18px; height: 18px; flex: none; margin-top: 2px; }
-.site-checks details, .site-checks > .live-line:not(:first-child) { padding: 12px 0; border-top: 1px solid var(--line); }
-.site-checks summary { cursor: pointer; }
-.site-checks summary span { float: right; margin-left: 8px; }
-.site-checks dl { font-variant-numeric: tabular-nums; }
 .portfolio-risk > p, .risk-usage dt { color: var(--sub); }
 .portfolio-risk > .gold { color: var(--gold); }
 .risk-summary, .risk-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }

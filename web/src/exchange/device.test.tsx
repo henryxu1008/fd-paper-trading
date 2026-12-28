@@ -80,3 +80,53 @@ it("never assumes consent when the browser blocks preference storage", () => {
   expect(setting.current[1](true)).toBe(false);
   expect(setting.current[0]).toBe(false);
 });
+
+it("advances the cross-tab watermark only after a successful service worker post", async () => {
+  const show = vi.fn().mockRejectedValueOnce(new Error("worker restarting")).mockResolvedValue(undefined);
+  vi.stubGlobal("Notification", { permission: "granted" });
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true,
+    value: { getRegistration: async () => ({ active: true, showNotification: show }) } });
+  localStorage.setItem("fd-practice:a:notifications", "1");
+  const attempt = () => notifyDevice("a", translate.en, { id: 19, valid: () => true });
+  expect(await attempt()).toBe("retry");
+  expect(localStorage.getItem("fd-practice:a:notified")).toBeNull();
+  expect(await attempt()).toBe("posted");
+  expect(localStorage.getItem("fd-practice:a:notified")).toBe("19");
+  await attempt();
+  expect(show).toHaveBeenCalledTimes(2);
+});
+
+it("accepts only a matching Android receipt, releases the lock on timeout, and never sends account data", async () => {
+  vi.useFakeTimers();
+  try {
+    const legacy = vi.fn();
+    vi.stubGlobal("fdPaperDevice", { postMessage: legacy });
+    const bridge = { postMessage: vi.fn(), onmessage: null as ((event: MessageEvent) => void) | null };
+    vi.stubGlobal("fdPaperDelivery", bridge);
+    const cursor = "fd-practice:private-owner:notified";
+    const attempt = () => notifyDevice("private-owner", translate.en, { id: 43, valid: () => true });
+    const first = attempt();
+    const delayed = bridge.onmessage!;
+    const [, firstId] = bridge.postMessage.mock.calls[0][0].split(":");
+    bridge.onmessage!(new MessageEvent("message", { data: "posted:wrong" }));
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(await first).toBe("retry");
+    expect(bridge.onmessage).toBeNull();
+    const second = attempt();
+    const [, secondId] = bridge.postMessage.mock.calls[1][0].split(":");
+    delayed(new MessageEvent("message", { data: "posted:" + firstId }));
+    bridge.onmessage!(new MessageEvent("message", { data: "posted:" + firstId }));
+    bridge.onmessage!(new MessageEvent("message", { data: "muted:" + secondId }));
+    expect(await second).toBe("muted");
+    expect(localStorage.getItem(cursor)).toBeNull();
+    const third = attempt();
+    const [, thirdId] = bridge.postMessage.mock.calls[2][0].split(":");
+    bridge.onmessage!(new MessageEvent("message", { data: "posted:" + thirdId }));
+    expect(await third).toBe("posted");
+    expect(localStorage.getItem(cursor)).toBe("43");
+    await attempt();
+    expect(bridge.postMessage.mock.calls).toEqual(Array(3).fill([expect.stringMatching(/^notify:[a-f0-9]{32}$/)]));
+    expect(new Set([firstId, secondId, thirdId]).size).toBe(3);
+    expect(legacy).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});

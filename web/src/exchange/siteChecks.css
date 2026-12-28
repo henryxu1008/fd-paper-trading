@@ -1,0 +1,12 @@
+.site-checks details, .site-checks > .live-line:not(:first-child) { padding: 12px 0; border-top: 1px solid var(--line); }
+.site-checks summary { cursor: pointer; }
+.site-checks summary span { float: right; margin-left: 8px; }
+.site-checks dl { font-variant-numeric: tabular-nums; }
+
+.site-checks .live-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.site-checks .live-checks { display: grid; gap: 8px 22px; grid-template-columns: repeat(auto-fit, minmax(min(315px, 100%), 1fr)); }
+.site-checks .live-checks > div { display: flex; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.site-checks dd { margin: 0; overflow-wrap: anywhere; }
+.site-checks p { color: var(--sub); font-size: 13px; line-height: 1.55; }
+.site-release > summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.site-release .panel { padding: 12px; }

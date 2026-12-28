@@ -4,6 +4,7 @@ import type { Translate } from "./language";
 
 declare global {
   interface Window {
+    fdPaperDelivery?: ReceiptBridge;
     fdPaperDevice?: { postMessage: (command: "notify") => void };
   }
 }
@@ -37,30 +38,78 @@ export function useDeviceSetting(owner: string, kind: Preference) {
   return [value, set] as const;
 }
 
-type Delivery = { id: number; valid: () => boolean };
+type ReceiptBridge = {
+  postMessage: (command: string) => void;
+  onmessage: ((event: MessageEvent) => void) | null;
+};
+export type DeliveryState = "posted" | "muted" | "retry" | "legacy";
+type Delivery = { id?: number; valid: () => boolean };
 
-export async function notifyDevice(owner: string, t: Translate, delivery?: Delivery) {
+// Android can acknowledge a post without receiving any account or message ID.
+// The random challenge also keeps a late reply from completing the next attempt.
+const waiting = new WeakSet<ReceiptBridge>();
+function postNative(bridge: ReceiptBridge): Promise<DeliveryState> {
+  if (waiting.has(bridge)) return Promise.resolve("retry");
+  const nonce = crypto.randomUUID().replace(/-/g, "");
+  return new Promise(resolve => {
+    let done = false;
+    const timeout = window.setTimeout(() => finish("retry"), 1500);
+    function finish(state: DeliveryState) {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timeout);
+      waiting.delete(bridge);
+      resolve(state);
+      bridge.onmessage = null;
+    }
+    waiting.add(bridge);
+    try {
+      bridge.onmessage = event => {
+        for (const result of ["posted", "muted", "retry"] as const) {
+          if (event.data === result + ":" + nonce) return finish(result);
+        }
+      };
+      bridge.postMessage("notify:" + nonce);
+    } catch { finish("retry"); }
+  });
+}
+
+export async function notifyDevice(owner: string, t: Translate, delivery?: Delivery): Promise<DeliveryState> {
   try {
-    // Never hold a cross-tab lock while waiting for a worker or permission.
-    const bridge = window.fdPaperDevice;
+    const native = window.fdPaperDelivery;
+    const legacy = window.fdPaperDevice;
     const permitted = () => enabled(owner, "notifications") && window.Notification?.permission === "granted";
-    if (!bridge && !permitted()) return;
-    const registration = bridge ? undefined : await navigator.serviceWorker?.getRegistration();
+    if (!native && !legacy && !permitted()) return "muted";
+    // Do not serialize permission prompts or service worker lookup behind an arrival.
+    const registration = native || legacy ? undefined : await navigator.serviceWorker?.getRegistration();
     const cursor = "fd-practice:" + owner + ":notified";
-    const send = () => {
-      if (!bridge && (!registration?.active || !permitted())) return;
-      if (delivery) {
-        if (!delivery.valid() || Number(localStorage.getItem(cursor)) >= delivery.id) return;
-        localStorage.setItem(cursor, String(delivery.id));
+    const id = delivery?.id;
+    const send = async (): Promise<DeliveryState> => {
+      if (delivery && !delivery.valid()) return "muted";
+      if (id !== undefined && Number(localStorage.getItem(cursor)) >= id) return "muted";
+      let state: DeliveryState = "posted";
+      if (native) state = await postNative(native);
+      else if (legacy) {
+        legacy.postMessage("notify");
+        state = "legacy";
+      } else {
+        if (!permitted()) return "muted";
+        if (!registration?.active) return "retry";
+        await registration.showNotification("FD Paper", {
+          body: mobileText(t)("notification"), icon: "/fd-paper-192.png",
+          tag: "fd-paper-inbox", silent: true,
+        });
       }
-      // Only the fixed signal crosses the native permission gate.
-      if (bridge) return bridge.postMessage("notify");
-      return registration?.showNotification("FD Paper", {
-        body: mobileText(t)("notification"), icon: "/fd-paper-192.png",
-        tag: "fd-paper-inbox", silent: true,
-      });
+      // Nothing is marked delivered on failure. A failed cursor write after
+      // a successful post must not cause another notification in this tab.
+      if (id !== undefined && (state === "posted" || state === "legacy")) {
+        try {
+          if (Number(localStorage.getItem(cursor)) < id) localStorage.setItem(cursor, String(id));
+        } catch { /* The session still suppresses repeats for this arrival. */ }
+      }
+      return state;
     };
-    if (delivery && navigator.locks) await navigator.locks.request(cursor, send);
-    else await send();
-  } catch { /* An unavailable notification channel never interrupts the in-app inbox. */ }
+    if (id !== undefined && navigator.locks) return await navigator.locks.request(cursor, send);
+    return await send();
+  } catch { return "retry"; }
 }

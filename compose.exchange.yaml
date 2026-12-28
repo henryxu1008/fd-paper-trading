@@ -75,6 +75,9 @@ services:
         condition: service_healthy
     environment:
       PAPER_PORT: "8081"
+      FD_EXCHANGE_TARGET: "${FD_EXCHANGE_TARGET:-}"
+      FD_EXCHANGE_RELEASE: "${FD_EXCHANGE_RELEASE:-}"
+      FD_EXCHANGE_PEAK_SECONDS: "${FD_EXCHANGE_PEAK_SECONDS:-}"
       EXCHANGE_QUOTE_SOURCE: "${EXCHANGE_QUOTE_SOURCE:-synthetic}"
       FD_EXCHANGE_WORKSPACE_ID: "${FD_EXCHANGE_WORKSPACE_ID:-}"
     volumes:
@@ -121,6 +124,8 @@ services:
     command: ["--metrics-port", "9124"]
     environment:
       EXCHANGE_SERVICE: observer
+      FD_EXCHANGE_TARGET: "${FD_EXCHANGE_TARGET:-}"
+      FD_EXCHANGE_RELEASE: "${FD_EXCHANGE_RELEASE:-}"
       EXCHANGE_QUOTE_SOURCE: "${EXCHANGE_QUOTE_SOURCE:-synthetic}"
       FD_EXCHANGE_WORKSPACE_ID: "${FD_EXCHANGE_WORKSPACE_ID:-}"
     volumes:

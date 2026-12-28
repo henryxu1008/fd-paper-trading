@@ -23,7 +23,7 @@ class AuditFilters(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     action: Literal["grant_admin", "revoke_admin", "credit", "debit", "enable", "disable", "revoke",
                     "social_hide", "social_dismiss", "set_role", "settings", "activity", "announcement",
-                    "analytics_export", "audit_export", "metrics_export",
+                    "analytics_export", "audit_export", "metrics_export", "capacity_export",
                     "incident_acknowledge", "incident_handle", "incident_verify"] | None = None
     q: str = Field("", max_length=320)
     start: date | None = None
@@ -69,7 +69,7 @@ def audit_change(row):
         return f"enrollment_open={int(fields['enrollment_open'])} · claims_open={int(fields['claims_open'])}"
     if row.action in ("activity", "announcement") and fields:
         return f"v{fields.get('revision', 0) + 1} · published={int(fields['published'])}"
-    if row.action == "metrics_export" and row.intent:
+    if row.action in ("metrics_export", "capacity_export") and row.intent:
         snapshot = row.intent.get("snapshot")
         if isinstance(snapshot, str) and re.fullmatch("[0-9a-f]{64}", snapshot):
             return f"SHA-256 {snapshot}"
@@ -106,7 +106,7 @@ async def audit_csv(db, filters: AuditFilters) -> str:
 
 
 async def record_export(db, actor, action, target, filters):
-    reason = "Prometheus export" if action == "metrics_export" else "CSV export"
+    reason = {"metrics_export": "Prometheus export", "capacity_export": "Capacity export"}.get(action, "CSV export")
     db.add(AdminAudit(actor=actor.email, action=action, target=target, reason=reason, intent=filters))
     await db.commit()
 

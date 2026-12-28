@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from .health_codes import ALERTS, LAG
 
-VERSION = "6.5"
+VERSION = "7.5"
 TTL = 30 * 86400
 MIN_DURATION = 86400
 MAX_GAP = 15
@@ -39,6 +39,7 @@ class Observation(Evidence):
     scope: Literal["observation"]
     source: str
     target: str
+    workspace_id: str
     release: str
     started_at: Counter
     at: Counter
@@ -57,7 +58,7 @@ def soak(item, site):
         record = Observation.model_validate(item.get("observation"))
     except ValidationError:
         return None
-    if any(getattr(record, key) != site[key] for key in ("version", "source", "target", "release")):
+    if any(getattr(record, key) != site[key] for key in ("version", "source", "target", "release", "workspace_id")):
         return None
     m = record.summary
     if (not record.started_at < record.at <= item["at"]
@@ -68,6 +69,7 @@ def soak(item, site):
             or (m.samples - 1) * m.max_gap_seconds < m.duration_seconds
             or m.duration_seconds > record.requested_seconds + m.max_gap_seconds
             or m.leader_changes >= m.samples or m.identity_changes >= m.samples
+            or m.errors > m.samples or any(count > m.errors for count in record.alert_samples.values())
             or m.verified_samples > m.samples or m.peak_unqueued > m.peak_due
             or set(record.alert_samples) != set(ALERTS)
             or m.failed_checks > m.processed_checks):
@@ -104,8 +106,9 @@ def review(site, checks, now):
     measured = {row["id"]: row.get("measured_at", 0) for row in checks}
     # Retesting a continuous observation requires a full new interval after resolution.
     retested = measured.copy()
-    if measured["soak"]:
-        retested["soak"] = site["checks"]["soak"]["observation"]["started_at"]
+    for row in checks:
+        if row.get("started_at"):
+            retested[row["id"]] = row["started_at"]
     events = []
     try:
         incidents = _incidents.validate_python(site.get("incidents"), strict=True)

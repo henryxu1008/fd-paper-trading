@@ -4,6 +4,7 @@ import { IconHeadset, IconMessageCircleFilled, IconX } from "@tabler/icons-react
 import { useExchange } from "./data";
 import { pairName } from "./format";
 import { htmlLang, useLanguage, useT } from "./language";
+import { mobileText } from "./locales/mobile";
 import { LanguageSelect } from "./LanguageSelect";
 import { Bell, MainNavigation, MobileDock, NewMessage, Profile } from "./Navigation";
 import { directory } from "./navigationModel";
@@ -152,6 +153,10 @@ export default function Shell() {
     help.current?.close();
   }, [pathname, hash]);
   return <>
+    <a className="skip-main" href="#main-content" onClick={event => {
+      event.preventDefault();
+      document.getElementById("main-content")?.focus();
+    }}>{mobileText(t)("skip")}</a>
     <Header onHelp={showHelp} />
     {snapshot && !live && !connections && !center && <div className="source-banner">
       <span className={streaming ? "stream-on" : "stream-off"}>{streaming ? t("推送中", "Streaming") : t("轮询中", "Polling")}</span>
@@ -166,7 +171,7 @@ export default function Shell() {
         : walletFailed ? t("账户尚未同步，请刷新后核对余额和持仓。", "Account out of sync. Refresh and check balances and positions.")
         : t("行情尚未同步，暂停下单。已有挂单仍可撤销。", "Prices out of sync. New orders paused. You can still cancel open orders.")}
         {!offline && <button onClick={refresh}>{t("刷新", "Refresh")}</button>}</div>}
-    <main><Outlet /></main>
+    <main id="main-content" tabIndex={-1}><Outlet /></main>
     {!live && !center && <Footer onHelp={showHelp} />}
     <MobileDock />
     <NewMessage />

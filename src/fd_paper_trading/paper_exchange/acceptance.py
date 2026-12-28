@@ -1,11 +1,13 @@
 """Manual, deployment-scoped acceptance. No field in this report grants a permission."""
+import asyncio
 import json
 import os
 import re
 from pathlib import Path
+from uuid import UUID
 from time import time
 
-from . import site_review
+from . import recovery_proof, site_capacity, site_review
 from .site_review import TTL, VERSION
 
 MAX_BYTES = 128 * 1024
@@ -15,6 +17,18 @@ def valid_identity(target: str, release: str) -> bool:
     return (isinstance(target, str) and isinstance(release, str)
             and bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", target))
             and bool(re.fullmatch(r"[0-9a-f]{40}", release)))
+
+
+def identity():
+    target = os.getenv("FD_EXCHANGE_TARGET")
+    release = os.getenv("FD_EXCHANGE_RELEASE")
+    try:
+        workspace = UUID(os.getenv("FD_EXCHANGE_WORKSPACE_ID", ""))
+    except ValueError:
+        return None
+    if valid_identity(target, release) and workspace.int:
+        return dict(target=target, release=release, workspace_id=str(workspace))
+    return None
 
 
 # Only these counters and disposition codes may leave the evidence reader.
@@ -29,7 +43,9 @@ CHECKS = {
     "orders": ("verified", ("unverified",)),
     "funds": ("reconciled", ("differences",)),
     "shutdown": ("stopped", ("duration_ms", "limit_ms", "unexpected_writes")),
-    "device": ("verified", ("reconnects", "repeat_taps", "duplicates", "unverified", "notification_tests")),
+    "device": ("verified", ("reconnects", "repeat_taps", "duplicates", "unverified", "notification_tests",
+                            "delivered", "suppressed", "missed", "background_cycles", "talkback_runs",
+                            "weak_network_runs", "checked_orders", "failures")),
 }
 
 
@@ -40,8 +56,8 @@ def _unique(pairs):
     return result
 
 
-def read():
-    path = Path(os.getenv("FD_VENUE_EVIDENCE_FILE", ""))
+def read(path=None):
+    path = Path(os.getenv("FD_VENUE_EVIDENCE_FILE", "") if path is None else path)
     try:
         if not path.is_absolute() or not path.is_file() or path.stat().st_size > MAX_BYTES:
             return {}
@@ -76,8 +92,11 @@ def _within_budget(key, m):
         return (2 <= m["required_concurrency"] <= m["concurrency"] <= m["requests"] and m["errors"] == 0
                 and m["duration_ms"] >= m["p95_ms"] and 0 < m["required_rps"] <= m["measured_rps"])
     if key == "device":
-        return (m["reconnects"] > 0 and m["repeat_taps"] > 0 and m["notification_tests"] > 0
-                and m["duplicates"] == m["unverified"] == 0)
+        return (all(m[field] for field in ("reconnects", "repeat_taps", "background_cycles",
+                                             "talkback_runs", "weak_network_runs", "checked_orders",
+                                             "delivered", "suppressed"))
+                and m["notification_tests"] == m["delivered"] + m["suppressed"]
+                and not any(m[field] for field in ("duplicates", "unverified", "missed", "failures")))
     if key == "failover":
         return m["nodes"] >= 2 and m["duplicates"] == 0
     if key == "restore":
@@ -99,31 +118,48 @@ def _check(key, item, now, site, *, platform="physical"):
     measures = {k: item[k] for k in fields}
     disposition = expected if item.get("disposition") == expected else "pending"
     valid = _within_budget(key, measures)
-    if key == "device" and item.get("platform") != platform:
-        return dict(id=key, status="invalid")
-    if key == "soak":
-        result = site_review.soak(item, site)
+    started_at = None
+    if key == "device":
+        if (item.get("platform") != platform or any(
+                not isinstance(item.get(field), str) or not item[field].strip()
+                for field in ("model", "android", "webview"))):
+            return dict(id=key, status="invalid")
+    if key in ("soak", "peak", "restore", "rollback"):
+        if key == "soak":
+            result = site_review.soak(item, site)
+        elif key == "peak":
+            result = site_capacity.check_peak(item, site)
+        else:
+            result = recovery_proof.check_proof(item, site, key)
         if not result:
             return dict(id=key, status="invalid")
-        valid, measures, at = result
+        verified, observed, at = result
         if now - at >= TTL:
             return dict(id=key, status="expired")
+        started_at = (item["observation"]["started_at"] if key == "soak"
+                      else observed.pop("started_at"))
+        valid = valid and verified
+        if key == "restore" and "missing_entries" not in observed:
+            # The probe cannot infer a missing-record count from a net row delta.
+            measures.pop("missing_entries")
+            measures.pop("recovered_entries")
+        # Keep the observed numbers even on a discrepancy with the operator's form.
+        measures.update(observed)
     passed = item.get("passed") is True and disposition == expected and valid
     return dict(id=key, status="passed" if passed else "failed", measured_at=item["at"],
-                disposition=disposition, measures=measures)
+                disposition=disposition, measures=measures, started_at=started_at)
 
 
 def matrix(data, source, now=None):
-    target = os.getenv("FD_EXCHANGE_TARGET", "")
-    release = os.getenv("FD_EXCHANGE_RELEASE", "")
+    expected = identity()
     evidence = data.get("acceptance")
     scope = "missing"
     if evidence is not None:
         scope = "mismatch"
         if (isinstance(evidence, dict) and evidence.get("version") == VERSION
                 and evidence.get("scope") == "target" and evidence.get("source") == source
-                and valid_identity(target, release) and target == evidence.get("target")
-                and release == evidence.get("release") and source in ("public", "local_synthetic")
+                and expected and all(evidence.get(k) == v for k, v in expected.items())
+                and source in ("public", "local_synthetic")
                 and isinstance(evidence.get("checks"), dict)):
             scope = "matched"
     site = evidence if scope == "matched" else {}
@@ -133,3 +169,7 @@ def matrix(data, source, now=None):
     emulator = _check("device", site.get("emulator"), now, site, platform="emulator")
     review = site_review.review(site, checks, now)
     return dict(version=VERSION, scope=scope, checks=checks, emulator=emulator, **review)
+
+async def current(source, now):
+    """Offload bounded private file I/O for both the runtime and connection pages."""
+    return await asyncio.to_thread(lambda: matrix(read(), source, now))

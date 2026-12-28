@@ -43,8 +43,11 @@ def main():
     if mode != "api":
         from fd_paper_trading.paper_exchange import ops_cli
 
+        args = sys.argv[1:]
+        if mode == "observer" and args[:1] == ["soak"]:
+            raise SystemExit(ops_cli.main(args))
         operation = "worker" if mode == "worker" else "observe"
-        raise SystemExit(ops_cli.main([operation, *sys.argv[1:]]))
+        raise SystemExit(ops_cli.main([operation, *args]))
     from fd_paper_trading import local_paper
     from fd_paper_trading.paper_exchange import admin_cli
 

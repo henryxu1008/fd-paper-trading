@@ -352,7 +352,7 @@ it("separates permission checks from live authorization and exports only the ser
   const data = new Blob(["{}"]);
   api.get.mockResolvedValueOnce({ data });
   click("导出脱敏验收记录");
-  await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(data, "release-6.5.json"));
+  await waitFor(() => expect(downloadBlob).toHaveBeenCalledWith(data, "release-7.5.json"));
   expect(api.get).toHaveBeenLastCalledWith(endpoint + "/release-report", expect.objectContaining({ responseType: "blob" }));
 });
 

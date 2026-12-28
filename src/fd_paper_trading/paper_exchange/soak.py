@@ -95,12 +95,28 @@ async def observe(database, source, *, target, release, path, duration, interval
     loop = asyncio.get_running_loop()
     samples = Samples(target, release)
     with path.open("x", encoding="utf-8") as stream:
-        start = None
+        start = workspace = None
         started_at = int(time.time())
         ended = "interrupted"
+
+        def save(status):
+            stream.seek(0)
+            json.dump(dict(scope="observation", version=VERSION, source=source, target=target, release=release,
+                           workspace_id=workspace, started_at=started_at, at=int(time.time()), ended=status,
+                           requested_seconds=duration, interval_seconds=interval, summary=samples.summary,
+                           alert_samples=samples.counts, transitions=samples.changes, omitted=samples.omitted),
+                      stream, indent=2)
+            stream.truncate()
+            stream.flush()
+
+        checkpoint = 0
         try:
             while True:
                 view = await observer.poll(database, source, include_leader=True)
+                if not workspace:
+                    workspace = view.get("workspace_id")
+                if not workspace or workspace != view.get("workspace_id"):
+                    view = dict(view, alerts=[*view["alerts"], "identity_mismatch"])
                 now = loop.time()
                 wall = time.time()
                 if start is None:
@@ -111,14 +127,15 @@ async def observe(database, source, *, target, release, path, duration, interval
                 if elapsed >= duration:
                     ended = "duration"
                     break
+                # Leave aggregate progress after a process loss. A checkpoint is
+                # deliberately ineligible for acceptance and never resumes a run.
+                if elapsed >= checkpoint:
+                    save("running")
+                    checkpoint = elapsed + 60
                 # Keep a fixed cadence without a burst of catch-up reads after a stall.
                 due = min(duration, (math.floor(elapsed / interval) + 1) * interval)
                 await asyncio.sleep(due - elapsed)
         finally:
-            json.dump(dict(scope="observation", version=VERSION, source=source, target=target, release=release,
-                           started_at=started_at, at=int(time.time()), ended=ended,
-                           requested_seconds=duration, interval_seconds=interval, summary=samples.summary,
-                           alert_samples=samples.counts, transitions=samples.changes, omitted=samples.omitted),
-                      stream, indent=2)
+            save(ended)
     print(json.dumps(dict(scope="observation", summary=samples.summary)))
     return 2 if samples.summary["errors"] else 0

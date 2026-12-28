@@ -178,8 +178,8 @@ async def overview(request: Request, db: DB, owner: Owner) -> dict:
         page["detached"] = [record.public for record in await recovery_gate.detached_reviews(db, owner.id, configured)]
         shared = dict(public_quotes=state.public_quotes, operator=control.operator(state),
                       device=False, backup=False)
-        evidence, now = acceptance.read(), access.now()
-        matrix = acceptance.matrix(evidence, "public" if state.public_quotes else "local_synthetic", now)
+        now = access.now()
+        matrix = await acceptance.current("public" if state.public_quotes else "local_synthetic", now)
         passed = {row["id"] for row in matrix["checks"] if row["status"] == "passed"}
         shared.update(device="device" in passed, backup="restore" in passed)
         proofs = {}

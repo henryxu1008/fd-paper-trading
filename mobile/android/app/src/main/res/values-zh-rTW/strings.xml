@@ -24,4 +24,10 @@
     <string name="notice">有新訊息，請開啟應用程式查看。</string>
     <string name="offline">無法連線至本機模擬盤連接埠 %1$d。請檢查電腦服務和 USB 連接埠轉送。重新連線不會送出訂單。</string>
     <string name="retry">重新連線</string>
+    <string name="stop_alerts">關閉本機通知</string>
+    <string name="to_public">目前為合成行情，切換到公開行情</string>
+    <string name="to_synthetic">目前為公開行情，切換到合成行情</string>
+    <string name="connecting">正在連線至模擬盤…</string>
+    <string name="connection_failed">暫時無法連線至模擬盤</string>
+    <string name="reconnecting">停留在此頁面，%1$d 秒後自動重試。</string>
 </resources>

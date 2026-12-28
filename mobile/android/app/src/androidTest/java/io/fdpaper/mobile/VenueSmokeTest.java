@@ -16,6 +16,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.WebView;
+import android.widget.TextView;
 
 import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
@@ -31,8 +32,10 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.net.InetAddress;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 import okhttp3.mockwebserver.MockResponse;
@@ -75,6 +78,10 @@ public class VenueSmokeTest {
         });
     }
 
+    private static WebView page(VenueActivity activity) {
+        return (WebView) ((ViewGroup) activity.findViewById(R.id.web_host)).getChildAt(0);
+    }
+
     @Test public void protectedColdStartNeverCreatesAnAuthenticatedTab() {
         settings.edit().putBoolean("locked", true).commit();
         try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(VenueActivity.class)) {
@@ -104,6 +111,12 @@ public class VenueSmokeTest {
             });
             try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(VenueActivity.class)) {
                 await(scenario, activity -> activity.findViewById(R.id.retry).isShown());
+                scenario.onActivity(activity -> {
+                    assertEquals(context.getString(R.string.connection_failed),
+                            activity.findViewById(R.id.offline).getAccessibilityPaneTitle().toString());
+                    assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE,
+                            activity.findViewById(R.id.help).getAccessibilityLiveRegion());
+                });
                 var firstRequest = server.takeRequest(5, TimeUnit.SECONDS);
                 assertNotNull("WebView must reach the loopback server", firstRequest);
                 assertEquals("GET", firstRequest.getMethod());
@@ -120,6 +133,8 @@ public class VenueSmokeTest {
                 // for the dialog root instead of selecting the activity mid-transition.
                 onView(withText(R.string.allow)).inRoot(isDialog()).perform(click());
                 await(scenario, activity -> notifications.getActiveNotifications().length == 1);
+                scenario.onActivity(activity -> assertEquals(context.getString(R.string.stop_alerts),
+                        activity.findViewById(R.id.alerts).getContentDescription().toString()));
                 Notification notice = notifications.getActiveNotifications()[0].getNotification();
                 assertEquals(Notification.VISIBILITY_SECRET, notice.visibility);
                 assertEquals(context.getString(R.string.notice), notice.extras.getString(Notification.EXTRA_TEXT));
@@ -127,6 +142,54 @@ public class VenueSmokeTest {
                 await(scenario, activity -> notifications.getActiveNotifications().length == 0);
                 assertFalse(Alerts.enabled(context, Venue.SYNTHETIC));
                 assertFalse(Alerts.enabled(context, Venue.PUBLIC));
+            }
+        }
+    }
+
+    @Test public void retriesOnlyInForegroundThenConfirmsRedactedDeliveryToTheCurrentPage() throws Exception {
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        AtomicInteger roots = new AtomicInteger();
+        CountDownLatch secondRoot = new CountDownLatch(1);
+        String nonce = "0123456789abcdef0123456789abcdef";
+        try (MockWebServer server = new MockWebServer()) {
+            server.start(InetAddress.getByName("127.0.0.1"), Venue.SYNTHETIC.port);
+            server.setDispatcher(new okhttp3.mockwebserver.Dispatcher() {
+                @Override public MockResponse dispatch(okhttp3.mockwebserver.RecordedRequest request) {
+                    if (!"/".equals(request.getPath()) || !"GET".equals(request.getMethod())) {
+                        return new MockResponse().setResponseCode(404);
+                    }
+                    if (roots.incrementAndGet() == 1) {
+                        return new MockResponse().setResponseCode(503)
+                                .setHeader("Content-Type", "text/html").setBody("<p>Not ready</p>");
+                    }
+                    secondRoot.countDown();
+                    return new MockResponse().setHeader("Content-Type", "text/html").setBody(
+                            "<title>Connected</title><script>"
+                            + "function send(){fdPaperDelivery.onmessage=e=>{document.title=e.data;"
+                            + "fdPaperDelivery.onmessage=null};fdPaperDelivery.postMessage('notify:" + nonce + "')}"
+                            + "const timer=setInterval(()=>{if(document.title.startsWith('muted:'))"
+                            + "clearInterval(timer);else send()},250)</script>");
+                }
+            });
+            try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(VenueActivity.class)) {
+                await(scenario, activity -> activity.hasWindowFocus() && activity.findViewById(R.id.retry).isShown());
+                scenario.onActivity(activity -> assertTrue(((TextView) activity.findViewById(R.id.help))
+                        .getText().toString().contains(context.getString(R.string.reconnecting, 4))));
+                scenario.moveToState(Lifecycle.State.STARTED);
+                assertFalse("No automatic requests while hidden", secondRoot.await(5, TimeUnit.SECONDS));
+                scenario.moveToState(Lifecycle.State.RESUMED);
+                await(scenario, activity -> page(activity) != null && ("muted:" + nonce).equals(page(activity).getTitle()));
+                assertEquals(0, notifications.getActiveNotifications().length);
+                scenario.onActivity(activity -> {
+                    Alerts.toggle(activity, Venue.SYNTHETIC, true);
+                    page(activity).evaluateJavascript("clearInterval(timer); send()", null);
+                });
+                await(scenario, activity -> ("posted:" + nonce).equals(page(activity).getTitle())
+                        && notifications.getActiveNotifications().length == 1);
+                Notification notice = notifications.getActiveNotifications()[0].getNotification();
+                assertEquals(context.getString(R.string.notice), notice.extras.getString(Notification.EXTRA_TEXT));
+                assertFalse(notice.extras.toString().contains(nonce));
+                assertEquals(2, roots.get());
             }
         }
     }

@@ -133,6 +133,15 @@ class TraceRequests:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
 
+        window = getattr(scope["app"].state, "order_window", None)
+        if window is not None and scope["path"] == "/api/v1/exchange/orders" and scope["method"] == "POST":
+            with window.request() as receipt:
+                if receipt is not None:
+                    scope["order_sample"] = receipt
+                return await self._http(scope, receive, send)
+        return await self._http(scope, receive, send)
+
+    async def _http(self, scope, receive, send):
         runtime = scope["app"].state.exchange_runtime
         if runtime.retired or (runtime.scheduler and not runtime.leader):
             # Reject new exchange operations until the scheduler reconnects.
@@ -151,6 +160,8 @@ class TraceRequests:
                     trace = format_trace_id(span.get_span_context().trace_id)
                     message["headers"] = [*message.get("headers", []), (b"x-trace-id", trace.encode("ascii"))]
                 await send(message)
+                if message["type"] == "http.response.start" and "order_sample" in scope:
+                    scope["order_sample"]["sent"] = 200 <= message["status"] < 300
 
             try:
                 await self.app(scope, receive, respond)

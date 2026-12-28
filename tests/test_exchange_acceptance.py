@@ -6,30 +6,48 @@ import pytest
 
 from fd_paper_trading.paper_exchange import acceptance, access, release_check
 from fd_paper_trading.paper_exchange.health_codes import ALERTS
+from fd_paper_trading.paper_exchange import site_capacity
+from test_exchange_recovery_probe import attach_proofs
 from test_exchange_venue_execution import PATH, account, configure, desk, venue
 
 NOW = 1800000000
 
 
 @pytest.fixture
-def evidence(monkeypatch, tmp_path):
+def frozen_clock(monkeypatch):
+    monkeypatch.setattr(access, "now", lambda: NOW)
+    monkeypatch.setattr(acceptance, "time", lambda: NOW)
+
+
+@pytest.fixture
+def evidence(monkeypatch, tmp_path, frozen_clock):
     template = Path(__file__).parents[1] / "docs/paper-exchange/acceptance.example.json"
     data = json.loads(template.read_text(encoding="utf-8"))
     target, release = "private-target", "d" * 40
+    workspace_id = "1276d573-a765-48e4-a7a4-90a333850746"
+    monkeypatch.setenv("FD_EXCHANGE_WORKSPACE_ID", workspace_id)
     monkeypatch.setenv("FD_EXCHANGE_TARGET", target)
     monkeypatch.setenv("FD_EXCHANGE_RELEASE", release)
-    monkeypatch.setattr(access, "now", lambda: NOW)
-    monkeypatch.setattr(acceptance, "time", lambda: NOW)
     assert not acceptance.matrix(data, "public")["complete"]
     records = data["acceptance"]
-    records.update(target=target, release=release, source="public")
+    records.update(target=target, release=release, source="public", workspace_id=workspace_id)
     records["review"].update(at=NOW, reference="private-review", disposition="approved")
     checks = records["checks"]
-    checks["peak"].update(required_concurrency=32, required_rps=50, duration_ms=10000, p95_ms=150)
+    counts = [0] * (len(site_capacity.BOUNDS) + 1)
+    counts[site_capacity.BOUNDS.index(150)] = 1536
+    checks["peak"].update(required_concurrency=32, required_rps=50, duration_ms=30000, p95_ms=150,
+                          requests=1536, concurrency=32, observation=dict(
+                              version="7.5", scope="local_order_window", deployment=site_capacity.binding(records),
+                              started_at=NOW - 32, at=NOW - 2, seconds=30, duration_ms=30000, concurrency=32,
+                              counts=counts, bounds_ms=list(site_capacity.BOUNDS), errors=0, replays=0,
+                              clock_gap=False))
+    attach_proofs(records, NOW - 2)
     checks["restore"].update(rto_ms=180)
-    checks["device"].update(reconnects=1, repeat_taps=3, notification_tests=2)
+    checks["device"].update(reconnects=1, repeat_taps=3, notification_tests=2, delivered=1, suppressed=1,
+                            background_cycles=1, talkback_runs=1, weak_network_runs=1, checked_orders=1,
+                            model="private-model", android="private-os", webview="private-engine")
     checks["soak"]["observation"] = dict(
-        target=target, source="public", release=release, scope="observation", version="6.5",
+        target=target, source="public", release=release, scope="observation", version="7.5", workspace_id=workspace_id,
         started_at=NOW - 86402, at=NOW - 2, ended="duration", interval_seconds=5, requested_seconds=86400,
         summary=dict(duration_seconds=86400, samples=17281, max_gap_seconds=6, errors=0, peak_depth=1,
                      oldest_seconds=1, processed_checks=2000, failed_checks=0, leader_changes=0,
@@ -49,11 +67,12 @@ def evidence(monkeypatch, tmp_path):
     return data
 
 
-async def test_target_matrix_never_grants_permission_or_exports_references(evidence, account):
+async def test_target_matrix_never_grants_permission_or_exports_references(frozen_clock, account, evidence):
     v = account
     report = await v.client.get(PATH + "/release-report", headers=v.auth)
+    assert report.status_code == 200, report.text
     assert report.json()["acceptance"]["complete"]
-    assert report.json()["version"] == "6.5"
+    assert report.json()["version"] == "7.5"
     assert "private-" not in report.text and "d" * 40 not in report.text
     row = await desk(v)
     assert not row["writable"] and not row["armed"]
@@ -64,7 +83,7 @@ async def test_target_matrix_never_grants_permission_or_exports_references(evide
 @pytest.mark.parametrize(("key", "value"), [
     ("scope", "offline"), ("target", "another"), ("release", "e" * 40),
     ("source", "local_synthetic"), ("version", 5.5), ("checks", []),
-    ("version", "5.5"), ("scope", "observation"),
+    ("workspace_id", ""), ("version", "6.5"), ("version", "5.5"), ("scope", "observation"),
 ])
 def test_other_deployments_and_ci_cannot_count_as_field_acceptance(evidence, key, value):
     evidence["acceptance"][key] = value
@@ -82,11 +101,16 @@ def test_other_deployments_and_ci_cannot_count_as_field_acceptance(evidence, key
     ("device", "at", NOW - acceptance.TTL, "expired"), ("device", "at", NOW + 1, "invalid"),
     ("device", "reference", " ", "invalid"), ("restore", "disposition", "private", "failed"),
     ("device", "platform", "emulator", "invalid"), ("device", "repeat_taps", 0, "failed"),
+    ("device", "delivered", 2, "failed"), ("device", "missed", 1, "failed"),
+    ("device", "failures", 1, "failed"), ("device", "checked_orders", 0, "failed"),
+    ("device", "webview", " ", "invalid"), ("device", "background_cycles", 0, "failed"),
+    ("device", "talkback_runs", 0, "failed"), ("device", "weak_network_runs", 0, "failed"),
     ("device", "duplicates", 1, "failed"), ("device", "notification_tests", 0, "failed"),
     ("restore", "missing_entries", 1, "failed"), ("restore", "rto_ms", 0, "failed"),
     ("peak", "duration_ms", 0, "failed"), ("peak", "required_rps", 52, "failed"),
     ("peak", "required_concurrency", 33, "failed"), ("peak", "errors", 1, "failed"),
-    ("soak", "observation", None, "invalid"),
+    ("peak", "observation", None, "invalid"), ("restore", "observation", {}, "invalid"),
+    ("rollback", "observation", None, "invalid"), ("soak", "observation", None, "invalid"),
 ])
 def test_a_pass_flag_cannot_override_a_missing_measurement_or_failure(evidence, key, field, value, status):
     evidence["acceptance"]["checks"][key][field] = value
@@ -105,7 +129,7 @@ def test_unreadable_evidence_is_not_an_error(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("key", "value"), [
     ("target", "unrelated"), ("source", "local_synthetic"), ("release", "a" * 40), ("scope", "offline"),
-    ("ended", "interrupted"), ("alert_samples", {}), ("at", NOW), ("started_at", NOW - 7200),
+    ("ended", "interrupted"), ("ended", "running"), ("workspace_id", "another"), ("alert_samples", {}), ("at", NOW), ("started_at", NOW - 7200),
     ("samples", 20), ("max_gap_seconds", 16), ("interval_seconds", 60), ("failed_checks", 1),
     ("errors", 1), ("duration_seconds", 300), ("requested_seconds", 300), ("samples", 10**10),
     ("oldest_seconds", 61), ("leader_changes", 17281),
@@ -138,6 +162,12 @@ def test_incident_requires_disposition_retest_then_review(evidence):
     assert "retest" in acceptance.matrix(evidence, "public")["blockers"]
     site["checks"]["restore"].update(at=NOW, missing_entries=5, recovered_entries=5)
     result = acceptance.matrix(evidence, "public")
+    assert not result["complete"] and "restore" in result["blockers"]
+    # Re-dating a form cannot turn the earlier measurement into a retest.
+    site["checks"]["restore"].update(missing_entries=0, recovered_entries=0)
+    assert "retest" in acceptance.matrix(evidence, "public")["blockers"]
+    incident.update(resolved_at=NOW - 10)
+    result = acceptance.matrix(evidence, "public")
     assert result["complete"] and result["incidents"][0]["disposition"] == "reconciled"
     assert "private" not in json.dumps(result)
     incident.update(check="soak", resolved_at=NOW - 20)
@@ -158,3 +188,39 @@ def test_release_check_is_redacted_fails_closed_and_never_overwrites(evidence, c
     assert report.read_text() == saved
     assert release_check.main(["--source", "local_synthetic"]) == 2
     assert "private-" not in capsys.readouterr().out
+
+def test_assemble_recomputes_measurements_without_approving_a_release(evidence, monkeypatch, tmp_path, capsys):
+    from fd_paper_trading.paper_exchange import site_bundle
+
+    monkeypatch.setattr(site_bundle, "time", lambda: NOW)
+    checks = evidence["acceptance"]["checks"]
+    for key, name in site_bundle.FILES.items():
+        (tmp_path / name).write_text(json.dumps(checks[key]["observation"]), encoding="utf-8")
+    template = Path(__file__).parents[1] / "docs/paper-exchange/acceptance.example.json"
+    output = tmp_path / "draft.json"
+    args = ["--source", "public", "--template", str(template), "--folder", str(tmp_path), "--draft", str(output)]
+    assert site_bundle.main(args) == 0
+    draft = json.loads(output.read_bytes())
+    site = draft["acceptance"]
+    assert site["review"]["disposition"] == "hold" and not any(row["passed"] for row in site["checks"].values())
+    assert not acceptance.matrix(draft, "public", NOW)["complete"]
+    assert site["checks"]["peak"]["p95_ms"] == 150 and site["checks"]["peak"]["requests"] == 1536
+    assert site["checks"]["rollback"]["duration_ms"] == 100 and site["checks"]["restore"]["rto_ms"] == 180
+    assert site_bundle.main(args) == 2 and json.loads(output.read_bytes()) == draft
+    wrong = tmp_path / "wrong.json"
+    monkeypatch.setenv("FD_EXCHANGE_RELEASE", "f" * 40)
+    assert site_bundle.main([*args[:-1], str(wrong)]) == 2 and not wrong.exists()
+    assert "private-" not in capsys.readouterr().out
+
+
+def test_paper_soak_does_not_certify_another_venue_or_a_newer_device_review(evidence, monkeypatch):
+    site = evidence["acceptance"]
+    monkeypatch.delenv("FD_EXCHANGE_WORKSPACE_ID")
+    assert acceptance.matrix(evidence, "public")["scope"] == "mismatch"
+    monkeypatch.setenv("FD_EXCHANGE_WORKSPACE_ID", site["workspace_id"])
+    proof = site["checks"]["peak"]["observation"]
+    site["incidents"].append(dict(check="peak", at=NOW - 50, disposition="recovered", resolved_at=NOW - 20,
+                                  reference="private"))
+    assert "retest" in acceptance.matrix(evidence, "public")["blockers"]
+    proof["deployment"] = "another"
+    assert "peak" in acceptance.matrix(evidence, "public")["blockers"]

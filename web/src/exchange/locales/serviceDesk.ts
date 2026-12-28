@@ -28,6 +28,7 @@ const messages = {
   incident_acknowledge: ["确认告警", "Acknowledge alert", "アラート確認"],
   incident_handle: ["记录处置", "Record response", "対応を記録"],
   incident_verify: ["核验恢复", "Verify recovery", "復旧確認"],
+  capacity_export: ["导出容量记录", "Export capacity observation", "負荷記録の出力"],
   metrics_export: ["导出运行指标", "Export service metrics", "稼働指標の出力"],
   incidents: ["异常处置", "Incident response", "障害対応"],
   idle: ["没有待处理的异常", "No incidents pending", "未対応の障害はありません"],

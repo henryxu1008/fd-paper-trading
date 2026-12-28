@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from starlette.datastructures import State
 
 from ..rate_limit import RateLimiter
+from ..paper_exchange import acceptance, site_capacity
 from ..paper_exchange.accounting import Accounting
 from ..paper_exchange.feed import ExchangeFeed
 from ..paper_exchange.laboratory import Laboratory
@@ -48,6 +49,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     state.developer_limiter = RateLimiter(rate=5, burst=15)
     state.developer_owner_limiter = RateLimiter(rate=10, burst=30)
     state.telemetry = Telemetry()
+    state.order_window = site_capacity.Window.configured(state.exchange_tape.name, acceptance.identity())
     state.workspace_limits = WorkspaceLimits()
     pool = state.workspace_limits.compute
     state.exchange_workshop = Workshop(state.telemetry, pool=pool)

@@ -24,4 +24,10 @@
     <string name="notice">新着があります。アプリを開いてください。</string>
     <string name="offline">ポート %1$d の模擬取引に接続できません。PC のサービスと USB 転送を確認してください。再接続で注文は送信されません。</string>
     <string name="retry">再接続</string>
+    <string name="stop_alerts">端末通知をオフにする</string>
+    <string name="to_public">合成相場から公開相場に切り替える</string>
+    <string name="to_synthetic">公開相場から合成相場に切り替える</string>
+    <string name="connecting">模擬取引先に接続中…</string>
+    <string name="connection_failed">模擬取引先に接続できません</string>
+    <string name="reconnecting">この画面を開いたままにすると、%1$d 秒後に再試行します。</string>
 </resources>

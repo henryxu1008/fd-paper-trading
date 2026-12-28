@@ -28,6 +28,11 @@ test("swipes require fresh confirmation and the dock preserves the chosen direct
   await page.goto("/mobile");
   const setting = page.getByRole("checkbox", { name: "启用滑动和订单预览" });
   await expect(setting).not.toBeChecked();
+  // Activate the same skip link exposed to keyboard and switch-control users.
+  const skip = page.getByRole("link", { name: "跳到主要内容" });
+  await skip.focus();
+  await skip.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
   await setting.check();
   await expect(setting).toBeChecked();
   await page.locator(".device-page").getByRole("link", { name: "现货交易" }).click();
@@ -49,6 +54,7 @@ test("swipes require fresh confirmation and the dock preserves the chosen direct
   await expect(dialog).toHaveCount(0);
   await swipe(rail, 120);
   await expect(dialog.getByText("0.01", { exact: true })).toBeVisible();
+  await expect(dialog).toHaveAccessibleDescription(/BTCUSDT.*数量 0\.01.*标记价/);
   expect(orders).toHaveLength(0);
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("mobile.png") });
 

@@ -24,9 +24,9 @@ import java.util.Collections;
 /** A tab never changes origin. Switching venues destroys the old sessionStorage. */
 final class VenueBrowser extends WebViewClient {
     interface Owner {
-        void offline();
+        void offline(boolean transientFailure);
+        void loaded();
         boolean active();
-        void notifyUser();
     }
 
     final WebView view;
@@ -35,6 +35,8 @@ final class VenueBrowser extends WebViewClient {
     private final NoticePolicy notices = new NoticePolicy();
     private boolean destroyed;
     private boolean online;
+    private boolean initial = true;
+    private boolean failed;
 
     @SuppressLint("SetJavaScriptEnabled") // The first-party React terminal needs JavaScript.
     VenueBrowser(Context context, Venue venue, Owner owner) {
@@ -53,22 +55,28 @@ final class VenueBrowser extends WebViewClient {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         settings.setDomStorageEnabled(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
         settings.setJavaScriptEnabled(true);
         CookieManager.getInstance().setAcceptCookie(false);
         view.setWebViewClient(this);
         // The worker is process-wide. Its client only retains the fixed venue enum.
         restrictWorker(venue);
         if (hasBridge()) {
-            WebViewCompat.addWebMessageListener(view, "fdPaperDevice", Collections.singleton(venue.origin),
-                    (sender, message, source, topFrame, reply) -> {
-                        if (destroyed || !online || !sender.isShown()
-                                || message.getType() != WebMessageCompat.TYPE_STRING) return;
-                        if (notices.accept(venue, source.toString(), topFrame, message.getData(),
-                                owner.active(), Alerts.enabled(context, venue), SystemClock.elapsedRealtime())) {
-                            owner.notifyUser();
-                        }
-                    });
+            Alerts alerts = new Alerts(context, venue);
+            listen("fdPaperDevice", false, alerts);
+            listen("fdPaperDelivery", true, alerts);
         }
+    }
+
+    private void listen(String name, boolean withReply, Alerts alerts) {
+        WebViewCompat.addWebMessageListener(view, name, Collections.singleton(venue.origin),
+                (sender, message, source, topFrame, reply) -> {
+                    if (destroyed || failed || sender != view || message.getType() != WebMessageCompat.TYPE_STRING) return;
+                    String receipt = notices.receive(venue, source.toString(), topFrame, message.getData(), withReply,
+                            online && sender.isShown() && owner.active(), SystemClock.elapsedRealtime(), alerts);
+                    if (receipt != null) reply.postMessage(receipt);
+                });
     }
 
     static boolean hasBridge() {
@@ -102,22 +110,41 @@ final class VenueBrowser extends WebViewClient {
 
     @Override public void onPageStarted(WebView sender, String url, Bitmap favicon) {
         online = false;
+        if (!(venue.origin + "/").equals(url)) initial = false;
         if (!destroyed && !venue.allows(url)) {
             sender.stopLoading();
-            owner.offline();
+            fail(false);
         }
     }
 
     @Override public void onPageCommitVisible(WebView sender, String url) {
-        online = !destroyed && venue.allows(url);
+        initial = false;
+        online = !destroyed && !failed && venue.allows(url);
+        if (online) owner.loaded();
+    }
+
+    private void fail(boolean transientFailure) {
+        if (destroyed || failed) return;
+        failed = true;
+        online = false;
+        owner.offline(transientFailure);
+    }
+
+    private boolean startup(WebResourceRequest request, int status) {
+        return StartupRetry.eligible(venue, initial, request.getMethod(), request.getUrl().toString(), status);
     }
 
     @Override public void onReceivedError(WebView sender, WebResourceRequest request, WebResourceError error) {
-        if (!destroyed && request.isForMainFrame()) owner.offline();
+        if (!request.isForMainFrame()) return;
+        boolean transientError = switch (error.getErrorCode()) {
+            case ERROR_CONNECT, ERROR_HOST_LOOKUP, ERROR_IO, ERROR_TIMEOUT -> true;
+            default -> false;
+        };
+        fail(transientError && startup(request, 0));
     }
 
     @Override public void onReceivedHttpError(WebView sender, WebResourceRequest request, WebResourceResponse response) {
-        if (!destroyed && request.isForMainFrame()) owner.offline();
+        if (request.isForMainFrame()) fail(startup(request, response.getStatusCode()));
     }
 
     void destroy() {

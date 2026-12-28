@@ -288,3 +288,31 @@ it("discards a metrics export when the interactive session changes before comple
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps device and emulator evidence distinct and allows only a completed capacity export", async () => {
+  portal = { ...portal, role: "auditor", permissions: ["runtime", "metrics_export"] };
+  const order_window = { state: "measuring", seconds: 30, requests: 9, inflight: 2, concurrency: 4,
+    errors: 0, replays: 1, p95_ms: 250 };
+  const acceptance = { scope: "matched", complete: false, decision: "hold", checks: [
+    { id: "device", status: "failed", measured_at: 1800000000, measures: { talkback_runs: 0, missed: 2 } },
+    { id: "restore", status: "invalid" },
+  ], emulator: { id: "device", status: "passed" } };
+  api.get.mockImplementation(async path => ({ data: path.endsWith("/portal") ? portal
+    : { ...monitor(), order_window: { ...order_window }, acceptance } }));
+  open();
+  const download = await screen.findByRole("button", { name: "导出容量记录" });
+  expect(download).toBeDisabled();
+  expect(screen.getByText(/采样含错误或重放/)).toBeVisible();
+  fireEvent.click(screen.getByText(/发布验收/, { selector: "summary" }));
+  expect(screen.getByText(/模拟器记录/)).toBeVisible();
+  fireEvent.click(screen.getByText(/真机验收/, { selector: "summary" }));
+  expect(screen.getByText("TalkBack 读屏测试")).toBeVisible();
+  order_window.state = "finished";
+  order_window.inflight = 0;
+  await act(async () => client.invalidateQueries({ queryKey: ["exchange", "portfolio", "admin"] }));
+  await waitFor(() => expect(download).toBeEnabled());
+  api.get.mockRejectedValueOnce(new Error("access changed"));
+  fireEvent.click(download);
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/exchange/admin/capacity.json", { responseType: "blob" }));
+  expect(api.post).not.toHaveBeenCalled();
+});

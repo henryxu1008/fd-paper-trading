@@ -422,7 +422,10 @@ async def place(
     if isinstance(payload, Spot):
         fields.setdefault("limit_price", None)  # V1 idempotency payload
     with request.app.state.telemetry.operation("order.execute"):
-        return await orders_for(exchange, "local").place(payload.request_id, fields)
+        result = await orders_for(exchange, "local").place(payload.request_id, fields)
+        if "order_sample" in request.scope:
+            request.scope["order_sample"]["replayed"] = result.get("replayed")
+        return result
 
 
 @router.post("/orders/{order_id}/cancel", dependencies=[Depends(_limit_orders)])

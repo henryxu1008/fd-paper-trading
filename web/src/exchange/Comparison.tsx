@@ -32,13 +32,15 @@ function Peer({ market, product, timeframe, group, select, promote }: {
   select: React.ReactNode; promote: () => void;
 }) {
   const t = useT();
-  const { snapshot, stale, busy, checking, resumed, bookVersion } = useExchange();
+  const { snapshot, stale, busy, checking, awaiting, bookVersion } = useExchange();
   const symbol = market.symbol;
   const source = snapshot?.source;
+  const queryKey = ["exchange", "markets", "comparison", source, symbol, timeframe, product, bookVersion];
+  const syncing = awaiting(queryKey);
   const query = useQuery({
     // Share the "markets" invalidation prefix for resume, never the order
     // ticket's cache. A slow comparison poll cannot seed an executable quote.
-    queryKey: ["exchange", "markets", "comparison", source, symbol, timeframe, product, bookVersion],
+    queryKey, notifyOnChangeProps: syncing ? "all" : undefined,
     structuralSharing: latestMarket, refetchInterval: 3000, gcTime: 0, retry: false,
     queryFn: async ({ signal }) => {
       const { data } = await api.get<Snapshot>("/exchange/markets", { signal, params: { symbol, timeframe }, timeout: 9000 });
@@ -47,7 +49,7 @@ function Peer({ market, product, timeframe, group, select, promote }: {
     },
   });
   const failed = query.isError || query.isPaused;
-  const frame = !failed && !stale && query.isFetchedAfterMount && query.dataUpdatedAt >= resumed ? query.data : undefined;
+  const frame = !failed && !stale && !syncing && query.isFetchedAfterMount ? query.data : undefined;
   const detail = frame?.detail;
   const quote = frame?.markets.find(m => m.symbol === symbol);
   const unavailable = quote && (!quote.observed_at || quote.quality === "stale" || quote.quality === "waiting" ||

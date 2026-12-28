@@ -4,10 +4,14 @@ import { utc } from "./format";
 import { useT } from "./language";
 import type { ServiceData, MonitorAccess } from "./ServiceDesk";
 import { RuntimePanel, type Platform } from "./RuntimePanel";
+import { SiteChecks, OrderWindow, type OrderSample } from "./SiteChecks";
+import type { Acceptance } from "./venueModel";
 import "./operations.css";
 
 export interface Overview extends ServiceData {
   platform?: Platform;
+  acceptance?: Acceptance;
+  order_window?: OrderSample;
   time: number; source: string;
   worker: {
     status: "ok" | "starting" | "stopped" | "delayed" | "error"; failures: number;
@@ -56,6 +60,13 @@ export function Monitor({ value, admin, access }: { value: Overview; admin: stri
       <h2>{group.title}</h2><dl>{group.rows.map(([key, count]) =>
         <div key={key}><dt>{key}</dt><dd>{count}</dd></div>)}</dl>
     </section>)}</div>
+    {value.order_window && <OrderWindow sample={value.order_window} canExport={access.exportMetrics} />}
+    {value.acceptance && <details className="site-release">
+      <summary>{t("发布验收", "Release checks")} · {value.acceptance.checks.filter(c => c.status === "passed").length}
+        {" / "}{value.acceptance.checks.length} · {value.acceptance.complete
+          ? t("现场记录齐全", "Field evidence complete") : t("仍需现场核验", "Field verification required")}</summary>
+      <SiteChecks matrix={value.acceptance} />
+    </details>}
     {value.platform && <RuntimePanel platform={value.platform} admin={admin} status={status}
       access={access} incidents={value.incidents} quality={value.quality} />}
   </section>;

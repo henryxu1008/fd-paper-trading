@@ -47,7 +47,7 @@ async def test_soak_reads_only_the_current_venue_in_read_only_snapshots(
         assert report["summary"]["duration_seconds"] >= 1
         assert report["summary"]["max_gap_seconds"] >= 1
         assert report["summary"]["errors"] == 0
-        site = dict(version=site_review.VERSION, target="practice-a", release="a" * 40, source="local_synthetic")
+        site = dict(version=site_review.VERSION, workspace_id=report["workspace_id"], target="practice-a", release="a" * 40, source="local_synthetic")
         record = dict(observation=report, at=report["at"])
         assert site_review.soak(record, site) == (False, report["summary"], report["at"])
         assert "leader" not in report and "leader" not in report["summary"]
@@ -119,6 +119,8 @@ async def test_interruption_preserves_redacted_incomplete_evidence_without_overw
     settings = dict(target="practice-a", release="a" * 40, path=path, duration=300, interval=5)
     task = asyncio.create_task(soak.observe(None, "local_synthetic", **settings))
     await asyncio.wait_for(started.wait(), 5)
+    partial = json.loads(path.read_text())
+    assert partial["ended"] == "running" and partial["summary"]["samples"] == 1
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

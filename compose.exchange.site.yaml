@@ -1,0 +1,12 @@
+# Optional overlay for a private, operator-managed acceptance file.
+services:
+  api:
+    environment:
+      FD_VENUE_EVIDENCE_FILE: /run/site/acceptance.json
+    volumes:
+      - type: bind
+        source: ${FD_SITE_DIRECTORY:?Use a dedicated private directory outside the project}
+        target: /run/site
+        read_only: true
+        bind:
+          create_host_path: false
