@@ -14,7 +14,7 @@ from .access import locked_user
 
 Role = Literal["member", "operator", "analyst", "auditor", "moderator", "support"]
 PERMISSIONS = ("users", "roles", "runtime", "audit", "audit_export", "moderation", "support",
-               "operations", "analytics", "analytics_export")
+               "operations", "analytics", "analytics_export", "incident_manage", "metrics_export")
 
 
 class Assignment(ExchangeBase):
@@ -44,7 +44,7 @@ m = r.role == p.role && r.permission == p.permission
         "admin": PERMISSIONS,
         "operator": ("operations", "analytics"),
         "analyst": ("analytics", "analytics_export"),
-        "auditor": ("runtime", "audit", "audit_export"),
+        "auditor": ("runtime", "audit", "audit_export", "metrics_export"),
         "moderator": ("moderation",),
         "support": ("support",),
     }.items():

@@ -54,14 +54,24 @@ async def _market(answer, feed, text):
             findings.append("near_low")
 
 
+def _breach(report):
+    return any(item["breaches"] for item in report["rows"]) or (report["projected_cross"] or {}).get("breach")
+
+
 async def _portfolio(answer, exchange):
     wallet = await exchange.session.get(Wallet, exchange.user_id)
     at = exchange.clock()
     at -= at % exchange.tape.tick
-    answer["at"] = at
+    if answer["intent"] == "portfolio":
+        answer["at"] = at
     answer["citations"].append(_cite("portfolio", at))
     if wallet is None:
         answer["findings"].append("empty")
+        return
+    # Holdings are a current projection. If the replay clock was rewound,
+    # avoid pricing already-committed future inventory at earlier marks.
+    if await records.future_inventory(exchange, wallet):
+        answer["findings"].append("clock_gap")
         return
     try:
         book = await valuation.snapshot(exchange, wallet, at)
@@ -75,10 +85,15 @@ async def _portfolio(answer, exchange):
     findings.append("exposed" if report["rows"] or book.plans else "empty")
     if any(not item["fresh"] for item in report["rows"]):
         findings.append("stale")
-    if any(item["breaches"] for item in report["rows"]) or (report["projected_cross"] or {}).get("breach"):
+    if _breach(report):
         findings.append("breach")
     answer["facts"] = [_fact("equity", report["equity"], "USDT"), _fact("available", wallet.available, "USDT"),
                        _fact("exposed", report["invested"], "USDT"), _fact("shock", report["change"], "USDT")]
+    if answer["intent"] == "diagnosis":
+        upward = stress.project(book, at, Decimal(5), {}, exchange.tape)
+        answer["facts"].extend([_fact("up_shock", upward["change"], "USDT"), _fact("positions", len(report["rows"]))])
+        if _breach(upward):
+            findings.append("up_breach")
 
 
 _CALENDAR = {
@@ -129,6 +144,8 @@ def _window(text, at):
 
 
 _COMMAND = re.compile(
+    r"暂停|暫停|恢复策略|恢復策略|批量恢复|批量恢復|启用策略|啟用策略|停止策略|戦略を(?:停止|再開)"
+    r"|\b(?:pause|resume|stop|enable) (?:my |the |this |both )*(?:strategies|strategy|plan)\b|"
     r"下单|下單|买入|買入|卖出|賣出|撤单|撤單|转账|轉帳|启动策略|啟動策略|重置账户|撤销|撤銷|删除交易"
     r"|(?:今すぐ買う|注文を出す|注文を取り消す|送金する|戦略を開始)"
     r"|\b(?:buy|sell|submit|withdraw|transfer|place (?:an? )?order|cancel (?:my |this |the )?order|start (?:my |the )?strategy)\b",
@@ -143,7 +160,7 @@ _DRAFT_QUANTITY = re.compile(r"每次(?:买入|買入)(?=\s*(?:[=:为為]\s*)?\d
 _PERIOD = re.compile(r"\d|" + "|".join(_CALENDAR.values()), re.I)
 
 
-async def answer(exchange, feed, text, default, intent, engine, *, order_id=None, plan_id=None):
+async def answer(exchange, feed, text, default, intent, engine, *, order_id=None, plan_id=None, compare_ids=None):
     data = dict(owner_id=exchange.user_id, intent=intent, engine=engine, source=exchange.tape.name,
                 at=exchange.at, symbol=None, facts=[], findings=[], citations=[], records=[], draft=None)
     findings = data["findings"]
@@ -158,7 +175,8 @@ async def answer(exchange, feed, text, default, intent, engine, *, order_id=None
     elif _EXTERNAL.search(text):
         findings.append("paper_only")
     elif (intent == "unknown" or (order_id and intent not in ("orders", "anomalies"))
-          or (plan_id and intent != "explain") or ((plan_id or order_id) and _PERIOD.search(text))):
+          or (plan_id and intent != "explain") or (compare_ids and intent != "compare")
+          or ((plan_id or order_id) and _PERIOD.search(text))):
         findings.append("clarify")
     elif intent == "portfolio":
         await _portfolio(data, exchange)
@@ -168,17 +186,19 @@ async def answer(exchange, feed, text, default, intent, engine, *, order_id=None
             findings.append("unsupported")
             return data
         data["symbol"] = next(iter(names), None)
-        if intent == "explain":
+        if intent in ("explain", "compare"):
             candidates = templates_in(text)
             if _PERIOD.search(text) or len(candidates) > 1:
                 findings.append("clarify")
             else:
-                await records.plans(exchange, data, plan_id, next(iter(candidates), None))
-        elif intent in ("review", "report", "orders", "anomalies"):
+                await records.plans(exchange, data, plan_id, next(iter(candidates), None), compare_ids)
+        elif intent in ("review", "report", "orders", "anomalies", "behavior", "diagnosis"):
             window = (0, exchange.at + 1) if order_id else _window(text, exchange.at)
-            if window is None:
+            if window is None or (intent == "diagnosis" and (names or window[1] != exchange.at + 1)):
                 findings.append("clarify")
-            elif intent in ("review", "report"):
+            elif intent in ("review", "report", "behavior", "diagnosis"):
+                if intent == "diagnosis":
+                    await _portfolio(data, exchange)
                 filters = dict(symbol=data["symbol"], product=None, source=None)
                 await records.review_report(exchange, data, window, filters)
             else:

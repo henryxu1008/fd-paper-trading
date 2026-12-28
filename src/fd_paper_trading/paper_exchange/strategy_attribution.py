@@ -2,10 +2,10 @@
 from collections import defaultdict
 from decimal import Decimal, localcontext
 
-from sqlalchemy import Numeric, String, case, cast, func, literal, select, tuple_
+from sqlalchemy import Numeric, String, case, cast, func, literal, select, tuple_, union_all
 
 from . import order_index
-from .ledger_facts import COPY_FILLS, PRICE_STEP
+from .ledger_facts import CASH_PATTERN, COPY_FILLS, PRICE_STEP
 from .models import Entry
 from .quant_models import Decision, Version, VersionAction
 from .rules import ZERO, number
@@ -42,14 +42,14 @@ def _paper_fills(plan):
     )
 
 
-def _receipts(plan, as_of):
+def _receipts(plan, as_of, *, after=None, at=None):
     # Decision.sequence alone misses manual stops, protective liquidations
     # and later partial exits. The wallet ledger records each actual fill.
     activations = _activations(plan)
     active = activations.c
     d = Entry.detail
     raw = d["realized_pnl"].astext
-    pnl = case((raw.regexp_match(r"^-?[0-9]{1,22}([.][0-9]{1,8})?$"), cast(raw, Numeric)))
+    pnl = case((raw.regexp_match(CASH_PATTERN), cast(raw, Numeric)))
     scope = [active.release, active.number]
 
     def total(value):
@@ -73,7 +73,43 @@ def _receipts(plan, as_of):
     ).where(*_paper_fills(plan))
     if as_of is not None:
         query = query.where(Entry.sequence <= as_of)
+    if after is not None:
+        query = query.where(Entry.sequence > after)
+    if at is not None:
+        query = query.where(Entry.occurred_at <= at)
     return query.subquery()
+
+
+async def current_totals(view, plans, after, as_of):
+    """One aggregate row per selected release, including releases with no fills.
+
+    Use the same verified receipts and fee-inclusive P&L as the detail page.
+    A missing activation or unassigned fill is not evidence for zero returns.
+    """
+    queries = []
+    for plan in plans:
+        if plan.user_id != view.user_id:
+            raise ValueError("Unexpected strategy owner")
+        version = plan.spec.get("version", 1)
+        release = plan.spec.get("release", str(plan.id))
+        activations = _activations(plan).c
+        verified = select(activations.release).where(
+            activations.release == release, activations.number == version,
+        ).exists()
+        row = _receipts(plan, as_of, after=after, at=view.at).c
+        current = (row.release == release) & (row.number == version)
+        # The window totals repeat on each fill. Select one copy of each
+        # rather than summing across fills or reading every evidence page.
+        queries.append(select(
+            literal(plan.id, type_=Version.plan_id.type).label("plan_id"), verified.label("verified"),
+            func.count().filter(row.release.is_(None)).label("unassigned"),
+            func.max(row.sequence).filter(current).label("sequence"),
+            func.count().filter(current).label("fills"),
+            func.count().filter(current & (row.kind == "COPY_SELL")).label("closed"),
+            func.max(row.realized).filter(current).label("realized"),
+            func.max(row.fees).filter(current).label("fees"),
+        ))
+    return {r.plan_id: r for r in await view.session.execute(union_all(*queries))} if queries else {}
 
 
 async def performance(db, plan, before=None, as_of=None):

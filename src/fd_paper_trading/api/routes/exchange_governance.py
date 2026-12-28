@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import Field, StrictBool, StringConstraints
 
+from ...errors import APIError
 from ...paper_exchange import access, governance, operations, permissions
 from ...persistence.models import User
 from .exchange_security import DB, Owner
@@ -92,15 +93,26 @@ async def edit(content_id: Annotated[int, Path(ge=1, le=2**63 - 1)], data: Updat
 
 @router.get("/analytics")
 async def report(request: Request, db: DB, actor: Analyst, days: Days = "30") -> dict:
-    return await operations.analytics(db, request.app.state.exchange_clock(), int(days))
+    with request.app.state.workspace_limits.compute.claim(actor.id):
+        return await operations.analytics(db, request.app.state.exchange_clock(), int(days))
 
 
 @router.get("/analytics.csv", dependencies=[Depends(export_slot)])
-async def export(request: Request, db: DB, actor: Exporter, days: Days = "30") -> Response:
-    report = await operations.analytics(db, request.app.state.exchange_clock(), int(days))
-    body = operations.analytics_csv(report)
+async def export(request: Request, db: DB, actor: Exporter, days: Days = "30",
+                 as_of: int | None = Query(None, ge=0, le=4_102_444_800),
+                 snapshot: str | None = Query(None, pattern="^[a-f0-9]{64}$")) -> Response:
+    now = request.app.state.exchange_clock()
+    if (as_of is None) != (snapshot is None):
+        raise APIError("incomplete_snapshot", "Provide both the report cutoff and its snapshot", 422)
+    if as_of is not None and as_of > now:
+        raise APIError("report_changed", "The report cutoff is in the future. Refresh before export", 409)
+    with request.app.state.workspace_limits.compute.claim(actor.id):
+        report = await operations.analytics(db, now if as_of is None else as_of, int(days))
+        if snapshot is not None and snapshot != report["snapshot"]:
+            raise APIError("report_changed", "The underlying records changed. Refresh before export", 409)
+        body = operations.analytics_csv(report)
     await operations.record_export(db, actor, "analytics_export", f"analytics/{days}d",
-                                   {"start": report["start"], "end": report["as_of"]})
+                                   {"start": report["start"], "end": report["as_of"], "snapshot": report["snapshot"]})
     return Response(body, media_type="text/csv", headers={
         "Content-Disposition": 'attachment; filename="fd-paper-analytics.csv"', "Cache-Control": "no-store",
     })

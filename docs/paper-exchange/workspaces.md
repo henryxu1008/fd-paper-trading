@@ -67,3 +67,5 @@ npx playwright test --config playwright.exchange.config.ts personal-space strate
 ```
 
 测试前按[离线回归配置](./release-workbench.md)设置专用 `FD_EXCHANGE_TEST_URL`，不要指向日常练习数据。
+
+V7.2 的助手只读查询和 V7.3 的运营报表也共享计算任务名额。运行指标下载与经营、审计 CSV 共用导出额度。

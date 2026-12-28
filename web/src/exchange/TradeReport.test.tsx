@@ -212,3 +212,34 @@ it("renders daily results newest first, plots cumulative and daily series chrono
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url.endsWith("/review"))).toHaveLength(2));
   expect(chart.remove).toHaveBeenCalled();
 });
+
+it("explains why an incomplete settlement cannot produce a review or CSV", async () => {
+  const get = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (path: string, config) => {
+    if (path.includes("/review")) throw { isAxiosError: true, response: {
+      status: 409, data: { error: { code: "evidence_gap" } },
+    } };
+    return get(path, config);
+  });
+  renderPage("/review");
+  expect(await screen.findByText(/部分平仓缺少可靠/)).toBeVisible();
+  expect(chart.line).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "导出 CSV" }));
+  await waitFor(() => expect(screen.getAllByText(/部分平仓缺少可靠/)).toHaveLength(2));
+});
+
+it("leaves missing fees unknown without suppressing fees for complete days", async () => {
+  const get = api.get.getMockImplementation()!;
+  api.get.mockImplementation(async (path: string, config) => path.endsWith("/review") ? {
+    data: {
+      ...report, summary: { ...report.summary, fees: null },
+      daily: [report.daily[0], { ...report.daily[1], fees: null }],
+    },
+  } : get(path, config));
+  renderPage("/review");
+  expect(await screen.findByText(/部分成交缺少手续费记录/)).toBeVisible();
+  expect(screen.getByText("手续费 · USDT").nextElementSibling).toHaveTextContent("—");
+  const rows = within(screen.getByRole("table")).getAllByRole("row");
+  expect(within(rows[1]).getAllByRole("cell")[4]).toHaveTextContent("—");
+  expect(within(rows[2]).getAllByRole("cell")[4]).toHaveTextContent("0.2");
+});

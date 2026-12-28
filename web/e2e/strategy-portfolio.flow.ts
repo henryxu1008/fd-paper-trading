@@ -58,5 +58,27 @@ test("pause and resume two funded strategies as a portfolio and trace the origin
   await fill.click();
   await expect(dialog).toContainText(id);
   await expect(dialog).toContainText(/BTC\/?USDT/);
+  // The assistant reads the same current releases. Pick the plans here so
+  // both browsers exercise real fill references, not a fabricated response.
+  await page.goto("/assistant");
+  const panelAnswer = page.locator(".ai-answer");
+  await click("账户诊断");
+  await expect(panelAnswer).toContainText("价格上涨 5% 时权益变动", { timeout: 15_000 });
+  await click("交易行为");
+  await expect(panelAnswer).toContainText("最活跃日成交占比");
+  await click("指定两条策略");
+  await dialog.getByRole("checkbox", { name: /BTCUSDT/ }).check();
+  await dialog.getByRole("checkbox", { name: /ETHUSDT/ }).check();
+  const submitted = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/exchange/assistant"));
+  await click("对比选中策略 (2/2)");
+  expect((await submitted).postDataJSON().compare_ids).toHaveLength(2);
+  const table = panelAnswer.getByRole("table");
+  await expect(table).toContainText("BTCUSDT");
+  await expect(table).toContainText("ETHUSDT");
+  await expect(panelAnswer.getByRole("link", { name: "回查模拟成交" })).toHaveCount(2);
+  await checkWidth();
+  if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("comparison.png") });
+  await panelAnswer.getByRole("link", { name: "回查模拟成交" }).first().click();
+  await expect(dialog).toContainText(id);
   expect(orders).toEqual([]);
 });

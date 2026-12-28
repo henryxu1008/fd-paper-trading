@@ -2,20 +2,23 @@
 
 import csv
 import io
+import re
 from decimal import Decimal, localcontext
 
-from sqlalchemy import Numeric, case, cast, func, select
+from sqlalchemy import Numeric, String, case, cast, func, select
+from sqlalchemy.orm import aliased
 
 from ..errors import APIError
 from ..strategy.run_stats import max_drawdown
 from .catalogue import DAY, GRANT
-from .ledger_facts import COPY_FILLS, FILLS, ORDER_FILLS, PRICE_STEP
+from .ledger_facts import CASH_PATTERN, COPY_FILLS, FILLS, ORDER_FILLS, PRICE_STEP, SETTLEMENTS
 from .ledger_projection import entry_record, ledger_events, order_links, order_status
 from .models import Entry, Trade, Wallet
 from .rules import ZERO, number
 from .account_context import AccountContext
 
 PAGE_SIZE = 30
+LEGACY_SETTLEMENTS = ("SELL", "CLOSED", "LIQUIDATED", "EXPIRED")
 ORDER_COLUMNS = (
     "id", "sequence", "created_at", "updated_at", "symbol", "product", "side", "source", "leader",
     "status", "quantity", "filled", "remaining", "limit_price", "price", "fee", "realized_pnl", "template", "alias",
@@ -70,7 +73,18 @@ def _lifecycle(order_id, status, entries):
             for event in fills for level in event.get("fills") or [event]
         )
         price = (gross / filled).quantize(PRICE_STEP)
-    settled = [Decimal(e["realized_pnl"]) for e in entries if e.get("realized_pnl") is not None]
+    settled = []
+    complete = True
+    for entry in entries:
+        if entry["kind"] not in SETTLEMENTS:
+            continue
+        if re.fullmatch(CASH_PATTERN, str(entry.get("realized_pnl"))):
+            settled.append(Decimal(str(entry["realized_pnl"])))
+        else:
+            # Keep the original order readable as evidence without publishing
+            # an incomplete sum or leaking invalid numeric strings into charts.
+            entry["realized_pnl"] = None
+            complete = False
     return {
         "id": order_id, "sequence": first["sequence"], "status": status,
         "created_at": first.get("created_at", first["time"]), "updated_at": max(e["time"] for e in entries),
@@ -80,7 +94,7 @@ def _lifecycle(order_id, status, entries):
         "quantity": number(filled + remaining), "filled": number(filled), "remaining": number(remaining),
         "price": number(price), "limit_price": first.get("limit_price"),
         "fee": number(sum((Decimal(e["fee"]) for e in entries if e["fee"]), ZERO)),
-        "realized_pnl": number(sum(settled)) if settled else None, "entries": entries,
+        "realized_pnl": number(sum(settled)) if complete and settled else None, "entries": entries,
     }
 
 
@@ -91,14 +105,25 @@ async def _orders(exchange, filters, limit=None):
     rows = await exchange.session.stream(query)
     current = state = plan = None
     entries = []
+    settled = set()
     async for order_id, status, entry, trade in rows:
         if entries and order_id != current:
             yield {**_order(current, state, entries), "plan": plan}
             entries, plan = [], None
+            settled.clear()
         current, state = order_id, status
         if trade and not (trade.plan or {}).get("parent_id"):
             plan = trade.plan
-        entries.append(entry_record(entry, trade))
+        record = entry_record(entry, trade)
+        if trade and entry.kind in SETTLEMENTS:
+            # entry_record can supply a legacy trade-level fallback. An order
+            # with previous partial exits cannot use it as a single-fill P&L.
+            if (entry.detail or {}).get("realized_pnl") is None:
+                record["realized_pnl"] = (
+                    number(trade.realized_pnl) if entry.kind in LEGACY_SETTLEMENTS and trade.id not in settled else None
+                )
+            settled.add(trade.id)
+        entries.append(record)
     if entries:
         yield {**_order(current, state, entries), "plan": plan}
 
@@ -130,12 +155,34 @@ async def orders_csv(exchange: AccountContext, filters: dict):
     yield output.getvalue()
 
 
-def realized_amount():
+class EvidenceGap(APIError):
+    def __init__(self, sequence, start):
+        self.sequence = sequence
+        self.start = start
+        super().__init__("evidence_gap", "Incomplete settlement evidence in this review period", 409)
+
+
+def realized_amount(*, checked=False):
     # Event amounts already include assigned fees, funding and option premium.
     # Trade.realized_pnl is cumulative and is only a fallback for legacy fills.
-    return func.coalesce(
-        cast(Entry.detail["realized_pnl"].astext, Numeric),
-        case((Entry.kind.in_(("SELL", "CLOSED", "LIQUIDATED", "EXPIRED")), Trade.realized_pnl)),
+    raw = Entry.detail["realized_pnl"].astext
+    legacy = Entry.kind.in_(LEGACY_SETTLEMENTS)
+    if not checked:
+        # Risk control and journal consumers retain their strict cast.
+        return func.coalesce(cast(raw, Numeric), case((legacy, Trade.realized_pnl)))
+    # A completed trade with earlier slices has cumulative P&L. Substituting it
+    # on its final fill would double-count earlier settlements, even when
+    # those slices fall outside the selected period.
+    other = aliased(Entry)
+    multiple = select(other.sequence).where(
+        other.user_id == Entry.user_id, other.trade_id == Entry.trade_id,
+        other.sequence != Entry.sequence, other.kind.in_(SETTLEMENTS),
+    ).exists()
+    return case(
+        (Entry.kind.not_in(SETTLEMENTS), None),
+        (raw.regexp_match(CASH_PATTERN), cast(raw, Numeric)),
+        (raw.is_(None) & legacy & ~multiple & cast(Trade.realized_pnl, String).regexp_match(CASH_PATTERN),
+         Trade.realized_pnl),
     )
 
 
@@ -149,18 +196,31 @@ async def _daily(exchange, wallet, start, end, filters):
                 Entry.user_id == exchange.user_id, Entry.kind == "RESET", Entry.sequence <= wallet.sequence,
             )
         )
-    realized = realized_amount()
+    realized = realized_amount(checked=True)
     day = Entry.occurred_at // DAY * DAY
-    query = ledger_events(
-        exchange, day.label("time"), func.count().label("fills"), func.count(realized).label("closed"),
-        func.count().filter(realized > 0).label("wins"), func.count().filter(realized < 0).label("losses"),
-        func.coalesce(func.sum(Entry.fee), ZERO).label("fees"),
-        func.coalesce(func.sum(realized), ZERO).label("realized_pnl"), **filters,
+    fills = ledger_events(
+        exchange, day.label("time"), Entry.sequence, Entry.kind, Entry.fee, realized.label("net"), **filters,
     ).where(
         Entry.kind.in_(FILLS), Entry.occurred_at >= start, Entry.occurred_at < end,
         Entry.sequence > after, Entry.sequence <= wallet.sequence,
-    ).group_by(day)
-    return {row["time"]: row for row in (await exchange.session.execute(query)).mappings()}
+    ).subquery().c
+    query = select(
+        fills.time, func.count().label("fills"), func.count(fills.net).label("closed"),
+        func.count().filter(fills.net > 0).label("wins"), func.count().filter(fills.net < 0).label("losses"),
+        # SUM alone drops missing values. Only publish a fee total when
+        # every fill has a recorded fee, including an explicit zero.
+        case((func.count(fills.fee) == func.count(), func.sum(fills.fee))).label("fees"),
+        func.coalesce(func.sum(fills.net), ZERO).label("realized_pnl"),
+        func.max(fills.sequence).filter(fills.kind.in_(SETTLEMENTS), fills.net.is_(None)).label("gap"),
+    ).group_by(fills.time).order_by(fills.time.desc())
+    result = {}
+    for row in (await exchange.session.execute(query)).mappings():
+        values = dict(row)
+        gap = values.pop("gap")
+        if gap is not None:
+            raise EvidenceGap(gap, start)
+        result[row["time"]] = values
+    return result
 
 
 def _metrics(row):
@@ -185,7 +245,10 @@ async def review(exchange: AccountContext, *, start, end, **filters) -> dict:
     for ts in range(first_day, end, DAY):
         day = results.get(ts, empty)
         for key in totals:
-            totals[key] += day[key]
+            if day[key] is None:
+                totals[key] = None
+            elif totals[key] is not None:
+                totals[key] += day[key]
         equity.append(GRANT + totals["realized_pnl"])
         daily.append({"time": ts, **_metrics(day), "cumulative_pnl": number(totals["realized_pnl"])})
     rate = Decimal(totals["wins"]) / totals["closed"] if totals["closed"] else None

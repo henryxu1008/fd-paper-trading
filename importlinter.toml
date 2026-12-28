@@ -194,3 +194,22 @@ forbidden_modules = [
     "fd_paper_trading.paper_exchange.service", "fd_paper_trading.api",
     "fd_paper_trading.persistence", "httpx", "sqlalchemy", "fastapi",
 ]
+
+[[tool.importlinter.contracts]]
+name = "Assistant evidence and operational reports stay independent of trading commands"
+type = "forbidden"
+source_modules = [
+    "fd_paper_trading.paper_exchange.assistant_records",
+    "fd_paper_trading.paper_exchange.behavior_report",
+    "fd_paper_trading.paper_exchange.incidents",
+    "fd_paper_trading.paper_exchange.operations",
+]
+forbidden_modules = [
+    "fd_paper_trading.paper_exchange.service",
+    "fd_paper_trading.paper_exchange.venue_control",
+    "fd_paper_trading.paper_exchange.venue_orders",
+    "fd_paper_trading.paper_exchange.venue_client",
+    "fd_paper_trading.paper_exchange.sandbox",
+    "fd_paper_trading.execution",
+    "httpx", "aiohttp", "pybotters",
+]

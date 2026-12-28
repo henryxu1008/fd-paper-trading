@@ -51,3 +51,21 @@
   .runtime-traces li :is(svg,small) { display:none; }
   .runtime-tools input { font-size:16px; }
 }
+
+.ops-quality, .ops-incidents { margin-top:16px; padding:16px; border-radius:10px; border:1px solid var(--line); }
+.ops-quality h2, .ops-incidents h2 { font-size:17px; margin:0 auto 10px 0; }
+.ops-quality dl { display:grid; grid-template-columns:repeat(6, minmax(0,1fr)); gap:16px 10px; }
+.ops-quality dt, .ops-quality p { font-size:13px; color:var(--sub); }
+.ops-quality dd { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; margin-top:6px; }
+.ops-quality p { margin:12px 0 6px; line-height:1.6; }
+.ops-quality .runtime-expand { margin-bottom:2px; }
+.ops-incidents article { display:flex; justify-content:space-between; align-items:center; padding:12px 0;
+  flex-wrap:wrap; gap:10px; border-top:1px solid var(--line); font-size:14px; overflow-wrap:anywhere; }
+.ops-incidents small, .ops-incidents p { display:block; margin-top:6px; }
+.ops-incidents p { line-height:1.6; }
+@media(max-width:820px) {
+  .ops-quality dl { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .ops-quality dd { font-size:15px; overflow-wrap:anywhere; }
+  .ops-quality, .ops-incidents { padding:12px; }
+  .ops-incidents button.outline { min-height:44px; }
+}

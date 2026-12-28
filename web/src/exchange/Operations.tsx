@@ -2,10 +2,11 @@ import { useState, type FormEvent } from "react";
 import { CsvButton } from "./CsvButton";
 import { utc } from "./format";
 import { useT } from "./language";
+import type { ServiceData, MonitorAccess } from "./ServiceDesk";
 import { RuntimePanel, type Platform } from "./RuntimePanel";
 import "./operations.css";
 
-export interface Overview {
+export interface Overview extends ServiceData {
   platform?: Platform;
   time: number; source: string;
   worker: {
@@ -16,7 +17,7 @@ export interface Overview {
   quotes: Record<string, number>;
 }
 
-export function Monitor({ value, admin }: { value: Overview; admin: string }) {
+export function Monitor({ value, admin, access }: { value: Overview; admin: string; access: MonitorAccess }) {
   const t = useT();
   const { counts: c, worker, quotes: q } = value;
   const cycle = worker.last;
@@ -55,7 +56,8 @@ export function Monitor({ value, admin }: { value: Overview; admin: string }) {
       <h2>{group.title}</h2><dl>{group.rows.map(([key, count]) =>
         <div key={key}><dt>{key}</dt><dd>{count}</dd></div>)}</dl>
     </section>)}</div>
-    {value.platform && <RuntimePanel platform={value.platform} admin={admin} status={status} />}
+    {value.platform && <RuntimePanel platform={value.platform} admin={admin} status={status}
+      access={access} incidents={value.incidents} quality={value.quality} />}
   </section>;
 }
 

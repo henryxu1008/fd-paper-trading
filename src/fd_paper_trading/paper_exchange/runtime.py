@@ -320,7 +320,8 @@ class Runtime:
         alerts = [name for name, job in jobs.items() if job["status"] in ("delayed", "error")]
         if active and not self.leader:
             alerts.append("lease")
-        if active and state.public_quotes and now - self.started > 15:
+        feed_observed = active and state.public_quotes and now - self.started > 15
+        if feed_observed:
             from .public_data import CRYPTO
             tape = state.exchange_tape
             if not any(s in tape.latest and tape.frame(s, now).tradable for s in CRYPTO):
@@ -330,4 +331,4 @@ class Runtime:
                   "assistant": state.exchange_assistant}
         compute = {name: {"busy": len(queue.pending), "capacity": queue.capacity} for name, queue in queues.items()}
         return dict(started=self.started, active=active, leader=self.leader, jobs=jobs,
-                    alerts=alerts, compute=compute, cache=state.exchange_feed.stats())
+                    alerts=alerts, compute=compute, cache=state.exchange_feed.stats(), feed_observed=feed_observed)

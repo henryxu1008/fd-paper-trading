@@ -1,8 +1,10 @@
-import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { IconActivity, IconDownload, IconChevronRight } from "@tabler/icons-react";
 import { api } from "../api/client";
-import { downloadBlob } from "./CsvButton";
+import { useSessionMutation } from "./sessionMutation";
+import { IncidentBoard, ServiceQuality, SpanList, type Span, type MonitorAccess, type ServiceData } from "./ServiceDesk";
+import { downloadBlob, exportError } from "./CsvButton";
 import { useT } from "./language";
 import { utc } from "./format";
 
@@ -20,25 +22,16 @@ export interface Platform {
   compute: Record<string, { busy: number; capacity: number }>;
   cache: Record<string, { hits: number; misses: number; size: number; capacity: number }>;
 }
-type Span = {
-  id: string; trace: string; parent: string | null; operation: string; at: number; duration_ms: number;
-  result: "ok" | "cancelled" | "rejected" | "error";
-};
-
-function Traces({ admin }: { admin: string }) {
+function Traces({ admin, trace }: { admin: string; trace: string }) {
   const t = useT();
-  const [selected, select] = useState("");
-  const [key, edit] = useState("");
+  const [selected, select] = useState(trace);
+  const [key, edit] = useState(trace);
   const result = useQuery({
     queryKey: ["exchange", "portfolio", "admin", admin, "traces", selected], gcTime: 0, retry: false,
     queryFn: async ({ signal }) => (await api.get<{items: Span[]}>("/exchange/admin/traces", {
       params: selected ? { trace_id: selected } : {}, signal,
     })).data.items,
   });
-  const states = {
-    ok: t("成功", "OK"), error: t("处理异常", "Errors"),
-    cancelled: t("已取消", "Cancelled"), rejected: t("已拒绝", "Rejected"),
-  };
   function open(trace: string) { select(trace); edit(trace); }
   return <div className="runtime-traces">
     <form className="runtime-tools" onSubmit={event => {
@@ -56,27 +49,24 @@ function Traces({ admin }: { admin: string }) {
     {result.isPending ? <small>{t("加载中…", "Loading…")}</small> :
       result.isError ? <small className="down">{t("处理异常", "Errors")}</small> :
       !result.data.length ? <small>{t("暂无链路记录", "No traces recorded")}</small> :
-      <ol>{result.data.map(span => <li key={span.id}>
-        <button type="button" onClick={() => open(span.trace)} title={span.trace}>
-          <time>{utc(span.at)} UTC</time>
-          <code>{selected && span.parent && "↳ "}{span.operation}</code>
-          <span className={span.result === "ok" ? "up" : "down"}>{states[span.result]}</span>
-          <span>{span.duration_ms} ms</span>
-          <small>{span.trace.slice(0, 10)}…</small><IconChevronRight size={15} />
-        </button>
-      </li>)}</ol>}
+      <SpanList rows={result.data} open={open} selected={!!selected} />}
   </div>;
 }
 
-export function RuntimePanel({ platform, admin, status }: {
-  platform: Platform; admin: string; status: Record<Status, string>;
+export function RuntimePanel({ platform, admin, status, quality, incidents, access }: ServiceData & {
+  platform: Platform; admin: string; status: Record<Status, string>; access: MonitorAccess;
 }) {
   const t = useT();
-  const [show, toggle] = useState(false);
-  const download = useMutation({ mutationFn: async () => {
-    const { data } = await api.get<Blob>("/exchange/admin/metrics", { responseType: "blob" });
-    downloadBlob(data, "metrics.prom");
-  } });
+  const [trace, toggle] = useState<{ id: string; selection: number }>();
+  const anchor = useRef<HTMLDivElement>(null);
+  function inspect(id: string) {
+    toggle(prev => ({ id, selection: (prev?.selection ?? 0) + 1 }));
+    requestAnimationFrame(() => anchor.current?.scrollIntoView({ block: "center" }));
+  }
+  const download = useSessionMutation({
+    mutationFn: async () => (await api.get<Blob>("/exchange/admin/metrics", { responseType: "blob", timeout: 12000 })).data,
+    onSuccess: data => downloadBlob(data, "metrics.prom"),
+  });
   const labels: Record<string, string> = {
     settlement: t("后台撮合", "Settlement worker"), accounting: t("资金对账", "Reconciliation"),
     supervision: t("服务监测", "Service monitoring"), worker: t("对账进程", "Reconciliation worker"),
@@ -102,14 +92,23 @@ export function RuntimePanel({ platform, admin, status }: {
   return <section className="runtime-panel">
     <div className="runtime-tools"><h2><IconActivity size={18} />{t("任务调度", "Scheduled jobs")}</h2>
       {!alerts.length && <span className="up">{t("暂无告警", "No alerts")}</span>}
-      <button type="button" className="outline" disabled={download.isPending} onClick={() => download.mutate()}>
+      {access.exportMetrics && <button type="button" className="outline" disabled={download.isPending} onClick={() => download.mutate()}>
         <IconDownload size={16} />{t("导出指标", "Export metrics")}
-      </button>
-      {download.isError && <span className="down" role="alert">{t("导出失败", "Export failed")}</span>}
+      </button>}
+      {download.isError && <span className="down" role="alert">{exportError(download.error, t)}</span>}
     </div>
     {!!alerts.length && <p role="alert" className="down">
       {t("故障告警", "Service alert")} · {alerts.map(name => labels[name] ?? name).join(" / ")}
     </p>}
+    {incidents && <IncidentBoard rows={incidents} labels={labels} access={access} />}
+    {quality && <ServiceQuality value={quality} inspect={inspect} />}
+    <div ref={anchor}>
+      <button type="button" className="outline runtime-expand" aria-expanded={trace !== undefined}
+        onClick={() => toggle(trace ? undefined : { id: "", selection: 0 })}>
+        <IconChevronRight size={16} />{t("请求链路", "Request traces")}
+      </button>
+      {trace !== undefined && <Traces key={trace.selection} admin={admin} trace={trace.id} />}
+    </div>
     {services && <div className="ops-groups">
       <section><h2>{services.external ? t("独立对账进程", "External worker") : t("内置对账", "Embedded worker")}</h2>
         <dl><div><dt>{t("服务心跳", "API heartbeat age")}</dt><dd>{age(services.api_age)}</dd></div>
@@ -144,9 +143,5 @@ export function RuntimePanel({ platform, admin, status }: {
           <dd>{total ? (100 * cache.hits / total).toFixed(1) + "%" : "—"} <small>({cache.hits}/{total})</small></dd></div>;
       })}</dl></section>
     </div>
-    <button type="button" className="outline runtime-expand" aria-expanded={show} onClick={() => toggle(!show)}>
-      <IconChevronRight size={16} />{t("请求链路", "Request traces")}
-    </button>
-    {show && <Traces admin={admin} />}
   </section>;
 }

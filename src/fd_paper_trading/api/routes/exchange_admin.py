@@ -1,14 +1,16 @@
 """Narrow administrative surface for the local practice exchange only."""
 
 from decimal import Decimal
+from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST
+from pydantic import Field, StrictInt
 from sqlalchemy import func, select
 
-from ...paper_exchange import access, account_lifecycle, supervision
+from ...paper_exchange import access, account_lifecycle, incidents, supervision
 from ...paper_exchange.access import AdminAudit, Login
 from ...paper_exchange.models import Wallet
 from ...paper_exchange.governance import clear_assignment
@@ -32,6 +34,8 @@ PAGE_SIZE = 25
 Admin = Annotated[User, allow("users")]
 Moderator = Annotated[User, allow("moderation")]
 Monitor = Annotated[User, allow("runtime")]
+MetricsExporter = Annotated[User, allow("metrics_export")]
+Responder = Annotated[User, allow("incident_manage")]
 Auditor = Annotated[User, allow("audit")]
 Exporter = Annotated[User, allow("audit_export")]
 
@@ -114,12 +118,25 @@ async def monitor(db: DB, admin: Monitor, request: Request) -> dict:
     return await overview(db, request.app.state)
 
 
-@router.get("/metrics", response_class=Response)
-async def metrics(db: DB, admin: Monitor, request: Request) -> Response:
+class Incident(Approval):
+    code: str = Field(pattern=r"^[a-z][a-z_]{0,39}$")
+    operation: Literal["acknowledge", "handle", "verify"]
+    revision: StrictInt = Field(ge=0, le=2**63 - 1)
+
+
+@router.post("/incidents")
+async def respond(data: Incident, request: Request, db: DB, admin: Responder) -> dict:
+    await access.confirm(request, admin, data.password)
+    return await incidents.transition(db, request.app.state, admin, data)
+
+
+@router.get("/metrics", response_class=Response, dependencies=[Depends(export_slot)])
+async def metrics(db: DB, admin: MetricsExporter, request: Request) -> Response:
     state = request.app.state
-    snapshot = state.exchange_runtime.snapshot()
-    snapshot["services"] = await supervision.summary(db)
-    return Response(state.telemetry.export(snapshot), headers={
+    snapshot = await incidents.snapshot(db, state)
+    body = state.telemetry.export(snapshot)
+    await record_export(db, admin, "metrics_export", "metrics.prom", {"snapshot": sha256(body).hexdigest()})
+    return Response(body, headers={
         "Content-Type": CONTENT_TYPE_LATEST, "Cache-Control": "no-store",
     })
 
