@@ -59,7 +59,7 @@ def test_release_proofs_recompute_timing_and_publish_only_counters(site, key):
 
 @pytest.mark.parametrize("key", ["restore", "rollback"])
 @pytest.mark.parametrize(("field", "wrong"), [
-    ("host", "5" * 64), ("cluster", "7" * 64), ("release", "f" * 40), ("workspace_id", str(uuid4())),
+    ("host", "5" * 64), ("cluster", "7" * 64), ("release", "f" * 40), ("workspace_id", "d3dd7327-614f-4e73-9b44-9859c72d454f"),
     ("revision", "venue_unknown"), ("source", "public"), ("target", "another"), ("mode", "rehearsal"),
     ("failures", 1), ("unresolved", 1), ("started_ms", 100), ("finished_ms", 101000), ("unresolved", False),
 ])
