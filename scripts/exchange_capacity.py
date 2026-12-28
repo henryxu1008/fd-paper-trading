@@ -206,9 +206,12 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                     await asyncio.sleep(max(0.01, remaining))
                 if index == 0 or (index + 1) % 5 == 0:
                     load = f"{len(readers)} replicas" if readers else f"{sum(s.frames for s in subscriptions)} frames"
+                    phases = {k: v["p95_ms"] for k, v in monitor.order_phases().items()}
                     print(f"Round {index + 1}/{profile.rounds}, {load}, "
                           f"peak placements {monitor.peak_orders}, late rounds {late}, "
-                          f"max place {max(workload.samples['place']):.0f} ms, new connections {monitor.connects}",
+                          f"max place {max(workload.samples['place']):.0f} ms, new connections {monitor.connects}, "
+                          f"place {distribution(workload.samples['place'])}, "
+                          f"phase p95 ms {phases}",
                           file=sys.stderr, flush=True)
         end = perf_counter()
         seconds, cpu_seconds = end - start, process_time() - cpu
@@ -310,7 +313,8 @@ def validate(profile, report):
     # Reject genuine regressions against the pre-optimization 30-minute reference.
     if profile == PROFILES["soak"]:
         observed = http["latency"]["place"]
-        require(observed["p95_ms"] <= 1308.22 and observed["p99_ms"] <= 2057.61, "order latency regression")
+        require(observed["p95_ms"] <= 1308.22 and observed["p99_ms"] <= 2057.61,
+                f"order latency regression: {observed}, phases={phases}, sql={report['sql']}")
     budget = 28 * count
     if profile.private:
         m = report["mixed"]
@@ -358,14 +362,30 @@ async def run(url, profile):
             else:
                 report = await exercise(state, client, profile, monitor, people)
         report["ledger"] = await audit(state, people)
-        validate(profile, report)
         if profile == PROFILES["soak"] or profile == PROFILES["burst"]:
             report["first_order_goal"] = latency_review(report["http"])
         report["environment"] = dict(system=platform.system(), python=platform.python_version(),
                                      event_loop=type(asyncio.get_running_loop()).__module__,
                                      postgres=IMAGE, pool_size=state.settings.db_pool_size,
-                                     max_overflow=state.settings.db_max_overflow)
+                                     max_overflow=state.settings.db_max_overflow,
+                                     placement_slots=state.workspace_limits.placements.total_tokens)
         return report
+
+
+def publish(profile_name, revision, result, path):
+    """Preserve a completed but rejected measurement, never a false pass."""
+    profile = PROFILES[profile_name]
+    payload = dict(profile=profile_name, target=asdict(profile), revision=revision, **result)
+    try:
+        validate(profile, result)
+    except RuntimeError:
+        if path:
+            path.write_text(json.dumps(dict(payload, status="failed"), indent=2) + "\n", encoding="utf-8")
+        raise
+    encoded = json.dumps(dict(payload, status="passed"), indent=2, sort_keys=True)
+    if path:
+        path.write_text(encoded + "\n", encoding="utf-8")
+    print(encoded)
 
 
 def main():
@@ -391,11 +411,7 @@ def main():
         result = venue_loop.run(run(url, profile))
     if revision:
         require(checkout_revision() == revision, "checkout changed during run")
-    payload = json.dumps(dict(profile=args.profile, target=asdict(profile), revision=revision, status="passed", **result),
-                         indent=2, sort_keys=True)
-    if args.report:
-        args.report.write_text(payload + "\n", encoding="utf-8")
-    print(payload)
+    publish(args.profile, revision, result, args.report)
 
 
 if __name__ == "__main__":

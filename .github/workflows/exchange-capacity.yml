@@ -43,6 +43,7 @@ jobs:
           if [ "$(ulimit -Sn)" -lt 4096 ]; then ulimit -Sn 4096; fi
           uv run --locked python scripts/exchange_capacity.py --profile "${{ matrix.profile }}" --report "$RUNNER_TEMP/exchange-${{ matrix.profile }}.json"
       - name: Preserve aggregate measurements
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: exchange-${{ matrix.profile }}-${{ github.run_attempt }}

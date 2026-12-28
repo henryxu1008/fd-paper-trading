@@ -46,7 +46,7 @@ async def test_spot_statement_budget_and_single_write_per_new_trade(venue, resti
     timings.clear()
     with observe_order_phases(timings.__setitem__), statements(v) as replay:
         assert await submit(v, payload) == dict(receipt, replayed=True)
-    assert tuple(timings) == ("order.auth", "order.wallet", "order.prepare", "order.commit")
+    assert tuple(timings) == ("order.admission", "order.auth", "order.wallet", "order.prepare", "order.commit")
     assert receipt["event"] == ("HOLD" if resting else "BUY")
     assert len(first) <= (6 if resting else 8)
     assert len(replay) <= 3
@@ -92,8 +92,61 @@ async def test_order_auth_does_not_cache_grants_or_touch_expired_sessions(venue,
     timings = {}
     with observe_order_phases(timings.__setitem__), statements(v) as denied:
         await submit(v, payload, status=401)
-    assert list(timings) == ["order.auth"]
+    assert list(timings) == ["order.admission", "order.auth"]
     assert len(denied) == 1 and denied[0].startswith("SELECT")
+
+
+async def _waiting(limiter, count):
+    async with asyncio.timeout(5):
+        while limiter.statistics().tasks_waiting != count:
+            await asyncio.sleep(.01)
+
+
+async def test_queued_orders_are_fifo_and_cancel_without_using_a_session(venue):
+    state = venue.app.state
+    slots = state.workspace_limits.placements
+    assert slots.total_tokens == min(24, state.settings.db_pool_size)
+    slots.total_tokens = 1
+    await wallet(venue)
+    async with slots:
+        with statements(venue) as queries:
+            dropped = asyncio.create_task(submit(venue, order()))
+            await _waiting(slots, 1)
+            first = asyncio.create_task(submit(venue, order()))
+            await _waiting(slots, 2)
+            dropped.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await dropped
+            second = asyncio.create_task(submit(venue, order()))
+            await _waiting(slots, 2)
+            assert not queries
+    assert [row["sequence"] for row in await asyncio.gather(first, second)] == [2, 3]
+    assert slots.borrowed_tokens == 0
+    assert (await wallet(venue))["sequence"] == 3
+
+
+@pytest.mark.parametrize(("case", "status"), [("expire", 401), ("stale", 409), ("retire", 503)])
+async def test_waiting_does_not_freeze_authorization_price_or_leadership(venue, case, status):
+    state = venue.app.state
+    slots = state.workspace_limits.placements
+    slots.total_tokens = 1
+    uid = UUID((await wallet(venue))["user"]["id"])
+    async with slots:
+        queued = asyncio.create_task(submit(venue, order(), status=status))
+        await _waiting(slots, 1)
+        if case == "retire":
+            state.exchange_runtime.retired = True
+        elif case == "expire":
+            async with state.db.session_factory.begin() as db:
+                await db.execute(update(Login).where(Login.user_id == uid).values(expires_at=1))
+        else:
+            venue.clock.advance(20)
+    result = await queued
+    if case != "expire":
+        assert result["error"]["code"] == ("stale_price" if case == "stale" else "unavailable")
+    assert slots.borrowed_tokens == 0
+    async with state.db.session_factory() as db:
+        assert await db.scalar(text("SELECT sequence FROM exchange_wallets WHERE user_id=:uid"), {"uid": uid}) == 1
 
 
 async def test_settle_pending_buys_before_spending_the_new_inventory(venue):

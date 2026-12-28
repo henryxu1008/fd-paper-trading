@@ -1,6 +1,7 @@
 """Loopback-only paper venue. Public quotes, authenticated account operations."""
 
 import asyncio
+from contextlib import AsyncExitStack
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -421,10 +422,28 @@ async def change_assets(
     return await exchange.execute(payload.request_id, {"action": "asset", **fields})
 
 
-async def _order_exchange(request: Request, session: AsyncSession = Depends(get_session)) -> Exchange:
+async def _admit_order(request: Request):
+    state = request.app.state
+    # Take no session, quota, price or wallet lock while waiting. The normal
+    # get_session dependency finishes before the permit is returned.
+    async with AsyncExitStack() as cleanup:
+        with state.telemetry.phase("order.admission"):
+            try:
+                async with asyncio.timeout(30):
+                    await cleanup.enter_async_context(state.workspace_limits.placements)
+            except TimeoutError:
+                raise APIError("busy", "Order capacity temporarily exhausted", 503) from None
+        yield
+
+
+async def _order_exchange(request: Request, _slot: None = Depends(_admit_order),
+                          session: AsyncSession = Depends(get_session)) -> Exchange:
     state = request.app.state
     with state.telemetry.phase("order.auth"):
         user = await resolve_user(request, session, identity_only=True)
+        runtime = state.exchange_runtime
+        if runtime.retired or (runtime.scheduler and not runtime.leader):
+            raise APIError("unavailable", "Scheduler unavailable", 503)
         await _limit_orders(request, user)
     return Exchange(session, user.id, state.exchange_clock, state.exchange_tape, phase=state.telemetry.phase)
 

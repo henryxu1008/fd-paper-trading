@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse
 from ..errors import APIError
 
 
-ORDER_PHASES = ("order.auth", "order.wallet", "order.prepare", "order.risk", "order.match", "order.commit")
+ORDER_PHASES = ("order.admission", "order.auth", "order.wallet", "order.prepare", "order.risk", "order.match", "order.commit")
 # Optional in-process observation owned by the offline load driver. Never
 # derive the sink or metric labels from client headers, bodies or identifiers.
 _phase_sink = ContextVar("order_phase_sink", default=None)

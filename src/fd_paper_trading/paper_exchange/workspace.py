@@ -43,7 +43,10 @@ class Slots:
 class WorkspaceLimits:
     """Separate pools keep long downloads and calculations off the order path."""
 
-    def __init__(self):
+    def __init__(self, *, pool_size=0):
+        # Bound active placements without expanding the DB pool. AnyIO hands
+        # a released token to a waiting task before a new replay can take it.
+        self.placements = CapacityLimiter(min(24, pool_size) if pool_size > 0 else 24)
         self.exports = Slots(per_owner=1, total=4)
         self.export_rate = RateLimiter(rate=1, burst=8)
         self.compute = Slots(per_owner=2, total=8)

@@ -126,6 +126,15 @@ def test_startup_failure_invalidates_previous_report(capacity, tmp_path, monkeyp
     assert json.loads(report.read_text(encoding="utf-8"))["status"] == "incomplete"
 
 
+def test_failed_measurement_keeps_diagnostics_but_cannot_pass(capacity, measurements, tmp_path):
+    report = tmp_path / "probe.json"
+    measurements["http"]["errors"] = 1
+    with pytest.raises(RuntimeError, match="HTTP"):
+        capacity.publish("smoke", "5" * 40, measurements, report)
+    rejected = orjson.loads(report.read_bytes())
+    assert rejected["status"] == "failed" and rejected["http"] == measurements["http"]
+
+
 def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, measurements):
     p = capacity.PROFILES["soak"]
     measurements.update(active=100, duration_seconds=1800, late_rounds=0)
