@@ -107,6 +107,33 @@ async def test_read_grant_has_no_commands_or_identity_and_history_scope_is_fixed
     assert before == await wallet(v)
 
 
+async def test_developer_authorization_waits_for_admission_and_uses_its_own_principal(venue):
+    v, state = venue, venue.app.state
+    key = auth(await api(v, v.auth, "/keys", payload("trade")))
+    intent = order()
+    slots = state.workspace_limits.placements
+    slots.total_tokens = 1
+    async with asyncio.timeout(5):
+        async with slots:
+            blocked = asyncio.create_task(api(v, key, "/orders", intent))
+            while slots.statistics().tasks_waiting == 0:
+                await asyncio.sleep(.01)
+        original = await blocked
+    assert not original["replayed"] and slots.borrowed_tokens == 0
+    assert await submit(v, intent) == dict(original, replayed=True)
+    assert await api(v, key, "/orders", intent) == dict(original, replayed=True)
+    assert state.order_reads.recovered == 1  # only the interactive retry used the batch
+    async with asyncio.timeout(5):
+        async with slots:
+            waiting = asyncio.create_task(api(v, key, "/orders", order(), status=503))
+            while slots.statistics().tasks_waiting == 0:
+                await asyncio.sleep(.01)
+            state.exchange_runtime.retired = True
+        assert (await waiting)["error"]["code"] == "unavailable"
+    state.exchange_runtime.retired = False
+    assert (await wallet(v))["sequence"] == 2
+
+
 async def test_trade_grant_reuses_owner_ledger_validation_and_execution(venue):
     v = venue
     grant = await api(v, v.auth, "/keys", payload("trade"))

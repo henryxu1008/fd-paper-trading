@@ -425,9 +425,12 @@ async def grant_source(v, monkeypatch, *, cross=False, copy=False):
 
         def fixed(symbol, at):
             f = frame(symbol, at)
-            quote = replace(f.quote, bid=Decimal("50000"), ask=Decimal("50000"))
+            # A fixed, one-tick spread with consistent top-of-book prices.
+            # Keep the buy benchmark at 50000 and vary only sell-side size.
+            quote = replace(f.quote, bid=Decimal("49999.99"), ask=Decimal("50000"))
             asks = [dict(price="50000", quantity="1")]
-            return replace(f, quote=quote, book={**f.book, "asks": asks})
+            bids = [dict(price="49999.99", quantity="1")]
+            return replace(f, mark=quote.ask, quote=quote, book={**f.book, "asks": asks, "bids": bids})
 
         monkeypatch.setattr(tape, "frame", fixed)
         spec = dict(SPOT, step="0.0005", minimum="0.0005")
@@ -509,7 +512,7 @@ async def test_existing_grant_waits_for_bids_and_follows_each_partial_sale(accou
         assert await source_status() == "EXITING"
         assert await venue_plans.sweep(v.state) == (1, 1)
         assert (await desk(v))["plans"][0]["status"] == "paused"
-        bids.append(dict(price="50000", quantity="0.001"))
+        bids.append(dict(price="49999.99", quantity="0.001"))
         v.clock.now += tape.tick
         await paper()
         assert await source_status() == "STOPPED"
@@ -517,7 +520,7 @@ async def test_existing_grant_waits_for_bids_and_follows_each_partial_sale(accou
         v.client_stub.place.assert_awaited_once()
         return
 
-    bids.append(dict(price="50000", quantity="0.0005"))
+    bids.append(dict(price="49999.99", quantity="0.0005"))
     for order, status in (("43", "SELLING"), ("44", "RUNNING")):
         v.clock.now += tape.tick
         await paper()

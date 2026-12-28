@@ -18,7 +18,7 @@ from ...paper_exchange import access, command_receipts, inbox
 from ...paper_exchange.catalogue import TIMEFRAMES
 from ...paper_exchange.execution import orders_for
 from ...paper_exchange.leaders import EXAMPLES, leaderboard
-from ...paper_exchange.models import Following
+from ...paper_exchange.models import Entry, Following
 from ...paper_exchange.portfolio import export_csv, history, observed_portfolio, performance
 from ...paper_exchange.replication import shared_stream
 from ...paper_exchange.rules import PREMIUM_RATES, number
@@ -334,12 +334,19 @@ async def _slot(request: Request, *, placement=False):
         yield
 
 
-async def _trade_slot(request: Request):
+def _require_primary(state):
+    runtime = state.exchange_runtime
+    if runtime.retired or (runtime.scheduler and not runtime.leader):
+        raise APIError("unavailable", "Scheduler unavailable", 503)
+
+
+async def trade_slot(request: Request):
     async with _slot(request):
+        _require_primary(request.app.state)
         yield
 
 
-@router.get("/commands/{request_id}", dependencies=[Depends(private), Depends(_trade_slot)])
+@router.get("/commands/{request_id}", dependencies=[Depends(private), Depends(trade_slot)])
 async def command_status(request_id: UUID, owner: Owner, db: DB) -> dict:
     """Absence is inconclusive. An in-flight command may still commit after this read."""
     entry = await command_receipts.lookup(db, owner.id, request_id)
@@ -347,7 +354,7 @@ async def command_status(request_id: UUID, owner: Owner, db: DB) -> dict:
                 result=command_receipts.receipt(entry, replayed=True) if entry else None)
 
 
-@router.get("/portfolio", dependencies=[Depends(_trade_slot)])
+@router.get("/portfolio", dependencies=[Depends(trade_slot)])
 async def wallet(
     response: Response, exchange: Exchange = Depends(_exchange), user: User = Depends(get_current_user),
 ) -> dict:
@@ -473,11 +480,17 @@ async def place(request: Request, order=Depends(_admit_order), session: AsyncSes
             owner = previous.user_id
         else:
             owner = (await resolve_user(request, session, identity_only=True)).id
-        runtime = state.exchange_runtime
-        if runtime.retired or (runtime.scheduler and not runtime.leader):
-            raise APIError("unavailable", "Scheduler unavailable", 503)
+        _require_primary(state)
         access.check_order_quota(state, owner)
 
+    exchange = Exchange(session, owner, state.exchange_clock, state.exchange_tape, phase=state.telemetry.phase)
+    return await submit_local_order(request, payload, exchange, previous=previous)
+
+
+async def submit_local_order(request: Request, payload: Spot | Futures | Options, exchange: Exchange,
+                             *, previous: Entry | None = None) -> dict:
+    """Both HTTP adapters provide an independently authenticated, rate-limited owner."""
+    state = request.app.state
     if isinstance(payload, Options) and payload.duration not in PREMIUM_RATES:
         raise APIError("invalid_duration", "Unsupported expiry")
     fields = payload.model_dump(mode="json", exclude={"request_id"}, exclude_none=True)
@@ -489,21 +502,24 @@ async def place(request: Request, order=Depends(_admit_order), session: AsyncSes
             result = command_receipts.receipt(previous, replayed=True)
             state.order_reads.recovered += 1
         else:
-            exchange = Exchange(session, owner, state.exchange_clock, state.exchange_tape, phase=state.telemetry.phase)
             result = await orders_for(exchange, "local").place(payload.request_id, fields)
-            state.order_reads.recent[payload.request_id] = owner
+            state.order_reads.recent[payload.request_id] = exchange.user_id
         if "order_sample" in request.scope:
             request.scope["order_sample"]["replayed"] = result.get("replayed")
         return result
 
 
-@router.post("/orders/{order_id}/cancel", dependencies=[Depends(_trade_slot), Depends(_limit_orders)])
+@router.post("/orders/{order_id}/cancel", dependencies=[Depends(trade_slot), Depends(_limit_orders)])
 async def cancel(order_id: UUID, payload: Command, exchange: Exchange = Depends(_exchange)) -> dict:
     return await orders_for(exchange, "local").cancel(order_id, request_id=payload.request_id)
 
 
 @router.post("/orders/{order_id}/close", dependencies=[Depends(_limit_orders)])
 async def close(order_id: UUID, payload: Close, exchange: Exchange = Depends(_exchange)) -> dict:
+    return await close_local_order(order_id, payload, exchange)
+
+
+async def close_local_order(order_id: UUID, payload: Close, exchange: Exchange) -> dict:
     return await exchange.execute(payload.request_id, {
         "action": "close", "id": str(order_id), "quoted_at": payload.quoted_at,
         **({"quantity": payload.quantity} if payload.quantity is not None else {}),
