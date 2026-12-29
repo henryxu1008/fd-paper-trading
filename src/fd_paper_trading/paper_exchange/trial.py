@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import APIError
 from ..persistence.models import User
-from . import access
+from . import access, trial_progress
 from .deployment import verify_workspace
 from .models import VenueConfig
 from .trial_mail import MAX_SEATS, TrialSettings, address
@@ -46,7 +46,7 @@ async def _registered(db: AsyncSession) -> int:
     return await db.scalar(select(func.count(User.id)))
 
 
-def summary(row: Challenge, at: int) -> dict:
+def summary(row, at: int) -> dict:
     status = "pending"
     if row.consumed_at is not None:
         status = "used"
@@ -55,20 +55,21 @@ def summary(row: Challenge, at: int) -> dict:
     elif row.expires_at <= at:
         status = "expired"
     return {"id": row.id, "email": row.email, "created_at": row.created_at,
-            "expires_at": row.expires_at, "status": status}
+            "expires_at": row.expires_at, "status": status,
+            "batch": row.batch if row.issued_by else None}
 
 
-async def invitations(db: AsyncSession, settings: TrialSettings) -> dict:
-    await _lock_venue(db)
+async def invitations(db: AsyncSession, settings: TrialSettings, batch: str | None = None) -> dict:
+    # These counts are for display. Only issuance and redemption reserve
+    # capacity under the venue lock. Reporting must never hold that lock.
     at = access.now()
-    # Include every actionable invitation plus recent history. Repeated
-    # rotation through new addresses must not make the directory unbounded.
-    rows = await db.scalars(select(Challenge).where(Challenge.purpose == "invite")
-                            .order_by(and_(*_pending(at)).desc(), Challenge.created_at.desc(), Challenge.id)
-                            .limit(MAX_SEATS + 50))
-    items = [summary(row, at) for row in rows]
+    pending = and_(*_pending(at))
+    rows = await trial_progress.directory(db, pending, batch, MAX_SEATS + 50)
+    items = [dict(summary(row, at), verified_at=row.verified_at, login_at=row.login_at,
+                  funded_at=row.funded_at, first_order_at=row.first_order_at) for row in rows]
+    reserved = await db.scalar(select(func.count(Challenge.id)).where(Challenge.purpose == "invite", pending))
     return {"items": items, "limit": settings.limit, "registered": await _registered(db),
-            "pending": sum(item["status"] == "pending" for item in items)}
+            "pending": reserved, "batches": await trial_progress.groups(db, at)}
 
 
 async def _deliver(db: AsyncSession, settings: TrialSettings, row: Challenge, code: str) -> bool:
@@ -86,18 +87,19 @@ async def _deliver(db: AsyncSession, settings: TrialSettings, row: Challenge, co
         return False
 
 
-async def _issue(db: AsyncSession, email: str, purpose: str, *, issued_by=None, user_id=None):
+async def _issue(db: AsyncSession, email: str, purpose: str, *, issued_by=None, user_id=None, batch="default"):
     # The caller holds the venue row (invite) or account row (reset).
     await db.execute(delete(Challenge).where(Challenge.purpose == purpose, Challenge.email == email))
     code = secrets.token_hex(16)
     at = access.now()
-    row = Challenge(purpose=purpose, email=email, digest=_digest(code), issued_by=issued_by,
+    row = Challenge(purpose=purpose, email=email, digest=_digest(code), issued_by=issued_by, batch=batch,
                     user_id=user_id, created_at=at, expires_at=at + (INVITE_TTL if purpose == "invite" else RESET_TTL))
     db.add(row)
     return row, code
 
 
-async def invite(db: AsyncSession, settings: TrialSettings, recipient: str, *, admin: User | None) -> dict:
+async def invite(db: AsyncSession, settings: TrialSettings, recipient: str, *,
+                 admin: User | None, batch: str | None = None) -> dict:
     email = address(recipient)
     await _lock_venue(db)
     count = await _registered(db)
@@ -113,9 +115,15 @@ async def invite(db: AsyncSession, settings: TrialSettings, recipient: str, *, a
         Challenge.purpose == "invite", Challenge.email != email, *_pending(access.now())))
     if count + reserved >= settings.limit:
         raise APIError("trial_capacity", "All seats are reserved", 409)
-    row, code = await _issue(db, email, "invite", issued_by=admin.id if admin else None)
+    # Reissuing the same customer's invitation cannot change its cohort.
+    prior_batch = await db.scalar(select(Challenge.batch).where(
+        Challenge.purpose == "invite", Challenge.email == email, Challenge.issued_by.is_not(None)))
+    if prior_batch and batch and prior_batch != batch:
+        raise APIError("trial_batch_conflict", "Recipient already belongs to another trial batch", 409)
+    batch = prior_batch or batch or "default"
+    row, code = await _issue(db, email, "invite", issued_by=admin.id if admin else None, batch=batch)
     db.add(access.AdminAudit(actor=admin.email if admin else "local-cli", target=email,
-                             action="trial_invite", reason="Trial seat reserved"))
+                             action="trial_invite", reason="Trial seat reserved", intent={"batch": batch}))
     if not await _deliver(db, settings, row, code):
         raise APIError("trial_unavailable", "Invitation delivery failed", 503)
     return summary(row, access.now())

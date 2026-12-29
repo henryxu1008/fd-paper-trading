@@ -1,6 +1,6 @@
 # V8.7 客户试用账户
 
-[试用部署与停用](./customer-trial.md) · [后续计划](./roadmap.md)
+[试用部署与停用](./customer-trial.md) · [批次、首单与客服](./trial-experience.md) · [后续计划](./roadmap.md)
 
 本版本面向定向邀请的模拟交易试用。试用站使用独立的 PostgreSQL、合成行情和模拟资金，交易所连接和联调保持关闭。普通本机练习站保留原有注册流程，不能拿来对外开放。
 

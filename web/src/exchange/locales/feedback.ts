@@ -1,0 +1,40 @@
+import type { Translate } from "../language";
+
+const messages = {
+  feedback: ["提交反馈", "Send feedback", "フィードバックを送信"],
+  security: ["请勿发送密码、邮箱验证码、恢复码或密钥。客服会在工单中回复。", "Keep passwords, email codes, recovery codes and keys private. Support replies in this ticket.", "パスワード、メール認証コード、復旧コード、キーは送信しないでください。担当者がチケットで返信します。"],
+  scope: ["你可以接手待分派的反馈，或继续处理分派给你的工单。", "Claim an unassigned ticket or continue working on your own.", "未割り当てのチケットを引き受けるか、自分の担当分を処理できます。"],
+  onboarding: ["新手指引与试用", "Getting started", "お試しと初期設定"],
+  bug: ["功能故障", "Something isn't working", "不具合"],
+  suggestion: ["产品建议", "Product suggestion", "改善の提案"],
+  categories: ["全部分类", "All categories", "全カテゴリー"],
+  filter: ["筛选反馈分类", "Filter by category", "カテゴリーで絞り込む"],
+  batches: ["全部批次", "All batches", "全グループ"],
+  batch: ["试用批次", "Trial batch", "お試しグループ"],
+  claim: ["接单并查看", "Claim and view", "引き受けて表示"],
+  assigned: ["负责客服", "Assigned agent", "担当者"],
+  choose: ["选择客服", "Choose an agent", "担当者を選択"],
+  assign: ["分派", "Assign", "割り当てる"],
+  unassign: ["收回工单", "Unassign", "割り当てを解除"],
+  inaccessible: ["此工单已不在你的处理范围内，请返回列表。", "This ticket is no longer available to you. Return to the list.", "このチケットへのアクセス権がありません。一覧に戻ってください。"],
+  submitted: ["提交时间", "Submitted", "受付時刻"],
+  due: ["首次回复截止", "First reply due", "初回返信期限"],
+  first: ["首次回复", "First reply", "初回返信"],
+  late: ["首响超时", "Late first reply", "初回返信期限超過"],
+  closed: ["关闭时间", "Closed", "終了時刻"],
+  resolved: ["解决时间", "Resolved", "解決時刻"],
+  followup: ["回访", "Follow-up", "フォローアップ"],
+  followupSend: ["发送回访", "Send follow-up", "フォローアップを送信"],
+  rating: ["服务评价", "Service rating", "対応の評価"],
+  rate: ["评价并关闭", "Rate and close", "評価して閉じる"],
+  score: ["评分", "Score", "評価点"],
+  rated: ["已评价", "Rated", "評価済み"],
+  none: ["暂不评分", "No rating", "評価しない"],
+  survey: ["问题解决了吗？选择评分后可以补充评价。如需继续处理，请直接回复。", "Did we help? Select a rating and optionally add a comment. Reply without a rating to reopen.", "問題は解決しましたか？評価にコメントを添えられます。評価せずに返信すると再開します。"],
+  comment: ["评价留言（选填）", "Comment (optional)", "コメント（任意）"],
+  resolvedNote: ["给客户发送回访消息，确认问题是否解决。", "Follow up to check that the issue was resolved.", "問題が解決したかどうかを確認してください。"],
+  description: ["请描述操作步骤、遇到的问题或希望改进的地方。", "Describe what you tried, what happened or what you would improve.", "操作手順や発生した問題、改善点を教えてください。"],
+} as const;
+
+export const feedbackJa = Object.fromEntries(Object.values(messages).map(([zh, , ja]) => [zh, ja]));
+export const feedbackText = (t: Translate) => (key: keyof typeof messages) => t(messages[key][0], messages[key][1]);

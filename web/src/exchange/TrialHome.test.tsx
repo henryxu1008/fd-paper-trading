@@ -1,0 +1,102 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TrialHome } from "./TrialHome";
+import { quotes, wallet } from "./fixtures.testdata";
+import { useLanguage } from "./language";
+import { afterLogin } from "./routes";
+
+const api = vi.hoisted(() => ({ get: vi.fn() }));
+const venue = vi.hoisted(() => ({ signedIn: true, offline: false, sequence: 1 }));
+vi.mock("../api/client", () => ({ api }));
+vi.mock("./data", () => ({
+  useExchange: () => ({
+    ...venue, snapshot: quotes,
+    portfolio: venue.signedIn ? { ...wallet, sequence: venue.sequence } : undefined,
+  }),
+}));
+
+const ready = { verified_at: 10, login_at: 20, funded_at: 30, first_order_at: null, grant: "12500", currency: "USDT" };
+let cache: QueryClient;
+
+const home = () => <QueryClientProvider client={cache}>
+  <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><TrialHome /></MemoryRouter>
+</QueryClientProvider>;
+
+beforeEach(() => {
+  cache = new QueryClient();
+  Object.assign(venue, { signedIn: true, offline: false, sequence: 1 });
+  api.get.mockResolvedValue({ data: ready });
+});
+afterEach(() => {
+  cleanup();
+  cache.clear();
+  vi.resetAllMocks();
+  useLanguage.getState().set("zh");
+});
+
+it("keeps guest access read-only and defaults only trial visitors to the guided home", () => {
+  venue.signedIn = false;
+  render(home());
+  expect(screen.getByRole("link", { name: "受邀注册" })).toHaveAttribute("href", "/register");
+  expect(screen.getByRole("link", { name: "登录" })).toHaveAttribute("href", "/login");
+  expect(screen.queryByText("试用进度")).toBeNull();
+  expect(api.get).not.toHaveBeenCalled();
+  expect(afterLogin(undefined, false)).toBe("/trade/BTCUSDT");
+  expect(afterLogin(undefined, true)).toBe("/");
+  expect(afterLogin("//external.invalid", true)).toBe("/");
+  expect(afterLogin("/support?feedback=1", true)).toBe("/support?feedback=1");
+});
+
+it("guides an unfunded account to its wallet without claiming a credit or prompting an order", async () => {
+  api.get.mockResolvedValueOnce({ data: { ...ready, funded_at: null } });
+  render(home());
+  expect(await screen.findByRole("link", { name: "我的钱包" })).toHaveAttribute("href", "/wallet");
+  expect(screen.queryByText("当前可用练习金")).toBeNull();
+  expect(screen.queryByText("试试快捷交易")).toBeNull();
+  expect(screen.getByRole("region", { name: "试用进度" })).toHaveTextContent("1 / 3");
+  expect(api.get).toHaveBeenCalledTimes(1);
+  expect(api.get).toHaveBeenCalledWith("/exchange/trial/progress", expect.anything());
+});
+
+it("shows the grant separately from spendable funds and refreshes after a ledger change", async () => {
+  const view = render(home());
+  expect(await screen.findByRole("link", { name: "试试快捷交易" })).toHaveAttribute("href", "/quick/BTCUSDT");
+  expect(screen.getByRole("link", { name: /当前可用练习金/ })).toHaveTextContent("9,200.00 USDT");
+  fireEvent.click(screen.getByText("练习金如何使用？"));
+  expect(screen.getByText(/首次打开钱包自动记入/)).toHaveTextContent("12,500 USDT");
+  expect(screen.getByRole("link", { name: "反馈试用体验" })).toHaveAttribute("href", "/support?feedback=1");
+  expect(screen.getByRole("region", { name: "试用进度" })).toHaveTextContent("2 / 3");
+  api.get.mockResolvedValue({ data: { ...ready, first_order_at: 40 } });
+  venue.sequence = 2;
+  view.rerender(home());
+  expect(await screen.findByRole("link", { name: "查看订单记录" })).toHaveAttribute("href", "/orders");
+  expect(screen.getByRole("region", { name: "试用进度" })).toHaveTextContent("3 / 3");
+  expect(screen.queryByText("试试快捷交易")).toBeNull();
+  expect(screen.getByText(/可能还在等待成交/)).toBeVisible();
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
+it("does not infer a first order from incomplete or stale milestones", async () => {
+  api.get.mockResolvedValueOnce({ data: { ...ready, first_order_at: undefined } });
+  const view = render(home());
+  expect(await screen.findByText("暂时无法确认试用进度")).toBeVisible();
+  expect(screen.queryByText("试试快捷交易")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  expect(await screen.findByText("试试快捷交易")).toBeVisible();
+  venue.offline = true;
+  view.rerender(home());
+  expect(screen.queryByText("当前可用练习金")).toBeNull();
+  expect(screen.getByText("暂时无法确认试用进度")).toBeVisible();
+});
+
+it.each([
+  ["en", "Trial progress"],
+  ["zh-TW", "試用進度"],
+  ["ja", "体験の進捗"],
+] as const)("localizes the onboarding progress in %s", async (language, name) => {
+  useLanguage.getState().set(language);
+  render(home());
+  expect(await screen.findByRole("region", { name })).toHaveTextContent("2 / 3");
+});

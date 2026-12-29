@@ -36,7 +36,7 @@ async def test_trial_binding_survives_restarts_and_refuses_unsafe_rollback(datab
     async with db.engine.begin() as conn:
         workspace = await conn.scalar(text("SELECT workspace_id FROM exchange_venue WHERE trial_mode"))
         assert workspace
-        for target in ("venue_84_mobile", migrate.BASE):
+        for target in ("venue_87_customer", "venue_84_mobile", migrate.BASE):
             with pytest.raises(RuntimeError, match="open registration"):
                 await migrate.rollback_plan(conn, source, target)
             with pytest.raises(RuntimeError, match="open registration"):
@@ -102,5 +102,27 @@ async def test_upgrade_previous_venue_keeps_mode_and_adds_challenge_invariants(d
                 async with conn.begin_nested():
                     await conn.execute(table.insert().values(**(invite | change)))
         await conn.execute(text("ALTER TABLE exchange_trial_challenges DROP CONSTRAINT uq_exchange_trial_digest"))
+    with pytest.raises(RuntimeError, match="Missing venue infrastructure"):
+        await init_db(db)
+
+
+async def test_v87_upgrade_pins_existing_invites_to_the_default_batch(database, monkeypatch):
+    db = database
+    await init_db(db)
+    async with db.engine.begin() as conn:
+        await migrate.rollback(conn, db.exchange_source, "venue_87_customer")
+        await conn.execute(text("ALTER TABLE exchange_trial_challenges DROP COLUMN batch"))
+        await conn.execute(text("UPDATE exchange_venue SET trial_mode = true WHERE id = 1"))
+        await conn.execute(text("""
+            INSERT INTO exchange_trial_challenges (id,email,purpose,digest,created_at,expires_at)
+            VALUES (gen_random_uuid(),'trial@example.com','invite',repeat('b',64),100,200)
+        """))
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "1")
+    await init_db(db)
+    async with db.engine.begin() as conn:
+        assert await migrate.current(conn) == "venue_89_feedback"
+        assert await conn.scalar(text("SELECT batch FROM exchange_trial_challenges")) == "default"
+        assert await conn.scalar(text("SELECT trial_mode FROM exchange_venue")) is True
+        await conn.execute(text("ALTER TABLE exchange_trial_challenges DROP COLUMN batch"))
     with pytest.raises(RuntimeError, match="Missing venue infrastructure"):
         await init_db(db)

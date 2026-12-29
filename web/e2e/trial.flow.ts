@@ -10,6 +10,8 @@ const invitations = "/exchange/admin/trial/invitations";
 
 async function mockTrial(page: Page, admin = false) {
   const posts: string[] = [];
+  let ordered = false;
+  let batch = "default";
   let status: "pending" | "revoked" | undefined;
   await page.routeWebSocket("**/api/v1/exchange/stream**", () => {});
   await page.route("**/api/v1/**", async route => {
@@ -21,8 +23,13 @@ async function mockTrial(page: Page, admin = false) {
       if (path === "/auth/login") return route.fulfill({ json: { access_token: "testing-only" } });
       if (path === "/auth/trial/request-reset") return route.fulfill({ status: 202, json: null });
       if (path === "/auth/trial/reset") return route.fulfill({ status: 204 });
+      if (path === "/exchange/orders") {
+        ordered = true;
+        return route.fulfill({ json: { event: "BUY", id: "trial-order", replayed: false, sequence: 2 } });
+      }
       if (path === invitations) {
         status = "pending";
+        batch = request.postDataJSON().batch ?? "default";
         return route.fulfill({ status: 201, json: {} });
       }
       if (path === invitations + "/example/revoke") {
@@ -32,15 +39,28 @@ async function mockTrial(page: Page, admin = false) {
     } else {
       if (path === "/auth/trial") return route.fulfill({ json: { enabled: true } });
       if (path === "/exchange/markets") return route.fulfill({ json: quotes });
+      if (path === "/exchange/trial/progress") return route.fulfill({ json: {
+        verified_at: quotes.time - 90, login_at: quotes.time - 80, funded_at: quotes.time - 75,
+        first_order_at: ordered ? quotes.time : null, grant: quotes.rules.grant, currency: wallet.currency,
+      } });
+      if (path === "/exchange/mobile/quick") return route.fulfill({ json: {
+        owner: wallet.user.id, revision: 0, amounts: ["50", "100", "250"], symbols: [],
+      } });
+      if (path === "/exchange/discipline") return route.fulfill({ json: {
+        now: quotes.time, day_end: quotes.time + 3600, blocked: [],
+      } });
       if (path === "/exchange/portfolio") return route.fulfill({ json: {
-        ...wallet, user: { ...wallet.user, email: admin ? adminEmail : email, is_admin: admin },
+        ...wallet, sequence: ordered ? 2 : 1,
+        user: { ...wallet.user, email: admin ? adminEmail : email, is_admin: admin },
       } });
       if (path === "/exchange/community/portal") return route.fulfill({ json: {
         role: admin ? "admin" : "member", permissions: admin ? ["users"] : [], announcements: [], activities: [],
       } });
       if (path === "/exchange/admin/users") return route.fulfill({ json: { users: [], total: 0, active: 0, next: null } });
       if (path === invitations) return route.fulfill({ json: {
-        items: status ? [{ id: "example", email, status, created_at: 1, expires_at: 86401 }] : [],
+        items: status ? [{ id: "example", email, status, batch, created_at: 1, expires_at: 86401 }] : [],
+        batches: status ? [{ batch, invited: 1, pending: status === "pending" ? 1 : 0,
+          verified: 0, logged_in: 0, funded: 0, first_order: 0 }] : [],
         limit: 2, pending: status === "pending" ? 1 : 0, registered: 1,
       } });
     }
@@ -52,6 +72,41 @@ async function mockTrial(page: Page, admin = false) {
 async function fits(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 }
+
+test("trial home guides an invited customer through a supervised first order and refreshes progress", async ({ page }) => {
+  const posts = await mockTrial(page);
+  await page.goto("/");
+  const hero = page.locator(".trial-home");
+  await expect(hero.getByRole("heading", { name: "从第一笔模拟交易开始" })).toBeVisible();
+  await hero.getByText("练习金如何使用？").click();
+  await expect(hero.getByText(/首次打开钱包自动记入/)).toContainText("10,000 USDT");
+  await fits(page);
+  await hero.getByRole("link", { name: "受邀注册" }).click();
+  const form = page.locator(".auth-form");
+  await form.getByLabel("邮箱", { exact: true }).fill(email);
+  await form.getByLabel("邮箱邀请码").fill(code);
+  await form.getByLabel("密码", { exact: true }).fill(password);
+  await form.getByRole("button", { name: "注册", exact: true }).click();
+  const steps = hero.getByRole("region", { name: "试用进度" });
+  await expect(steps).toContainText("2 / 3");
+  await expect(hero.getByRole("link", { name: "反馈试用体验" })).toHaveAttribute("href", "/support?feedback=1");
+  await fits(page);
+  await hero.getByRole("link", { name: "试试快捷交易" }).click();
+  const ticket = page.locator("#order");
+  await ticket.getByRole("button", { name: "100", exact: true }).click();
+  await ticket.getByRole("button", { name: "预览模拟订单" }).click();
+  expect(posts).toEqual(["/auth/register", "/auth/login"]);
+  const posted = page.waitForResponse(r => r.url().endsWith("/exchange/orders") && r.request().method() === "POST");
+  await page.getByRole("button", { name: "确认模拟下单" }).click();
+  expect((await posted).request().postDataJSON()).toMatchObject({ symbol: "BTCUSDT", product: "spot" });
+  await page.goBack();
+  await expect(steps).toContainText("3 / 3");
+  await expect(hero.getByRole("link", { name: "查看订单记录" })).toHaveAttribute("href", "/orders");
+  await page.reload();
+  await expect(steps).toContainText("3 / 3");
+  expect(posts).toEqual(["/auth/register", "/auth/login", "/exchange/orders"]);
+  await fits(page);
+});
 
 test("trial visitors recover by email and register using only the invitation from their inbox", async ({ page }) => {
   const posts = await mockTrial(page);
@@ -96,9 +151,15 @@ test("trial administrators confirm invitations and see refreshed status after re
   await panel.getByRole("button", { name: "邀请客户" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("邮箱", { exact: true }).fill(email);
+  await dialog.getByLabel("试用批次").fill("cohort-9");
   await dialog.getByLabel("管理员密码").fill(password);
   await dialog.getByRole("button", { name: "发送邀请" }).click();
   await expect(panel).toContainText("邀请已提交");
+  const funnel = panel.getByRole("group", { name: "客户试用进度" });
+  const filtered = page.waitForResponse(r => r.url().endsWith(invitations + "?batch=cohort-9"));
+  await funnel.getByRole("combobox").selectOption("cohort-9");
+  expect((await filtered).ok()).toBe(true);
+  await expect(funnel).toContainText("0.0%");
   await panel.locator("summary").click();
   await expect(panel.getByText(email)).toBeVisible();
   await fits(page);

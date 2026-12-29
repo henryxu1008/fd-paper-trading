@@ -150,6 +150,44 @@ with connect("wss://localhost:8443/api/v1/exchange/stream?symbol=BTCUSDT",
 """, stdin=json.dumps([root, login]))
 
 
+def feedback(compose, request, admin, manager, customer):
+    # A separately invited account takes the existing scoped support role.
+    agent = dict(email="agent@example.com", password=secrets.token_hex(18))
+    request(INVITE, dict(email=agent["email"], current_password=admin["password"], batch="team"),
+            manager, expected=201)
+    registered = request(AUTH + "/register", dict(agent, trial_code=mail_code(compose, agent["email"], 1)),
+                         expected=201)
+    grant = dict(role="support", previous_role="member", reason="Local support rehearsal",
+                 password=admin["password"], request_id=str(uuid4()))
+    request(USERS + "/" + registered["id"] + "/role", grant, manager)
+    operator = request(AUTH + "/login", agent)["access_token"]
+    request(INVITE, token=operator, expected=403)
+    support = EXCHANGE + "/support"
+    request(support + "?staff=true", token=customer, expected=403)
+    question = dict(title="First order", text="Where is my order?", category="onboarding", request_id=str(uuid4()))
+    ticket = request(support, question, customer)
+    assert ticket["due_at"] == ticket["created"] + 86400
+    assert request(support, question, customer)["id"] == ticket["id"]
+    url = support + "/" + str(ticket["id"])
+    queue = request(support + "?staff=true&batch=pilot-a&category=onboarding", token=manager)
+    assert len(queue["items"]) == 1 and queue["items"][0]["batch"] == "pilot-a"
+    assert request(support + "?staff=true&batch=team", token=manager)["items"] == []
+    request(url + "?staff=true", token=operator, expected=404)
+    action = dict(action="assign", assignee_id=registered["id"], request_id=str(uuid4()))
+    assert request(url + "?staff=true", action, manager)["assignee_id"] == registered["id"]
+    for name, text in [("reply", "Open Orders"), ("resolve", "Located the order"), ("followup", "All set?")]:
+        result = request(url + "?staff=true", dict(action=name, text=text, request_id=str(uuid4())), operator)
+        assert result["first_response_at"] and result["mine"]
+    assert result["resolved_at"] and result["state"] == "resolved"
+    rating = dict(action="rate", rating=5, request_id=str(uuid4()))
+    closed = request(url, rating, customer)
+    assert closed["state"] == "closed" and closed["rating"] == 5 and closed["closed_at"]
+    assert request(url, rating, customer) == closed
+    assert "batch" not in closed and "assignee_id" not in closed
+    print("Customer feedback, scoped assignment, first response, follow-up and rating verified.")
+    return url, closed
+
+
 def rehearse(compose):
     request, root = start(compose)
     admin = dict(email="admin@example.com", password=secrets.token_hex(18))
@@ -160,7 +198,7 @@ def rehearse(compose):
     first = request(register, dict(admin, trial_code=mail_code(compose, admin["email"], 1)), expected=201)
     assert first["is_admin"] is False
     token = request(login, admin)["access_token"]
-    invite = dict(email=customer["email"], current_password=admin["password"])
+    invite = dict(email=customer["email"], current_password=admin["password"], batch="pilot-a")
     request(INVITE, invite, token, expected=403)
     compose("exec", "-T", "api", "python", "launch.py", "admin", "--email", admin["email"], "--grant")
     request(PORTFOLIO, token=token, expected=401)
@@ -176,14 +214,23 @@ def rehearse(compose):
     token = session["access_token"]
     request(USERS, token=token, expected=403)
     request(INVITE, dict(email="another@example.com", current_password=customer["password"]), token, expected=403)
+    progress = EXCHANGE + "/trial/progress"
+    first_visit = request(progress, token=token)
+    assert first_visit["verified_at"] and first_visit["login_at"] and first_visit["funded_at"] is None
     assert request(PORTFOLIO, token=token)["user"]["id"] == member["id"]
+    assert request(progress, token=token)["funded_at"]
     check_stream(compose, root, session)
     order = dict(symbol="BTCUSDT", product="spot", side="BUY", quantity="0.02",
                  limit_price="100", post_only=True, request_id=str(uuid4()),
                  quoted_at=request(EXCHANGE + "/markets?symbol=BTCUSDT")["time"])
     placed = request(EXCHANGE + "/orders", order, token)
     assert placed["event"] == "HOLD" and not placed["replayed"]
-    print("TLS, WSS, invite-only enrollment, roles and a synthetic order verified.")
+    milestones = request(progress, token=token)
+    assert milestones["first_order_at"]
+    assert request(INVITE, token=admin_token)["batches"] == [
+        dict(batch="pilot-a", invited=1, verified=1, logged_in=1, funded=1, first_order=1, pending=0)]
+    print("TLS, WSS, invite-only enrollment, progress and first order verified.")
+    ticket_url, closed = feedback(compose, request, admin, admin_token, token)
 
     request(AUTH + "/trial/request-reset", dict(email=customer["email"]), expected=202)
     reset = dict(email=customer["email"], code=mail_code(compose, customer["email"], 2),
@@ -204,13 +251,16 @@ def rehearse(compose):
     retry = request(EXCHANGE + "/orders", order, token)
     assert retry["replayed"] and retry["id"] == placed["id"]
     admin_token = request(login, admin)["access_token"]
-    assert request(USERS, token=admin_token)["total"] == 2
+    assert request(USERS, token=admin_token)["total"] == 3
+    assert request(progress, token=token) == milestones
+    assert request(ticket_url, token=token) == closed
     disable = dict(action="disable", reason="End of offline trial",
                    request_id=str(uuid4()), password=admin["password"])
     request(USERS + "/" + member["id"], disable, admin_token)
     request(PORTFOLIO, token=token, expected=401)
     request(login, customer, expected=403)
-    assert request(USERS, token=admin_token)["active"] == 1
+    request(ticket_url, token=token, expected=401)
+    assert request(USERS, token=admin_token)["active"] == 2
     print("Reset, revocation, CA, roles, durable order replay and customer deactivation verified.")
 
 

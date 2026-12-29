@@ -41,3 +41,20 @@
   .desk-thread { padding: 14px; }
   .desk-log { flex-basis: 35dvh; }
 }
+
+.desk-tools select, .feedback-assignment select { min-width: 0; max-width: 100%; }
+.desk-tools select { flex-basis: 110px; }
+.ticket-row small { gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.feedback-timeline { display: flex; flex-wrap: wrap; gap: 12px 26px; margin: 12px 0 0; line-height: 1.6; font-size: 13px; }
+.feedback-timeline dt, .feedback-survey { color: var(--sub); }
+.feedback-timeline dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.feedback-assignment, .feedback-survey { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 14px; }
+.feedback-assignment select { flex: 1 1 148px; height: 42px; }
+.feedback-assignment span { overflow-wrap: anywhere; flex-basis: 100%; }
+.feedback-survey { margin-bottom: 12px; line-height: 1.6; }
+.feedback-survey span { flex: 1 1 240px; }
+.feedback-survey select { margin-left: 8px; height: 42px; }
+@media (max-width: 740px) {
+  .feedback-timeline { gap: 6px 12px; font-size: 12px; }
+  .feedback-assignment select { flex-basis: 100%; }
+}
