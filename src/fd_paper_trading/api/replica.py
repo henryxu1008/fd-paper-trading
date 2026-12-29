@@ -217,7 +217,8 @@ async def serve_replicas(state, ports, *, clock=None):
                         raise RuntimeError("Writer retired during startup")
             await _ready(workers)
             monitor = asyncio.create_task(watch())
-            yield workers
+            with state.workspace_limits.with_readers():
+                yield workers
         finally:
             if monitor:
                 monitor.cancel()

@@ -100,7 +100,11 @@ it("accepts original text frames from older servers after requesting market-only
   mount();
   expect(socket.hello()).toEqual({ type: "subscribe", token: "account", delta: true, encoding: "market-gzip" });
   expect(socket.binaryType).toBe("blob");
-  await act(async () => socket.push(JSON.stringify({ market: { ...quotes, time: 101 }, account })));
+  act(() => {
+    const applied = socket.push(JSON.stringify({ market: { ...quotes, time: 101 }, account }));
+    expect(applied).toBeUndefined();
+    expect(client.getQueryData(["exchange", "portfolio"])).toEqual(account);
+  });
   await screen.findByText("101/true");
   expect(client.getQueryData(["exchange", "portfolio"])).toMatchObject({ history, sequence: 1 });
 });

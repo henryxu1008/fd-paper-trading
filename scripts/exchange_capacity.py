@@ -572,8 +572,10 @@ async def run(url, profile):
                         "incomplete unread workload")
             if profile.replicas:
                 async with cluster(state, profile, epoch, consumers) as (readers, stats, ports):
+                    slots = state.workspace_limits.placements.total_tokens
                     report = await exercise(state, client, profile, monitor, people, readers, stats, ports)
             else:
+                slots = state.workspace_limits.placements.total_tokens
                 report = await exercise(state, client, profile, monitor, people)
         report["ledger"] = await audit(state, people)
         if profile == PROFILES["soak"] or profile == PROFILES["burst"]:
@@ -582,7 +584,7 @@ async def run(url, profile):
                                      event_loop=type(asyncio.get_running_loop()).__module__,
                                      postgres=IMAGE, pool_size=state.settings.db_pool_size,
                                      max_overflow=state.settings.db_max_overflow,
-                                     placement_slots=state.workspace_limits.placements.total_tokens,
+                                     placement_slots=slots,
                                      public_encoding="gzip", private_encoding="market-gzip" if profile.private else None)
         return report
 

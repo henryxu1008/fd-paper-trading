@@ -21,6 +21,26 @@ def test_public_reconnects_have_separate_venue_cadences():
     assert next(second.public_intervals) == delays[0] == 1
 
 
+@pytest.mark.parametrize("pool,normal,cluster", [(0, 18, 18), (5, 5, 5), (20, 18, 18), (28, 18, 22),
+                                                  (30, 18, 24), (50, 18, 24)])
+async def test_reader_capacity_preserves_the_queue_and_reverts_on_failure(pool, normal, cluster):
+    from fd_paper_trading.paper_exchange.workspace import WorkspaceLimits
+
+    limits = WorkspaceLimits(pool_size=pool)
+    limiter = limits.placements
+    assert limiter.total_tokens == normal
+    async with limits.trading(placement=True):
+        with pytest.raises(RuntimeError, match="shutdown"), limits.with_readers():
+            assert limits.placements is limiter and limiter.borrowed_tokens == 1
+            assert limiter.total_tokens == cluster
+            raise RuntimeError("shutdown")
+        assert limiter.total_tokens == normal and limiter.borrowed_tokens == 1
+    assert not limiter.borrowed_tokens
+    limiter.total_tokens = 1
+    with limits.with_readers():
+        assert limiter.total_tokens == 1
+
+
 def test_paper_pool_reuses_burst_connections_without_overriding_config(monkeypatch):
     for name in ("DB_POOL_SIZE", "DB_MAX_OVERFLOW"):
         monkeypatch.delenv(name, raising=False)

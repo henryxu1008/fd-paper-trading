@@ -178,25 +178,25 @@ function useStream(key: MarketKey, token: string | null,
       // on the preceding full frame, so decode those strictly in order.
       let decoding = false;
       const waiting: (string | ArrayBuffer)[] = [];
-      async function decode(data: string | ArrayBuffer) {
+      function read(data: string | ArrayBuffer): StreamFrame | Promise<StreamFrame> {
+        if (typeof data === "string") {
+          const frame: StreamFrame = JSON.parse(data);
+          if (!("market_gzip" in frame)) return frame;
+          if (encoding !== "market-gzip") throw new Error("Unexpected compressed market");
+          return privateMarket(frame, connection.signal).then(market => ({ ...frame, market }));
+        }
+        if (encoding !== "gzip") throw new Error("Unexpected binary frame");
+        return inflateMarket(data, connection.signal).then(text => JSON.parse(text));
+      }
+      async function decode(pending: Promise<StreamFrame>) {
         decoding = true;
         try {
           for (;;) {
-            let frame: StreamFrame;
-            if (typeof data === "string") {
-              frame = JSON.parse(data);
-              if ("market_gzip" in frame) {
-                if (encoding !== "market-gzip") throw new Error("Unexpected compressed market");
-                frame.market = await privateMarket(frame, connection.signal);
-              }
-            } else {
-              if (encoding !== "gzip") throw new Error("Unexpected binary frame");
-              frame = JSON.parse(await inflateMarket(data, connection.signal));
-            }
+            const frame = await pending;
             if (!active()) return;
             apply(frame);
             if (!active() || !waiting.length) return;
-            data = waiting.shift()!;
+            pending = Promise.resolve(read(waiting.shift()!));
           }
         } catch {
           if (!active()) return;
@@ -209,7 +209,19 @@ function useStream(key: MarketKey, token: string | null,
       }
       ws.onmessage = ({ data }) => {
         if (!active()) return;
-        if (!decoding) return decode(data);
+        if (!decoding) {
+          // Legacy text is ready synchronously. Only a compressed frame
+          // creates asynchronous work and queues subsequent messages.
+          try {
+            const frame = read(data);
+            if (frame instanceof Promise) return decode(frame);
+            return apply(frame);
+          } catch {
+            gzip = false;
+            close();
+            return;
+          }
+        }
         if (!token) waiting.length = 0;
         if (waiting.length >= 4) {
           // Restart from a fresh full account instead of skipping a delta.

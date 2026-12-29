@@ -52,6 +52,7 @@ class WorkspaceLimits:
         self.queued_placements = 0
         # Fewer active transactions shorten the ready queue at each
         # network round trip and leave room for feeds and background jobs.
+        self._pool_size = pool_size
         self.placements = CapacityLimiter(min(18, pool_size) if pool_size > 0 else 18)
         # Smooth public fan-out after a shared reconnect. Every socket gets
         # an immediate frame, then reaches its own one-second cadence within
@@ -61,6 +62,22 @@ class WorkspaceLimits:
         self.export_rate = RateLimiter(rate=1, burst=8)
         self.compute = Slots(per_owner=2, total=8)
         self.streams = Slots(per_owner=6, total=1024)
+
+    @contextmanager
+    def with_readers(self):
+        """Return feed capacity to the writer only while readers serve it."""
+        # Keep the same AnyIO queue, including holders and existing waiters.
+        # Preserve six pool slots for the scheduler, retries and status reads.
+        prior = self.placements.total_tokens
+        expanded = min(24, self._pool_size - 6)
+        if prior != 18 or expanded <= prior:
+            yield
+            return
+        self.placements.total_tokens = expanded
+        try:
+            yield
+        finally:
+            self.placements.total_tokens = prior
 
     @asynccontextmanager
     async def trading(self, *, placement=False, phase=None):
