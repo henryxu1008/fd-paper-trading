@@ -2,23 +2,22 @@
 import asyncio
 import json
 import math
+import re
 import time
 
-from . import observer
+from . import observer, site_plan
 from .health_codes import ALERTS
-from .site_review import VERSION
+from .observation_windows import Window, aggregate, complete, schedule
+from .site_review import MAX_GAP, VERSION
 
 
 class Samples:
     """Keep only aggregate counters and bounded transitions, never raw samples."""
 
-    def __init__(self, target, release):
+    def __init__(self, target, release, *, duration=86400, interval=5):
         self.identity = target, release
-        self.summary = dict(duration_seconds=0, samples=0, max_gap_seconds=0, errors=0,
-                            peak_depth=0, oldest_seconds=0, processed_checks=0, failed_checks=0,
-                            peak_due=0, peak_unqueued=0, max_overdue_seconds=0,
-                            leader_changes=0, verified_samples=0, identity_changes=0,
-                            min_workers=0, max_workers=0)
+        self.windows = [dict(dict.fromkeys(Window.model_fields, 0), **slot) for slot in schedule(duration, interval)]
+        self._index = 0
         self.counts = dict.fromkeys(ALERTS, 0)
         self.changes = []
         self.omitted = 0
@@ -27,21 +26,36 @@ class Samples:
         self._identity = None
         self._checks = None
         self._last = None
+        self._origin = None
 
-    def record(self, view, elapsed, wall):
-        out = self.summary
+    @property
+    def summary(self):
+        return aggregate(self.windows)
+
+    def record(self, view, elapsed, wall, *, due=None):
+        # Attribute observations to scheduled slots, including a delayed last
+        # poll, so one slow hour cannot be covered by samples from the next.
+        due = int(elapsed) if due is None else due
+        while self._index + 1 < len(self.windows) and due > self.windows[self._index]["end_seconds"]:
+            self._index += 1
+        out = self.windows[self._index]
+        out["last_ms"] = int(elapsed * 1000)
+        if not out["samples"]:
+            out["first_ms"] = out["last_ms"]
+        out["max_lag_ms"] = max(out["max_lag_ms"], out["last_ms"] - 1000 * due)
         alerts = set(view["alerts"])
-        if self._last is not None:
+        if self._last is None:
+            self._origin = wall - elapsed
+        else:
             previous, stamp = self._last
             gap = elapsed - previous
             # Some monotonic clocks pause during suspend. Count an observation
             # gap even there, and never credit wall clock jumps as soak time.
-            if abs(wall - stamp - gap) > 2:
+            if abs(wall - stamp - gap) > 2 or abs(wall - self._origin - elapsed) > 2:
                 alerts.add("clock")
             out["max_gap_seconds"] = max(out["max_gap_seconds"], math.ceil(max(gap, wall - stamp)))
         self._last = elapsed, wall
         out["samples"] += 1
-        out["duration_seconds"] = int(elapsed)
         if "database" not in alerts:
             out["peak_depth"] = max(out["peak_depth"], view["depth"])
             out["oldest_seconds"] = max(out["oldest_seconds"], view["oldest"])
@@ -97,7 +111,10 @@ class Samples:
 async def observe(database, source, *, target, release, path, duration, interval):
     """An observation spans completed samples. Never invent missed polls."""
     loop = asyncio.get_running_loop()
-    samples = Samples(target, release)
+    samples = Samples(target, release, duration=duration, interval=interval)
+    pin = site_plan.pin()
+    if not re.fullmatch(r"[0-9a-f]{64}", pin):
+        pin = ""  # Never echo invalid environment values to the private report.
     with path.open("x", encoding="utf-8") as stream:
         start = workspace = None
         started_at = int(time.time())
@@ -108,12 +125,13 @@ async def observe(database, source, *, target, release, path, duration, interval
             json.dump(dict(scope="observation", version=VERSION, source=source, target=target, release=release,
                            workspace_id=workspace, started_at=started_at, at=int(time.time()), ended=status,
                            requested_seconds=duration, interval_seconds=interval, summary=samples.summary,
+                           windows=samples.windows, plan_digest=pin,
                            alert_samples=samples.counts, transitions=samples.changes, omitted=samples.omitted),
                       stream, indent=2)
             stream.truncate()
             stream.flush()
 
-        checkpoint = 0
+        due = checkpoint = 0
         try:
             while True:
                 view = await observer.poll(database, source, include_leader=True)
@@ -127,7 +145,7 @@ async def observe(database, source, *, target, release, path, duration, interval
                     start = now
                     started_at = int(wall)
                 elapsed = now - start
-                samples.record(view, elapsed, wall)
+                samples.record(view, elapsed, wall, due=due)
                 if elapsed >= duration:
                     ended = "duration"
                     break
@@ -138,8 +156,16 @@ async def observe(database, source, *, target, release, path, duration, interval
                     checkpoint = elapsed + 60
                 # Keep a fixed cadence without a burst of catch-up reads after a stall.
                 due = min(duration, (math.floor(elapsed / interval) + 1) * interval)
-                await asyncio.sleep(due - elapsed)
+                # A checkpoint consumes part of the interval. A timer may wake
+                # early by one clock tick, which must not duplicate a slot.
+                while (remaining := due - (loop.time() - start)) > 0:
+                    await asyncio.sleep(remaining)
         finally:
             save(ended)
-    print(json.dumps(dict(scope="observation", summary=samples.summary)))
-    return 2 if samples.summary["errors"] else 0
+    summary = samples.summary
+    missed = sum(w["scheduled"] - w["samples"] for w in samples.windows)
+    print(json.dumps(dict(scope="observation", summary=summary, missed=missed)))
+    if (summary["errors"] or summary["max_gap_seconds"] > MAX_GAP
+            or not complete(duration, interval, samples.windows, summary)):
+        return 2
+    return 0

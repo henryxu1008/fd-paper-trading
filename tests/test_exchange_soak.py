@@ -1,11 +1,14 @@
 """Offline observations use a disposable venue and never issue an order."""
 import asyncio
 import json
+import math
 
 import pytest
+from prometheus_client import CollectorRegistry, generate_latest
 from sqlalchemy import text
 
 from fd_paper_trading.paper_exchange import observer, ops_cli, site_review, soak
+from fd_paper_trading.paper_exchange.observation_windows import complete, schedule
 from fd_paper_trading.persistence import base
 from test_paper_exchange import venue
 
@@ -47,6 +50,7 @@ async def test_soak_reads_only_the_current_venue_in_read_only_snapshots(
         assert report["summary"]["duration_seconds"] >= 1
         assert report["summary"]["max_gap_seconds"] >= 1
         assert report["summary"]["errors"] == 0
+        assert report["windows"][0]["samples"] == 2 and report["plan_digest"] == ""
         site = dict(version=site_review.VERSION, workspace_id=report["workspace_id"], target="practice-a", release="a" * 40, source="local_synthetic")
         record = dict(observation=report, at=report["at"])
         assert site_review.soak(record, site) == (False, report["summary"], report["at"])
@@ -139,6 +143,89 @@ def test_sampling_bounds_repeated_alerts():
         series.record(dict(alerts=["database"] if i % 2 else ["database", "scheduler"]), i, i)
     assert len(series.changes) == 64 and series.omitted == 36
     assert series.summary["errors"] == 100 and series.counts["scheduler"] == 50
+
+
+def test_prometheus_distinguishes_observer_liveness_worker_count_and_successful_reads(monkeypatch):
+    registry = CollectorRegistry()
+    metrics = observer.ServiceMetrics(registry)
+    monkeypatch.setattr(observer.time, "time", lambda: 100)
+    metrics.record(dict(alerts=["worker"], workers=3, unverified_workers=1, target="private-label"))
+    assert registry.get_sample_value("paper_active_workers") == 3
+    assert registry.get_sample_value("paper_unverified_workers") == 1
+    monkeypatch.setattr(observer.time, "time", lambda: 105)
+    metrics.record({"alerts": ["database"]})
+    assert math.isnan(registry.get_sample_value("paper_active_workers"))
+    assert math.isnan(registry.get_sample_value("paper_unverified_workers"))
+    assert registry.get_sample_value("paper_service_read_seconds") == 100
+    assert registry.get_sample_value("paper_service_poll_seconds") == 105
+    assert b"private-label" not in generate_latest(registry)
+
+
+def snapshot(**fields):
+    return dict(dict(workers=1, unverified_workers=0, leader=12, depth=0, oldest=0, processed=1,
+                     failed=0, alerts=[], target="test", release="a" * 40, workspace_id="ws",
+                     due=0, unqueued=0, overdue=0), **fields)
+
+
+def test_window_boundary_carries_missing_time_failed_work_and_leader_change():
+    series = soak.Samples("test", "a" * 40, duration=7200, interval=5)
+    for t in range(0, 3601, 5):
+        series.record(snapshot(), t, t, due=t)
+    series.record(snapshot(leader=17, processed=5, failed=1), 3620, 3620, due=3605)
+    before, after = series.windows
+    assert before["processed_checks"] == 0 and before["leader_changes"] == 0
+    assert after["processed_checks"] == 4 and after["leader_changes"] == 1
+    assert after["failed_checks"] == after["errors"] == 1
+    assert after["max_gap_seconds"] == 20 and after["max_lag_ms"] == 15000
+    assert series.summary["failed_checks"] == 1
+
+
+def test_clock_drift_is_checked_against_start_as_well_as_each_poll():
+    series = soak.Samples("test", "a" * 40, duration=20, interval=5)
+    for t in (0, 5, 10, 15, 20):
+        series.record(snapshot(), t, 100 + t * 1.2, due=t)
+    assert series.counts["clock"] == 2 and series.summary["errors"] == 2
+
+
+@pytest.mark.parametrize(("duration", "interval"), [(63, 5), (3601, 7), (7200, 11), (86400, 5), (86401, 13)])
+def test_generated_windows_preserve_the_final_partial_slot_and_are_bounded(duration, interval):
+    series = soak.Samples("test", "a" * 40, duration=duration, interval=interval)
+    for t in [*range(0, duration, interval), duration]:
+        now = t + (.23 if t else 0)
+        series.record(snapshot(), now, now, due=t)
+    assert complete(duration, interval, series.windows, series.summary)
+    assert series.summary["samples"] == 1 + math.ceil(duration / interval)
+    assert series.windows[-1]["last_ms"] >= duration * 1000
+    assert len(series.windows) <= 24
+    plan = list(schedule(30 * 86400, 1))
+    assert len(plan) == 24 and sum(w["scheduled"] for w in plan) == 2592001
+
+
+async def test_missing_intermediate_poll_blocks_cli_even_without_a_database_alarm(monkeypatch, tmp_path):
+    # Model a slow poll without waiting or replacing the event loop itself.
+    from types import SimpleNamespace
+
+    clock = iter([0, 0, 4.99, 5, 11, 11, 15, 15])
+    loop = SimpleNamespace(time=lambda: next(clock))
+
+    async def delay(_seconds):
+        return None
+
+    async def poll(*args, **kwargs):
+        monkeypatch.setenv("FD_EXCHANGE_PLAN_DIGEST", "b" * 64)
+        return snapshot()
+
+    monkeypatch.setenv("FD_EXCHANGE_PLAN_DIGEST", "a" * 64)
+    monkeypatch.setattr(soak, "asyncio", SimpleNamespace(get_running_loop=lambda: loop, sleep=delay))
+    monkeypatch.setattr(soak, "time", SimpleNamespace(time=iter([0, 0, 0, 11, 15, 15]).__next__))
+    monkeypatch.setattr(observer, "poll", poll)
+    path = tmp_path / "skipped.json"
+    assert await soak.observe(None, "local_synthetic", target="test", release="a" * 40,
+                              duration=15, interval=5, path=path) == 2
+    proof = json.loads(path.read_bytes())
+    assert proof["plan_digest"] == "a" * 64
+    assert proof["summary"]["errors"] == 0 and proof["summary"]["max_gap_seconds"] == 11
+    assert proof["summary"]["samples"] == 3 and proof["windows"][0]["scheduled"] == 4
 
 
 def test_soak_requires_a_bound_target_and_valid_sampling_options(monkeypatch, tmp_path):

@@ -49,6 +49,14 @@ def assemble(template, folder, source, now):
     return {"acceptance": site}
 
 
+def save_private(path, data):
+    payload = json.dumps(data, indent=2, allow_nan=False).encode()
+    if len(payload) > acceptance.MAX_BYTES:
+        raise ValueError("Oversized draft")
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+        stream.write(payload)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--template", required=True, type=Path)
@@ -58,11 +66,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         data = assemble(args.template.resolve(), args.folder.resolve(), args.source, int(time()))
-        payload = json.dumps(data, indent=2, allow_nan=False).encode()
-        if len(payload) > acceptance.MAX_BYTES:
-            raise ValueError("Oversized draft")
-        with os.fdopen(os.open(args.draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
-            stream.write(payload)
+        save_private(args.draft, data)
     except (KeyError, TypeError, ValueError, OSError, RecursionError, AttributeError):
         print("Draft unavailable. Check private inputs, deployment pins, measurement completeness and unused path.")
         return 2

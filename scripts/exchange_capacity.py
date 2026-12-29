@@ -12,7 +12,7 @@ import sys
 from collections import Counter
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from math import isfinite
 from pathlib import Path
 from time import perf_counter, process_time
@@ -23,8 +23,10 @@ from sqlalchemy import event, func, select, text
 
 from capacity_arrival import load_process, validate_arrival
 from capacity_cluster import cluster, consumers_pool, passive_reads, validate_cluster
+from capacity_ladder import review as review_ladder, sample_pressure
 from capacity_streams import Subscription, market_stats, public_tick, remote_streams
 from capacity_workload import API, Workload, audit, distribution, http_pool, require, seed, warmup
+from exchange_batch import batch_id, same
 from exchange_resilience import TICK, VENUE, checkout_revision, paper_app
 from fd_paper_trading import venue_loop
 from fd_paper_trading.paper_exchange.database_backup import IMAGE, isolated, pin_local_docker
@@ -61,6 +63,11 @@ PROFILES = {
     "scale": Profile(10000, 200, 2500, 3, 30, private=500, online=1000, replicas=3, consumers=3),
     "endurance": Profile(1000, 200, 2500, 120, 30, private=500, online=1000, replicas=3, consumers=2),
 }
+
+# Keep the same database size, background reads, authenticated streams,
+# topology and six-second account rotation at each independent rate.
+LADDER = tuple(replace(PROFILES["arrival"], active=rate * 6, period_seconds=6, rounds=4)
+               for rate in (2, 4, 8))
 
 
 def cpu_context():
@@ -274,7 +281,9 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
     remote = remote_streams(ports, people, profile) if readers else nullcontext()
     generator = (load_process(profile, people, [monitor.port, *ports], epoch)
                  if profile.paced else nullcontext())
-    async with remote as driver, generator as arrivals, asyncio.TaskGroup() as group:
+    # Start the HTTP driver before opening any subscriptions. A cold spawn
+    # must not block the writer loop while readers already expect updates.
+    async with generator as arrivals, remote as driver, asyncio.TaskGroup() as group:
         tasks = []
         subscriptions = []
         if not readers:
@@ -300,6 +309,9 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
         started.set()
         with monitor.observe(state.db.engine.sync_engine):
             rates = group.create_task(arrivals(start, workload)) if arrivals else None
+            pressure = group.create_task(sample_pressure(
+                state.db.session_factory, start, profile.period_seconds * profile.rounds
+            )) if profile in LADDER else None
             for index in range(profile.rounds):
                 if not rates:
                     monitor.start_round(profile.active)
@@ -333,6 +345,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                           f"phase p95 ms {phases}",
                           file=sys.stderr, flush=True)
             arrival_report = await rates if rates else None
+            resources = await pressure if pressure else None
             if arrival_report is not None:
                 # Preserve aggregate diagnostics even if reconciliation later
                 # rejects the run (e.g. a timeout after the server committed).
@@ -354,7 +367,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                     EquityPoint.hour.between(first_hour, last_hour)))
                 stats.update(equity_points=points, observed_hours=last_hour - first_hour + 1)
         if driver:
-            market, private = await driver.finish()
+            market, private = await driver.finish(settle=profile in LADDER)
         else:
             market = market_stats(subscriptions, end)
 
@@ -391,7 +404,8 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                      verified_at_stop=initial, drain_ms=round((perf_counter() - end) * 1000),
                      reconciled=checks, failures=errors, seeded_unread=10000)
 
-    return dict(cluster=stats, mixed=mixed, arrivals=arrival_report, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
+    return dict(cluster=stats, mixed=mixed, arrivals=arrival_report, resources=resources,
+                duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
                 late_rounds=late, process=dict(monitor.process(), half_bursts=monitor.half_bursts),
                 http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders,
                           server_place=distribution(monitor.placement_ms), round_peaks=peaks,
@@ -648,11 +662,12 @@ def validate(profile, report):
         require(report["late_rounds"] == 0 and report["duration_seconds"] < seconds + profile.period_seconds,
                 "scheduled cadence missed")
     expected = dict(place=count, replay=count, lookup=count, cancel=count // 2, portfolio=count)
-    require(not http["errors"] and http["latency"].keys() == expected.keys()
+    require(type(http.get("requests")) is int and http["requests"] == sum(expected.values())
+            and type(http["errors"]) is int and http["errors"] == 0 and http["latency"].keys() == expected.keys()
             and all(_has_count(http["latency"][op], n) for op, n in expected.items()),
             "incomplete HTTP workload")
-    require(ledger == dict(wallets=profile.enrolled, command_effects=count + count // 2,
-                           duplicates=0, differences=0), "inconsistent ledger")
+    require(same(ledger, dict(wallets=profile.enrolled, command_effects=count + count // 2,
+                              duplicates=0, differences=0)), "inconsistent ledger")
     # Budget per complete place/replay/lookup/(cancel)/portfolio workflow,
     # including session touches and hourly observations at period boundaries.
     phases = http["phases"]
@@ -751,7 +766,8 @@ def acceptance(profile_name, payload):
 def publish(profile_name, revision, result, path):
     """Preserve a completed but rejected measurement, never a false pass."""
     profile = PROFILES[profile_name]
-    payload = dict(profile=profile_name, target=asdict(profile), revision=revision, **result)
+    payload = dict(profile=profile_name, target=asdict(profile), revision=revision,
+                   scope="offline", source=VENUE, batch=batch_id(), **result)
     try:
         validate(profile, result)
         if profile_name in ("soak", "burst"):
@@ -775,19 +791,68 @@ def publish(profile_name, revision, result, path):
         if path:
             path.write_text(json.dumps(dict(payload, status="failed"), indent=2) + "\n", encoding="utf-8")
         raise
-    encoded = json.dumps(dict(payload, status="passed" if gate["passed"] else "held"), indent=2, sort_keys=True)
+    return _publish(payload, gate, path)
+
+
+def _publish(payload, gate, path):
+    encoded = json.dumps(dict(payload, status="passed" if gate["passed"] else "held"),
+                         indent=2, sort_keys=True, allow_nan=False)
     if path:
         path.write_text(encoded + "\n", encoding="utf-8")
     print(encoded)
     return gate
 
 
+def verify_ladder(payload, revision, batch=None):
+    """Recompute the complete offline decision before consuming an exported report."""
+    if batch is None:
+        batch = batch_id()
+    try:
+        require(isinstance(revision, str) and re.fullmatch("[a-f0-9]{40}", revision)
+                and isinstance(batch, str) and batch and payload["batch"] == batch and payload["revision"] == revision
+                and payload["profile"] == "ladder" and payload["scope"] == "offline"
+                and payload["source"] == VENUE and payload["status"] == "passed", "unbound rate ladder")
+        require(all(s["batch"] == batch and s["revision"] == revision for s in payload["stages"]),
+                "mixed rate ladder inputs")
+        gate = review_ladder(LADDER, payload["stages"], validate)
+        require(gate["passed"] and same(gate, payload["acceptance"]),
+                "rate ladder decision mismatch")
+        return gate
+    except (KeyError, AttributeError, TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError("invalid rate ladder report") from exc
+
+
+def _trial(profile, revision):
+    # Do not reuse a database, scheduler, connection pool or driver between rates.
+    with isolated(VENUE) as (_, url):
+        result = venue_loop.run_server(run(url, profile))
+    if revision:
+        require(checkout_revision() == revision, "checkout changed during run")
+    return result
+
+
+def run_ladder(revision, path):
+    payload = dict(profile="ladder", scope="offline", source=VENUE, revision=revision, batch=batch_id(), stages=[])
+    try:
+        for target in LADDER:
+            stage = dict(target=asdict(target), revision=revision, batch=payload["batch"], **_trial(target, revision))
+            payload["stages"].append(stage)
+            if path:
+                path.write_text(json.dumps(dict(payload, status="incomplete")) + "\n", encoding="utf-8")
+        gate = payload["acceptance"] = review_ladder(LADDER, payload["stages"], validate)
+    except Exception:
+        if path:
+            path.write_text(json.dumps(dict(payload, status="failed"), indent=2) + "\n", encoding="utf-8")
+        raise
+    return _publish(payload, gate, path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", choices=PROFILES, default="smoke")
+    parser.add_argument("--profile", choices=[*PROFILES, "ladder"], default="smoke")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
-    profile = PROFILES[args.profile]
+    profile = PROFILES.get(args.profile)
     if args.report:
         # Invalidate any previous result even if startup fails or the run is interrupted.
         args.report.write_text(json.dumps(dict(profile=args.profile, status="incomplete")) + "\n", encoding="utf-8")
@@ -795,17 +860,17 @@ def main():
                       FD_EXCHANGE_WORKSPACE_ID="", FD_VENUE_EVIDENCE_FILE="", FD_VENUE_EXECUTION="0", FD_EXCHANGE_VAULT="", FD_VENUE_ACCOUNTS_FILE="",
                       FD_SANDBOX_BINANCE_ENABLED="0", FD_SANDBOX_OKX_ENABLED="0",
                       FD_SANDBOX_OKX_OWNER="", FD_SANDBOX_BINANCE_STREAM="0", FD_SANDBOX_OKX_STREAM="0",
-                      JWT_SECRET=secrets.token_hex(32), JWT_EXPIRY_MINUTES="120" if profile.replicas else "60")
+                      JWT_SECRET=secrets.token_hex(32), JWT_EXPIRY_MINUTES="120" if not profile or profile.replicas else "60")
     from fd_paper_trading.config import get_settings
 
     get_settings.cache_clear()
     pin_local_docker()
-    revision = checkout_revision() if args.profile in ("soak", "endurance", "sustained") or os.environ.get("GITHUB_ACTIONS") else None
-    with isolated(VENUE) as (_, url):
-        result = venue_loop.run_server(run(url, profile))
-    if revision:
-        require(checkout_revision() == revision, "checkout changed during run")
-    gate = publish(args.profile, revision, result, args.report)
+    formal = args.profile in ("soak", "endurance", "sustained") or os.environ.get("GITHUB_ACTIONS") or batch_id()
+    revision = checkout_revision() if formal else None
+    if args.profile == "ladder":
+        gate = run_ladder(revision, args.report)
+    else:
+        gate = publish(args.profile, revision, _trial(profile, revision), args.report)
     if not gate["passed"]:
         raise SystemExit("Capacity held: " + ", ".join(gate["failures"]))
 

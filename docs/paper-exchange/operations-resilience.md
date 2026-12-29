@@ -42,6 +42,25 @@ uv run python -m fd_paper_trading.paper_exchange.ops_cli observe --metrics-port 
 - 主锁丢失、服务心跳超过 30 秒、队列最老任务或钱包超期超过 60 秒、对账差异或恢复未完成都会告警。先检查进程和数据库，再检查队列及账本。恢复时输出已解除的原因。不要通过清表来消除告警。
 - 在同一网络空间用本地 Prometheus 以 `paper-observer` 作为采集任务名，每 5 秒采集。可加载[示例规则](../../docker/exchange/alerts.yml)，再按现场策略接入 Alertmanager。Compose 没有发布监控端口。独立采集端或外部存活探针负责发现监控进程自身退出。默认没有向第三方发送消息。
 
+### V8.5 持续观测与分窗核验
+
+**先区分采集器状态与数据状态。** `paper_service_poll_seconds` 记录最近一次检查时间，数据库读取失败也会更新。`paper_service_read_seconds` 只在数据库快照读取成功时更新，首次成功前为 0。采集端仍存活但连续读不到数据时，按示例规则检查监控角色权限、数据库连接、工作区和版本。`paper_active_workers` 与 `paper_unverified_workers` 记录活跃和未通过身份检查的进程数。读取失败时两者为 NaN，不能据此判定对账进程数为零。指标不包含进程编号与部署代号。
+
+按[现场手册](./site-release.md)先固定部署身份和已批准的计划摘要。启动只读采样进程前同样设置 `FD_EXCHANGE_PLAN_DIGEST`，Compose 的 observer 会继承该值。采样启动时冻结摘要。计划、版本、工作区或数据来源发生变化时重新采集。无摘要、无分窗的报告可用于诊断，无法通过本版现场验收。
+
+| 报告字段 | 核对方法 |
+| --- | --- |
+| `windows[].start_seconds`、`end_seconds` | 以首次采样完成为零点。24 小时分为 24 个一小时窗口。更长观测按整小时扩窗，最多 24 窗。 |
+| `scheduled`、`samples` | 每个计划时刻只采一次，首窗包含零点，边界归前一窗。末尾不足一个间隔时也要采终点。24 小时每 5 秒合计 17,281 次。 |
+| `first_ms`、`last_ms`、`max_lag_ms` | 记录相对起点的首次、末次完成时刻和相对计划时刻的最大延迟。最大延迟须小于一个采样间隔。 |
+| `max_gap_seconds` | 同时核对单调时钟与壁钟。相邻采样间隔包含跨窗间隔，最长 15 秒。相邻或累计时钟偏差超过 2 秒会记录告警。 |
+| `min_workers`、`max_workers`、`verified_samples` | 每窗进程数与预审计划相同，逐次匹配主锁、工作区、版本及对账进程。 |
+| `processed_checks`、`failed_checks`、`leader_changes` 和队列峰值 | 跨窗延续计数差量和主锁切换。核对失败、计数重置和超时积压应先处置，再完整重测。 |
+
+原始 JSON 仅留在私有目录。检查器按计划重算窗口和汇总，缺窗、漏采、错序或汇总不一致均无法通过。命令行 `missed` 显示漏采数量。漏采、采样延迟或间隔超限时返回 2，检查数据库响应及采样主机负载，禁止补写或拼接采样。短时演练和分阶段观测都不能替代目标实例连续 24 小时记录，采样命令成功也不代表已获发布批准。
+
+**观测覆盖范围。** `missed` 统计监控采样遗漏。主进程内 APScheduler 因任务尚未结束而跳过下一次调度时，数据库心跳仍可能正常。另从受限管理指标按任务查看 `increase(paper_job_skips_total[5m])`，结合最长启动间隔、任务失败与队列延迟排查。留存现场时间序列与处置记录。
+
 ## 升级与发布回退
 
 [独立 Alembic 版本链](../../src/fd_paper_trading/paper_exchange/migrations) 使用 `exchange_schema_version`。未标记的 V1–V5.1 数据库首次运行兼容升级，随后使用 `venue_51 → venue_54 → venue_55 → venue_55_risk_quant → venue_552_archive → venue_553_replacements → venue_57_diagnostics → venue_58_history → venue_64_notifications → venue_651_operations → venue_70_spaces → venue_751_feed → venue_83_appeals → venue_833_integrity → venue_84_mobile`。V8.4 增加[现货快捷档位](./mobile-quick.md)和独立的 `exchange_mobile_quick` 表。回退时保留档位和修订号。V7.5.1 为消息建立未读汇总和事务触发器，为队列日志建立清理索引。初始化时会锁定消息写入并扫描历史，需在维护窗口内升级，回退仅删除这些派生对象。V7.0 增加[部署编号和策略成交索引](./workspaces.md)，回退保留两者。V6.4 新增 `exchange_notification_preferences`。相邻版本回退时保留该表，旧版忽略这些过滤规则。通用服务的版本表不参与。引导和变更在事务内串行执行。标记不认识、行情来源不一致或当前版本缺失基础表时停止启动。归档版本为已停止的个人策略添加归档索引。V5.5.3 给共享的 `orders` 表补充改单关联和唯一索引。本机回退保留关联。V5.7 在计划与交易所审计表添加可空的 JSONB 诊断列，旧记录不补填，版本回退保留数据。V5.8 在 `exchange_candles` 上添加可空的 `revision` 和 `recorded_at` 以及序列版本索引。回退保留列和已有批次，旧程序追加的记录在升级后仍标记为版本未知。独立部署的通用服务使用自己的 [Alembic 迁移](../../alembic/versions/e7845639a21f_order_replacements.py)，部署时先执行 `uv run alembic upgrade head`。

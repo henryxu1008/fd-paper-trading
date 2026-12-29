@@ -17,8 +17,9 @@ from zipfile import ZipFile
 import httpx
 
 BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
-ADJACENT = "1a8dada8fae1fdb17fc9194b2e3c94677ab304c2"  # V8.3.3 for an offline branch build
-ADJACENT_SCHEMA = "venue_833_integrity"
+ADJACENT = "2262ff032f98b034b7bc2aa9c719b44bc90da73c"  # V8.4 for an offline branch build
+ADJACENT_SCHEMA = "venue_84_mobile"
+PRE_MOBILE = "1a8dada8fae1fdb17fc9194b2e3c94677ab304c2"  # V8.3.3
 PRE_INTEGRITY = "effd0cd8b68768c16fa7818976f84f1947afab63"  # V8.3.1
 PRE_APPEALS = "8154060c5801c2b789823b7d7b14672cf01d4c1b"  # V8.1
 PRE_WORKSPACE = "c16d0d96f99003d8f05dd7a2b207c2d9ad2fa777"  # V7.9
@@ -36,10 +37,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # check. Include new modules as well as edits to tracked code and the budget.
 RELEASE_INPUTS = (
     ":(glob)src/fd_paper_trading/**/*.py", ":(glob)src/fd_paper_trading/**/*.json",
-    "scripts/verify-paper-recovery.py", "scripts/exchange_resilience.py", "scripts/exchange_adjacent.py",
-    "scripts/check-exchange-load.py", "scripts/exchange_release.py", "scripts/exchange-budgets.toml",
-    "scripts/exchange_capacity.py", "scripts/capacity_workload.py", "scripts/capacity_cluster.py", "scripts/capacity_streams.py",
-    "scripts/capacity_arrival.py", "scripts/exchange_kernels.py", "scripts/risk_kernel.py",
+    "scripts/verify-paper-recovery.py", "scripts/check-exchange-load.py", "scripts/exchange-budgets.toml",
+    ":(glob)scripts/exchange_*.py", ":(glob)scripts/capacity_*.py", "scripts/risk_kernel.py",
     "pyproject.toml", "uv.lock", ".python-version",
 )
 
@@ -74,8 +73,9 @@ def _previous_schema(revision):
     return heads[0].decode("ascii")
 
 
-def _historical():
+def historical():
     return {
+        "pre_mobile": (PRE_MOBILE, "venue_833_integrity"),
         "pre_integrity": (PRE_INTEGRITY, "venue_83_appeals"),
         "pre_appeals": (PRE_APPEALS, "venue_751_feed"),
         "pre_workspace": (PRE_WORKSPACE, "venue_751_feed"),
@@ -90,12 +90,15 @@ def _historical():
 def roundtrips():
     """Compare independent applications even when both use the same schema."""
     pin = _previous_revision()
-    return {"adjacent": (pin, _previous_schema(pin)), **_historical()}
+    return {"adjacent": (pin, _previous_schema(pin)), **historical()}
 
 
 def release_pins():
     # Used before the shallow CI checkout has fetched the pinned objects.
-    return (BASELINE, _previous_revision(), *(revision for revision, _ in _historical().values()))
+    pins = (BASELINE, _previous_revision(), *(revision for revision, _ in historical().values()))
+    if len(set(pins)) != len(pins):
+        raise CheckoutError("duplicate_previous_release")
+    return pins
 
 
 def elapsed(start):
@@ -375,12 +378,43 @@ def unpack_previous(directory, revision=BASELINE):
     # Prepare immutable code before touching the disposable environment.
     if revision not in release_pins():
         raise ValueError("Release probe requires an explicitly pinned source revision")
+    _export_source(directory, revision)
+
+
+def unpack_candidate(directory, revision):
+    if revision != checkout_revision():
+        raise CheckoutError("checkout_changed")
+    _export_source(directory, revision)
+
+
+def _export_source(directory, revision):
     directory.mkdir(exist_ok=True)
+    if any(directory.iterdir()):
+        raise CheckoutError("release_directory_not_empty")
     archive = directory / "release.zip"
     subprocess.run(["git", "archive", "--format=zip", "-o", str(archive), revision, "src"],
-                   cwd=Path(__file__).resolve().parents[1], check=True)
+                   cwd=ROOT, check=True)
     with ZipFile(archive) as source:
+        # git archive records the actual commit in the ZIP comment. A tree
+        # object alone has no commit identity and is not a valid rehearsal.
+        if source.comment != revision.encode("ascii"):
+            raise CheckoutError("unexpected_archive_commit")
         source.extractall(directory)
+
+
+def archived_revision(directory):
+    """Read the actual worker's git archive and verify the imported source files."""
+    with ZipFile(directory / "release.zip") as archive:
+        if not re.fullmatch(rb"[0-9a-f]{40}", archive.comment):
+            raise CheckoutError("invalid_archive_commit")
+        suffixes = (".py", ".json")
+        expected = {name for name in archive.namelist() if name.endswith(suffixes)}
+        files = {path.relative_to(directory).as_posix() for path in (directory / "src").rglob("*")
+                 if path.suffix in suffixes}
+        if not expected or files != expected or any((directory / name).read_bytes() != archive.read(name)
+                                                    for name in expected):
+            raise CheckoutError("changed_release_source")
+        return archive.comment.decode("ascii")
 
 
 def run_probe(script, directory, payload, label):
@@ -391,6 +425,7 @@ def run_probe(script, directory, payload, label):
                             cwd=directory, env=drill_env())
     if result.returncode:
         raise RuntimeError(f"{label} startup or ledger check failed")
+    return result.stdout
 
 
 def rollback(directory, url, factor, previous):
@@ -410,6 +445,8 @@ def rollback(directory, url, factor, previous):
 
 
 async def _previous():
+    if archived_revision(Path.cwd()) != BASELINE:
+        raise CheckoutError("unexpected_baseline_commit")
     root = Path.cwd() / "src"
     sys.path.insert(0, str(root))
     from fd_paper_trading.paper_exchange import database_backup

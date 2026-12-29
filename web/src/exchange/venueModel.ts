@@ -54,6 +54,15 @@ export type Acceptance = {
   checks: SiteCheck[]; emulator?: SiteCheck;
   decision?: "pending" | "approved" | "hold"; reviewed_at?: number | null;
   blockers?: string[];
+  rollout?: {
+    state: "blocked" | "pending" | "invalid" | "hold" | "rollback" | "complete";
+    next_percent: number | null;
+    stages: Array<{
+      percent: number; at: number; blockers: string[];
+      concurrency: number; required_concurrency: number; measured_rps: number; required_rps: number;
+      p95_ms: number | null; limit_ms: number;
+    }>;
+  };
   incidents?: { check: string; at: number; disposition: string; resolved_at?: number | null }[];
 };
 export interface Account {

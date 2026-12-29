@@ -20,6 +20,9 @@ class ServiceMetrics:
         self.overdue = Gauge("paper_overdue_seconds", "Longest wait since a wallet became due", registry=registry)
         self.age = Gauge("paper_oldest_check_seconds", "Oldest outstanding check", registry=registry)
         self.seen = Gauge("paper_service_poll_seconds", "Last service check (Unix time)", registry=registry)
+        self.success = Gauge("paper_service_read_seconds", "Last successful database read (Unix time)", registry=registry)
+        self.workers = Gauge("paper_active_workers", "Live reconciliation processes", registry=registry)
+        self.unverified = Gauge("paper_unverified_workers", "Unverified live reconciliation processes", registry=registry)
         self.jobs = Gauge("paper_checks", "Cumulative check attempts", ("outcome",), registry=registry)
         self.beat = Gauge("paper_heartbeat_age_seconds", "Seconds since last heartbeat", ("role",), registry=registry)
 
@@ -31,6 +34,10 @@ class ServiceMetrics:
         for field in ("due", "unqueued", "overdue"):
             getattr(self, field).set(view.get(field, float("nan")))
         self.seen.set(time.time())
+        if "database" not in view["alerts"]:
+            self.success.set(time.time())
+        self.workers.set(view.get("workers", float("nan")))
+        self.unverified.set(view.get("unverified_workers", float("nan")))
         self.jobs.labels("processed").set(view.get("processed", float("nan")))
         self.jobs.labels("failed").set(view.get("failed", float("nan")))
         for role in ("api", "worker"):
@@ -58,7 +65,7 @@ async def watch(database, source, *, once=False, port=None):
     previous = None
     try:
         while True:
-            view = await poll(database, source)
+            view = await poll(database, source, include_leader=True)
             metrics.record(view)
             # Labeled gauges are created by record(). The first scrape must
             # include them, including when the first poll reports a DB error.

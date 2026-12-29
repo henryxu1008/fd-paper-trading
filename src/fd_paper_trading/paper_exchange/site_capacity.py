@@ -46,6 +46,7 @@ class Window:
         self.start = self.started_at = self.last = None
         self.inflight = self.peak = self.errors = self.replays = 0
         self.counts = [0] * (len(BOUNDS) + 1)
+        self.thirds = [0, 0, 0]
         self.clock_gap = self.finished = False
 
     @classmethod
@@ -67,6 +68,8 @@ class Window:
         if now >= self.start + self.seconds:
             yield None
             return
+        # Three equal arrival periods distinguish ongoing activity from a single early burst.
+        self.thirds[min(2, int((now - self.start) * 3 / self.seconds))] += 1
         self.inflight += 1
         self.peak = max(self.peak, self.inflight)
         receipt = {}
@@ -108,7 +111,7 @@ class Window:
         return dict(version=VERSION, scope="local_order_window", deployment=self.deployment,
                     started_at=int(self.started_at), at=int(self.started_at + duration / 1000),
                     seconds=self.seconds, duration_ms=duration, concurrency=self.peak,
-                    counts=list(self.counts), bounds_ms=list(BOUNDS), errors=self.errors,
+                    counts=list(self.counts), arrivals_by_third=list(self.thirds), bounds_ms=list(BOUNDS), errors=self.errors,
                     replays=self.replays, clock_gap=self.clock_gap)
 
 
@@ -126,26 +129,38 @@ class Peak(Evidence):
     errors: Counter
     replays: Counter
     clock_gap: bool
+    arrivals_by_third: list[Counter] | None = None
 
 
-def check_peak(item, site):
+def measurement(observation, site, at):
     try:
-        proof = Peak.model_validate(item.get("observation"))
+        proof = Peak.model_validate(observation)
     except ValidationError:
         return None
     if (proof.version != VERSION or proof.scope != "local_order_window" or proof.deployment != binding(site)
             or not 30 <= proof.seconds <= 3600 or proof.bounds_ms != list(BOUNDS)
-            or len(proof.counts) != len(BOUNDS) + 1 or not proof.started_at < proof.at <= item["at"]
+            or len(proof.counts) != len(BOUNDS) + 1 or not proof.started_at < proof.at <= at
             or abs(proof.at - proof.started_at - proof.duration_ms / 1000) > 1
             or proof.duration_ms < proof.seconds * 1000):
         return None
     requests = sum(proof.counts)
     actual = dict(concurrency=proof.concurrency, requests=requests, errors=proof.errors,
                   duration_ms=proof.duration_ms, p95_ms=p95(proof.counts))
+    if proof.arrivals_by_third is not None and (
+            len(proof.arrivals_by_third) != 3 or sum(proof.arrivals_by_third) != requests):
+        return None
     if not 1 <= proof.concurrency <= requests or proof.errors + proof.replays > requests:
         return None
-    valid = (not (proof.replays or proof.clock_gap or proof.counts[-1] or proof.errors)
-             and all(item.get(k) == v for k, v in actual.items()))
+    valid = not (proof.replays or proof.clock_gap or proof.counts[-1] or proof.errors)
     actual.update(started_at=proof.started_at, replays=proof.replays, overflows=proof.counts[-1],
                   measured_rps=(requests - proof.errors - proof.replays) * 1000 // proof.duration_ms)
-    return valid, actual, proof.at
+    return valid, actual, proof
+
+
+def check_peak(item, site):
+    result = measurement(item.get("observation"), site, item["at"])
+    if not result:
+        return None
+    valid, actual, proof = result
+    fields = ("concurrency", "requests", "errors", "duration_ms", "p95_ms")
+    return valid and all(item.get(k) == actual[k] for k in fields), actual, proof.at

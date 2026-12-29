@@ -135,6 +135,10 @@ jobs:
         run: uv run --locked python scripts/exchange_capacity.py --profile cluster --report "$RUNNER_TEMP/exchange-cluster.json"
       - name: Check independent fixed-rate order arrivals and per-wallet reconciliation
         run: uv run --locked python scripts/exchange_capacity.py --profile arrival --report "$RUNNER_TEMP/exchange-arrival.json"
+      - name: Exercise isolated fixed-rate steps and collect database pressure
+        run: uv run --locked python scripts/exchange_capacity.py --profile ladder --report "$RUNNER_TEMP/exchange-ladder.json"
+      - name: Recompute the same-batch offline decision and compare the reference
+        run: uv run --locked python scripts/exchange_qualification.py --folder "$RUNNER_TEMP" --report "$RUNNER_TEMP/exchange-qualification.json"
       - name: Preserve aggregate offline measurements
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -148,6 +152,8 @@ jobs:
             ${{ runner.temp }}/exchange-cluster.json
             ${{ runner.temp }}/exchange-arrival.json
             ${{ runner.temp }}/exchange-kernels.json
+            ${{ runner.temp }}/exchange-ladder.json
+            ${{ runner.temp }}/exchange-qualification.json
           if-no-files-found: error
           retention-days: 14
       # Keep the optional framework out of the base suite and verify its sandbox node separately.

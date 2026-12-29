@@ -68,6 +68,11 @@ def matches(site, checks, now, ttl):
         return False
 
 
+def stage_digest(parent, entry):
+    """Any change to a prior measurement or its review invalidates later stages."""
+    return _fingerprint("rollout-8.5", (parent, entry))
+
+
 def review_digest(site):
     """Bind raw evidence, manual measurements, incidents and decision metadata."""
     review = dict(site["review"])

@@ -105,6 +105,10 @@ while monotonic() < deadline:
     metrics = dict(row.split() for row in data.splitlines() if row and not row.startswith("#"))
     worker = float(metrics['paper_service_alert{{reason="worker"}}'])
     if worker == {int(alert)} and not float(metrics['paper_service_alert{{reason="database"}}']):
+        assert float(metrics["paper_service_read_seconds"]) > 0
+        if not {alert}:
+            assert float(metrics["paper_active_workers"]) >= 1
+            assert float(metrics["paper_unverified_workers"]) == 0
         if not {processed} or float(metrics['paper_checks{{outcome="processed"}}']) >= 1:
             break
     sleep(1)
@@ -217,7 +221,7 @@ def main():
         workspace = compose("exec", "-T", "db", "psql", "-U", "postgres", "-d", "paper_trading_local",
                             "-Atc", "SELECT workspace_id FROM exchange_venue WHERE id=1", capture=True)
         compose("down")
-        env.update(FD_EXCHANGE_WORKSPACE_ID=workspace, FD_EXCHANGE_PEAK_SECONDS="30")
+        env.update(FD_EXCHANGE_WORKSPACE_ID=workspace, FD_EXCHANGE_PEAK_SECONDS="30", FD_EXCHANGE_PLAN_DIGEST="b" * 64)
         base, same_key = check_stack(compose)
         service_metrics(compose)
         assert key_time == same_key
@@ -227,6 +231,8 @@ def main():
                 "--interval-seconds", "1", "--report", report)
         proof = json.loads(compose("exec", "-T", "observer", "cat", report, capture=True))
         assert proof["workspace_id"] == workspace and proof["release"] == env["FD_EXCHANGE_RELEASE"]
+        assert proof["plan_digest"] == env["FD_EXCHANGE_PLAN_DIGEST"]
+        assert len(proof["windows"]) == 1 and proof["windows"][0]["scheduled"] == proof["summary"]["samples"] == 3
         assert proof["target"] == env["FD_EXCHANGE_TARGET"] and proof["summary"]["samples"] >= 2
         assert proof["summary"]["errors"] == 0 and proof["scope"] == "observation" and "passed" not in proof
         request(base, EXCHANGE + "/accounting", token=token, expected=401)

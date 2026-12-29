@@ -17,8 +17,9 @@ from uuid import UUID, uuid4
 
 import httpx
 from exchange_adjacent import adjacent_roundtrip
+from exchange_batch import batch_id
 from exchange_resilience import (
-    burst_and_failover, checkout_revision, elapsed, process_failover, rollback, roundtrips, unpack_previous,
+    burst_and_failover, checkout_revision, elapsed, process_failover, rollback, roundtrips, unpack_candidate, unpack_previous,
 )
 from cryptography.fernet import Fernet
 from sqlalchemy import select, text
@@ -276,11 +277,13 @@ def drill(directory, previous_release=False, adjacent_release=False):
     pin_local_docker()
     if previous_release:
         unpack_previous(directory)
-    report = dict(scope="offline", source=VENUE, version="6.0", at=int(time.time()))
+    report = dict(scope="offline", source=VENUE, version="6.0", batch=batch_id(), at=int(time.time()))
     if adjacent_release:
         report["release"] = revision
+        candidate = directory / "candidate"
+        unpack_candidate(candidate, revision)
         for name, (pin, schema) in roundtrips().items():
-            report[name] = adjacent_roundtrip(directory / name, pin, schema)
+            report[name] = adjacent_roundtrip(directory / name, pin, schema, candidate, revision)
     box = Fernet(Fernet.generate_key())
     factor_key = Fernet.generate_key()
     file = directory / "recovery.fdbackup"

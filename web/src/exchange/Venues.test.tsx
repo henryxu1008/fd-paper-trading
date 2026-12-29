@@ -218,6 +218,7 @@ it("keeps an unverified restore locked and shows scoped field results separately
     orders_verified: false, funds_verified: false, can_confirm: false, missing_orders: 3 };
   state.acceptance = { scope: "matched", complete: false, blockers: ["restore", "retest", "hold", "plan", "batch"],
     emulator: { id: "device", status: "passed" }, decision: "hold",
+    rollout: { state: "blocked", stages: [], next_percent: null },
     incidents: [{ check: "restore", at: 1799999000, disposition: "recovered", resolved_at: 1799999900 }], checks: [
     { id: "restore", status: "failed", measured_at: 1800000000, disposition: "pending",
       measures: { missing_entries: 13, gap_seconds: 17, controls_changed: 1, strategies_changed: 0, days_changed: 1, blocked_days: 2 } },
@@ -229,6 +230,7 @@ it("keeps an unverified restore locked and shows scoped field results separately
   click("发布验收");
   expect(screen.getByText("目标环境验收")).toBeVisible();
   expect(screen.getByText("仍需现场核验")).toBeVisible();
+  expect(screen.getByText("请先完成现场验收")).toBeVisible();
   expect(screen.getByText(/处置后需要重新验收/)).toBeVisible();
   expect(screen.getByText(/请核对采样前批准的预算和版本/)).toBeVisible();
   expect(screen.getByText(/请核对测试批次和原始依据/)).toBeVisible();
