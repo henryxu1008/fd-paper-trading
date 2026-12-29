@@ -217,6 +217,40 @@ async def test_concurrent_placement_locks_with_grant_and_reads_post_lock_state(v
     assert (await wallet(v))["sequence"] == 4
 
 
+async def test_standalone_joined_posting_keeps_independent_inventory_writes(venue):
+    from sqlalchemy.orm import Session
+
+    v, state = venue, venue.app.state
+    await wallet(v)
+    flushed = []
+
+    def observe(session, context):
+        if session.bind is state.db.engine.sync_engine:
+            flushed.append(tuple(type(item).__name__ for item in session.dirty))
+
+    event.listen(Session, "after_flush", observe)
+    try:
+        async with state.workspace_limits.placements:
+            # The Core booking covers the entire market buy. An additional
+            # ORM flush here used to be needed only for replica invalidation.
+            bought = await asyncio.create_task(submit(v, order()))
+            assert bought["event"] == "BUY" and not flushed
+            sell = order(side="SELL", limit_price="99999")
+            with statements(v) as writes:
+                held = await asyncio.create_task(submit(v, sell))
+            assert held["event"] == "HOLD" and "Holding" in flushed[-1]
+            assert sum("UPDATE exchange_holdings" in q for q in writes) == 1
+            assert Decimal((await asyncio.create_task(wallet(v)))["holdings"][0]["available"]) == 0
+            cancel = {"request_id": order()["request_id"]}
+            with statements(v) as writes:
+                released = await asyncio.create_task(submit(v, cancel, f"/{held['id']}/cancel"))
+            assert released["event"] == "CANCEL"
+            assert sum("UPDATE exchange_holdings" in q for q in writes) == 1
+            assert Decimal((await asyncio.create_task(wallet(v)))["holdings"][0]["available"]) == Decimal(sell["quantity"])
+    finally:
+        event.remove(Session, "after_flush", observe)
+
+
 async def test_retry_batch_yields_to_queued_placement_before_opening_its_snapshot(venue):
     v, state = venue, venue.app.state
     previous = order()
@@ -239,7 +273,7 @@ async def test_retry_batch_yields_to_queued_placement_before_opening_its_snapsho
     assert (await wallet(v))["sequence"] == 3
 
 
-@pytest.mark.parametrize("leader,pool,parallel", [(True, 30, True), (False, 30, False), (True, 24, False)])
+@pytest.mark.parametrize("leader,pool,parallel", [(True, 30, True), (False, 30, False), (True, 18, False)])
 async def test_replay_only_overlaps_placements_with_a_leader_and_spare_capacity(
     venue, monkeypatch, leader, pool, parallel,
 ):
@@ -352,7 +386,7 @@ async def test_post_lock_probe_separates_duplicate_and_due_owners(venue, monkeyp
 async def test_queued_orders_are_fifo_and_cancel_without_using_a_session(venue):
     state = venue.app.state
     slots = state.workspace_limits.placements
-    assert slots.total_tokens == min(24, state.settings.db_pool_size)
+    assert slots.total_tokens == min(18, state.settings.db_pool_size)
     slots.total_tokens = 1
     await wallet(venue)
     async with slots:

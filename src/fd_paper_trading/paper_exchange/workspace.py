@@ -50,7 +50,9 @@ class WorkspaceLimits:
         # One batch may yield to already queued placements without turning
         # every retry back into an individual writer.
         self.queued_placements = 0
-        self.placements = CapacityLimiter(min(24, pool_size) if pool_size > 0 else 24)
+        # Fewer active transactions shorten the ready queue at each
+        # network round trip and leave room for feeds and background jobs.
+        self.placements = CapacityLimiter(min(18, pool_size) if pool_size > 0 else 18)
         # Smooth public fan-out after a shared reconnect. Every socket gets
         # an immediate frame, then reaches its own one-second cadence within
         # the first second. Private streams retain batched grant checks.

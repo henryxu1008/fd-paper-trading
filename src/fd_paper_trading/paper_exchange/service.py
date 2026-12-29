@@ -532,6 +532,11 @@ class Exchange:
             for symbol in {t.symbol for t in trades}:
                 self.frame(symbol, now)
         self.monitor = CrossReplay(self.tape, trades) if any(map(is_cross, trades)) else None
+        if not trades:
+            # A newly enrolled wallet may still have its grant to flush.
+            if self.session.new or self.session.dirty or self.session.deleted:
+                await self.session.flush()
+            return [], None
         async with aclosing(windows(self.tape, self.session, trades, self.frames, now)) as pages:
             async for until, window in pages:
                 await self._replay(wallet, trades, until, window)

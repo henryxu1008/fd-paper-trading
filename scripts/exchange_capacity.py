@@ -64,6 +64,8 @@ class Monitor:
     def __init__(self, app):
         self.app = app
         self.peak_orders = self.orders = self.peak_pool = self.queries = 0
+        self.round_peak = 0
+        self.placement_ms = []
         self.connects = 0
         self.collections = 0
         self.gc_ms = self.gc_peak = self.gc_start = 0
@@ -88,7 +90,9 @@ class Monitor:
         if operation is None:
             return await self.app(scope, receive, send)
         if operation == "place":
+            arrived = perf_counter()
             self.orders += 1
+            self.round_peak = max(self.round_peak, self.orders)
             self.peak_orders = max(self.peak_orders, self.orders)
         count = Counter()
         token = self.current.set(count)
@@ -100,6 +104,7 @@ class Monitor:
             self.operations[operation].append(count["sql"])
             if operation == "place":
                 self.orders -= 1
+                self.placement_ms.append((perf_counter() - arrived) * 1000)
 
     def timing(self, name, elapsed):
         self.phases[name].append(elapsed * 1000)
@@ -242,15 +247,18 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
         parallel = retries.parallel
         start, cpu = perf_counter(), process_time()
         late = 0
+        peaks = []
         started.set()
         with monitor.observe(state.db.engine.sync_engine):
             for index in range(profile.rounds):
+                monitor.round_peak = 0
                 async with asyncio.TaskGroup() as trades:
                     if readers:
                         passive = trades.create_task(passive_reads(
                             readers, people[profile.private:profile.online], profile.period_seconds))
                     for i, person in enumerate(people[:profile.active]):
                         trades.create_task(workload.trade(person, (i + index) % 2 == 0))
+                peaks.append(monitor.round_peak)
                 if readers:
                     stats["passive_reads"] += passive.result()
                 deadline = start + (index + 1) * profile.period_seconds
@@ -324,6 +332,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
     return dict(cluster=stats, mixed=mixed, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
                 late_rounds=late, process=monitor.process(),
                 http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders,
+                          server_place=distribution(monitor.placement_ms), round_peaks=peaks,
                           deferred_batches=retries.yielded - yielded, parallel_batches=retries.parallel - parallel,
                           retry_batches=retries.batches - batches, confirmed_retries=retries.recovered - recovered,
                           phases=monitor.order_phases(), followup=monitor.samples(FOLLOWUP_PHASES)),
@@ -488,6 +497,14 @@ def validate(profile, report):
             and market["min_updates"] >= seconds // 6, "insufficient sustained market updates")
     require(http["peak_clients"] == profile.active and http["peak_server_order_requests"] == profile.active,
             f"order concurrency missed: client={http['peak_clients']} server={http['peak_server_order_requests']}")
+    # A single peak must not hide incomplete or impossible measurements
+    # from the other rounds. Preserve the full series for cross-run diagnosis.
+    peaks, server = http["round_peaks"], http["server_place"]
+    require(len(peaks) == profile.rounds and all(type(n) is int and 0 < n <= profile.active for n in peaks)
+            and max(peaks) == http["peak_server_order_requests"], "invalid server order peaks")
+    times = [server.get(key, 0) for key in LATENCY_GOALS]
+    require(server["count"] == count and all(isfinite(v) and v > 0 for v in times) and times == sorted(times),
+            "invalid server placement times")
     if profile.replicas:
         validate_cluster(profile, report)
     if profile == PROFILES["soak"] or profile.private:

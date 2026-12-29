@@ -48,6 +48,7 @@ def measurements(capacity):
         http=dict(deferred_batches=1, parallel_batches=0, retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
                   phases={name: {"count": 8} for name in capacity.ORDER_PHASES},
                   followup={k: {"count": 4 if k.startswith("cancel.") else 8} for k in capacity.FOLLOWUP_PHASES},
+                  round_peaks=[4, 4], server_place=dict(count=8, p50_ms=80, p95_ms=400, p99_ms=900),
                   latency={k: dict(count=4 if k == "cancel" else 8, p50_ms=100, p95_ms=500, p99_ms=1000)
                            for k in ("place", "lookup", "replay", "cancel", "portfolio")}),
         market=dict(subscriptions=8, min_frames=6, min_updates=3, max_stall_ms=2000),
@@ -59,6 +60,8 @@ def measurements(capacity):
 
 @pytest.mark.parametrize(("path", "bad"), [
     ("active", 3), ("duration_seconds", 5.9), ("http.peak_clients", 3),
+    ("http.round_peaks", [4]), ("http.round_peaks", [4, 0]), ("http.round_peaks", [3, 3]),
+    ("http.server_place.count", 7), ("http.server_place.p95_ms", float("nan")),
     ("http.peak_server_order_requests", 2), ("http.errors", 1),
     ("http.parallel_batches", -1), ("http.parallel_batches", 4),
     ("http.deferred_batches", 5), ("http.deferred_batches", -1), ("http.retry_batches", 0), ("http.confirmed_retries", 9),
@@ -225,6 +228,8 @@ def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, measurem
     measurements["ledger"].update(wallets=1000, command_effects=9000)
     http = measurements["http"]
     http.update(retry_batches=600, confirmed_retries=6000, peak_clients=100, peak_server_order_requests=100)
+    http["round_peaks"] = [100] * p.rounds
+    http["server_place"]["count"] = 6000
     for stage in http["phases"].values():
         stage["count"] = 6000
     http["latency"]["place"].update(p50_ms=300, p95_ms=740, p99_ms=1112)
@@ -448,6 +453,33 @@ def test_target_is_distinct_from_measured_capacity(capacity):
     latency["p95_ms"] = float("nan")
     with pytest.raises(RuntimeError, match="latency"):
         capacity.latency_review(http)
+
+
+async def test_server_measurement_excludes_retries_and_preserves_each_burst(capacity, monkeypatch):
+    import asyncio
+
+    ready, resume = asyncio.Event(), asyncio.Event()
+
+    async def request(scope, receive, send):
+        if scope.get("block"):
+            ready.set()
+            await resume.wait()
+
+    monitor = capacity.Monitor(request)
+    clock = iter((1, 1.125, 1.25, 1.5, 3, 4))
+    monkeypatch.setattr(capacity, "perf_counter", lambda: next(clock))
+    order = dict(type="http", path=capacity.API + "/orders", headers=[(b"x-probe-operation", b"place")])
+    first = asyncio.create_task(monitor(dict(order, block=True), None, None))
+    await ready.wait()
+    await monitor(dict(order, headers=[(b"x-probe-operation", b"replay")]), None, None)
+    await monitor(order, None, None)
+    resume.set()
+    await first
+    assert monitor.round_peak == 2 and monitor.orders == 0
+    monitor.round_peak = 0
+    await monitor(order, None, None)
+    assert monitor.round_peak == 1 and monitor.peak_orders == 2
+    assert monitor.placement_ms == [125, 500, 1000]
 
 
 async def test_phase_sample_is_request_local_and_resets_even_when_rejected(capacity):
