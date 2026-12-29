@@ -111,6 +111,12 @@ class PortfolioHistory:
         return _HistoryRead(self.pages, key)
 
 
+def _needs_siblings(entry):
+    # realized_amount() may infer an old settlement from the whole trade
+    # only if no second slice exists, including outside the displayed page.
+    return entry.kind in SETTLEMENTS and (entry.detail or {}).get("realized_pnl") is None
+
+
 class _HistoryRead:
     """One locked read followed by projection after the snapshot is complete."""
 
@@ -127,26 +133,27 @@ class _HistoryRead:
                 params = {"portfolio_owner": exchange.user_id,
                           "changes": [int(v.partition(":")[0]) for v in missing]}
                 rows = (await exchange.session.execute(_CHANGES, params)).all()
-            if [row.version for row in rows] == missing:
+            if [row.version for row in rows] == missing and not any(_needs_siblings(row.entry) for row in rows):
                 return rows
-            # An out-of-band repair raced the probe. Use one complete snapshot.
+            # A repair may add a sibling between the version check and this
+            # read without changing the legacy settlement's own row version.
+            # Fetch the entire page and its P&L together in one snapshot.
         rows = await _history_rows(exchange, _VERSIONED)
         self.versions = [row.version for row in rows]
         self.previous = {}
         return rows
 
     def render(self, rows):
-        # Settlement P&L can depend on a sibling outside the window. Never
-        # reuse such rows, even if the displayed row and trade are untouched.
         current = {v: self.previous[v] for v in self.versions[:50] if v in self.previous}
-        cacheable = current.copy()
+        legacy = False
         for entry, trade, net, version in rows[:50]:
             record = entry_record(entry, trade if trade.id is not None else None, net)
-            current[version] = item = (record["sequence"], orjson.dumps(record))
-            if entry.kind not in SETTLEMENTS:
-                cacheable[version] = item
-        if cacheable and sum(len(item[1]) for item in cacheable.values()) <= 64 * 1024:
-            self.pages[self.key] = cacheable
+            current[version] = (record["sequence"], orjson.dumps(record))
+            legacy |= _needs_siblings(entry)
+        if current and not legacy and sum(len(item[1]) for item in current.values()) <= 64 * 1024:
+            self.pages[self.key] = current
+        else:
+            self.pages.pop(self.key, None)
         # Only our own encoder's output is eligible for raw JSON insertion.
         return {"entries": [orjson.Fragment(current[v][1]) for v in self.versions[:50]],
                 "before": current[self.versions[49]][0] if len(self.versions) > 50 else None}

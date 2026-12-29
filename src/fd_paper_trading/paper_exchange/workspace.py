@@ -79,7 +79,7 @@ class WorkspaceLimits:
             return
         self.placements.total_tokens = expanded
         self._windows = {
-            "order": CapacityLimiter(4 * expanded),
+            "order": CapacityLimiter(6 * expanded),
             "cancel": CapacityLimiter(expanded),
             "portfolio": CapacityLimiter(expanded),
         }
@@ -100,7 +100,15 @@ class WorkspaceLimits:
                 try:
                     async with asyncio.timeout(30):
                         if self._windows and operation in self._windows:
-                            await cleanup.enter_async_context(self._windows[operation])
+                            window = self._windows[operation]
+                            # The shared limiter below remains a cancellation
+                            # point. Do not make every admission queue twice
+                            # on the event loop when its window is open.
+                            try:
+                                window.acquire_nowait()
+                            except WouldBlock:
+                                await window.acquire()
+                            cleanup.callback(window.release)
                         await cleanup.enter_async_context(self.placements)
                 except TimeoutError:
                     raise APIError("busy", "Trading capacity temporarily exhausted", 503) from None

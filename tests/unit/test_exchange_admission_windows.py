@@ -31,11 +31,11 @@ async def test_queued_writes_leave_room_for_cancels_and_reads_without_more_db_sl
         holders = [object() for _ in range(count)]
         for token in holders:
             slots.acquire_on_behalf_of_nowait(token)
-        tasks = [asyncio.create_task(request("order", i)) for i in range(count * 6)]
+        tasks = [asyncio.create_task(request("order", i)) for i in range(count * 9)]
         await _wait_for(lambda: limits.queued_placements == len(tasks))
-        await _wait_for(lambda: slots.statistics().tasks_waiting == 4 * count)
+        await _wait_for(lambda: slots.statistics().tasks_waiting == 6 * count)
         tail = [asyncio.create_task(request(op, 0)) for op in ("cancel", "portfolio")]
-        await _wait_for(lambda: slots.statistics().tasks_waiting == 4 * count + len(tail))
+        await _wait_for(lambda: slots.statistics().tasks_waiting == 6 * count + len(tail))
         # Cancel waiters in the shared FIFO and in its outer window.
         for task in (tasks[0], tasks[-1]):
             task.cancel()
@@ -47,7 +47,7 @@ async def test_queued_writes_leave_room_for_cancels_and_reads_without_more_db_sl
         await asyncio.gather(*tasks[1:-1], *tail)
         assert [i for op, i in order if op == "order"] == list(range(1, len(tasks) - 1))
         for op in ("cancel", "portfolio"):
-            assert order.index((op, 0)) < 5 * count
+            assert order.index((op, 0)) < 7 * count
         assert peak <= count and not slots.borrowed_tokens and not limits.queued_placements
         assert all(not limiter.borrowed_tokens for limiter in limits._windows.values())
     assert limits._windows is None and limits.placements.total_tokens == 18

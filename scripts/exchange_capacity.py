@@ -58,6 +58,31 @@ PROFILES = {
 }
 
 
+def cpu_context():
+    """Report CPU visibility, not a guarantee of dedicated processor time."""
+    model = None
+    if sys.platform == "linux":
+        try:
+            with Path("/proc/cpuinfo").open(encoding="utf8", errors="replace") as info:
+                model = next((line.partition(":")[2].strip() for line in info
+                              if line.partition(":")[0].strip() == "model name"), None)
+        except OSError:
+            pass
+    elif sys.platform == "win32":
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                model = winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
+        except OSError:
+            pass
+    try:
+        affinity = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        affinity = None
+    return dict(model=model or platform.processor() or None, logical=os.cpu_count(), affinity=affinity)
+
+
 class Monitor:
     """Count actual overlapping API calls and driver time. Never persist SQL or parameters."""
 
@@ -65,6 +90,8 @@ class Monitor:
         self.app = app
         self.peak_orders = self.orders = self.peak_pool = self.queries = 0
         self.round_peak = 0
+        self.half_bursts = []
+        self._halfway = None
         self.placement_ms = []
         self.connects = 0
         self.collections = 0
@@ -76,6 +103,12 @@ class Monitor:
         self.wallet_locks = []
         self.inbox_reads = 0
         self.elapsed = self.longest = 0
+
+    def start_round(self, active):
+        self.round_peak = 0
+        self._halfway = len(self.placement_ms) + (active + 1) // 2
+        self._start_wall = perf_counter()
+        self._start_cpu = process_time()
 
     async def __call__(self, scope, receive, send):
         operation = None
@@ -104,7 +137,15 @@ class Monitor:
             self.operations[operation].append(count["sql"])
             if operation == "place":
                 self.orders -= 1
-                self.placement_ms.append((perf_counter() - arrived) * 1000)
+                finished = perf_counter()
+                self.placement_ms.append((finished - arrived) * 1000)
+                if len(self.placement_ms) == self._halfway:
+                    # Includes the co-located HTTP driver and other tasks.
+                    # Do not conflate this with per-order client latency.
+                    self.half_bursts.append(dict(
+                        wall_ms=round((finished - self._start_wall) * 1000, 2),
+                        cpu_ms=round((process_time() - self._start_cpu) * 1000, 2),
+                    ))
 
     def timing(self, name, elapsed):
         self.phases[name].append(elapsed * 1000)
@@ -251,7 +292,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
         started.set()
         with monitor.observe(state.db.engine.sync_engine):
             for index in range(profile.rounds):
-                monitor.round_peak = 0
+                monitor.start_round(profile.active)
                 async with asyncio.TaskGroup() as trades:
                     if readers:
                         passive = trades.create_task(passive_reads(
@@ -330,7 +371,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                      reconciled=checks, failures=errors, seeded_unread=10000)
 
     return dict(cluster=stats, mixed=mixed, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
-                late_rounds=late, process=monitor.process(),
+                late_rounds=late, process=dict(monitor.process(), half_bursts=monitor.half_bursts),
                 http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders,
                           server_place=distribution(monitor.placement_ms), round_peaks=peaks,
                           deferred_batches=retries.yielded - yielded, parallel_batches=retries.parallel - parallel,
@@ -651,7 +692,7 @@ async def run(url, profile):
                 slots = state.workspace_limits.placements.total_tokens
                 report = await exercise(state, client, profile, monitor, people)
         report["ledger"] = await audit(state, people)
-        report["environment"] = dict(system=platform.system(), python=platform.python_version(),
+        report["environment"] = dict(system=platform.system(), python=platform.python_version(), cpu=cpu_context(),
                                      event_loop=type(asyncio.get_running_loop()).__module__,
                                      postgres=IMAGE, pool_size=state.settings.db_pool_size,
                                      max_overflow=state.settings.db_max_overflow,

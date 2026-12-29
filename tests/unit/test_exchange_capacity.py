@@ -587,9 +587,12 @@ async def test_server_measurement_excludes_retries_and_preserves_each_burst(capa
             await resume.wait()
 
     monitor = capacity.Monitor(request)
-    clock = iter((1, 1.125, 1.25, 1.5, 3, 4))
+    clock = iter((.75, 1, 1.125, 1.25, 1.5, 2, 3, 4))
+    cpu = iter((2, 2.125, 7, 7.25))
+    monkeypatch.setattr(capacity, "process_time", lambda: next(cpu))
     monkeypatch.setattr(capacity, "perf_counter", lambda: next(clock))
     order = dict(type="http", path=capacity.API + "/orders", headers=[(b"x-probe-operation", b"place")])
+    monitor.start_round(2)
     first = asyncio.create_task(monitor(dict(order, block=True), None, None))
     await ready.wait()
     await monitor(dict(order, headers=[(b"x-probe-operation", b"replay")]), None, None)
@@ -597,10 +600,20 @@ async def test_server_measurement_excludes_retries_and_preserves_each_burst(capa
     resume.set()
     await first
     assert monitor.round_peak == 2 and monitor.orders == 0
-    monitor.round_peak = 0
+    monitor.start_round(1)
     await monitor(order, None, None)
     assert monitor.round_peak == 1 and monitor.peak_orders == 2
     assert monitor.placement_ms == [125, 500, 1000]
+    assert monitor.half_bursts == [dict(wall_ms=500, cpu_ms=125), dict(wall_ms=2000, cpu_ms=250)]
+
+
+def test_cpu_visibility_is_distinct_from_process_affinity(capacity, monkeypatch):
+    monkeypatch.setattr(capacity.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(capacity.os, "sched_getaffinity", lambda pid: {2, 5}, raising=False)
+    context = capacity.cpu_context()
+    assert context["logical"] == 8 and context["affinity"] == 2
+    monkeypatch.delattr(capacity.os, "sched_getaffinity")
+    assert capacity.cpu_context()["affinity"] is None
 
 
 async def test_phase_sample_is_request_local_and_resets_even_when_rejected(capacity):

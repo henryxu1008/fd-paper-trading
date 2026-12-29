@@ -161,6 +161,50 @@ async def test_warm_history_rechecks_linked_trade_and_partitions_by_owner_reset_
     assert second["history"] == (await v.client.get(BASE + "/history", headers=v.auth)).json()
 
 
+async def test_legacy_close_and_repaired_partial_share_one_history_snapshot(venue, monkeypatch):
+    v, state = venue, venue.app.state
+    for _ in range(2):
+        await submit(v, order())
+    opened = await submit(v, order(product="futures", side="LONG", leverage=5, quantity="0.02"))
+    owner = UUID((await wallet(v))["user"]["id"])  # Warm a page without settlements.
+    close = f"/{opened['id']}/close"
+    await submit(v, manage(quantity="0.007"), close)
+    await submit(v, manage(), close)
+    async with state.db.session_factory.begin() as db:
+        partial = await db.scalar(select(Entry).where(Entry.user_id == owner, Entry.kind == "PARTIAL_CLOSE"))
+        saved = {column.name: getattr(partial, column.name) for column in Entry.__table__.columns}
+        await db.delete(partial)
+        final = await db.scalar(select(Entry).where(Entry.user_id == owner, Entry.kind == "CLOSED"))
+        final.detail = {key: value for key, value in final.detail.items() if key != "realized_pnl"}
+
+    async def history():
+        response = await v.client.get(BASE + "/history", headers=v.auth)
+        response.raise_for_status()
+        return response.json()
+
+    before = await history()
+    # The missing slice allows the legacy close to use the trade's total.
+    assert before["entries"][0]["realized_pnl"] is not None
+    load = portfolio._HistoryRead.load
+
+    async def repair_after_probe(read, exchange):
+        assert read.previous and read.versions is not None
+        # The independent repair leaves the wallet, trade and CLOSED row
+        # untouched, but changes the result of realized_amount() for CLOSED.
+        async with state.db.session_factory.begin() as repair:
+            repair.add(Entry(**saved))
+        return await load(read, exchange)
+
+    monkeypatch.setattr(portfolio._HistoryRead, "load", repair_after_probe)
+    async with asyncio.timeout(10):
+        response = await v.client.get(BASE + "/portfolio", headers=v.auth)
+    response.raise_for_status()
+    after = await history()
+    assert after["entries"][1]["kind"] == "PARTIAL_CLOSE"
+    assert after["entries"][0]["realized_pnl"] is None
+    assert response.json()["history"] in (before, after)
+
+
 async def test_ledger_projection_matches_full_entities_and_preserves_unknown_settlements(venue):
     v, state = venue, venue.app.state
     opened = await submit(v, order(product="futures", side="LONG", leverage=5, quantity="0.02"))
