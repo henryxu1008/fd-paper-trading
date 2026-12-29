@@ -2,10 +2,11 @@
 from collections import defaultdict
 from decimal import Decimal, localcontext
 
-from sqlalchemy import Numeric, String, case, cast, func, literal, select, tuple_, union_all
+from sqlalchemy import String, case, cast, func, literal, select, tuple_, union_all
 
 from . import order_index
-from .ledger_facts import CASH_PATTERN, COPY_FILLS, PRICE_STEP
+from .copy_receipts import numeric_fact, paper_fills
+from .ledger_facts import PRICE_STEP
 from .models import Entry
 from .quant_models import Decision, Version, VersionAction
 from .rules import ZERO, number
@@ -30,26 +31,13 @@ def _activations(plan):
     return initial.union(changed).subquery()
 
 
-def _paper_fills(plan):
-    # Keep the JSON key constant even on generic prepared plans so PostgreSQL
-    # can use the (user_id, detail->>'copy_id', sequence) expression index.
-    d = Entry.detail
-    plan_id = d[literal("copy_id", literal_execute=True)].astext
-    return (
-        Entry.user_id == plan.user_id, Entry.kind.in_(COPY_FILLS), Entry.trade_id.is_(None),
-        plan_id == str(plan.id), d["symbol"].astext == plan.symbol,
-        d["origin"].astext == "strategy", d["product"].astext == "spot",
-    )
-
-
 def _receipts(plan, as_of, *, after=None, at=None):
     # Decision.sequence alone misses manual stops, protective liquidations
     # and later partial exits. The wallet ledger records each actual fill.
     activations = _activations(plan)
     active = activations.c
     d = Entry.detail
-    raw = d["realized_pnl"].astext
-    pnl = case((raw.regexp_match(CASH_PATTERN), cast(raw, Numeric)))
+    pnl = numeric_fact("realized_pnl")
     scope = [active.release, active.number]
 
     def total(value):
@@ -70,7 +58,7 @@ def _receipts(plan, as_of, *, after=None, at=None):
     ).select_from(Entry).outerjoin(
         activations, (active.release == d["strategy_release"].astext)
         & (cast(active.number, String) == d["strategy_version"].astext),
-    ).where(*_paper_fills(plan))
+    ).where(*paper_fills(plan))
     if as_of is not None:
         query = query.where(Entry.sequence <= as_of)
     if after is not None:
@@ -204,7 +192,7 @@ async def _orders(db, plan, rows):
         o.owner == plan.user_id, Plan.owner == plan.user_id, Plan.source_id == plan.id, Plan.binding == o.binding,
         Plan.kind == "strategy", Plan.symbol == plan.symbol, func.jsonb_typeof(seq) == "number",
         o.fields["product"].astext == "spot", o.fields["symbol"].astext == plan.symbol,
-        *_paper_fills(plan), Entry.detail["reason"].astext == "SIGNAL",
+        *paper_fills(plan), Entry.detail["reason"].astext == "SIGNAL",
         Entry.detail["strategy_release"].astext == release,
         Entry.kind == "COPY_" + side, Entry.detail["side"].astext == side,
         tuple_(release, Entry.detail["signal_at"].astext, side).in_(list(expected)),

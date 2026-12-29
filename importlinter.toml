@@ -108,6 +108,9 @@ source_modules = [
     "fd_paper_trading.paper_exchange.command_receipts",
     "fd_paper_trading.paper_exchange.execution_diagnostics",
     "fd_paper_trading.paper_exchange.strategy_attribution",
+    "fd_paper_trading.paper_exchange.copy_attribution",
+    "fd_paper_trading.paper_exchange.rankings",
+    "fd_paper_trading.paper_exchange.copy_receipts",
 ]
 forbidden_modules = [
     "fd_paper_trading.paper_exchange.execution",
@@ -153,6 +156,7 @@ source_modules = [
     "fd_paper_trading.paper_exchange.assistant",
     "fd_paper_trading.paper_exchange.assistant_draft",
     "fd_paper_trading.paper_exchange.assistant_records",
+    "fd_paper_trading.paper_exchange.assistant_research",
 ]
 forbidden_modules = [
     "fd_paper_trading.paper_exchange.service",
@@ -208,6 +212,7 @@ name = "Assistant evidence and operational reports stay independent of trading c
 type = "forbidden"
 source_modules = [
     "fd_paper_trading.paper_exchange.assistant_records",
+    "fd_paper_trading.paper_exchange.assistant_research",
     "fd_paper_trading.paper_exchange.behavior_report",
     "fd_paper_trading.paper_exchange.incidents",
     "fd_paper_trading.paper_exchange.operations",

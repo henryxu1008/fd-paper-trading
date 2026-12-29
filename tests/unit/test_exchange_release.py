@@ -69,6 +69,7 @@ def test_median_absorbs_one_pause_and_fails_consistent_slowdown(gate, drill, tri
     ("at", NOW + 1), ("at", NOW - 3600),
     ("historical.entries", 4), ("historical.previous", SHA), ("historical.previous_schema", "unknown"),
     ("review_base.entries", 4), ("review_base.previous", SHA), ("review_base.ledger_checks", 3),
+    ("pre_workspace.entries", 4), ("pre_workspace.previous", SHA), ("pre_workspace.previous_schema", "venue_70_spaces"),
     ("pre_matching.entries", 4), ("pre_matching.previous", SHA), ("pre_matching.previous_schema", "venue_70_spaces"),
     ("pre_replicas.entries", 4), ("pre_replicas.previous", SHA), ("pre_replicas.previous_schema", "venue_70_spaces"),
     ("pre_feed.entries", 4), ("pre_feed.previous", SHA), ("pre_feed.previous_schema", "venue_751_feed"),
@@ -169,7 +170,7 @@ async def test_inconsistent_hit_count_is_rejected(gate, monkeypatch):
 def test_same_schema_cannot_substitute_another_binary(gate, drill):
     from exchange_resilience import release_pins
 
-    assert tuple(pin[:7] for pin in release_pins()) == ("940205e", "c16d0d9", "275778f", "787a090", "40d478b", "3e1e401", "10a474d")
+    assert tuple(pin[:7] for pin in release_pins()) == ("940205e", "8154060", "c16d0d9", "275778f", "787a090", "40d478b", "3e1e401", "10a474d")
     assert drill["adjacent"]["previous_schema"] == "venue_751_feed"
     assert drill["pre_feed"]["previous_schema"] == drill["review_base"]["previous_schema"] == "venue_70_spaces"
     drill["pre_feed"] = drill["review_base"]
@@ -177,7 +178,7 @@ def test_same_schema_cannot_substitute_another_binary(gate, drill):
         gate.Drill.model_validate(drill).verify(SHA, NOW)
 
 
-@pytest.mark.parametrize("pin", ["BASELINE", "ADJACENT", "PRE_MATCHING", "PRE_REPLICAS", "PRE_FEED", "REVIEW_BASE", "HISTORICAL"])
+@pytest.mark.parametrize("pin", ["BASELINE", "ADJACENT", "PRE_WORKSPACE", "PRE_MATCHING", "PRE_REPLICAS", "PRE_FEED", "REVIEW_BASE", "HISTORICAL"])
 def test_release_must_differ_from_all_old_releases(gate, drill, pin):
     import exchange_resilience
 

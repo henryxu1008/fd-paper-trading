@@ -60,8 +60,15 @@ test("backtest a private strategy, share its signals and unwind another user's c
   await follower.getByLabel("排行依据").selectOption("followers");
   await expect(card.locator(".public-metrics")).toContainText("成交 / 卖出");
   await checkWidth(follower, info, "community");
-  await card.getByRole("button", { name: "自动跟单" }).click();
+  await follower.getByLabel("排行依据").selectOption("grade");
+  await card.getByRole("button", { name: "收益核验" }).click();
   const copy = follower.getByRole("dialog");
+  await expect(copy).toContainText("成交时最大回撤");
+  await expect(copy).toContainText("7 天");
+  await expect(copy).toContainText("未评级");
+  await checkWidth(follower, info, "return-evidence");
+  await copy.getByRole("button", { name: "关闭" }).click();
+  await card.getByRole("button", { name: "自动跟单" }).click();
   await copy.getByLabel(/跟单预算/).fill("300");
   await copy.getByLabel(/每笔上限/).fill("50");
   await copy.getByLabel(/同步已有持仓/).check();
@@ -69,6 +76,11 @@ test("backtest a private strategy, share its signals and unwind another user's c
   const following = follower.locator(".copy-row");
   await expect(following).toContainText(alias);
   await expect(following).toContainText("1 / ");
+  await following.getByRole("button", { name: "跟单归因" }).click();
+  await expect(copy).toContainText("同步初始持仓");
+  await expect(copy.getByRole("link").first()).toHaveAttribute("href", /^\/orders\?order_id=copy-\d+$/);
+  await checkWidth(follower, info, "copy-attribution");
+  await copy.getByRole("button", { name: "关闭" }).click();
   await follower.reload();
   await expect(following).toContainText(alias);
 
@@ -76,6 +88,10 @@ test("backtest a private strategy, share its signals and unwind another user's c
   await modal.getByRole("button", { name: "确认撤下" }).click();
   await expect(plan).toContainText("私人策略");
   await expect(following).toHaveCount(0, { timeout: 12000 });
+  await follower.getByRole("button", { name: "已结束的跟单" }).click();
+  await copy.getByRole("button", { name: new RegExp(alias) }).click();
+  await expect(copy).toContainText("来源策略结束");
+  await copy.getByRole("button", { name: "关闭" }).click();
   await follower.goto("/wallet?tab=history&section=copy");
   await expect(follower.locator(".ledger-event").filter({ hasText: "社区跟单卖出" })).toBeVisible();
   await follower.close();

@@ -23,6 +23,7 @@ type User = {
 type Action = "disable" | "enable" | "revoke" | "credit" | "debit";
 type Audit = {
   id: number; actor: string; target: string; action: Action | "grant_admin" | "revoke_admin" | "social_hide" | "social_dismiss"
+    | "social_restore" | "social_uphold"
     | "set_role" | "settings" | "announcement" | "activity" | "analytics_export" | "audit_export"
     | "incident_acknowledge" | "incident_handle" | "incident_verify" | "metrics_export" | "capacity_export";
   reason: string; change: string; amount?: string | null; time: number;
@@ -50,6 +51,7 @@ const labels: Record<Audit["action"], [string, string]> = {
   announcement: ["编辑公告", "Edit announcement"], activity: ["编辑活动", "Edit event"],
   analytics_export: ["导出经营分析", "Export analytics"], audit_export: ["导出审计记录", "Export audit records"],
   social_hide: ["隐藏社区内容", "Hide community content"], social_dismiss: ["驳回社区举报", "Dismiss report"],
+  social_restore: ["解除社区隐藏", "Lift content restriction"], social_uphold: ["维持社区隐藏", "Uphold content restriction"],
 };
 
 function ManageUser({ admin, user, close, success }: {

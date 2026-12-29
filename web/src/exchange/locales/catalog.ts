@@ -16,6 +16,7 @@ import { dataJa } from "./data";
 import { accountingJa } from "./accounting";
 import { advancedJa } from "./advanced";
 import { socialJa } from "./social";
+import { evidenceJa } from "./evidence";
 import { runtimeJa } from "./runtime";
 import { assistantJa } from "./assistant";
 import { governanceJa } from "./governance";
@@ -35,7 +36,7 @@ import { workspaceJa } from "./workspace";
 import { tradingAccountsJa } from "./tradingAccounts";
 
 export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
-  ...accountingJa, ...advancedJa, ...socialJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
+  ...accountingJa, ...advancedJa, ...socialJa, ...evidenceJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
   ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa,
   ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa, ...experienceJa, ...firstTradeJa, ...navigationJa, ...terminalJa,
   ...strategyPlatformJa, ...resourcesJa, ...insightsJa, ...serviceDeskJa };

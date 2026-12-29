@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import Field, StrictBool
 
-from ...paper_exchange import access, social
+from ...paper_exchange import access, social, social_moderation
 from ..errors import APIError
 from .exchange_admin import Moderator
 from .exchange_security import DB, Owner, Principal, private
@@ -46,9 +46,17 @@ class Flag(Command):
     reason: str = Field(min_length=3, max_length=200)
 
 
-class Resolve(Flag):
-    action: Literal["hide", "dismiss"]
+class Decision(Flag):
     password: str = Field(min_length=1, max_length=128, repr=False)
+
+
+class Resolve(Decision):
+    action: Literal["hide", "dismiss"]
+    policy: Literal["spam", "abuse", "misleading", "other"] | None = None
+
+
+class Review(Decision):
+    action: Literal["restore", "uphold"]
 
 
 @router.get("/posts")
@@ -71,7 +79,22 @@ async def comments(exchange: Venue, post_id: Identifier, before: Before = None) 
 
 @router.get("/reports")
 async def reports(db: DB, admin: Moderator, view: Literal["open", "closed"] = "open", before: Before = None) -> dict:
-    return await social.reports(db, view, before)
+    return await social_moderation.reports(db, admin, view, before)
+
+
+@router.get("/my-reports")
+async def my_reports(db: DB, owner: Owner, before: Before = None) -> dict:
+    return await social_moderation.my_reports(db, owner.id, before)
+
+
+@router.get("/cases")
+async def cases(db: DB, owner: Owner, before: Before = None) -> dict:
+    return await social_moderation.cases(db, owner, before)
+
+
+@router.get("/appeals")
+async def appeals(db: DB, admin: Moderator, view: Literal["open", "closed"] = "open", before: Before = None) -> dict:
+    return await social_moderation.cases(db, admin, before, review_view=view)
 
 
 async def _write(db, actor, data: Command, operation, target=None):
@@ -108,3 +131,14 @@ async def report(item_id: Identifier, data: Flag, db: DB, owner: Owner) -> dict:
 async def resolve(report_id: Identifier, data: Resolve, db: DB, admin: Moderator, request: Request) -> dict:
     await access.confirm(request, admin, data.password)
     return await _write(db, admin, data, "resolve", report_id)
+
+
+@router.post("/cases/{case_id}/appeal", dependencies=_writes)
+async def appeal(case_id: Identifier, data: Flag, db: DB, owner: Owner) -> dict:
+    return await _write(db, owner, data, "appeal", case_id)
+
+
+@router.post("/appeals/{case_id}/resolve", dependencies=_writes)
+async def review(case_id: Identifier, data: Review, db: DB, admin: Moderator, request: Request) -> dict:
+    await access.confirm(request, admin, data.password)
+    return await _write(db, admin, data, "review", case_id)

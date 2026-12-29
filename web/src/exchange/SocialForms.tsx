@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Dialog } from "./Dialog";
 import { useExchange } from "./data";
 import { useT } from "./language";
-import { useSocialWrite, type Comment, type Report } from "./socialData";
+import { policies, useSocialWrite } from "./socialData";
 import type { CopyPlan } from "./types";
 
 function TextEntry({ label, value, change, max }: {
@@ -77,7 +77,10 @@ export function Composer({ owner, me, close, submitted, draft }: Props & {
   </Dialog>;
 }
 
-type Task = { item: Comment; action: "withdraw" | "report" } | { item: Report; action: "hide" | "dismiss" };
+export type Task = {
+  item: { id: number; text: string };
+  action: "withdraw" | "report" | "hide" | "dismiss" | "appeal" | "restore" | "uphold";
+};
 
 export function ReviewDialog({ owner, close, task }: Props & { task: Task }) {
   const t = useT();
@@ -85,18 +88,25 @@ export function ReviewDialog({ owner, close, task }: Props & { task: Task }) {
   const { busy, error, write } = useSocialWrite(owner);
   const [reason, setReason] = useState("");
   const [password, setPassword] = useState("");
+  const [policy, setPolicy] = useState("other");
   const { item, action } = task;
-  const moderation = action === "hide" || action === "dismiss";
+  const reviewing = action === "restore" || action === "uphold";
+  const moderation = reviewing || action === "hide" || action === "dismiss";
   const valid = action === "withdraw" || (Array.from(reason.trim()).length >= 3 && (!moderation || password.length > 0));
   const title = {
     withdraw: t("撤回内容", "Withdraw content"), report: t("举报内容", "Report content"),
     hide: t("隐藏内容", "Hide content"), dismiss: t("驳回举报", "Dismiss report"),
+    appeal: t("提交申诉", "Submit appeal"), restore: t("解除隐藏", "Lift restriction"),
+    uphold: t("维持隐藏", "Keep hidden"),
   }[action];
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!valid) return;
-    const path = moderation ? "/reports/" + item.id + "/resolve" : "/items/" + item.id + "/" + action;
-    const changes = action === "withdraw" ? {} : { reason: reason.trim(), ...(moderation && { action }) };
+    const path = reviewing ? "/appeals/" + item.id + "/resolve" : action === "appeal" ? "/cases/" + item.id + "/appeal"
+      : moderation ? "/reports/" + item.id + "/resolve" : "/items/" + item.id + "/" + action;
+    const changes = action === "withdraw" ? {} : {
+      reason: reason.trim(), ...(moderation && { action }), ...(action === "hide" && { policy }),
+    };
     if (await write(path, changes, moderation ? password : undefined)) close();
     setPassword("");
   }
@@ -108,10 +118,22 @@ export function ReviewDialog({ owner, close, task }: Props & { task: Task }) {
           "Removes this content from the feed and bookmarks. Comments on a removed post are hidden. Strategy listings stay unchanged.")}
       </p>}
       {action === "dismiss" && <p>{t("驳回只会关闭这条举报。", "Dismissing closes only this report.")}</p>}
+      {action === "appeal" && <p>{t("每次隐藏仅可申诉一次。申诉将由另一位审核员复核，举报人看不到你的说明。",
+        "You can appeal each restriction once. A different moderator will review it. Reporters cannot see your appeal.")}</p>}
+      {action === "restore" && <p>{t("已撤回的内容、已下架的策略分享和不可见动态下的评论仍不会公开。",
+        "Withdrawn content, delisted strategies and comments on unavailable posts stay private.")}</p>}
+      {reviewing && <p>{t("复核答复会发给作者。请勿包含举报人信息、内部备注或账户信息。",
+        "The author can read this response. Omit reporter details, staff notes and account information.")}</p>}
       {action === "withdraw" && <p>{t("内容遭举报时，管理员可在撤回后复核原文。",
         "If reported, the original text remains available to moderators after withdrawal.")}</p>}
       {action !== "withdraw" && <fieldset disabled={busy}>
-        <TextEntry label={moderation ? t("处理原因", "Decision reason") : t("举报原因", "Report reason")}
+        {action === "hide" && <label className="social-field">{t("隐藏类别（作者可见）", "Category visible to the author")}
+          <select value={policy} onChange={e => setPolicy(e.target.value)}>
+            {Object.entries(policies(t)).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+          </select>
+        </label>}
+        <TextEntry label={reviewing ? t("复核答复", "Review response") : action === "appeal" ? t("申诉理由", "Appeal reason")
+          : moderation ? t("处理原因", "Decision reason") : t("举报原因", "Report reason")}
           value={reason} change={setReason} max={200} />
         <small>{t("请至少填写 3 个字符。", "Enter at least 3 characters.")}</small>
         {moderation && <label className="social-field">{portfolio?.user.is_admin
