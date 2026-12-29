@@ -9,6 +9,8 @@ import { CurrentPassword, PasswordForm } from "./PasswordForm";
 import { Protected, Table } from "./Wallet";
 import { Loading } from "./ui";
 import { AuthenticatorPanel } from "./Authenticator";
+import { useTrial } from "./TrialProvider";
+import { trialLabel, trialText } from "./locales/trial";
 
 type Session = {
   id: string; device: string; current: boolean; created_at: number; last_seen: number; expires_at: number;
@@ -21,6 +23,7 @@ type SecurityInfo = {
   events: { action: string; device: string; time: number }[];
 };
 const labels: Record<string, [string, string]> = {
+  trial_verified: trialLabel("verified"),
   login: ["登录", "Log in"], logout: ["退出登录", "Log out"],
   password_changed: ["已修改密码", "Password changed"], password_recovered: ["已重置密码", "Password reset"],
   recovery_created: ["已生成恢复码", "Recovery code generated"], session_revoked: ["已退出设备", "Session revoked"],
@@ -97,6 +100,7 @@ function SecurityDialog({ op, email, close, refresh }: {
 
 function SecurityCenter({ id, email }: { id: string; email: string }) {
   const t = useT();
+  const trial = useTrial();
   const [operation, setOperation] = useState<Operation | "password">();
   const info = useQuery({
     queryKey: ["exchange", "portfolio", "security", id],
@@ -124,7 +128,7 @@ function SecurityCenter({ id, email }: { id: string; email: string }) {
       <section className="panel">
         <h2><IconKey />{t("恢复码", "Recovery code")}</h2>
         <p>{recovery_enabled ? t("已启用 · 忘记密码时可用", "Enabled · Recover a forgotten password")
-          : t("尚未设置，忘记密码后将无法自助重置。", "Set up a code to reset a forgotten password.")}</p>
+          : trial ? trialText(t)("optional") : t("尚未设置，忘记密码后将无法自助重置。", "Set up a code to reset a forgotten password.")}</p>
         <button className={recovery_enabled ? "outline" : "primary"}
           onClick={() => setOperation({ type: "recovery", renew: recovery_enabled })}>
           {recovery_enabled ? t("重新生成恢复码", "Replace recovery code") : t("生成恢复码", "Generate recovery code")}

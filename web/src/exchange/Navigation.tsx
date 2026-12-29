@@ -11,6 +11,7 @@ import { useMedia } from "./useMedia";
 import { activeProduct, type Destination, type Directory, type LinkGroup } from "./navigationModel";
 import { pages, products } from "./routes";
 import { usePopover } from "./ui";
+import { useTrial } from "./TrialProvider";
 import "./navigation.css";
 
 export function useNavigationPopover() {
@@ -51,6 +52,7 @@ function PrimaryLink({ item }: { item: Destination }) {
 
 export function MainNavigation({ nav, notices }: { nav: Directory; notices: number }) {
   const t = useT();
+  const local = useTrial() === false;
   const { open, setOpen, root } = useNavigationPopover();
   return <nav aria-label={t("主要导航", "Main navigation")}>
     {nav.primary.map(item => <PrimaryLink key={item.to} item={item} />)}
@@ -64,7 +66,7 @@ export function MainNavigation({ nav, notices }: { nav: Directory; notices: numb
           <Link to={nav.buy.to}>{t(...nav.buy.label)}</Link>
           <Link to={pages.wallet}>{t("我的钱包", "Wallet")}</Link>
           <Link to={pages.account}>{t("账户中心", "Account")}</Link>
-          <a href="/classic/">{t("经典工作台", "Classic workspace")}</a>
+          {local && <a href="/classic/">{t("经典工作台", "Classic workspace")}</a>}
         </div>
       </div>}
     </div>

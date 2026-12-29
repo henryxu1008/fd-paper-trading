@@ -5,6 +5,8 @@ import "react-circular-progressbar/dist/styles.css";
 import { IconChartCandle, IconCoins, IconShieldCheck } from "@tabler/icons-react";
 import { useExchange } from "./data";
 import { useT } from "./language";
+import { useTrial } from "./TrialProvider";
+import { trialText } from "./locales/trial";
 import { fmt } from "./format";
 import { Ticker } from "./Shell";
 import { InstallButton } from "./Install";
@@ -43,6 +45,7 @@ function Distribution() {
 
 export default function Home() {
   const t = useT();
+  const trial = useTrial();
   const { signedIn, portfolio } = useExchange();
   const [email, setEmail] = useState("");
   const navigate = useNavigate();
@@ -62,9 +65,9 @@ export default function Home() {
           <form className="signup" onSubmit={e => { e.preventDefault(); navigate("/register", { state: { email } }); }}>
             <input aria-label={t("邮箱", "Email")} type="email" maxLength={320} value={email} onChange={e => setEmail(e.target.value)}
               placeholder={t("输入邮箱，开始练习", "Enter your email to get started")} />
-            <button className="primary" type="submit">{t("注册", "Sign up")}</button>
+            <button className="primary" type="submit">{trial ? trialText(t)("signup") : t("注册", "Sign up")}</button>
           </form>
-          <small>{t("注册即获 10,000 模拟 USDT，不涉及真实资金", "Get 10,000 virtual USDT on sign-up. No real money.")}</small>
+          <small>{trial ? trialText(t)("activation") : t("注册即获 10,000 模拟 USDT，不涉及真实资金", "Get 10,000 virtual USDT on sign-up. No real money.")}</small>
         </>}
       </div>
       <img src={hero} width="1774" height="887" alt={t("全球市场与交易走势", "Global markets and a candlestick chart")} />

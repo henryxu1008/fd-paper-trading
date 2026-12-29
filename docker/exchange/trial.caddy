@@ -1,0 +1,17 @@
+header {
+	-Server
+	X-Content-Type-Options nosniff
+	X-Frame-Options DENY
+	Referrer-Policy no-referrer
+}
+request_body {
+	max_size 2MB
+}
+@internal {
+	path /api /api/* /docs* /redoc* /openapi.json /metrics* /mcp*
+	not path /api/v1/auth/* /api/v1/exchange/*
+}
+respond @internal 404
+@external path /api/v1/exchange/venues* /api/v1/exchange/connections* /api/v1/exchange/developer* /api/v1/exchange/webhooks* /api/v1/exchange/invitations*
+respond @external 404
+reverse_proxy gateway:8080

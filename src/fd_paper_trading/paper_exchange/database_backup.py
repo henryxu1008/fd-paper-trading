@@ -192,6 +192,10 @@ class Instance:
                 UPDATE api_tokens SET revoked_at = now() WHERE revoked_at IS NULL;
                 DO $cleanup$
                 BEGIN
+                    IF to_regclass('exchange_trial_challenges') IS NOT NULL THEN
+                        UPDATE exchange_trial_challenges SET revoked_at = floor(extract(epoch FROM now()))
+                          WHERE revoked_at IS NULL AND consumed_at IS NULL;
+                    END IF;
                     IF to_regclass('exchange_developer_keys') IS NOT NULL THEN
                         UPDATE exchange_developer_keys SET revoked_at = floor(extract(epoch FROM now()))
                           WHERE revoked_at IS NULL;

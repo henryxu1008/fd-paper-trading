@@ -18,7 +18,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from . import supervision, vault_runtime as vault
 from .work_store import LEADER as _LEADER
-from .deployment import verify_workspace
+from .deployment import trial_enabled, verify_workspace
 from .writer_epoch import job_epoch
 
 log = logging.getLogger(__name__)
@@ -137,8 +137,9 @@ class Runtime:
 
                 if not await conn.fetchval(f"""
                     SELECT {HEALTHY_SCHEMA} AND EXISTS (SELECT FROM exchange_venue, exchange_schema_version
-                                   WHERE id=1 AND source=$1 AND version_num=$2)
-                """, self.state.db.exchange_source, HEAD):
+                                   WHERE id=1 AND source=$1 AND version_num=$2 AND trial_mode=$3
+                                     AND (NOT trial_mode OR source='local_synthetic'))
+                """, self.state.db.exchange_source, HEAD, trial_enabled()):
                     raise RuntimeError("Incompatible venue source or schema")
                 # Standby skips init_db. Check the same pin on the connection
                 # holding the election lock before starting any work.

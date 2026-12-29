@@ -43,6 +43,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  exchange-trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rehearse TLS, invitation-only signup and mailbox recovery offline
+        run: python3 scripts/verify-exchange-trial.py
+
   exchange-containers:
     runs-on: ubuntu-latest
     timeout-minutes: 15

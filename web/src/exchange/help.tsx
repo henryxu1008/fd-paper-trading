@@ -1,10 +1,13 @@
 import { useT } from "./language";
+import { useTrial } from "./TrialProvider";
+import { trialText } from "./locales/trial";
 
 export function FAQ({ compact = false }: { compact?: boolean }) {
   const t = useT();
+  const trial = useTrial(), w = trialText(t);
   const questions = [
     [t("如何开始模拟交易？", "How do I get started?"),
-      t("注册本机账户后，你会获得 10,000 USDT 练习金。可买卖现货、开立永续合约或买入期权。三种交易共用一个模拟钱包。", "Register locally for 10,000 practice USDT. Spot, perpetuals and long options all draw on the same balance.")],
+      trial ? w("activation") + " " + w("scope") : t("注册本机账户后，你会获得 10,000 USDT 练习金。可买卖现货、开立永续合约或买入期权。三种交易共用一个模拟钱包。", "Register locally for 10,000 practice USDT. Spot, perpetuals and long options all draw on the same balance.")],
     [t("哪些市场可以交易？", "Which markets are available?"),
       t("离线模式有 27 个交易对，公开行情模式暂缺 XGUSD。加密货币全天开放，其余按 UTC 工作日更新。公开报价过期时仅可撤单。离线模式周末仍可卖出或平仓。", "27 pairs offline. Public mode excludes XGUSD. Crypto trades every day and other assets update on UTC weekdays. Stale public data allows cancellation only. Offline weekend sales and closes are allowed.")],
     [t("行情和盘口来自哪里？", "Where do prices and depth come from?"),
@@ -18,7 +21,7 @@ export function FAQ({ compact = false }: { compact?: boolean }) {
     [t("如何管理练习金？", "How do I manage practice funds?"),
       t("在钱包模拟充值后，从资金账户划转至交易账户。兑换采用固定教学汇率或现货盘口。重置前需先结清持仓、跟单、委托及其他币种。重置会保留历史流水。", "Deposit practice funds into funding and transfer to trading. Convert at practice rates or spot depth. Settle positions, copies, open orders and currency balances before resetting. History stays available.")],
     [t("关闭浏览器后订单还在吗？", "Do orders survive closing the browser?"),
-      t("订单和流水保存在本机数据库。服务运行时按报价自动撮合，重启会回放已有的报价记录。外部行情中断时，停更期间的价格无法还原。练习金没有现金价值，不能转到经典工作台。", "Orders and cash history persist locally. The server processes open orders and replays recorded quotes after restarts. Public feed gaps cannot be reconstructed. Practice funds cannot be cashed out or moved to the classic workspace.")],
+      trial ? w("persistence") : t("订单和流水保存在本机数据库。服务运行时按报价自动撮合，重启会回放已有的报价记录。外部行情中断时，停更期间的价格无法还原。练习金没有现金价值，不能转到经典工作台。", "Orders and cash history persist locally. The server processes open orders and replays recorded quotes after restarts. Public feed gaps cannot be reconstructed. Practice funds cannot be cashed out or moved to the classic workspace.")],
   ];
   return <section className="faq" id={compact ? undefined : "faq"}>
     <h2>{compact ? t("帮助中心", "Help center") : t("关于 FD Paper", "About FD Paper")}</h2>

@@ -37,7 +37,7 @@ uv run --locked python -m $Probe restore "$Evidence/source.json" "$Evidence/rest
 
 ## 升级、回退和重新升级
 
-在同一宿主机、同一数据库集群和工作区执行[版本切换手册](./operations-resilience.md#升级与发布回退)。启用旧版前核实兼容性。支持两个程序版本使用同一当前数据库结构，也支持回到保留了部署编号的 `venue_833_integrity`、`venue_83_appeals`、`venue_751_feed`、`venue_70_spaces` 或 `venue_651_operations` 结构。旧版需与候选版构建号不同，且符合事先批准的 `plan.previous_release`。每阶段验证服务可用并停止进程后，用对应实际构建号运行上述 `snapshot` 命令，分别生成下表中的文件。
+在同一宿主机、同一数据库集群和工作区执行[版本切换手册](./operations-resilience.md#升级与发布回退)。启用旧版前核实兼容性。支持两个程序版本使用同一当前数据库结构，普通库也支持回到保留了部署编号的 `venue_84_mobile`、`venue_833_integrity`、`venue_83_appeals`、`venue_751_feed`、`venue_70_spaces` 或 `venue_651_operations` 结构。试用库只允许在同样强制邀请注册的兼容版本间切换。旧版需与候选版构建号不同，且符合事先批准的 `plan.previous_release`。每阶段验证服务可用并停止进程后，用对应实际构建号运行上述 `snapshot` 命令，分别生成下表中的文件。
 
 | 顺序 | 实际运行版本 | 快照名 |
 | --- | --- | --- |

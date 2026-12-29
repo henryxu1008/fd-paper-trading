@@ -57,6 +57,7 @@ fd-paper-trading = "fd_paper_trading.main:main"
 [dependency-groups]
 # Only the local paper exchange mounts the helpdesk and authenticator.
 paper-exchange = [
+    "email-validator>=2.3,<3",
     "django-helpdesk==2.6.2",
     "django>=5.2,<5.3",
     "psycopg[binary]>=3.2,<4",

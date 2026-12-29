@@ -10,6 +10,7 @@ import Home from "./Home";
 import Shell from "./Shell";
 import { Markets } from "./Markets";
 import { Auth } from "./Auth";
+import { ModeRoute, TrialProvider } from "./TrialProvider";
 import { Wallet, ProfilePage } from "./Wallet";
 import { pages, products } from "./routes";
 import "./exchange.css";
@@ -41,11 +42,13 @@ const screens = [
   [pages.quick, Quick],
   [pages.quick + "/:symbol", Quick],
   [pages.mobile, lazy(() => import("./Mobile"))],
+  [pages.journal, lazy(() => import("./Journal"))],
+  [pages.discipline, lazy(() => import("./Discipline"))],
+] as const;
+const localScreens = [
   [pages.developer, lazy(() => import("./Developer"))],
   [pages.connections, lazy(() => import("./Connections"))],
   [pages.venues, lazy(() => import("./Venues"))],
-  [pages.journal, lazy(() => import("./Journal"))],
-  [pages.discipline, lazy(() => import("./Discipline"))],
 ] as const;
 const createCache = () => new QueryClient({
   defaultOptions: { mutations: { networkMode: "always", retry: false }, queries: {
@@ -71,7 +74,7 @@ export default function ExchangeApp() {
   const session = useMemo(() => ({ id: ++nextSession, cache: createCache() }), [token]);
   return <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <QueryClientProvider key={session.id} client={session.cache}>
-      <ExchangeProvider>
+      <TrialProvider><ExchangeProvider>
         <Routes>
           <Route element={<Shell />}>
             <Route index element={<Home />} />
@@ -79,11 +82,14 @@ export default function ExchangeApp() {
             {screens.map(([path, Screen]) =>
               <Route key={path} path={path}
                 element={<Suspense fallback={<Loading />}><Screen /></Suspense>} />)}
+            {localScreens.map(([path, Screen]) =>
+              <Route key={path} path={path}
+                element={<ModeRoute localOnly><Suspense fallback={<Loading />}><Screen /></Suspense></ModeRoute>} />)}
             <Route path="login" element={<Auth key="login" />} />
-            <Route path="register" element={<Auth key="register" register />} />
+            <Route path="register" element={<ModeRoute><Auth key="register" register /></ModeRoute>} />
             <Route path={pages.account} element={<ProfilePage />} />
-            <Route path={pages.invites} element={<Suspense fallback={<Loading />}><Activities invites /></Suspense>} />
-            <Route path="recover" element={<Suspense fallback={<Loading />}><Recover /></Suspense>} />
+            <Route path={pages.invites} element={<ModeRoute localOnly><Suspense fallback={<Loading />}><Activities invites /></Suspense></ModeRoute>} />
+            <Route path="recover" element={<ModeRoute><Suspense fallback={<Loading />}><Recover /></Suspense></ModeRoute>} />
             <Route path={pages.wallet} element={<Wallet />} />
             {(["spot", "futures", "options"] as const).map(product => {
               const path = products[product];
@@ -98,7 +104,7 @@ export default function ExchangeApp() {
             <Route path="*" element={<Missing />} />
           </Route>
         </Routes>
-      </ExchangeProvider>
+      </ExchangeProvider></TrialProvider>
     </QueryClientProvider>
   </BrowserRouter>;
 }

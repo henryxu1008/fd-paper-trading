@@ -29,6 +29,8 @@ def main():
     source = os.environ["EXCHANGE_QUOTE_SOURCE"]
     if source not in ("synthetic", "public"):
         raise SystemExit("Choose synthetic or public for EXCHANGE_QUOTE_SOURCE")
+    if os.getenv("FD_TRIAL_ENABLED") == "1" and (source != "synthetic" or "--public-quotes" in sys.argv):
+        raise SystemExit("Trial deployments require synthetic quotes")
     mode = os.getenv("EXCHANGE_SERVICE", "api")
     if mode not in ("worker", "observer", "api"):
         raise SystemExit("Unknown venue service")
@@ -51,6 +53,13 @@ def main():
     from fd_paper_trading import local_paper
     from fd_paper_trading.paper_exchange import admin_cli
 
+    if sys.argv[1:2] == ["trial-invite"]:
+        if os.getenv("FD_TRIAL_ENABLED") != "1":
+            raise SystemExit("Trial invitations require a dedicated trial deployment")
+        from fd_paper_trading.paper_exchange import trial_bootstrap
+
+        del sys.argv[1]
+        raise SystemExit(trial_bootstrap.main())
     if sys.argv[1:2] == ["admin"]:
         del sys.argv[1]
         admin_cli.main()

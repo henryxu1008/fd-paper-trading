@@ -33,14 +33,14 @@ def gate(monkeypatch):
 
 @pytest.fixture
 def drill(gate):
-    from exchange_release import BASELINE, HEAD, roundtrips
+    from exchange_release import BASELINE, HEAD, quick_revisions, roundtrips
 
     return dict(
         version="6.0", scope="offline", source="local_synthetic", at=NOW - 10, release=SHA,
         rollback=dict(previous=BASELINE, duration_ms=2000, total_ms=2300, disposition="rolled_back"),
         **{name: dict(previous=pin, previous_schema=schema, current_schema=HEAD, seed_ms=5000,
                       source_revisions=[pin, SHA, pin, SHA],
-                      quick_revisions=[1, 2, 3, 3] if schema == HEAD else [0, 1, 0, 1],
+                      quick_revisions=quick_revisions(schema),
                       upgrade_ms=3700, rollback_ms=3700, reupgrade_ms=3700, ledger_checks=4,
                       entries=5, disposition="verified") for name, (pin, schema) in roundtrips().items()},
         peak=dict(requests=48, replays=36, concurrency=48, errors=0, ledger_effects=12, p50_ms=530, p95_ms=700, p99_ms=920),
@@ -84,6 +84,7 @@ def test_median_absorbs_one_pause_and_fails_consistent_slowdown(gate, drill, tri
     ("pre_feed.entries", 4), ("pre_feed.previous", SHA), ("pre_feed.previous_schema", "venue_751_feed"),
     ("adjacent.quick_revisions", [0, 1, 0, 1]), ("adjacent.quick_revisions", [1, 2, 2, 2]),
     ("adjacent.source_revisions", [SHA] * 4), ("pre_mobile.quick_revisions", [1, 2, 3, 3]),
+    ("pre_qualification.previous", SHA), ("pre_qualification.quick_revisions", [0, 1, 0, 1]),
     ("pre_mobile.previous", SHA), ("pre_mobile.previous_schema", "venue_84_mobile"),
     ("adjacent.entries", 4), ("adjacent.ledger_checks", 2), ("adjacent.previous_schema", "unknown"),
     ("adjacent.previous", SHA), ("adjacent.current_schema", "unknown"), ("rollback.previous", None),
@@ -181,14 +182,27 @@ async def test_inconsistent_hit_count_is_rejected(gate, monkeypatch):
         await gate.measure(1)
 
 
+def test_old_release_processes_never_inherit_trial_mail(gate, monkeypatch):
+    from exchange_resilience import drill_env
+
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "1")
+    monkeypatch.setenv("FD_TRIAL_SMTP_HOST", "offline.invalid")
+    monkeypatch.setenv("SMTP_PASSWORD", "disabled")
+    env = drill_env()
+    assert env["FD_TRIAL_ENABLED"] == "0"
+    assert not any("SMTP" in name for name in env)
+
+
 def test_same_schema_cannot_substitute_another_binary(gate, drill):
     from exchange_resilience import release_pins
 
     assert tuple(pin[:7] for pin in release_pins()) == (
-        "940205e", "2262ff0", "1a8dada", "effd0cd", "8154060", "c16d0d9",
+        "940205e", "467b0f3", "2262ff0", "1a8dada", "effd0cd", "8154060", "c16d0d9",
         "275778f", "787a090", "40d478b", "3e1e401", "10a474d",
     )
-    assert drill["adjacent"]["previous_schema"] == drill["adjacent"]["current_schema"] == "venue_84_mobile"
+    assert drill["adjacent"]["previous_schema"] == drill["pre_qualification"]["previous_schema"] == "venue_84_mobile"
+    assert drill["adjacent"]["current_schema"] == "venue_87_customer"
+    assert drill["adjacent"]["quick_revisions"] == drill["pre_qualification"]["quick_revisions"] == [1, 2, 3, 3]
     assert drill["pre_mobile"]["previous_schema"] == "venue_833_integrity"
     assert drill["pre_integrity"]["previous_schema"] == "venue_83_appeals"
     assert drill["pre_appeals"]["previous_schema"] == "venue_751_feed"
@@ -199,7 +213,7 @@ def test_same_schema_cannot_substitute_another_binary(gate, drill):
 
 
 @pytest.mark.parametrize("pin", [
-    "BASELINE", "ADJACENT", "PRE_MOBILE", "PRE_INTEGRITY", "PRE_APPEALS", "PRE_WORKSPACE",
+    "BASELINE", "ADJACENT", "PRE_QUALIFICATION", "PRE_MOBILE", "PRE_INTEGRITY", "PRE_APPEALS", "PRE_WORKSPACE",
     "PRE_MATCHING", "PRE_REPLICAS", "PRE_FEED", "REVIEW_BASE", "HISTORICAL",
 ])
 def test_release_must_differ_from_all_old_releases(gate, drill, pin):
@@ -334,7 +348,7 @@ def test_predecessor_from_event_runs_even_on_same_schema(gate, drill, tmp_path, 
     # A shallow checkout must determine all fetch pins before attempting
     # to read a predecessor source tree it does not have yet.
     monkeypatch.setattr(probes, "_previous_schema", lambda _: pytest.fail("read before fetch"))
-    assert probes.release_pins()[1:3] == (prev, probes.PRE_MOBILE)
+    assert probes.release_pins()[1:4] == (prev, probes.PRE_QUALIFICATION, probes.PRE_MOBILE)
     monkeypatch.setattr(probes, "_previous_schema", lambda _: HEAD)
     assert probes.roundtrips()["adjacent"] == (prev, HEAD)
     with pytest.raises(gate.GateError, match="adjacent_ledger"):

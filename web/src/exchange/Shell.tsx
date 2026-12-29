@@ -14,6 +14,8 @@ import { FAQ } from "./help";
 import { usePortal } from "./portal";
 import { useNativeNavigation } from "./nativeNavigation";
 import { pages, tradeSymbol } from "./routes";
+import { useTrial } from "./TrialProvider";
+import { trialText } from "./locales/trial";
 
 function Header({ onHelp }: { onHelp: () => void }) {
   const t = useT();
@@ -23,7 +25,8 @@ function Header({ onHelp }: { onHelp: () => void }) {
   const canManage = !!user && (user.is_admin || portal.permissions.length > 0);
   const { pathname, search, hash } = useLocation();
   const symbol = tradeSymbol(pathname);
-  const nav = useMemo(() => directory(symbol, signedIn, canManage), [symbol, signedIn, canManage]);
+  const trial = useTrial();
+  const nav = useMemo(() => directory(symbol, signedIn, canManage, trial === false), [symbol, signedIn, canManage, trial]);
   const from = ["/login", "/register", "/recover"].includes(pathname) ? "/" : pathname + search + hash;
   return <header className={"site-header" + (signedIn ? " authenticated" : "")}>
     <Brand />
@@ -41,7 +44,7 @@ function Header({ onHelp }: { onHelp: () => void }) {
       </> : <>
         <Link className="outline" to="/login" state={{ from }}>{t("登录", "Log in")}</Link>
         <Link className="primary register-link" to="/register" state={{ from }}>
-          {t("注册", "Sign up")}<span>{t("，领取 10,000 模拟 USDT", " · 10,000 practice USDT")}</span>
+          {trial ? trialText(t)("signup") : <>{t("注册", "Sign up")}<span>{t("，领取 10,000 模拟 USDT", " · 10,000 practice USDT")}</span></>}
         </Link>
       </>}
     </div>
@@ -63,10 +66,11 @@ export function Ticker({ product = "futures" }: { product?: "trade" | "futures" 
 
 function Footer({ onHelp }: { onHelp: () => void }) {
   const t = useT();
+  const local = useTrial() === false;
   return <footer className="site-footer">
     <div className="footer-columns">
       <div><Brand /><p>{t("多市场模拟交易平台", "Multi-market paper trading")}</p>
-        <p>{t("本机与交易所模拟盘各自独立，均不使用真实资金。", "Local and exchange simulations are separate. Both use virtual funds.")}</p>
+        <p>{local ? t("本机与交易所模拟盘各自独立，均不使用真实资金。", "Local and exchange simulations are separate. Both use virtual funds.") : trialText(t)("scope")}</p>
       </div>
       <section><h4>{t("探索", "Explore")}</h4>
         <Link to="/markets">{t("行情", "Markets")}</Link>
@@ -86,7 +90,7 @@ function Footer({ onHelp }: { onHelp: () => void }) {
         <Link to="/account">{t("账户中心", "Account")}</Link>
         <Link to="/#app">{t("安装应用", "Install app")}</Link>
         <Link to="/messages">{t("消息中心", "Messages")}</Link>
-        <a href="/classic/">{t("经典工作台", "Classic workspace")}</a>
+        {local && <a href="/classic/">{t("经典工作台", "Classic workspace")}</a>}
       </section>
       <section><h4>{t("支持", "Support")}</h4>
         <Link to="/support">{t("在线客服", "Support")}</Link>
@@ -132,6 +136,7 @@ function FloatingHelp({ open }: { open: () => void }) {
 export default function Shell() {
   useNativeNavigation();
   const t = useT();
+  const trial = useTrial();
   const { lang } = useLanguage();
   const { marketFailed, walletFailed, refresh, snapshot, streaming, offline, checking } = useExchange();
   const connections = useMatch(pages.connections);
@@ -164,7 +169,7 @@ export default function Shell() {
       <span className={streaming ? "stream-on" : "stream-off"}>{streaming ? t("推送中", "Streaming") : t("轮询中", "Polling")}</span>
       <span>{snapshot.source === "public" ? t("外部行情 · 加密货币为 Binance 现货，其余为延迟参考或无报价", "Public data · Binance spot for crypto, delayed or unavailable elsewhere") :
         t("离线行情 · 可回放", "Offline · Replayable prices")}</span>
-      <b>{t("仅模拟成交", "Simulated fills only")}</b>
+      <b>{trial ? trialText(t)("mode") : t("仅模拟成交", "Simulated fills only")}</b>
     </div>}
     {!(offline && checking) && (offline || (!connections && !live && !center && marketFailed) || walletFailed) &&
       <div className="offline" role="status">{offline

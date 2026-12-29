@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "../store/auth";
@@ -8,6 +8,7 @@ import { quotes, wallet } from "./fixtures.testdata";
 import Admin from "./Admin";
 import Recover from "./Recover";
 import Security from "./Security";
+import { TrialProvider } from "./TrialProvider";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn() }));
 vi.mock("../api/client", () => ({ api }));
@@ -29,10 +30,17 @@ function Login() {
   return <span>{JSON.stringify(useLocation().state)}</span>;
 }
 
-function openPage(route: string, admin = false) {
+const invitePath = "/exchange/admin/trial/invitations";
+const pending = { id: "invitation-1", email: "invite@example.invalid", created_at: 1, expires_at: 3, status: "pending" };
+
+function openPage(route: string, admin = false, trial = false) {
   const account = { ...wallet, user: { ...wallet.user, is_admin: admin } };
   api.get.mockImplementation(async (path: string) => {
     switch (path) {
+      case "/auth/trial": return { data: { enabled: trial } };
+      case invitePath: return { data: { limit: 5, registered: 3, pending: 1, items: [
+        pending, { ...pending, id: "invitation-2", status: "used", email: target.email },
+      ] } };
       case "/exchange/markets": return { data: quotes };
       case "/exchange/portfolio": return { data: account };
       case "/exchange/community/portal": return { data: {
@@ -51,14 +59,14 @@ function openPage(route: string, admin = false) {
   });
   return render(<QueryClientProvider client={cache}>
     <MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <ExchangeProvider>
+      <TrialProvider><ExchangeProvider>
         <Routes>
           <Route path="/security" element={<Security />} />
           <Route path="/admin" element={<Admin />} />
           <Route path="/recover" element={<Recover />} />
           <Route path="/login" element={<Login />} />
         </Routes>
-      </ExchangeProvider>
+      </ExchangeProvider></TrialProvider>
     </MemoryRouter>
   </QueryClientProvider>);
 }
@@ -84,7 +92,7 @@ it.each(["/security", "/admin"])("redirects guests without fetching private data
   useAuth.getState().logout();
   openPage(route);
   await screen.findByText(JSON.stringify({ from: route }));
-  expect(api.get.mock.calls.every(([path]) => path === "/exchange/markets")).toBe(true);
+  expect(api.get.mock.calls.every(([path]) => path === "/exchange/markets" || path === "/auth/trial")).toBe(true);
 });
 
 it("displays a recovery code once and keeps all credentials out of browser storage and query caches", async () => {
@@ -185,15 +193,55 @@ it("sends the recovery secret only in the POST body and passes only email to log
     { email: wallet.user.email, code, new_password: pwd }, expect.anything());
 });
 
-it("never queries admin endpoints when the current profile has no staff permissions", async () => {
-  openPage("/admin");
+it.each([false, true])("never queries admin endpoints without staff permissions, trial=%s", async trial => {
+  openPage("/admin", false, trial);
   expect(await screen.findByRole("alert")).toHaveTextContent("仅管理员");
   expect(api.get.mock.calls.some(([path]) => path.includes("/admin/"))).toBe(false);
+});
+
+it("lets trial administrators issue and revoke invitations without exposing credentials or changing user management", async () => {
+  openPage("/admin", true, true);
+  const panel = await screen.findByRole("region", { name: "客户试用邀请" });
+  expect(await screen.findByRole("button", { name: "管理" })).toBeVisible();
+  click("邀请客户");
+  const email = "another@example.invalid";
+  fill("邮箱", email.toUpperCase());
+  fill("管理员密码", pwd);
+  click("发送邀请");
+  await screen.findByText(/邀请已提交/);
+  expect(api.post).toHaveBeenCalledWith(invitePath, { email, current_password: pwd }, expect.anything());
+  expect(api.get.mock.calls.filter(([path]) => path === invitePath)).toHaveLength(2);
+  fireEvent.click(within(panel).getByText(/试用名额/));
+  await waitFor(() => expect(within(panel).getByRole("button", { name: "撤销邀请" })).toBeEnabled());
+  click("撤销邀请");
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent(pending.email);
+  fill("管理员密码", pwd);
+  fireEvent.click(within(dialog).getByRole("button", { name: "撤销邀请" }));
+  await screen.findByText("已撤销试用邀请");
+  expect(api.post).toHaveBeenLastCalledWith(invitePath + "/" + pending.id + "/revoke",
+    { current_password: pwd }, expect.anything());
+  expect(JSON.stringify([sessionStorage, localStorage, cache.getQueriesData({})])).not.toContain(pwd);
+  expect(cache.getMutationCache().getAll()).toHaveLength(0);
+});
+
+it("never automatically reissues an invitation whose delivery was not confirmed", async () => {
+  api.post.mockRejectedValueOnce(new Error("timeout"));
+  openPage("/admin", true, true);
+  fireEvent.click(await screen.findByText(/试用名额/));
+  click("重新邀请");
+  fill("管理员密码", pwd);
+  click("发送邀请");
+  expect(await screen.findByRole("alert")).toHaveTextContent("刷新邀请列表");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(invitePath, { email: pending.email, current_password: pwd }, expect.anything());
+  expect(screen.queryByLabelText("管理员密码")).toBeNull();
 });
 
 it("requires an audit reason and drops the amount when switching from an adjustment to disable", async () => {
   openPage("/admin", true);
   fireEvent.click(await screen.findByRole("button", { name: "管理" }));
+  expect(api.get.mock.calls.some(([path]) => path === invitePath)).toBe(false);
   fill("管理操作", "credit");
   fill("金额", "10");
   fill("管理操作", "disable");

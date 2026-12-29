@@ -7,6 +7,7 @@ from alembic.config import Config
 from sqlalchemy import text
 
 from ..persistence.base import is_local_paper_database
+from .deployment import trial_enabled
 from .work_store import LEADER, MIGRATE, WORKERS
 from .ops_identity import VENUE_IDENTITY, read_venue, verify_venue
 from .venue_revisions import BASE, HEAD, REVISIONS, ROLLBACK_TARGETS
@@ -21,6 +22,14 @@ _commands = asyncio.Lock()
 HEALTHY_SCHEMA = """
     EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_venue')
             AND attname='workspace_id' AND atttypid='uuid'::regtype AND attnotnull AND NOT attisdropped)
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_venue')
+                AND attname='trial_mode' AND atttypid='boolean'::regtype AND attnotnull AND NOT attisdropped)
+    AND 10 = (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('exchange_trial_challenges')
+              AND attname IN ('id','email','purpose','digest','created_at','expires_at','consumed_at',
+                              'revoked_at','user_id','issued_by') AND NOT attisdropped)
+    AND 2 = (SELECT count(*) FROM pg_index WHERE indrelid=to_regclass('exchange_trial_challenges')
+             AND indexrelid IN (to_regclass('uq_exchange_trial_recipient'), to_regclass('uq_exchange_trial_digest'))
+             AND indisunique AND indisvalid)
     AND to_regclass('exchange_inbox_state') IS NOT NULL
     AND to_regclass('exchange_work.writer') IS NOT NULL
     AND to_regclass('exchange_work.worker_instances') IS NOT NULL
@@ -77,6 +86,29 @@ async def serialize(connection):
     await connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATE})
 
 
+async def check_bootstrap(connection, source):
+    """Called under the migration lock before creating any shared or venue tables."""
+    if trial_enabled():
+        if source != "local_synthetic":
+            raise RuntimeError("Trial requires a synthetic venue")
+        if await connection.scalar(text("""
+            SELECT EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace
+                           AND relkind IN ('r', 'p', 'v', 'm', 'f'))
+        """)):
+            raise RuntimeError("Trial requires a new empty database")
+
+
+async def guard_classic(connection):
+    """Classic paper shares users with a venue. It cannot serve a trial database."""
+    await serialize(connection)
+    if trial_enabled():
+        raise RuntimeError("Trial requires a synthetic venue")
+    if await connection.scalar(text("SELECT to_regclass('public.exchange_venue') IS NOT NULL")):
+        row = await connection.scalar(text(VENUE_IDENTITY))
+        if not row or row.get("trial_mode", False) is not False:
+            raise RuntimeError("Practice trial mode mismatch")
+
+
 async def current(connection):
     if not await connection.scalar(text("SELECT to_regclass('public.exchange_schema_version') IS NOT NULL")):
         return None
@@ -105,6 +137,8 @@ async def migrate(connection, source, target=HEAD):
     # Check the selected database before any revision changes, including
     # direct downgrades and upgrades of older schemas retaining the identity.
     verify_venue(row, source, legacy=before != HEAD)
+    if target != HEAD and row.get("trial_mode"):
+        raise RuntimeError("Trial databases cannot roll back to open registration")
     if before == target:
         if target == HEAD and not await connection.scalar(text(f"SELECT {HEALTHY_SCHEMA}")):
             raise RuntimeError("Missing venue infrastructure")
@@ -121,6 +155,8 @@ async def migrate(connection, source, target=HEAD):
         raise RuntimeError("Venue migration did not reach the requested revision")
     if target == HEAD:
         await read_venue(connection, source)
+        if not await connection.scalar(text(f"SELECT {HEALTHY_SCHEMA}")):
+            raise RuntimeError("Missing venue infrastructure")
     return target
 
 
@@ -132,6 +168,8 @@ async def rollback_plan(connection, source, target):
     if await current(connection) != HEAD:
         raise RuntimeError("Start the rollback on the latest venue revision")
     await migrate(connection, source)
+    if trial_enabled():
+        raise RuntimeError("Trial databases cannot roll back to open registration")
     depth = await connection.scalar(text("SELECT count(*) FROM exchange_work.fd_pgqueuer"))
     return dict(current=HEAD, target=target, queue_depth=depth,
                 queue="drain_then_remove" if target == BASE else "preserve",

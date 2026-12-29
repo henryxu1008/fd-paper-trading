@@ -1,0 +1,106 @@
+"""Verify admission policy survives restart, upgrades and old application rehearsals."""
+import asyncio
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+from fd_paper_trading.paper_exchange import migrate, observer, ops_cli
+from fd_paper_trading.paper_exchange.trial_models import TrialChallenge, trial_enabled
+from fd_paper_trading.persistence.base import ExchangeBase, LocalExerciseBase, create_database, init_db
+
+
+@pytest.fixture
+async def database(empty_exchange_database_url):
+    db = create_database(empty_exchange_database_url)
+    db.local_schemas = (LocalExerciseBase.metadata, ExchangeBase.metadata)
+    try:
+        yield db
+    finally:
+        await db.engine.dispose()
+
+
+def test_trial_switch_is_explicit(monkeypatch):
+    monkeypatch.delenv("FD_TRIAL_ENABLED", raising=False)
+    assert not trial_enabled()
+    for invalid in ("", "true", " 1", "off"):
+        monkeypatch.setenv("FD_TRIAL_ENABLED", invalid)
+        with pytest.raises(ValueError, match="FD_TRIAL_ENABLED"):
+            trial_enabled()
+
+
+async def test_trial_binding_survives_restarts_and_refuses_unsafe_rollback(database, monkeypatch):
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "1")
+    db, source = database, database.exchange_source
+    await asyncio.gather(init_db(db), init_db(db))
+    async with db.engine.begin() as conn:
+        workspace = await conn.scalar(text("SELECT workspace_id FROM exchange_venue WHERE trial_mode"))
+        assert workspace
+        for target in ("venue_84_mobile", migrate.BASE):
+            with pytest.raises(RuntimeError, match="open registration"):
+                await migrate.rollback_plan(conn, source, target)
+            with pytest.raises(RuntimeError, match="open registration"):
+                await migrate.migrate(conn, source, target)
+        with pytest.raises(RuntimeError, match="open registration"):
+            await conn.run_sync(migrate._run, "venue_84_mobile", True)
+        assert await migrate.current(conn) == migrate.HEAD
+    assert "database" not in (await observer.poll(db, source))["alerts"]
+    monkeypatch.delenv("FD_TRIAL_ENABLED")
+    with pytest.raises(RuntimeError, match="trial mode mismatch"):
+        await init_db(db)
+    with pytest.raises(RuntimeError, match="trial mode mismatch"):
+        await ops_cli.worker(db, source, once=True)
+    assert await observer.poll(db, source) == {"alerts": ["database"]}
+    db.local_schemas = (LocalExerciseBase.metadata,)
+    with pytest.raises(RuntimeError, match="trial mode mismatch"):
+        await init_db(db)
+    async with db.engine.connect() as conn:
+        assert await conn.scalar(text("SELECT workspace_id FROM exchange_venue WHERE trial_mode")) == workspace
+
+
+async def test_trial_requires_an_unmodified_empty_synthetic_database(database, monkeypatch):
+    db = database
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "1")
+    db.exchange_source = "public"
+    with pytest.raises(RuntimeError, match="synthetic"):
+        await init_db(db)
+    db.exchange_source = "local_synthetic"
+    async with db.engine.begin() as conn:
+        assert not await conn.scalar(text("SELECT to_regclass('users') IS NOT NULL"))
+        await conn.execute(text("CREATE TABLE legacy (id integer)"))
+    with pytest.raises(RuntimeError, match="empty database"):
+        await init_db(db)
+    async with db.engine.connect() as conn:
+        assert not await conn.scalar(text("SELECT to_regclass('users') IS NOT NULL"))
+
+
+async def test_upgrade_previous_venue_keeps_mode_and_adds_challenge_invariants(database, monkeypatch):
+    db = database
+    await init_db(db)
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "1")
+    with pytest.raises(RuntimeError, match="trial mode mismatch"):
+        await init_db(db)
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "0")
+    async with db.engine.begin() as conn:
+        await migrate.rollback(conn, db.exchange_source, "venue_84_mobile")
+        await conn.execute(text("DROP TABLE exchange_trial_challenges"))
+        await conn.execute(text("ALTER TABLE exchange_venue DROP COLUMN trial_mode"))
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "1")
+    with pytest.raises(RuntimeError, match="trial mode mismatch"):
+        await init_db(db)
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "0")
+    await init_db(db)
+    async with db.engine.begin() as conn:
+        assert await migrate.current(conn) == migrate.HEAD
+        assert await conn.scalar(text("SELECT trial_mode FROM exchange_venue")) is False
+        invite = dict(email="example@offline.invalid", purpose="invite", digest="a" * 64, created_at=1, expires_at=2)
+        table = TrialChallenge.__table__
+        assert await conn.scalar(table.insert().values(**invite).returning(table.c.id))
+        for change in [dict(digest="b" * 64), dict(email="other@offline.invalid"),
+                       dict(purpose="reset", digest="b" * 64), dict(purpose="other", digest="b" * 64)]:
+            with pytest.raises(IntegrityError):
+                async with conn.begin_nested():
+                    await conn.execute(table.insert().values(**(invite | change)))
+        await conn.execute(text("ALTER TABLE exchange_trial_challenges DROP CONSTRAINT uq_exchange_trial_digest"))
+    with pytest.raises(RuntimeError, match="Missing venue infrastructure"):
+        await init_db(db)

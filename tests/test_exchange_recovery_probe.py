@@ -177,6 +177,20 @@ async def test_frozen_bundle_rejects_rewritten_trade_ledger_and_cash_without_pri
     assert damaged.inventory.funds_digest != original.inventory.funds_digest and damaged.failures == 1
 
 
+async def test_probe_reads_native_pre_trial_schema_but_cannot_admit_it_as_trial(
+    venue, exchange_database_url, monkeypatch,
+):
+    db = await _pin(venue, exchange_database_url, monkeypatch)
+    async with db.engine.begin() as conn:
+        await migrate.rollback(conn, db.exchange_source, "venue_84_mobile")
+        await conn.execute(text("DROP TABLE exchange_trial_challenges"))
+        await conn.execute(text("ALTER TABLE exchange_venue DROP COLUMN trial_mode"))
+    assert (await recovery_probe.snapshot()).revision == "venue_84_mobile"
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "1")
+    with pytest.raises(RuntimeError, match="trial mode mismatch"):
+        await recovery_probe.snapshot()
+
+
 async def test_probe_rejects_busy_venue_wrong_workspace_and_wrong_connection(venue, exchange_database_url, monkeypatch):
     db = await _pin(venue, exchange_database_url, monkeypatch)
     async with db.engine.begin() as conn:

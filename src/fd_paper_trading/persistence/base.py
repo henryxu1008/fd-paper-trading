@@ -85,7 +85,7 @@ async def init_db(database: Database) -> None:
     """Bootstrap shared tables first, then the local schemas explicitly enabled for this DB."""
     async with database.engine.begin() as conn:
         if ExchangeBase.metadata in database.local_schemas:
-            from ..paper_exchange.migrate import current, migrate, serialize
+            from ..paper_exchange.migrate import check_bootstrap, current, migrate, serialize
 
             # All check-first DDL, including shared tables, races on first boot.
             await serialize(conn)
@@ -94,6 +94,11 @@ async def init_db(database: Database) -> None:
             if await current(conn) is not None:
                 await migrate(conn, database.exchange_source)
                 return
+            await check_bootstrap(conn, database.exchange_source)
+        elif conn.dialect.name == "postgresql" and is_local_paper_database(str(conn.engine.url)):
+            from ..paper_exchange.migrate import guard_classic
+
+            await guard_classic(conn)
         await conn.run_sync(Base.metadata.create_all)
         if LocalExerciseBase.metadata in database.local_schemas and ExchangeBase.metadata not in database.local_schemas:
             # Classic local paper has no Alembic marker. create_all skips existing tables.

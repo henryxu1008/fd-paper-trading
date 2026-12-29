@@ -1,0 +1,10 @@
+{
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://{$FD_TRIAL_DOMAIN} {
+	import /etc/caddy/trial.caddy
+}

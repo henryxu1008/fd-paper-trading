@@ -15,6 +15,9 @@ import { localError, useT } from "./language";
 import type { Portfolio } from "./types";
 import { Loading } from "./ui";
 import { Protected, Table } from "./Wallet";
+import { invitationsKey, TrialInvitations } from "./TrialInvitations";
+import { useTrial } from "./TrialProvider";
+import { trialLabel } from "./locales/trial";
 
 type User = {
   id: string; email: string; is_active: boolean; is_admin: boolean; role: Role; created_at: number;
@@ -23,7 +26,7 @@ type User = {
 type Action = "disable" | "enable" | "revoke" | "credit" | "debit";
 type Audit = {
   id: number; actor: string; target: string; action: Action | "grant_admin" | "revoke_admin" | "social_hide" | "social_dismiss"
-    | "social_restore" | "social_uphold"
+    | "social_restore" | "social_uphold" | "trial_invite" | "trial_revoke"
     | "set_role" | "settings" | "announcement" | "activity" | "analytics_export" | "audit_export"
     | "incident_acknowledge" | "incident_handle" | "incident_verify" | "metrics_export" | "capacity_export";
   reason: string; change: string; amount?: string | null; time: number;
@@ -40,6 +43,7 @@ function balance(value: string | null) {
 }
 
 const labels: Record<Audit["action"], [string, string]> = {
+  trial_invite: trialLabel("invite"), trial_revoke: trialLabel("revoke"),
   incident_acknowledge: serviceDeskLabel("incident_acknowledge"), incident_handle: serviceDeskLabel("incident_handle"),
   incident_verify: serviceDeskLabel("incident_verify"), metrics_export: serviceDeskLabel("metrics_export"),
   capacity_export: serviceDeskLabel("capacity_export"),
@@ -99,6 +103,7 @@ function ManageUser({ admin, user, close, success }: {
 
 function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Portal }) {
   const t = useT();
+  const trialAdmin = useTrial() && admin.is_admin && portal.role === "admin";
   const cache = useQueryClient();
   const can = (key: Portal["permissions"][number]) => portal.permissions.includes(key);
   const tabs = [
@@ -142,6 +147,7 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
   });
   const refresh = () => {
     void cache.invalidateQueries({ queryKey: portalKey(admin.id) });
+    if (tab === "users" && trialAdmin) void cache.invalidateQueries({ queryKey: invitationsKey(admin.id) });
     if (tab) void page.refetch();
   };
   const changeTab = (next: typeof tab) => {
@@ -170,6 +176,7 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
       {tab === "audit" && <AuditControls labels={labels} params={filters}
         ready={can("audit_export") && !page.isError && !!data && "items" in data && data.items.length > 0}
         search={values => { setPages([]); setFilters(values); }} />}
+      {tab === "users" && trialAdmin && <TrialInvitations admin={admin} refresh={refresh} />}
       {tab === "users" && <div className="page-top operator-tools">
         <form onSubmit={event => {
           event.preventDefault();

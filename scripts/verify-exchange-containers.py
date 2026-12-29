@@ -2,35 +2,17 @@
 
 import argparse
 import json
-import os
 import re
 import secrets
-import subprocess
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
-ROOT = Path(__file__).resolve().parents[1]
+from exchange_compose import local_env, project
+
 HTTP = build_opener(ProxyHandler({}))
 EXCHANGE = "/api/v1/exchange"
-
-
-def local_env():
-    # An ephemeral port bound on a remote daemon is not our local test service.
-    env = dict(os.environ, EXCHANGE_HTTP_PORT="0", EXCHANGE_QUOTE_SOURCE="synthetic", COMPOSE_DISABLE_ENV_FILE="1",
-               FD_EXCHANGE_TARGET="compose-check", FD_EXCHANGE_RELEASE="a" * 40,
-               FD_EXCHANGE_WORKSPACE_ID="", FD_EXCHANGE_PLAN_DIGEST="", FD_EXCHANGE_PEAK_SECONDS="")
-    host = env.get("DOCKER_HOST") if not env.get("DOCKER_CONTEXT") else None
-    if not host:
-        host = subprocess.check_output(
-            ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True
-        ).strip()
-    if not host.startswith(("npipe:////./pipe/", "unix:///")):
-        raise SystemExit("Use a local Docker socket or Windows named pipe.")
-    env.pop("DOCKER_CONTEXT", None)
-    env["DOCKER_HOST"] = host
-    return env
 
 
 def request(base, path, body=None, token=None, *, expected=200):
@@ -176,16 +158,7 @@ def main():
     parser.add_argument("--replicas", action="store_true", help="Also verify synthetic same-origin read routing")
     args = parser.parse_args()
     env = local_env()
-    command = ["docker", "compose", "-f", "compose.exchange.yaml"]
-    if args.replicas:
-        command.extend(["-f", "compose.exchange.replicas.yaml"])
-    command.extend(["-p", "fd-check-" + uuid4().hex])
-
-    def compose(*parts, capture=False, stdin=None):
-        process = subprocess.run([*command, *parts], check=True, env=env, cwd=ROOT, input=stdin,
-                                 stdout=subprocess.PIPE if capture else None, text=True)
-        return process.stdout.strip() if capture else None
-
+    compose = project(env, "compose.exchange.replicas.yaml") if args.replicas else project(env)
     compose("config", "--quiet")
     try:
         compose("build")

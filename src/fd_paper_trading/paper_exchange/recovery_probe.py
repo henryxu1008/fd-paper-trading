@@ -113,10 +113,10 @@ async def _inspect(database, source, mode):
         for key in (MIGRATE, LEADER, WORKERS):
             if not await session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}):
                 raise RuntimeError("Stop the exchange, migrator and workers")
-        workspace = str(await read_venue(session, source))
+        revision = await migrate.current(session)
+        workspace = str(await read_venue(session, source, legacy=revision != migrate.HEAD))
         if workspace != identity["workspace_id"]:
             raise RuntimeError("Workspace pin changed")
-        revision = await migrate.current(session)
         if revision == migrate.HEAD:
             if not await session.scalar(text(f"SELECT {migrate.HEALTHY_SCHEMA}")):
                 raise RuntimeError("Incomplete schema")
