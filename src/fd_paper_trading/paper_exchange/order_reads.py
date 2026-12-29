@@ -103,7 +103,7 @@ class OrderReads:
             self._read, max_queue_time=.002, max_batch_size=64, max_queue_size=512,
             concurrency=1, discard_cancelled=True, log_exceptions=False, processor_context=Context(),
         )
-        self.batches = self.recovered = self.yielded = 0
+        self.batches = self.recovered = self.yielded = self.parallel = 0
 
     async def close(self):
         await self.reads.stop()
@@ -147,9 +147,16 @@ class OrderReads:
     async def _read(self, keys):
         limits = self.state.workspace_limits
         if limits.queued_placements:
-            # Early completions immediately generate retries and downstream
-            # lookups. Give waiting placements their turn before taking a
-            # connection or snapshot. Subsequent batches can drain directly.
+            # With independent receipt readers the next GET does not queue
+            # on this writer. Let the one serial batch processor use spare
+            # pool capacity. It only tries shared locks with SKIP LOCKED.
+            bus = getattr(self.state, "replication", None)
+            if (bus is not None and bus.writer and bus.leader
+                    and self.state.settings.db_pool_size > limits.placements.total_tokens):
+                self.parallel += 1
+                return await self._probe(keys)
+            # A single-process venue or small pool keeps FIFO precedence
+            # for queued placements to avoid piling their followups on top.
             self.yielded += 1
             async with limits.trading():
                 return await self._probe(keys)

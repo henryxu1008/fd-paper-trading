@@ -239,6 +239,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
         first_hour = state.exchange_clock() // 3600
         retries = state.order_reads
         recovered, batches, yielded = retries.recovered, retries.batches, retries.yielded
+        parallel = retries.parallel
         start, cpu = perf_counter(), process_time()
         late = 0
         started.set()
@@ -323,7 +324,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
     return dict(cluster=stats, mixed=mixed, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
                 late_rounds=late, process=monitor.process(),
                 http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders,
-                          deferred_batches=retries.yielded - yielded,
+                          deferred_batches=retries.yielded - yielded, parallel_batches=retries.parallel - parallel,
                           retry_batches=retries.batches - batches, confirmed_retries=retries.recovered - recovered,
                           phases=monitor.order_phases(), followup=monitor.samples(FOLLOWUP_PHASES)),
                 sql=monitor.stats(), market=market)
@@ -455,8 +456,10 @@ def validate_reads(http, count):
     # competing writer can legitimately require the full settlement path.
     reads, confirmed = http.get("retry_batches", 0), http.get("confirmed_retries", 0)
     deferred = http.get("deferred_batches")
+    parallel = http.get("parallel_batches")
     require(type(reads) is int and type(confirmed) is int and 0 < reads <= count
             and type(deferred) is int and 0 <= deferred <= reads
+            and type(parallel) is int and 0 <= parallel <= reads - deferred
             and 0 < confirmed <= min(64 * reads, count), "invalid retry batch counts")
 
 
@@ -562,7 +565,8 @@ async def run(url, profile):
                                      event_loop=type(asyncio.get_running_loop()).__module__,
                                      postgres=IMAGE, pool_size=state.settings.db_pool_size,
                                      max_overflow=state.settings.db_max_overflow,
-                                     placement_slots=state.workspace_limits.placements.total_tokens)
+                                     placement_slots=state.workspace_limits.placements.total_tokens,
+                                     public_encoding="gzip", private_encoding="text")
         return report
 
 

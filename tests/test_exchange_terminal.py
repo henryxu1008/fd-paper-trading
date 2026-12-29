@@ -1,6 +1,7 @@
 """OCO execution and venue-level stream isolation with disposable PostgreSQL."""
 
 import asyncio
+import gzip
 import json
 from decimal import Decimal
 from types import SimpleNamespace
@@ -159,8 +160,8 @@ async def test_stream_reuses_only_public_text_for_the_current_book(venue, monkey
     one, two = await wallet(v), await wallet(v, auth)
     monkeypatch.setattr(state.exchange_tape, "revision", 1, raising=False)
 
-    async def subscribe(headers=None):
-        hello = {"type": "subscribe", "delta": True}
+    async def subscribe(headers=None, encoding=None):
+        hello = {"type": "subscribe", "delta": True, "encoding": encoding}
         if headers:
             hello["token"] = headers["Authorization"].split()[1]
         receive = AsyncMock(side_effect=[
@@ -170,7 +171,7 @@ async def test_stream_reuses_only_public_text_for_the_current_book(venue, monkey
         ])
         send = AsyncMock()
         await routes.stream(WebSocket({"type": "websocket", "app": v.app}, receive, send), BTC.symbol)
-        return send.await_args.args[0]["text"]
+        return send.await_args.args[0]["bytes" if not headers and encoding == "gzip" else "text"]
 
     first, second, *public = await asyncio.gather(subscribe(v.auth), subscribe(auth),
                                                  *(subscribe() for _ in range(16)))
@@ -187,7 +188,14 @@ async def test_stream_reuses_only_public_text_for_the_current_book(venue, monkey
         "market": market, "account_delta": {k: v for k, v in one.items() if k != "history"},
     }
     assert json.loads(frame.public_text) == {"market": market}
+    packed, again, private = await asyncio.gather(subscribe(encoding="gzip"), subscribe(encoding="gzip"),
+                                                   subscribe(v.auth, "gzip"))
+    assert packed is again and len(packed) < len(public[0].encode())
+    assert gzip.decompress(packed) == public[0].encode()
+    assert await subscribe(encoding="other") == public[0]
+    assert json.loads(private) == {"market": market, "account": one}
     state.exchange_tape.revision = 2
+    assert json.loads(gzip.decompress(await subscribe(encoding="gzip")))["market"]["revision"] == 2
     assert json.loads(await subscribe())["market"]["revision"] == 2
     other = await feed.market_snapshot(NOW, "ETHUSDT", "1m", 240)
     assert json.loads(other.public_text)["market"]["detail"]["symbol"] == "ETHUSDT"

@@ -194,9 +194,19 @@ async def test_old_venue_upgrade_and_binary_rollback_keep_diagnostics(venue):
     async with db.engine.connect() as conn:
         # Shadow both tables on this connection only. Transaction closure
         # rolls back both the marker and the entire migration rehearsal.
-        for table in ("exchange_copy_plans", "exchange_venue_audit"):
-            await conn.execute(text(f"CREATE TEMP TABLE {table} (id integer) ON COMMIT DROP"))
-            await conn.execute(text(f"INSERT INTO {table} VALUES (1)"))
+        # Keep all pre-existing archive index inputs. Only the diagnostic
+        # columns under test should be missing from these temporary tables.
+        await conn.execute(text("""
+            CREATE TEMP TABLE exchange_copy_plans (
+                id uuid, user_id uuid, status text, started_at bigint, spec jsonb
+            ) ON COMMIT DROP
+        """))
+        await conn.execute(text("""
+            INSERT INTO exchange_copy_plans VALUES
+            (gen_random_uuid(), gen_random_uuid(), 'STOPPED', 1, '{"origin":"trader"}')
+        """))
+        await conn.execute(text("CREATE TEMP TABLE exchange_venue_audit (id integer) ON COMMIT DROP"))
+        await conn.execute(text("INSERT INTO exchange_venue_audit VALUES (1)"))
         with pytest.raises(RuntimeError, match="Missing venue infrastructure"):
             await migrate.migrate(conn, db.exchange_source)
         await migrate.migrate(conn, db.exchange_source, previous)

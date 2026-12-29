@@ -1,6 +1,8 @@
 """Fan-out driver protocol and cross-process measurement boundaries."""
 
 import asyncio
+import gzip
+import json
 import multiprocessing
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,7 +52,12 @@ async def test_driver_measures_loopback_frames_and_reaps_process(streams):
                 if index == 0:
                     page["history"] = {"entries": [{"sequence": 1}]}
                 message["account" if index == 0 else "account_delta"] = page
-            await ws.send_json(message)
+                assert "encoding" not in hello
+                await ws.send_json(message)
+            else:
+                assert hello["encoding"] == "gzip"
+                message["market"]["detail"] = {"candles": [{}] * 240}
+                await ws.send_bytes(gzip.compress(json.dumps(message).encode()))
             try:
                 async with asyncio.timeout(.02):
                     await ws.receive()

@@ -30,6 +30,7 @@ async def test_stream_stops_on_disconnect_or_lost_scheduler_lock(leader):
 
     from fd_paper_trading.api.routes import paper_exchange
     from fd_paper_trading.paper_exchange.feed import MarketSnapshot
+    from fd_paper_trading.paper_exchange.workspace import WorkspaceLimits
 
     # Some transports accept buffered sends even after the disconnect event.
     updates = AsyncMock(side_effect=[MarketSnapshot({"time": NOW}), AssertionError("refreshed a closed subscription")])
@@ -40,6 +41,7 @@ async def test_stream_stops_on_disconnect_or_lost_scheduler_lock(leader):
     ])
     send = AsyncMock()
     state = SimpleNamespace(exchange_runtime=SimpleNamespace(scheduler=object(), leader=leader),
+                            workspace_limits=WorkspaceLimits(),
                             exchange_feed=SimpleNamespace(market_snapshot=updates), exchange_clock=lambda: NOW)
     socket = WebSocket({"type": "websocket", "app": SimpleNamespace(state=state)}, receive, send)
     await paper_exchange.stream(socket)

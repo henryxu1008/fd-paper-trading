@@ -265,6 +265,7 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
     state = socket.app.state
     previous = None
     interval = 1 if owner else next(state.workspace_limits.public_intervals)
+    compressed = owner is None and hello.get("encoding") == "gzip"
     while True:
         if state.exchange_runtime.scheduler and not state.exchange_runtime.leader:
             await socket.close(code=1013)
@@ -272,7 +273,7 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
         started = asyncio.get_running_loop().time()
         market = await state.exchange_feed.market_snapshot(state.exchange_clock(), symbol, timeframe, 240)
         if owner is None:
-            message = market.public_text
+            message = market.public_gzip if compressed else market.public_text
         else:
             account = await state.exchange_feed.account(owner, state.exchange_clock(), stream=True)
             # Recheck the original signed grant after any wait for the wallet,
@@ -291,7 +292,10 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
             return
         async with asyncio.timeout(5):
             try:
-                await socket.send_text(message)
+                if compressed:
+                    await socket.send_bytes(message)
+                else:
+                    await socket.send_text(message)
             except RuntimeError as exc:
                 # Uvicorn SansIO can write after uvloop queued a disconnect.
                 # Only translate that transport failure, never ASGI state errors.

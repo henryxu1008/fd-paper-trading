@@ -239,6 +239,29 @@ async def test_retry_batch_yields_to_queued_placement_before_opening_its_snapsho
     assert (await wallet(v))["sequence"] == 3
 
 
+@pytest.mark.parametrize("leader,pool,parallel", [(True, 30, True), (False, 30, False), (True, 24, False)])
+async def test_replay_only_overlaps_placements_with_a_leader_and_spare_capacity(
+    venue, monkeypatch, leader, pool, parallel,
+):
+    state = venue.app.state
+    payload = order()
+    receipt = await submit(venue, payload)
+    async with state.db.session_factory() as db:
+        session = await db.scalar(select(Login))
+    monkeypatch.setattr(state, "replication", SimpleNamespace(writer=True, leader=leader), raising=False)
+    monkeypatch.setattr(state, "settings", state.settings.model_copy(update={"db_pool_size": pool}))
+    limits = state.workspace_limits
+    monkeypatch.setattr(limits, "queued_placements", 1)
+    reads = state.order_reads
+    key = session.user_id, session.id, UUID(payload["request_id"])
+    with statements(venue) as sql:
+        checked, = await reads._read([key])
+    assert str(checked.entry.trade_id) == receipt["id"]
+    assert "SKIP LOCKED" in sql[0] and len(sql) == 2
+    assert (reads.parallel, reads.yielded) == (int(parallel), int(not parallel))
+    assert not limits.placements.borrowed_tokens
+
+
 async def test_full_retry_queue_falls_back_without_skipping_auth_or_settlement(venue, monkeypatch):
     from async_batcher.exceptions import QueueFullException
 

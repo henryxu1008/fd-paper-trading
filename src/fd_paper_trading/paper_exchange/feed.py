@@ -1,6 +1,7 @@
 """Coalesced public snapshots and private valuations, scoped to a single venue."""
 
 import asyncio
+import gzip
 from contextvars import Context
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
@@ -32,6 +33,12 @@ class MarketSnapshot:
     @cached_property
     def public_text(self) -> str:
         return orjson.dumps({"market": self._fragment}).decode()
+
+    @cached_property
+    def public_gzip(self) -> bytes:
+        # Only public snapshots are eligible. One complete, independently
+        # decodable message per tick and revision, shared across subscribers.
+        return gzip.compress(self.public_text.encode(), compresslevel=1, mtime=0)
 
     def private_text(self, account: dict, *, delta: bool) -> str:
         # Private fields are assembled per socket and never stored on this object.

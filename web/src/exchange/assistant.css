@@ -79,10 +79,10 @@
 .ai-selected { background: var(--raised); border-radius: 8px; margin-bottom: 12px; padding: 6px 10px; }
 .ai-selected button { padding: 6px; }
 .ai-records { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 16px; }
-.ai-records ol { padding: 0; list-style: none; margin: 8px 0 0; }
-.ai-records li { padding: 16px 0; font-size: 14px; line-height: 1.55; }
-.ai-records li + li { border-top: 1px solid var(--line); }
-.ai-records li:last-child { padding-bottom: 0; }
+.ai-records > ol { padding: 0; list-style: none; margin: 8px 0 0; }
+.ai-records > ol > li { padding: 16px 0; font-size: 14px; line-height: 1.55; }
+.ai-records > ol > li + li { border-top: 1px solid var(--line); }
+.ai-records > ol > li:last-child { padding-bottom: 0; }
 .ai-records dl { margin: 12px 0; gap: 12px; }
 .ai-records p, .ai-records details { margin-top: 5px; }
 .ai-records summary { cursor: pointer; color: var(--sub); }

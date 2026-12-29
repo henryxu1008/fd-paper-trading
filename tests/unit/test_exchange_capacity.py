@@ -1,4 +1,5 @@
 """Negative controls for the offline drill, independent of the Docker smoke test."""
+import gzip
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -44,7 +45,7 @@ def capacity(monkeypatch):
 def measurements(capacity):
     return dict(
         active=4, duration_seconds=6,
-        http=dict(deferred_batches=1, retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
+        http=dict(deferred_batches=1, parallel_batches=0, retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
                   phases={name: {"count": 8} for name in capacity.ORDER_PHASES},
                   followup={k: {"count": 4 if k.startswith("cancel.") else 8} for k in capacity.FOLLOWUP_PHASES},
                   latency={k: dict(count=4 if k == "cancel" else 8, p50_ms=100, p95_ms=500, p99_ms=1000)
@@ -59,6 +60,7 @@ def measurements(capacity):
 @pytest.mark.parametrize(("path", "bad"), [
     ("active", 3), ("duration_seconds", 5.9), ("http.peak_clients", 3),
     ("http.peak_server_order_requests", 2), ("http.errors", 1),
+    ("http.parallel_batches", -1), ("http.parallel_batches", 4),
     ("http.deferred_batches", 5), ("http.deferred_batches", -1), ("http.retry_batches", 0), ("http.confirmed_retries", 9),
     ("http.followup.cancel/auth.count", 8), ("http.followup.portfolio/execute.count", 6),
     ("sql.per_request.place.count", 7), ("sql.per_request.cancel.total", 500),
@@ -95,7 +97,11 @@ async def test_http_pool_retires_idle_connections_before_server_close(capacity, 
     # Hold two different sockets open and let both look connected until
     # the next request crosses the server's idle deadline. No wall sleeps.
     server_idle = capacity.PRIMARY_IDLE_SECONDS if role == "primary" else HTTP_IDLE_SECONDS
-    assert server_idle > capacity.PROFILES["scale"].period_seconds
+    if role == "old-replica":
+        # Reproduce the old 45-second client / 5-second server mismatch.
+        server_idle = 5
+    else:
+        assert server_idle > capacity.PROFILES["scale"].period_seconds
     shift = 0
     monkeypatch.setattr(aiohttp.connector, "monotonic", lambda: monotonic() + shift)
     warm = set()
@@ -146,6 +152,14 @@ def test_frame_validation_keys_on_all_received_bytes_and_includes_the_final_stal
     capacity.public_tick.cache_clear()
     assert capacity.public_tick(valid) == capacity.public_tick(valid) == 10
     assert capacity.public_tick.cache_info().hits == 1
+    with pytest.raises(RuntimeError, match="public candles"):
+        capacity.public_tick(gzip.compress(valid.encode()))
+    packed = gzip.compress(orjson.dumps({"market": {"time": 10, "detail": {"candles": [{}] * 240}}}))
+    assert capacity.public_tick(packed) == 10
+    with pytest.raises((gzip.BadGzipFile, EOFError)):
+        capacity.public_tick(packed[:-4])
+    with pytest.raises(RuntimeError, match="unexpected public frame"):
+        capacity.public_tick(gzip.compress(b'{"market":{"time":10},"account":{}}'))
     with pytest.raises(RuntimeError, match="unexpected public frame"):
         capacity.public_tick('{"market":{"time":10},"account":{}}')
     sub = capacity.Subscription()

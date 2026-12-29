@@ -79,6 +79,12 @@ export function latestAccount(current: Portfolio | undefined, next: Portfolio) {
 
 type MarketKey = readonly ["exchange", "markets", string | undefined, Interval, string, number];
 
+async function inflateMarket(bytes: ArrayBuffer, signal: AbortSignal) {
+  const compressed = new Response(bytes).body!;
+  const json = compressed.pipeThrough(new DecompressionStream("gzip"), { signal });
+  return new Response(json).text();
+}
+
 function useStream(key: MarketKey, token: string | null,
                    link: ReturnType<typeof useVenueConnection>["link"], current: () => boolean) {
   const [, , symbol, timeframe] = key;
@@ -91,34 +97,45 @@ function useStream(key: MarketKey, token: string | null,
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("timeframe", timeframe);
     if (symbol) url.searchParams.set("symbol", symbol);
-    let socket: WebSocket | undefined;
+    let stop: (() => void) | undefined;
+    let gzip = token === null && typeof DecompressionStream === "function" && typeof Response === "function";
     let retry: number | undefined;
     let watchdog: number | undefined;
     let attempts = 0;
     let disposed = false;
     const connect = () => {
       const ws = new WebSocket(url);
-      socket = ws;
+      const encoded = gzip;
+      if (encoded) ws.binaryType = "arraybuffer";
+      const connection = new AbortController();
+      const active = () => !disposed && !connection.signal.aborted && useAuth.getState().token === token &&
+        (document.hidden || current());
+      const close = () => {
+        connection.abort();
+        ws.close();
+      };
+      stop = close;
       function heartbeat() {
         window.clearTimeout(watchdog);
         watchdog = window.setTimeout(() => {
+          if (decoding) gzip = false;
           setStreaming(false);
-          ws.close();
+          close();
         }, 6000);
       }
       heartbeat();
-      ws.onopen = () => ws.send(JSON.stringify({ type: "subscribe", token, delta: true }));
-      ws.onmessage = ({ data }) => {
-        if (disposed || ws !== socket || useAuth.getState().token !== token || (!document.hidden && !current())) return;
-        let frame: { market: Snapshot; account?: Portfolio; account_delta?: Omit<Portfolio, "history"> };
-        try { frame = JSON.parse(data); } catch { ws.close(); return; }
+      ws.onopen = () => {
+        if (active()) ws.send(JSON.stringify({ type: "subscribe", token, delta: true, encoding: encoded ? "gzip" : undefined }));
+      };
+      function apply(text: string) {
+        const frame: { market: Snapshot; account?: Portfolio; account_delta?: Omit<Portfolio, "history"> } = JSON.parse(text);
         if (token && frame.account_delta) {
           const old = cache.getQueryData<Portfolio>(walletKey);
           const delta = frame.account_delta;
           // A newer HTTP result can win the race against an older socket
           // frame. Never splice a ledger onto a different account or sequence.
           if (!old || old.user.id !== delta.user.id || old.sequence !== delta.sequence) {
-            if (!old || old.user.id !== delta.user.id || (old.sequence ?? 0) < (delta.sequence ?? 0)) ws.close();
+            if (!old || old.user.id !== delta.user.id || (old.sequence ?? 0) < (delta.sequence ?? 0)) close();
             return;
           }
           frame.account = { ...delta, history: old.history };
@@ -129,14 +146,54 @@ function useStream(key: MarketKey, token: string | null,
         cache.setQueryData<Snapshot>(key, frame.market);
         if (token && frame.account) cache.setQueryData<Portfolio>(walletKey, frame.account);
         setStreaming(true);
+      }
+
+      // Public frames are complete snapshots. While decoding one, keep only
+      // the latest waiting snapshot. Private deltas always run synchronously.
+      let decoding = false;
+      let waiting: string | ArrayBuffer | undefined;
+      async function decode(data: ArrayBuffer) {
+        decoding = true;
+        try {
+          for (;;) {
+            const text = await inflateMarket(data, connection.signal);
+            if (!active()) return;
+            apply(text);
+            if (waiting === undefined) return;
+            if (typeof waiting === "string") return apply(waiting);
+            data = waiting;
+            waiting = undefined;
+          }
+        } catch {
+          if (!active()) return;
+          gzip = false;
+          close();
+        } finally {
+          decoding = false;
+          waiting = undefined;
+        }
+      }
+      ws.onmessage = ({ data }) => {
+        if (!active()) return;
+        if (decoding) waiting = data;
+        else if (typeof data === "string") {
+          try { apply(data); } catch { close(); }
+        } else if (encoded) return decode(data);
+        else close();
       };
       ws.onclose = event => {
-        if (disposed || ws !== socket) return;
+        connection.abort();
+        waiting = undefined;
+        if (disposed || stop !== close) return;
+        stop = undefined;
         setStreaming(false);
         window.clearTimeout(watchdog);
         if (event.code === 4401) {
           void cache.invalidateQueries({ queryKey: walletKey });
-        } else if (event.code !== 4400) {
+        } else if (event.code !== 4400 || encoded) {
+          // An older server can reject an unknown hello field. Retry once
+          // with its original text protocol, just as for an unreadable frame.
+          if (event.code === 4400) gzip = false;
           // Over-quota tabs retain HTTP polling. Give closed tabs time to
           // release a stream instead of retrying the subscription in a loop.
           retry = window.setTimeout(connect, event.code === 4429 ? 30000 : backoffDelay(attempts++));
@@ -148,7 +205,7 @@ function useStream(key: MarketKey, token: string | null,
       disposed = true;
       window.clearTimeout(retry);
       window.clearTimeout(watchdog);
-      socket?.close();
+      stop?.();
     };
   }, [cache, key, symbol, timeframe, token, link, current]);
   return streaming;
