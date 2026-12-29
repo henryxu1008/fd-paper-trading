@@ -9,6 +9,7 @@ import httpx
 import pytest
 from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 from fd_paper_trading.api.replica import create_replica
 from fd_paper_trading.errors import APIError
@@ -195,6 +196,46 @@ async def test_replica_streams_record_hourly_equity_only_for_connected_owners(ve
     async with sessions() as db:
         sequences = dict((await db.execute(select(Wallet.user_id, Wallet.sequence))).all())
         assert sequences == {UUID(account["user"]["id"]): account["sequence"] for account in (owner, other)}
+
+
+async def test_core_fill_notifies_only_after_commit_without_a_synthetic_flush(venue):
+    v, state = venue, venue.app.state
+    uid = UUID((await wallet(v))["user"]["id"])
+    payload = order()
+    async with sibling(v) as (app, _), AsyncExitStack() as cleanup:
+        writer, reader = state.replication, app.state.replication
+        feed = app.state.exchange_feed
+        old = await feed.account(uid, NOW, stream=True)
+        attempts, flushes = [], []
+
+        def observe(session, context):
+            if session.info.get("stage_spot_owner") == writer.stage_spot_owner:
+                flushes.append(context)
+
+        def before_commit(session):
+            if session.info.get("stage_spot_owner") != writer.stage_spot_owner or writer not in session.info:
+                return
+            assert session.info[writer] == {session.get_transaction(): {uid}}
+            assert not writer._changed and not writer.sent
+            attempts.append(session)
+            if len(attempts) == 1:
+                raise APIError("abort_fill", "Interrupt after Core posting", 409)
+
+        for name, callback in (("after_flush", observe), ("before_commit", before_commit)):
+            event.listen(Session, name, callback)
+            cleanup.callback(event.remove, Session, name, callback)
+        async with state.workspace_limits.placements:
+            failed = await asyncio.create_task(submit(v, payload, status=409))
+            assert failed["error"]["code"] == "abort_fill"
+            assert writer not in attempts[0].info and not writer._changed
+            async with state.db.session_factory() as db:
+                assert (await db.get(Wallet, uid)).sequence == old["sequence"]
+            assert writer.sent == reader.received == 0
+            placed = await asyncio.create_task(submit(v, payload))
+        assert placed["event"] == "BUY" and not placed["replayed"]
+        assert len(attempts) == 2 and writer not in attempts[1].info and not flushes
+        await eventually(lambda: reader.received > 0)
+        assert (await feed.account(uid, NOW, stream=True))["sequence"] == placed["sequence"] == old["sequence"] + 1
 
 
 async def test_only_commits_notify_and_listener_loss_clears_cache(venue):

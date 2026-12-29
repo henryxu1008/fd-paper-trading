@@ -285,7 +285,10 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
                 return
             # Existing clients continue to get full frames. A delta always
             # refers to this socket's last full sequence, never another user.
-            message = market.private_text(account, delta=hello.get("delta") is True and previous == account["sequence"])
+            message = market.private_text(
+                account, delta=hello.get("delta") is True and previous == account["sequence"],
+                packed_market=hello.get("encoding") == "market-gzip",
+            )
             previous = account["sequence"]
         if state.exchange_runtime.scheduler and not state.exchange_runtime.leader:
             await socket.close(code=1013)

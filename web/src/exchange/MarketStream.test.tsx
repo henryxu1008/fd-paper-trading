@@ -31,6 +31,11 @@ class Socket {
 
 const frame = (time: number) => JSON.stringify({ market: { ...quotes, time } });
 const zipped = (time: number) => Uint8Array.from(gzipSync(frame(time))).buffer;
+const marketGzip = (time: number) => gzipSync(frame(time)).toString("base64");
+const account = { ...wallet, sequence: 1 };
+const { history, ...delta } = account;
+const privateFrame = (time: number, fields: object = { account }) =>
+  JSON.stringify({ market_gzip: marketGzip(time), ...fields });
 
 function Status() {
   const { snapshot, streaming } = useExchange();
@@ -73,18 +78,15 @@ it("negotiates gzip for a public market while accepting both old text and binary
   expect(client.getQueryData(["exchange", "portfolio"])).toBeUndefined();
 });
 
-it("keeps the original hello on unsupported browsers and private streams, including deltas", async () => {
+it("keeps the original hello on unsupported browsers, including private deltas", async () => {
   vi.stubGlobal("DecompressionStream", undefined);
   mount();
   expect(socket.hello()).toEqual({ type: "subscribe", token: null, delta: true });
   await act(async () => socket.push(frame(100)));
   await screen.findByText("100/true");
-  vi.stubGlobal("DecompressionStream", DecompressionStream);
   act(() => useAuth.getState().setToken("account"));
   expect(socket.hello()).toEqual({ type: "subscribe", token: "account", delta: true });
   expect(socket.binaryType).toBe("blob");
-  const account = { ...wallet, sequence: 1 };
-  const { history, ...delta } = account;
   await act(async () => socket.push(JSON.stringify({ market: { ...quotes, time: 101 }, account })));
   await act(async () => socket.push(JSON.stringify({ market: { ...quotes, time: 102 }, account_delta: delta })));
   await screen.findByText("102/true");
@@ -92,6 +94,106 @@ it("keeps the original hello on unsupported browsers and private streams, includ
   await act(async () => socket.push(zipped(103)));
   expect(socket.close).toHaveBeenCalledOnce();
 });
+
+it("accepts original text frames from older servers after requesting market-only compression", async () => {
+  useAuth.getState().setToken("account");
+  mount();
+  expect(socket.hello()).toEqual({ type: "subscribe", token: "account", delta: true, encoding: "market-gzip" });
+  expect(socket.binaryType).toBe("blob");
+  await act(async () => socket.push(JSON.stringify({ market: { ...quotes, time: 101 }, account })));
+  await screen.findByText("101/true");
+  expect(client.getQueryData(["exchange", "portfolio"])).toMatchObject({ history, sequence: 1 });
+});
+
+it("applies every full account and delta in arrival order while decoding markets", async () => {
+  useAuth.getState().setToken("account");
+  mount();
+  socket.hello();
+  const writes = vi.spyOn(client, "setQueryData");
+  const reads = vi.spyOn(Response.prototype, "text");
+  await act(async () => {
+    const first = socket.push(privateFrame(101));
+    void socket.push(privateFrame(102, { account_delta: { ...delta, available: "610" } }));
+    void socket.push(JSON.stringify({ market: { ...quotes, time: 103 }, account: { ...account, sequence: 2 } }));
+    void socket.push(privateFrame(104, { account_delta: { ...delta, sequence: 2, available: "620" } }));
+    expect(reads).toHaveBeenCalledTimes(1);
+    await first;
+  });
+  await screen.findByText("104/true");
+  expect(reads).toHaveBeenCalledTimes(3);
+  const portfolios = writes.mock.calls.filter(([key]) => key[1] === "portfolio").map(([, value]) => value);
+  expect(portfolios).toMatchObject([
+    { history, sequence: 1 }, { history, sequence: 1, available: "610" },
+    { history, sequence: 2 }, { history, sequence: 2, available: "620" },
+  ]);
+  expect(socket.close).not.toHaveBeenCalled();
+});
+
+it.each(["other owner", "sequence gap", "older delta"])("does not splice private history for %s", async reason => {
+  useAuth.getState().setToken("account");
+  mount();
+  socket.hello();
+  await act(async () => socket.push(privateFrame(101)));
+  const changed = reason === "other owner" ? { user: { ...delta.user, id: "other" } } :
+    { sequence: reason === "sequence gap" ? 2 : 0 };
+  await act(async () => socket.push(privateFrame(102, { account_delta: { ...delta, ...changed } })));
+  expect(client.getQueryData(["exchange", "portfolio"])).toEqual(account);
+  expect(socket.close).toHaveBeenCalledTimes(reason === "older delta" ? 0 : 1);
+});
+
+it.each(["reconnect", "overflow", "switch"])("discards stale private frames after %s", async reason => {
+  vi.useFakeTimers();
+  useAuth.getState().setToken("account");
+  mount();
+  const old = socket;
+  old.hello();
+  const writes = vi.spyOn(client, "setQueryData");
+  let finish!: (text: string) => void;
+  vi.spyOn(Response.prototype, "text").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const pending = old.push(privateFrame(101));
+  void old.push(privateFrame(102, { account_delta: delta }));
+  if (reason === "switch") act(() => useAuth.getState().setToken("someone-else"));
+  else {
+    if (reason === "reconnect") act(() => old.onclose({ code: 1006 }));
+    else act(() => {
+      for (let i = 0; i < 4; i++) void old.push(privateFrame(103 + i, { account_delta: delta }));
+      expect(old.close).toHaveBeenCalledOnce();
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+  }
+  expect(socket).not.toBe(old);
+  expect(socket.hello().encoding).toBe(reason === "overflow" ? undefined : "market-gzip");
+  await act(async () => {
+    finish(frame(101));
+    await pending;
+  });
+  expect(writes).not.toHaveBeenCalled();
+});
+
+it.each(["base64", "gzip", "nested", "mixed", "history", "binary", "hello"])(
+  "recovers via legacy text after malformed private %s", async reason => {
+    vi.useFakeTimers();
+    useAuth.getState().setToken("account");
+    mount();
+    const old = socket;
+    old.hello();
+    if (reason === "hello") act(() => old.onclose({ code: 4400 }));
+    else {
+      const market_gzip = reason === "base64" ? marketGzip(101) + " " : reason === "gzip" ? "YWJj" :
+        gzipSync(JSON.stringify({ market: quotes, account })).toString("base64");
+      const invalid = reason === "mixed" ? privateFrame(101, { account, account_delta: delta }) :
+        reason === "history" ? privateFrame(101, { account_delta: account }) :
+        reason === "binary" ? zipped(101) : JSON.stringify({ market_gzip, account });
+      await act(async () => old.push(invalid));
+      expect(old.close).toHaveBeenCalledOnce();
+    }
+    expect(client.getQueryData(["exchange", "portfolio"])).toBeUndefined();
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(socket.hello()).toEqual({ type: "subscribe", token: "account", delta: true });
+    await act(async () => socket.push(JSON.stringify({ market: quotes, account })));
+    expect(client.getQueryData(["exchange", "portfolio"])).toMatchObject({ sequence: 1 });
+  },
+);
 
 it("runs one decoder at a time and retains only the latest waiting public frame", async () => {
   mount();

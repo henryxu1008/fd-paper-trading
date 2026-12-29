@@ -35,7 +35,8 @@ async def _principal(request, session, reading):
 async def _command_session(state):
     session = state.db.session_factory()
     try:
-        session.info["standalone_trading"] = getattr(state, "replication", None) is None
+        bus = getattr(state, "replication", None)
+        session.info["stage_spot_owner"] = bus.stage_spot_owner if bus is not None else None
         yield session
     finally:
         # A committed session has already returned its connection. Avoid

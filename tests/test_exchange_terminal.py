@@ -1,6 +1,7 @@
 """OCO execution and venue-level stream isolation with disposable PostgreSQL."""
 
 import asyncio
+import base64
 import gzip
 import json
 from decimal import Decimal
@@ -194,7 +195,17 @@ async def test_stream_reuses_only_public_text_for_the_current_book(venue, monkey
     assert gzip.decompress(packed) == public[0].encode()
     assert await subscribe(encoding="other") == public[0]
     assert json.loads(private) == {"market": market, "account": one}
+    assert await subscribe(encoding="market-gzip") == public[0]
+    shared = base64.b64encode(packed).decode("ascii")
+    for headers, owner in ((auth, two), (v.auth, one)):
+        private = json.loads(await subscribe(headers, "market-gzip"))
+        assert private == {"market_gzip": shared, "account": owner}
+        delta = json.loads(frame.private_text(owner, delta=True, packed_market=True))
+        assert delta == {"market_gzip": shared, "account_delta": {k: v for k, v in owner.items() if k != "history"}}
     state.exchange_tape.revision = 2
+    updated = json.loads(await subscribe(v.auth, "market-gzip"))
+    assert updated["market_gzip"] != shared and updated["account"] == one
+    assert json.loads(gzip.decompress(base64.b64decode(updated["market_gzip"])))["market"]["revision"] == 2
     assert json.loads(gzip.decompress(await subscribe(encoding="gzip")))["market"]["revision"] == 2
     assert json.loads(await subscribe())["market"]["revision"] == 2
     other = await feed.market_snapshot(NOW, "ETHUSDT", "1m", 240)

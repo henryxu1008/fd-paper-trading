@@ -583,7 +583,7 @@ async def run(url, profile):
                                      postgres=IMAGE, pool_size=state.settings.db_pool_size,
                                      max_overflow=state.settings.db_max_overflow,
                                      placement_slots=state.workspace_limits.placements.total_tokens,
-                                     public_encoding="gzip", private_encoding="text")
+                                     public_encoding="gzip", private_encoding="market-gzip" if profile.private else None)
         return report
 
 

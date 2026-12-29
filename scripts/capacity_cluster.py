@@ -27,7 +27,7 @@ def _consumer(url, epoch, stop):
         finally:
             await db.engine.dispose()
 
-    venue_loop.run(run())
+    venue_loop.run_accounting_worker(run())
 
 
 @asynccontextmanager

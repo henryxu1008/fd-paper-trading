@@ -182,6 +182,8 @@ def main(argv=None):
         parser.error("Use the isolated loopback venue database")
     source = "public" if args.public_quotes else "local_synthetic"
     try:
+        if __name__ == "__main__" and args.operation == "worker" and not args.once:
+            return venue_loop.run_accounting_worker(_serve(url, source, args))
         return venue_loop.run(_serve(url, source, args))
     except KeyboardInterrupt:
         return 130

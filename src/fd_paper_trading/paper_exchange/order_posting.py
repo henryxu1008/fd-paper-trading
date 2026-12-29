@@ -5,7 +5,7 @@ fees, ledger facts or notification rules. Complex postings retain the
 ordinary unit of work.
 """
 from sqlalchemy import bindparam, inspect, select, true
-from sqlalchemy.orm.attributes import flag_dirty, set_committed_value
+from sqlalchemy.orm.attributes import set_committed_value
 
 from .models import Entry, Holding, Message, Trade, Wallet
 
@@ -71,6 +71,8 @@ def _values(row, fields):
 
 async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holding | None) -> None:
     """Use only in a fresh HTTP command session immediately before commit."""
+    if "stage_spot_owner" not in session.info:
+        return  # Only a dedicated command session may opt into Core posting.
     pending = session.new
     if entry not in pending or session.deleted or session.in_nested_transaction():
         return
@@ -126,7 +128,9 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holdi
     with session.no_autoflush:
         if await session.scalar(statement, params) != entry.sequence:
             raise RuntimeError("Spot posting did not record the expected receipt")
-    if session.info.get("standalone_trading") and all(
+    if (stage := session.info["stage_spot_owner"]) is not None:
+        stage(session.sync_session, wallet.user_id)
+    if all(
         row is wallet or (cancel and row is trade) or (notification is not None and row is holding)
         for row in session.dirty
     ):
@@ -135,11 +139,9 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holdi
         # never detach such a row before the remaining ORM flush.
         session.expunge_all()
         return
-    # The cluster observes dirty wallets in after_flush, but only
-    # broadcasts invalidation after the outer transaction commits.
+    # Only detach the posted rows. Leave other changes to the unit of work.
     for key in wallet_keys:
         set_committed_value(wallet, key, getattr(wallet, key))
-    flag_dirty(wallet)
     session.expunge(entry)
     if notification is not None:
         session.expunge(notification)

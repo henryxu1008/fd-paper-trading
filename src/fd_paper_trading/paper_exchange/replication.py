@@ -294,11 +294,20 @@ class Replication:
                 await asyncio.sleep(backoff)
                 backoff = min(3, backoff * 2)
 
+    def _transaction_owners(self, session):
+        tx = session.get_nested_transaction() or session.get_transaction()
+        return session.info.setdefault(self, {}).setdefault(tx, set())
+
+    def stage_spot_owner(self, session: Session, owner: UUID) -> None:
+        """A Core posting bypasses after_flush. Reuse the same commit and rollback hooks."""
+        if not self.writer or session.bind is not self.state.db.engine.sync_engine or not session.in_transaction():
+            raise RuntimeError("Spot posting outside the writer transaction")
+        self._transaction_owners(session).add(owner)
+
     def _flush(self, session, _context):
         if session.bind is not self.state.db.engine.sync_engine:
             return
-        tx = session.get_nested_transaction() or session.get_transaction()
-        owners = session.info.setdefault(self, {}).setdefault(tx, set())
+        owners = self._transaction_owners(session)
         for row in chain(session.new, session.dirty, session.deleted):
             if isinstance(row, (Entry, Message, Wallet)):
                 owners.add(row.user_id)

@@ -1,6 +1,7 @@
 """Use Uvicorn's optional uvloop on supported systems, stdlib proactor on Windows."""
 import asyncio
 import gc
+import os
 import sys
 
 try:
@@ -31,4 +32,20 @@ def run_server(coro):
             gc.set_threshold(*previous)
 
 
-__all__ = ["HTTP_IDLE_SECONDS", "run", "run_server"]
+def run_accounting_worker(coro):
+    """For a dedicated process only. Give interactive work CPU precedence.
+
+    Never change a parent, existing PostgreSQL process or configured nice
+    value. A restricted container can refuse this hint without preventing
+    the consumer from making progress.
+    """
+    if sys.platform == "linux":
+        try:
+            if os.getpriority(os.PRIO_PROCESS, 0) == 0:
+                os.setpriority(os.PRIO_PROCESS, 0, 5)
+        except OSError:
+            pass
+    return run_server(coro)
+
+
+__all__ = ["HTTP_IDLE_SECONDS", "run", "run_server", "run_accounting_worker"]

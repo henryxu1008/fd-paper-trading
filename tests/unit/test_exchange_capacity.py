@@ -1,4 +1,5 @@
 """Negative controls for the offline drill, independent of the Docker smoke test."""
+import base64
 import gzip
 from pathlib import Path
 from types import SimpleNamespace
@@ -265,8 +266,17 @@ def test_subscribe_validates_owner_delta_and_inflight_sql(capacity):
     sub = capacity.Subscription(owner)
     profile = {"user": {"id": str(owner.uid)}, "sequence": 1}
 
+    market = {"market": {"time": 2, "detail": {"candles": [{}] * 240}}}
+    field = base64.b64encode(gzip.compress(orjson.dumps(market))).decode("ascii")
+
     def frame(key, account):
-        return orjson.dumps({"market": {"time": 2}, key: account})
+        return orjson.dumps({"market_gzip": field, key: account})
+
+    with pytest.raises(RuntimeError, match="private frame"):
+        sub.tick(orjson.dumps(dict(market, account=profile)))
+    with pytest.raises(RuntimeError, match="public frame"):
+        bad = base64.b64encode(gzip.compress(orjson.dumps(dict(market, account=profile)))).decode("ascii")
+        sub.tick(orjson.dumps({"market_gzip": bad, "account": profile}))
 
     with pytest.raises(RuntimeError, match="delta"):
         sub.tick(frame("account_delta", profile))
@@ -438,6 +448,27 @@ def test_server_collection_policy_is_scoped_and_respects_overrides(monkeypatch, 
         venue_loop.run_server(None)
     assert thresholds[-1] == previous
     assert len(thresholds) == (1 if configured else 3)
+
+
+@pytest.mark.parametrize("platform,current,called", [
+    ("win32", 0, False), ("linux", 0, True), ("linux", 8, False), ("linux", -1, False),
+])
+def test_worker_priority_is_only_a_background_hint(monkeypatch, platform, current, called):
+    from fd_paper_trading import venue_loop
+
+    changes = []
+
+    def hint(*args):
+        changes.append(args)
+        raise PermissionError
+
+    monkeypatch.setattr(venue_loop, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(venue_loop, "os", SimpleNamespace(
+        getpriority=lambda *args: current, setpriority=hint, PRIO_PROCESS=1,
+    ))
+    monkeypatch.setattr(venue_loop, "run_server", lambda task: task)
+    assert venue_loop.run_accounting_worker("running") == "running"
+    assert changes == ([(1, 0, 5)] if called else [])
 
 
 def test_target_is_distinct_from_measured_capacity(capacity):
