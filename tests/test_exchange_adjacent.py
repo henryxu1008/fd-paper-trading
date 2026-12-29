@@ -17,27 +17,29 @@ def probe(monkeypatch):
     return exchange_adjacent
 
 
-async def test_adjacent_commands_replay_in_both_directions(venue, probe):
+@pytest.mark.parametrize("previous_quick", [False, True])
+async def test_adjacent_commands_replay_in_both_directions(venue, probe, previous_quick):
     v = venue
     v.clock.now = probe.TICK
     v.client.headers.update(v.auth)
     requests = [str(uuid4()) for _ in range(4)]
+    revisions = []
     for phase, entries, pending in probe.PHASES:
         await probe._orders(v.client, phase, requests)
-        if phase in ("upgrade", "reupgrade"):
-            await probe._check_mobile(v.client, phase, requests)
+        revisions.append(await probe._check_mobile(v.client, phase, requests, previous_quick=previous_quick))
         report = (await v.client.post(BASE + "/accounting/reconcile")).raise_for_status().json()
         assert report["ok"] and report["sequence"] == entries
         open_orders = (await v.client.get(BASE + "/order-center", params={"view": "open"})).raise_for_status().json()
         assert len(open_orders["items"]) == pending
     assert [row["status"] for row in open_orders["items"]] == ["PENDING"]
+    assert revisions == ([1, 2, 3, 3] if previous_quick else [0, 1, 0, 1])
     # A successful ledger replay alone cannot establish that user settings
     # survived a downgrade. Exercise the comparison on an altered revision.
     url = BASE + "/mobile/quick"
     settings = (await v.client.get(url)).raise_for_status().json()
     (await v.client.put(url, json=settings)).raise_for_status()
     with pytest.raises(RuntimeError, match="spot shortcuts"):
-        await probe._check_mobile(v.client, "reupgrade", requests)
+        await probe._check_mobile(v.client, "reupgrade", requests, previous_quick=previous_quick)
 
 
 def test_adjacent_rejects_changed_evidence_with_unchanged_counts(probe):
@@ -63,10 +65,10 @@ def test_adjacent_rejects_changed_evidence_with_unchanged_counts(probe):
 
 
 def test_adjacent_preserves_historical_pin_and_rejects_arbitrary_refs(probe, tmp_path):
-    from exchange_resilience import BASELINE
+    from exchange_resilience import ADJACENT, ADJACENT_SCHEMA, BASELINE
 
-    assert BASELINE != probe.ADJACENT
-    assert probe.ADJACENT_SCHEMA in migrate.REVISIONS and probe.ADJACENT_SCHEMA != migrate.BASE
+    assert BASELINE != ADJACENT
+    assert ADJACENT_SCHEMA in migrate.REVISIONS and ADJACENT_SCHEMA != migrate.BASE
     with pytest.raises(ValueError, match="pinned"):
         probe.unpack_previous(tmp_path, "HEAD")
 
@@ -85,6 +87,7 @@ async def test_measured_failover_fences_inflight_and_accepts_new_order(exchange_
 
 def test_adjacent_archived_schema_requires_one_head(probe, monkeypatch):
     import exchange_resilience as releases
+    from exchange_resilience import ADJACENT
 
     seen = []
 
@@ -93,8 +96,8 @@ def test_adjacent_archived_schema_requires_one_head(probe, monkeypatch):
         return b'BASE = "venue_51"\nHEAD = "venue_833_integrity"\n'
 
     monkeypatch.setattr(releases.subprocess, "check_output", read)
-    assert releases._previous_schema(probe.ADJACENT) == "venue_833_integrity"
-    assert seen == [["git", "show", probe.ADJACENT + ":src/fd_paper_trading/paper_exchange/venue_revisions.py"]]
+    assert releases._previous_schema(ADJACENT) == "venue_833_integrity"
+    assert seen == [["git", "show", ADJACENT + ":src/fd_paper_trading/paper_exchange/venue_revisions.py"]]
     monkeypatch.setattr(releases.subprocess, "check_output", lambda *a, **k: b'HEAD = "x"\nHEAD = "y"')
     with pytest.raises(releases.CheckoutError, match="unknown_previous_schema"):
-        releases._previous_schema(probe.ADJACENT)
+        releases._previous_schema(ADJACENT)

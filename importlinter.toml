@@ -180,6 +180,7 @@ type = "forbidden"
 source_modules = [
     "fd_paper_trading.paper_exchange.acceptance",
     "fd_paper_trading.paper_exchange.site_review",
+    "fd_paper_trading.paper_exchange.site_rollout",
     "fd_paper_trading.paper_exchange.site_capacity",
     "fd_paper_trading.paper_exchange.site_bundle",
     "fd_paper_trading.paper_exchange.recovery_proof",

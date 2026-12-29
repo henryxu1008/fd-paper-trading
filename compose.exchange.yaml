@@ -127,6 +127,7 @@ services:
     command: ["--metrics-port", "9124"]
     environment:
       EXCHANGE_SERVICE: observer
+      FD_EXCHANGE_PLAN_DIGEST: "${FD_EXCHANGE_PLAN_DIGEST:-}"
       FD_EXCHANGE_TARGET: "${FD_EXCHANGE_TARGET:-}"
       FD_EXCHANGE_RELEASE: "${FD_EXCHANGE_RELEASE:-}"
       EXCHANGE_QUOTE_SOURCE: "${EXCHANGE_QUOTE_SOURCE:-synthetic}"

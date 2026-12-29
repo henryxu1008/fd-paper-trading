@@ -5,37 +5,18 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from . import site_plan
 from .health_codes import ALERTS, LAG
+from .observation_windows import MAX_WINDOWS, Counter, Summary, Window, complete
 
 VERSION = "7.5"
 TTL = 30 * 86400
 MIN_DURATION = 86400
 MAX_GAP = 15
-Counter = Annotated[int, Field(ge=0, le=10**12)]
 Reference = Annotated[str, Field(min_length=1, max_length=256, pattern=r"\S")]
 MANUAL = frozenset({"failover", "orders", "funds", "shutdown", "device"})
 
 
 class Evidence(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore", hide_input_in_errors=True)
-
-
-class Summary(Evidence):
-    duration_seconds: Counter
-    samples: Counter
-    max_gap_seconds: Counter
-    errors: Counter
-    peak_depth: Counter
-    oldest_seconds: Counter
-    processed_checks: Counter
-    failed_checks: Counter
-    leader_changes: Counter
-    verified_samples: Counter
-    identity_changes: Counter
-    min_workers: Counter
-    max_workers: Counter
-    peak_due: Counter
-    peak_unqueued: Counter
-    max_overdue_seconds: Counter
 
 
 class Observation(Evidence):
@@ -51,12 +32,20 @@ class Observation(Evidence):
     requested_seconds: Counter
     interval_seconds: Counter
     summary: Summary
+    # Retain old observations for diagnosis, never for promotion.
+    windows: list[Window] = Field(default_factory=list, max_length=MAX_WINDOWS)
+    plan_digest: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
     alert_samples: dict[str, Counter]
     transitions: list[dict]
     omitted: Counter
 
 
 def soak(item, site):
+    """Formal acceptance always requires a full day on the target."""
+    return observation_result(item, site, minimum_seconds=MIN_DURATION)
+
+
+def observation_result(item, site, *, minimum_seconds):
     """Require the actual observation shape; the manual checkbox alone is insufficient."""
     try:
         record = Observation.model_validate(item.get("observation"))
@@ -79,8 +68,12 @@ def soak(item, site):
             or m.failed_checks > m.processed_checks):
         return None
     expected = site["plan"].get("workers") if isinstance(site.get("plan"), dict) else None
-    passed = (type(expected) is int and m.min_workers == m.max_workers == expected > 0
-              and record.ended == "duration" and record.requested_seconds >= MIN_DURATION
+    windows = [window.model_dump() for window in record.windows]
+    passed = (type(minimum_seconds) is int and minimum_seconds > 0
+              and bool(record.plan_digest) and record.plan_digest == site_plan.pin()
+              and complete(record.requested_seconds, record.interval_seconds, windows, m.model_dump())
+              and type(expected) is int and m.min_workers == m.max_workers == expected > 0
+              and record.ended == "duration" and record.requested_seconds >= minimum_seconds
               and m.duration_seconds >= record.requested_seconds and m.oldest_seconds <= LAG
               and max(m.max_gap_seconds, record.interval_seconds) <= MAX_GAP
               and m.max_overdue_seconds <= LAG and m.verified_samples == m.samples and not m.identity_changes

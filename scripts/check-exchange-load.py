@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from pydantic import ValidationError
 
+from exchange_batch import batch_id
 from exchange_release import CASES, FANOUT, ROUNDS, SAMPLES, Drill, GateError, evaluate, require
 from exchange_resilience import VENUE, CheckoutError, checkout_revision
 from fd_paper_trading.paper_exchange.feed import ExchangeFeed, _market_data
@@ -85,6 +86,7 @@ def release_report(path):
         release = report["release"] = checkout_revision()
         require(path.is_file() and path.stat().st_size <= 128 * 1024, "drill_unavailable")
         drill = Drill.model_validate(json.loads(path.read_bytes(), object_pairs_hook=_unique_fields))
+        require(drill.batch == batch_id(), "drill_batch_mismatch")
         drill.verify(release, int(time()))
         trials = asyncio.run(measure(SAMPLES))
         evaluated = evaluate(drill, trials, release, int(time()))

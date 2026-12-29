@@ -39,6 +39,25 @@ export function SiteChecks({ matrix }: { matrix: Acceptance }) {
     {matrix.decision && <div className="live-line"><b>{w("siteDecision")}</b>
       <span>{label(matrix.decision)}{matrix.reviewed_at ? " · " + siteTime(matrix.reviewed_at) + " UTC" : ""}</span>
     </div>}
+    {matrix.rollout && <div className="site-rollout">
+      <div className="live-line"><b>{w("rolloutTitle")}</b>
+        <strong className={matrix.rollout.state === "complete" ? "up" : "gold"}>
+          {liveLabel("rollout_" + matrix.rollout.state, t)}
+          {matrix.rollout.next_percent != null && " · " + matrix.rollout.next_percent + "%"}
+        </strong>
+      </div>
+      <p>{w("rolloutNote")}</p>
+      {matrix.rollout.stages.map(stage => <details key={stage.percent}>
+        <summary>{stage.percent}% · {siteTime(stage.at)} UTC</summary>
+        {!!stage.blockers.length && <p className="down">
+          {stage.blockers.map(k => liveLabel("rollout_" + k, t)).join(" / ")}
+        </p>}
+        <dl className="live-checks">
+          {(["measured_rps", "required_rps", "concurrency", "required_concurrency", "p95_ms", "limit_ms"] as const)
+            .map(key => <div key={key}><dt>{label(key)}</dt><dd>{stage[key] ?? "—"}</dd></div>)}
+        </dl>
+      </details>)}
+    </div>}
     {!!matrix.incidents?.length && <details>
       <summary>{w("siteIncidents")} · {matrix.incidents.length}</summary>
       {matrix.incidents.map((item, i) => <p key={i}>

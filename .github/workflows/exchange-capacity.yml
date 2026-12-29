@@ -3,6 +3,10 @@ name: Exchange capacity
 on:
   workflow_dispatch:
     inputs:
+      sustained_only:
+        description: Run only the 60-minute fixed-rate 10k-wallet profile
+        type: boolean
+        default: false
       distributed:
         description: Include 10k-wallet burst, endurance and 60-minute fixed-rate load
         type: boolean
@@ -15,11 +19,22 @@ permissions:
 
 jobs:
   exchange-soak:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.body, '[exchange-soak]') || contains(github.event.pull_request.body, '[exchange-scale]')
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.body, '[exchange-sustained]') ||
+      contains(github.event.pull_request.body, '[exchange-soak]') ||
+      contains(github.event.pull_request.body, '[exchange-scale]')
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON((inputs.distributed || contains(github.event.pull_request.body, '[exchange-scale]')) && '["soak","scale","endurance","sustained"]' || '["soak"]') }}
+        profile: >-
+          ${{ fromJSON(
+            (inputs.distributed || contains(github.event.pull_request.body, '[exchange-scale]'))
+              && '["soak","scale","endurance","sustained"]' ||
+            (contains(github.event.pull_request.body, '[exchange-soak]') && contains(github.event.pull_request.body, '[exchange-sustained]'))
+              && '["soak","sustained"]' ||
+            (inputs.sustained_only || contains(github.event.pull_request.body, '[exchange-sustained]'))
+              && '["sustained"]' || '["soak"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 100
     concurrency:

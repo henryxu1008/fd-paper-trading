@@ -5,9 +5,10 @@ from statistics import median
 import tomllib
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt, create_model
 
-from exchange_resilience import BASELINE, VENUE, release_pins, roundtrips
+from exchange_adjacent import quick_revisions
+from exchange_resilience import BASELINE, VENUE, historical, release_pins, roundtrips
 from fd_paper_trading.paper_exchange.migrate import HEAD
 
 BUDGETS = Path(__file__).with_name("exchange-budgets.toml")
@@ -95,6 +96,8 @@ class Adjacent(Record):
     previous: str
     previous_schema: str
     current_schema: str
+    source_revisions: list[str]
+    quick_revisions: list[NonNegativeInt]
     seed_ms: PositiveInt
     upgrade_ms: PositiveInt
     rollback_ms: PositiveInt
@@ -104,25 +107,25 @@ class Adjacent(Record):
     disposition: Literal["verified"]
 
 
-class Drill(Record):
+# Keep the original flat report shape. The same manifest used for fetch
+# and replay defines the mandatory historical fields, even before git fetch.
+_Compatibility = create_model(
+    "_Compatibility", __base__=Record, **{name: (Adjacent, ...) for name in historical()}
+)
+
+
+class Drill(_Compatibility):
     version: Literal["6.0"]
     scope: Literal["offline"]
     source: str
     release: str
+    batch: str | None = None
     at: PositiveInt
     peak: Peak
     failover: Failover
     restore: Restore
     rollback: Rollback
     adjacent: Adjacent
-    pre_integrity: Adjacent
-    pre_appeals: Adjacent
-    pre_workspace: Adjacent
-    pre_matching: Adjacent
-    pre_replicas: Adjacent
-    pre_feed: Adjacent
-    review_base: Adjacent
-    historical: Adjacent
 
     def verify(self, release, now):
         require(release not in release_pins(), "candidate_matches_previous_release")
@@ -146,6 +149,8 @@ class Drill(Record):
         for name, (pin, schema) in roundtrips().items():
             result = getattr(self, name)
             require((result.previous, result.previous_schema, result.current_schema) == (pin, schema, HEAD)
+                    and result.source_revisions == [pin, release, pin, release]
+                    and result.quick_revisions == quick_revisions(schema)
                     and (result.ledger_checks, result.entries) == (4, 5), name + "_ledger")
 
 

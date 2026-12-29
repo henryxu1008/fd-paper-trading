@@ -69,7 +69,7 @@ def measurements(capacity):
 
     return dict(
         active=4, duration_seconds=6,
-        http=dict(deferred_batches=1, parallel_batches=0, retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
+        http=dict(requests=36, deferred_batches=1, parallel_batches=0, retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
                   phases={name: stage(8) for name in capacity.ORDER_PHASES},
                   followup={k: stage(4 if k.startswith("cancel.") else 8) for k in capacity.FOLLOWUP_PHASES},
                   round_peaks=[4, 4], server_place=dict(count=8, p50_ms=80, p95_ms=400, p99_ms=900),
@@ -99,6 +99,7 @@ def measurements(capacity):
     ("http.latency.lookup.p50_ms", 501), ("http.latency.replay.p99_ms", float("inf")),
     ("http.latency.cancel.count", 3), ("http.latency.replay.count", 7), ("http.latency.place.count", 8.0),
     ("market.subscriptions", 7), ("market.min_frames", 1), ("market.min_updates", 0), ("market.max_stall_ms", 15000),
+    ("http.requests", 35), ("http.requests", 36.0), ("http.errors", False), ("ledger.duplicates", False),
     ("ledger.wallets", 7), ("ledger.command_effects", 13), ("ledger.duplicates", 1),
     ("ledger.differences", 1), ("sql.statements", 225), ("sql.statements", 0),
 ])
@@ -256,7 +257,7 @@ def soak_measurements(capacity, measurements):
     measurements["market"].update(subscriptions=500, min_frames=1700, min_updates=850)
     measurements["ledger"].update(wallets=1000, command_effects=9000)
     http = measurements["http"]
-    http.update(retry_batches=600, confirmed_retries=6000, peak_clients=100, peak_server_order_requests=100)
+    http.update(requests=27000, retry_batches=600, confirmed_retries=6000, peak_clients=100, peak_server_order_requests=100)
     http["round_peaks"] = [100] * p.rounds
     http["server_place"]["count"] = 6000
     for stage in http["phases"].values():
@@ -407,6 +408,21 @@ def test_idle_process_cannot_be_counted_as_a_consumer(capacity):
         capacity.validate_cluster(p, dict(cluster=c))
     c["active_lanes"] = 12
     capacity.validate_cluster(p, dict(cluster=c))
+
+
+def test_worker_lifetime_notifies_all_lanes_and_only_that_workers_lanes(capacity):
+    import multiprocessing
+    from capacity_cluster import LANES, _ParentClosed
+
+    ctx = multiprocessing.get_context("spawn")
+    first, owner = ctx.Pipe(duplex=False)
+    second, other = ctx.Pipe(duplex=False)
+    with first, owner, second, other:
+        signal = _ParentClosed(first)
+        assert not signal.is_set()
+        owner.close()
+        assert all(signal.is_set() for _ in range(LANES))
+        assert not _ParentClosed(second).is_set()
 
 
 def test_online_count_excludes_duplicate_and_unauthenticated_users(capacity):
@@ -690,3 +706,123 @@ async def test_fixed_rate_never_silently_waits_for_a_slow_client(capacity):
     assert report["started"] == report["completed"] == 2 and report["dropped"] == 2
     with pytest.raises(RuntimeError):
         capacity.validate_arrival(profile, report)
+
+
+@pytest.fixture
+def rate_stage(measurements, capacity, monkeypatch):
+    from copy import deepcopy
+
+    def trial(p, _revision):
+        stage = deepcopy(measurements)
+        count = p.active * p.rounds
+        seconds = p.period_seconds * p.rounds
+        stage.update(active=p.active, duration_seconds=seconds, process_cpu_seconds=2, late_rounds=0)
+        stage["environment"] = dict(system="test", event_loop="asyncio", python="3.12", cpu=dict(logical=4),
+                                    pool_size=30, max_overflow=0, placement_slots=24, postgres=capacity.IMAGE)
+        stage["resources"] = dict(samples=seconds, max_delay_ms=3, max_connections=100, pg_clients=30,
+                                  lock_waiters=0, queued_checks=2, unverified_wallets=5)
+        stage["arrivals"] = dict(
+            scheduled=count, started=count, completed=count, dropped=0, rejected=0, timeouts=0, failed=0,
+            launch_delay=dict(count=count, p50_ms=1, p95_ms=5, p99_ms=20),
+            scheduled_to_complete=dict(count=count, p50_ms=500, p95_ms=1500, p99_ms=3000),
+            driver_cpu_seconds=1, per_window=[p.active] * p.rounds, peak_outstanding=4,
+            target_per_second=p.active / p.period_seconds, pending_at_end=1, drain_ms=50)
+        stage["market"].update(subscriptions=p.streams, min_frames=seconds, min_updates=seconds // 2,
+                               private_pending_at_end=1, private_drain_ms=200)
+        stage["ledger"].update(wallets=p.enrolled, command_effects=count * 3 // 2)
+        stage["cluster"] = dict(readers=p.replicas, restart_ms=3000, notifications_min=2, reconnects=0,
+                                consumers=p.consumers, checked=p.enrolled, active_lanes=4, observed_hours=1,
+                                equity_points=p.private, online=p.online, receipt_reads=count,
+                                passive_reads=(p.online - p.private) * p.rounds)
+        jobs = ["settlement", "accounting", "queue_retention", "webhooks", "supervision"]
+        health = {n: dict(runs=3, failures=0, max_duration_ms=5, max_start_gap_ms=2001, overruns=0) for n in jobs}
+        stage["mixed"] = dict(skipped_runs=dict.fromkeys(jobs, 0), cycle_health=health, private_streams=p.private,
+                              owners=p.private, deltas=p.private, private_frames=400, scheduler=True, retention_runs=3,
+                              job_failures=0, accounting_runs=3, verified_at_stop=p.enrolled, reconciled=p.enrolled,
+                              drain_ms=500, failures=0, seeded_unread=10000)
+        http = stage["http"]
+        http.update(retry_batches=count, confirmed_retries=count, round_peaks=[], requests=count * 9 // 2)
+        http["server_place"]["count"] = count
+        for group in ("latency", "phases", "followup"):
+            for name, value in http[group].items():
+                value["count"] = count // 2 if name.startswith("cancel") else count
+        sql = stage["sql"]
+        sql.update(statements=count * 18, peak_connections=12, wallet_lock_queries={"count": count})
+        for name, row in sql["per_request"].items():
+            n = http["latency"][name]["count"]
+            row.update(count=n, total=n * 4)
+        return stage
+
+    monkeypatch.setattr(capacity, "_trial", trial)
+    monkeypatch.setattr(capacity, "batch_id", lambda: "ci-15-1")
+    return trial
+
+
+def test_independent_rates_revalidate_each_workflow_and_failed_stages(capacity, rate_stage, tmp_path, monkeypatch):
+    output = tmp_path / "report.json"
+    revision = "d" * 40
+    gate = capacity.run_ladder(revision, output)
+    payload = orjson.loads(output.read_bytes())
+    assert gate == capacity.verify_ladder(payload, revision)
+    assert gate["highest_verified_rps"] == 8
+    assert gate["scheduled"] == gate["completed"] == 336
+    assert gate["wallets_checked"] == 240 and gate["command_effects"] == 504
+    assert [s["arrivals"]["target_per_second"] for s in payload["stages"]] == [2, 4, 8]
+    for key, value in (("revision", "a" * 40), ("batch", "ci-15-2"), ("scope", "target"),
+                       ("status", "held"), ("source", "public"), ("profile", "arrival"),
+                       ("stages", payload["stages"][:-1]), ("stages", payload["stages"][::-1]),
+                       ("acceptance", dict(gate, highest_verified_rps=20))):
+        with pytest.raises(RuntimeError):
+            capacity.verify_ladder({**payload, key: value}, revision)
+
+    def interrupted(p, rev):
+        if p == capacity.LADDER[1]:
+            raise RuntimeError("driver unavailable")
+        return rate_stage(p, rev)
+
+    monkeypatch.setattr(capacity, "_trial", interrupted)
+    with pytest.raises(RuntimeError, match="driver unavailable"):
+        capacity.run_ladder(revision, output)
+    partial = orjson.loads(output.read_bytes())
+    assert partial["status"] == "failed" and len(partial["stages"]) == 1
+    assert "acceptance" not in partial
+
+
+@pytest.mark.parametrize("field", [
+    "resources.samples", "resources.max_delay_ms", "resources.lock_waiters", "resources.pg_clients",
+    "arrivals.completed", "arrivals.dropped", "arrivals.scheduled_to_complete.p95_ms",
+    "http.peak_server_order_requests", "http.server_place.count", "mixed.reconciled", "ledger.differences",
+    "cluster.receipt_reads", "environment.pool_size", "process_cpu_seconds", "sql.peak_connections",
+    "batch", "revision", "market.private_drain_ms", "market.private_pending_at_end",
+])
+def test_rejects_inconsistent_rate_evidence(field, capacity, rate_stage, tmp_path):
+    output = tmp_path / "report.json"
+    capacity.run_ladder("d" * 40, output)
+    payload = orjson.loads(output.read_bytes())
+    row = payload["stages"][1]
+    *keys, name = field.split(".")
+    for k in keys:
+        row = row[k]
+    row[name] = 2000 if name == "p95_ms" else -1
+    with pytest.raises(RuntimeError):
+        capacity.verify_ladder(payload, "d" * 40)
+
+
+def test_ladder_never_skips_a_held_lower_rate(capacity, rate_stage, tmp_path, monkeypatch):
+    def slow(p, rev):
+        stage = rate_stage(p, rev)
+        if p == capacity.LADDER[1]:
+            stage["arrivals"]["scheduled_to_complete"]["p99_ms"] = 3001
+        return stage
+
+    monkeypatch.setattr(capacity, "_trial", slow)
+    output = tmp_path / "report.json"
+    gate = capacity.run_ladder("d" * 40, output)
+    assert not gate["passed"] and gate["highest_verified_rps"] == 2
+    assert gate["failures"] == ["4rps.p99_ms"]
+    report = orjson.loads(output.read_bytes())
+    assert report["status"] == "held"
+    report["status"] = "passed"
+    report["acceptance"]["passed"] = True
+    with pytest.raises(RuntimeError):
+        capacity.verify_ladder(report, "d" * 40)

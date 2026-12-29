@@ -58,6 +58,7 @@ def test_server_overlap_bucket_rank_idle_time_and_long_tail(sample):
                 required_concurrency=2, errors=0, duration_ms=30000, required_rps=1, limit_ms=25,
                 reference="fixture", disposition="passed", passed=True)
     assert window.status()["p95_ms"] == 20 and sum(proof["counts"]) == 30
+    assert proof["arrivals_by_third"] == [30, 0, 0]
     result = acceptance._check("peak", item, item["at"], DEPLOYMENT)
     assert result["status"] == "passed" and result["measures"]["measured_rps"] == 1
     for changes in (dict(seconds=1), dict(duration_ms=1000), dict(deployment="elsewhere"),
@@ -68,6 +69,20 @@ def test_server_overlap_bucket_rank_idle_time_and_long_tail(sample):
     with window.request() as late:
         assert late is None
     assert window.observation() == proof
+
+
+def test_arrivals_are_counted_at_admission_across_boundaries_and_the_final_drain(sample):
+    window, clock = sample
+    for instant in (0, 9.99, 10, 20, 29.99):
+        clock.elapsed = instant
+        with window.request() as receipt:
+            clock.elapsed += .02
+            receipt.update(sent=True, replayed=False)
+    with window.request() as late:
+        assert late is None
+    proof = window.observation()
+    assert proof["arrivals_by_third"] == [2, 1, 2] and proof["duration_ms"] > 30000
+    assert site_capacity.measurement(dict(proof, arrivals_by_third=[2, 1, 1]), DEPLOYMENT, proof["at"]) is None
 
 
 def test_window_waits_for_responses_and_counts_failures_before_finishing(sample):

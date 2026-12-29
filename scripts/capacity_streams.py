@@ -104,7 +104,28 @@ def market_stats(subscriptions, end):
 async def _command(pipe, name):
     while not pipe.poll():
         await asyncio.sleep(.01)
-    require(pipe.recv() == name, "unexpected driver command")
+    command, values = pipe.recv()
+    require(command == name, "unexpected driver command")
+    return values
+
+
+async def _snapshot(assignments, subscriptions, targets):
+    # Freeze frame coverage, gaps and deltas before waiting for any final
+    # notification. An idle tail cannot repair a missing in-window update.
+    end = perf_counter()
+    market = market_stats(subscriptions, end)
+    watched = {i: sub for (i, _), sub in zip(assignments, subscriptions, strict=True) if sub.owner}
+    private = [(i, dict(sequence=s.sequence, deltas=s.deltas, frames=s.frames, updates=s.updates,
+                        last_tick=s.last_tick, updated=s.updated, max_gap=s.max_gap, max_stall=s.max_stall))
+               for i, s in watched.items()]
+    if targets is not None:
+        market["private_pending_at_end"] = sum(s.sequence != targets[i] for i, s in watched.items())
+        while any(s.sequence < targets[i] for i, s in watched.items()) and perf_counter() - end < 5:
+            await asyncio.sleep(.02)
+        market["private_drain_ms"] = round((perf_counter() - end) * 1000, 2)
+        for i, row in private:
+            row["sequence"] = watched[i].sequence
+    return market, private
 
 
 async def _run(pipe, ports, assignments):
@@ -130,12 +151,9 @@ async def _run(pipe, ports, assignments):
                 sub.deltas = 0
             started.set()
             pipe.send("started")
-            await _command(pipe, "finish")
-            market = market_stats(subscriptions, perf_counter())
+            targets = await _command(pipe, "finish")
             # Send only counters and indices. Never return tokens or accounts.
-            private = [(i, dict(sequence=s.sequence, deltas=s.deltas, frames=s.frames, updates=s.updates,
-                                last_tick=s.last_tick, updated=s.updated, max_gap=s.max_gap, max_stall=s.max_stall))
-                       for (i, _), s in zip(assignments, subscriptions, strict=True) if s.owner]
+            market, private = await _snapshot(assignments, subscriptions, targets)
             for task in running:
                 task.cancel()
             await asyncio.to_thread(pipe.send, (market, private))
@@ -160,18 +178,22 @@ class _Driver:
         self.owners = owners
         self.finishing = False
 
-    async def _round(self, command):
+    async def _round(self, command, values=None):
         async with asyncio.timeout(30):
-            await asyncio.gather(*(asyncio.to_thread(p.send, command) for p in self.pipes))
+            await asyncio.gather(*(asyncio.to_thread(p.send, (command, values)) for p in self.pipes))
             return await asyncio.gather(*(_response(p) for p in self.pipes))
 
     async def begin(self):
         require(all(x == "started" for x in await self._round("begin")), "incomplete stream start")
 
-    async def finish(self):
+    async def finish(self, *, settle=False):
         self.finishing = True
-        reports = await self._round("finish")
+        targets = [len(owner.effects) + 1 for owner in self.owners] if settle else None
+        reports = await self._round("finish", targets)
         market, private = _combine(reports, self.owners)
+        if settle:
+            market["private_pending_at_end"] = sum(m["private_pending_at_end"] for m, _ in reports)
+            market["private_drain_ms"] = max(m["private_drain_ms"] for m, _ in reports)
         return market, private
 
     async def watch(self, jobs):

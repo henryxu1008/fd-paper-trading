@@ -16,34 +16,54 @@ from exchange_resilience import TICK, VENUE
 LANES = 4
 
 
-def _consumer(url, epoch, stop):
+class _ParentClosed:
+    """Level-triggered stop for every lane, including when the harness exits abruptly."""
+
+    def __init__(self, pipe):
+        self.pipe = pipe
+
+    def is_set(self):
+        try:
+            return self.pipe.poll()  # EOF is readable on Unix.
+        except BrokenPipeError:
+            return True  # Windows PeekNamedPipe on EOF.
+
+
+def _consumer(url, epoch, lifetime):
     from fd_paper_trading.paper_exchange.ops_cli import worker
     from fd_paper_trading.persistence.base import create_database
 
     async def run():
         db = create_database(url, pool_size=LANES + 1, max_overflow=0)
         try:
-            await worker(db, VENUE, lanes=LANES, stop=stop, clock=lambda: TICK + int(perf_counter() - epoch))
+            await worker(db, VENUE, lanes=LANES, stop=_ParentClosed(lifetime),
+                         clock=lambda: TICK + int(perf_counter() - epoch))
         finally:
             await db.engine.dispose()
 
-    venue_loop.run_accounting_worker(run())
+    with lifetime:
+        venue_loop.run_accounting_worker(run())
 
 
 @asynccontextmanager
 async def consumers_pool(state, count, epoch):
     ctx = multiprocessing.get_context("spawn")
-    stop = ctx.Event()
     url = state.db.engine.url.render_as_string(hide_password=False)
-    jobs = []
+    jobs, lifetimes = [], []
     try:
         for _ in range(count):
-            proc = ctx.Process(target=_consumer, args=(url, epoch, stop), daemon=True)
-            proc.start()
+            # Private, one-way lifetime pipes avoid cross-process semaphore
+            # acquisition on every poll of every PgQueuer lane.
+            child, parent = ctx.Pipe(duplex=False)
+            lifetimes.append(parent)
+            with child:
+                proc = ctx.Process(target=_consumer, args=(url, epoch, child), daemon=True)
+                proc.start()
             jobs.append(proc)
         yield jobs
     finally:
-        stop.set()
+        for parent in lifetimes:
+            parent.close()
         await asyncio.gather(*(asyncio.to_thread(p.join, 15) for p in jobs))
         for p in jobs:
             if p.is_alive():

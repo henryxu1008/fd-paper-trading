@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import UUID
 from time import time
 
-from . import recovery_proof, site_capacity, site_review
+from . import recovery_proof, site_capacity, site_review, site_rollout
 from .site_review import TTL, VERSION
 
 MAX_BYTES = 128 * 1024
@@ -181,7 +181,8 @@ def matrix(data, source, now=None):
     checks = [_check(key, records.get(key), now, site) for key in CHECKS]
     emulator = _check("device", site.get("emulator"), now, site, platform="emulator")
     review = site_review.review(site, checks, now)
-    return dict(version=VERSION, scope=scope, checks=checks, emulator=emulator, **review)
+    rollout = site_rollout.progress(data.get("rollout", []), site, review, now)
+    return dict(version=VERSION, scope=scope, checks=checks, emulator=emulator, rollout=rollout, **review)
 
 
 async def current(source, now):

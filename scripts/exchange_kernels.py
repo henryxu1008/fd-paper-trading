@@ -67,6 +67,8 @@ def measure(workload, samples):
 
 
 def main():
+    from exchange_batch import batch_id
+    from exchange_resilience import VENUE, checkout_revision
     from risk_kernel import workloads as risk_workloads
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -75,11 +77,16 @@ def main():
     args = parser.parse_args()
     if args.samples < 20 or not __debug__:
         parser.error("Use at least 20 samples and enable Python assertions")
+    batch = batch_id()
+    revision = checkout_revision() if batch else None
     workloads = {**matching_workloads(), **risk_workloads()}
     report = {
+        "batch": batch, "revision": revision, "scope": "offline", "source": VENUE,
         "platform": platform.system(), "python": platform.python_version(), "samples": args.samples,
         "workloads": {name: measure(fn, args.samples) for name, fn in workloads.items()},
     }
+    if revision and checkout_revision() != revision:
+        parser.error("Checkout changed while measuring")
     encoded = json.dumps(report, indent=2, sort_keys=True)
     if args.report:
         args.report.write_text(encoded + "\n", encoding="utf-8")

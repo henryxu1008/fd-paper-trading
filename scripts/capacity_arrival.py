@@ -128,6 +128,9 @@ async def load_process(profile, people, ports, epoch):
 
 def validate_arrival(profile, sample):
     count = profile.active * profile.rounds
+    counts = ("started", "completed", "scheduled", "rejected", "timeouts", "failed", "dropped",
+              "pending_at_end", "peak_outstanding")
+    require(all(type(sample.get(k)) is int for k in counts), "non-integer fixed-rate counts")
     require(sample["scheduled"] == sample["started"] == sample["completed"] == count and
             all(sample[key] == 0 for key in ("rejected", "timeouts", "failed", "dropped")),
             "incomplete fixed-rate orders")

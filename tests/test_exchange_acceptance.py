@@ -1,5 +1,6 @@
 """Manual evidence is scoped, redacted and independent of trading authorization."""
 import json
+from bisect import bisect_right
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,33 @@ from test_exchange_recovery_probe import attach_proofs
 from test_exchange_venue_execution import PATH, account, configure, desk, venue
 
 NOW = 1800000000
+
+
+def observation(duration, at, *, interval=5, workers=1):
+    """Independent fixture for on-time hourly samples, including both endpoints."""
+    windows = []
+    readings = [*range(0, duration, interval), duration]
+    offset = 0
+    for start in range(0, duration, 3600):
+        end = min(start + 3600, duration)
+        boundary = bisect_right(readings, end, offset)
+        times = readings[offset:boundary]
+        offset = boundary
+        count = len(times)
+        windows.append(dict(start_seconds=start, end_seconds=end, scheduled=count,
+                            first_ms=times[0] * 1000, last_ms=times[-1] * 1000, max_lag_ms=0,
+                            samples=count, max_gap_seconds=interval, errors=0, peak_depth=1,
+                            oldest_seconds=1, processed_checks=50, failed_checks=0, leader_changes=0,
+                            verified_samples=count, min_workers=workers, max_workers=workers,
+                            identity_changes=0, peak_due=2, peak_unqueued=1, max_overdue_seconds=1))
+    summary = dict(duration_seconds=duration, samples=len(readings), max_gap_seconds=interval,
+                   errors=0, peak_depth=1, oldest_seconds=1, processed_checks=50 * len(windows),
+                   failed_checks=0, leader_changes=0, verified_samples=len(readings),
+                   min_workers=workers, max_workers=workers, identity_changes=0, peak_due=2,
+                   peak_unqueued=1, max_overdue_seconds=1)
+    return dict(started_at=at - duration, at=at, ended="duration", interval_seconds=interval,
+                requested_seconds=duration, summary=summary, windows=windows,
+                alert_samples=dict.fromkeys(ALERTS, 0), transitions=[], omitted=0)
 
 
 @pytest.fixture
@@ -49,11 +77,7 @@ def evidence(monkeypatch, tmp_path, frozen_clock):
                             model="private-model", android="private-os", webview="private-engine")
     checks["soak"]["observation"] = dict(
         target=target, source="public", release=release, scope="observation", version="7.5", workspace_id=workspace_id,
-        started_at=NOW - 86402, at=NOW - 2, ended="duration", interval_seconds=5, requested_seconds=86400,
-        summary=dict(duration_seconds=86400, samples=17281, max_gap_seconds=6, errors=0, peak_depth=1,
-                     oldest_seconds=1, processed_checks=2000, failed_checks=0, leader_changes=0,
-                     verified_samples=17281, min_workers=1, max_workers=1, identity_changes=0, peak_due=2, peak_unqueued=1, max_overdue_seconds=1),
-        alert_samples=dict.fromkeys(ALERTS, 0), transitions=[], omitted=0,
+        **observation(86400, NOW - 2),
     )
     for key, item in records["checks"].items():
         item.update(passed=True, at=NOW - 1, reference="private-file-" + key, extra="private-entry")
@@ -67,6 +91,7 @@ def evidence(monkeypatch, tmp_path, frozen_clock):
     records["plan"].update(approved_at=NOW - 86405, reference="private-plan", previous_release="8" * 40,
                            peak_seconds=30)
     monkeypatch.setenv("FD_EXCHANGE_PLAN_DIGEST", site_plan.plan_digest(records))
+    checks["soak"]["observation"]["plan_digest"] = site_plan.pin()
     checks["peak"]["observation"]["deployment"] = site_capacity.binding(records)
     records["review"]["evidence_digest"] = site_plan.review_digest(records)
     path = tmp_path / "evidence.json"
@@ -253,7 +278,7 @@ def test_budget_edit_invalidates_the_existing_review_and_requires_new_sample(
     site["review"]["evidence_digest"] = site_plan.review_digest(site)
     assert acceptance.matrix(evidence, "public")["blockers"] == ["plan"]
     monkeypatch.setenv("FD_EXCHANGE_PLAN_DIGEST", site_plan.plan_digest(site))
-    assert "peak" in acceptance.matrix(evidence, "public")["blockers"]
+    assert {"peak", "soak"} <= set(acceptance.matrix(evidence, "public")["blockers"])
 
 
 @pytest.mark.parametrize(("field", "value"), [
@@ -266,6 +291,7 @@ def test_even_a_matching_plan_pin_requires_prior_approval_duration_and_old_build
     site["plan"][field] = value
     monkeypatch.setenv("FD_EXCHANGE_PLAN_DIGEST", site_plan.plan_digest(site))
     site["checks"]["peak"]["observation"]["deployment"] = site_capacity.binding(site)
+    site["checks"]["soak"]["observation"]["plan_digest"] = site_plan.pin()
     site["review"]["evidence_digest"] = site_plan.review_digest(site)
     assert acceptance.matrix(evidence, "public")["blockers"] == ["plan"]
 
@@ -385,8 +411,62 @@ def test_observation_requires_continuous_planned_worker_count(evidence):
     assert site_plan.plan_digest(site) != pin
     assert not site_review.soak(check, site)[0]
     summary.update(min_workers=2, max_workers=2)
+    assert not site_review.soak(check, site)[0]
+    for window in check["observation"]["windows"]:
+        window.update(min_workers=2, max_workers=2)
     assert site_review.soak(check, site)[0]
     summary["min_workers"] = 1
     assert not site_review.soak(check, site)[0]
     del summary["min_workers"]
     assert site_review.soak(check, site) is None
+
+
+def test_short_phase_observation_cannot_substitute_for_a_day(evidence):
+    site = evidence["acceptance"]
+    row = site["checks"]["soak"]
+    row["observation"].update(observation(63, row["at"] - 1))
+    assert site_review.observation_result(row, site, minimum_seconds=60)[0]
+    assert not site_review.observation_result(row, site, minimum_seconds=64)[0]
+    assert not site_review.soak(row, site)[0]
+
+
+def test_even_a_nominally_healthy_day_must_account_for_every_scheduled_poll(evidence):
+    site = evidence["acceptance"]
+    row = site["checks"]["soak"]
+    proof = row["observation"]
+    # A 5s schedule sampled every 15s fits the old daily gap and count checks.
+    for i, window in enumerate(proof["windows"]):
+        n = 240 + int(i == 0)
+        window.update(samples=n, verified_samples=n, scheduled=n, max_gap_seconds=15,
+                      first_ms=i * 3600000 + (15000 if i else 0))
+    proof["summary"].update(samples=5761, verified_samples=5761, max_gap_seconds=15)
+    site["review"]["evidence_digest"] = site_plan.review_digest(site)
+    assert "soak" in acceptance.matrix(evidence, "public")["blockers"]
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("first_ms", 7200000), ("last_ms", 10799000), ("max_lag_ms", 5000),
+    ("max_gap_seconds", 16), ("max_gap_seconds", 4), ("start_seconds", 1),
+    ("end_seconds", 2), ("scheduled", 1), ("samples", 1), ("min_workers", 0),
+    ("max_workers", 2), ("verified_samples", 12), ("processed_checks", 52),
+    ("peak_depth", 100), ("leader_changes", 1), ("identity_changes", 1),
+    ("errors", True), ("failed_checks", 1), ("peak_unqueued", 3),
+])
+def test_window_evidence_cannot_be_replaced_by_a_better_summary(evidence, field, value):
+    site = evidence["acceptance"]
+    site["checks"]["soak"]["observation"]["windows"][2][field] = value
+    site["review"]["evidence_digest"] = site_plan.review_digest(site)
+    assert "soak" in acceptance.matrix(evidence, "public")["blockers"]
+
+
+def test_all_windows_in_order_and_original_plan_are_mandatory(evidence):
+    site = evidence["acceptance"]
+    row = site["checks"]["soak"]
+    proof = row["observation"]
+    windows = proof.pop("windows")
+    assert not site_review.soak(row, site)[0]
+    proof["windows"] = windows[::-1]
+    assert not site_review.soak(row, site)[0]
+    proof["windows"] = windows
+    del proof["plan_digest"]
+    assert not site_review.soak(row, site)[0]

@@ -4,6 +4,61 @@
 
 这组测试衡量本机单进程交易服务和多进程部署在推送合成行情时，能否正确处理多账户订单、查单和撤单。交易所联调继续暂停。现场容量、真实网络、交易所回报和故障切换分别验收。
 
+## V8.5 可复核的离线容量基线
+
+[现场采样与分阶段放量](./site-release.md)和[离线回退](./release-workbench.md)分别取证。V8.5 复用 aiohttp、Uvicorn、PostgreSQL 17.2、SQLAlchemy、PgQueuer 和 Prometheus。交易所联调暂停。工作流只使用回环网络、临时账户和独立合成行情数据库。
+
+### 同批次短测
+
+常规 CI 在原有发布演练、四项内核基准、`smoke`、`mixed`、`cluster`、`arrival` 之外，再执行 `ladder`。每档重建一个独立实例，80 户、60 在线、18 条公开连接、12 条认证私有连接、2 个读进程、1 个外置对账进程，均使用 4 个 6 秒窗口。下表给出计划值。
+
+| 每秒首单 | 首单总数 | 下单、重试、查单、隔笔撤单与资产读取 | 预期账务变动 |
+| ---: | ---: | ---: | ---: |
+| 2 | 48 | 216 | 72 |
+| 4 | 96 | 432 | 144 |
+| 8 | 192 | 864 | 288 |
+
+保留定速场景的发起精度、交易与核账门槛，额外检查从计划时刻到整个流程结束的 P95 ≤ 1,500 毫秒、P99 ≤ 3,000 毫秒，即单个账户轮转周期的四分之一和二分之一。每秒通过 PostgreSQL 系统视图及现有对账表采样客户端连接、锁等待、排队任务和未核验钱包数量。单档应有 24 个样本，单次延后须小于 500 毫秒。记录请求结束时的对账进度与最终排空时间，不计入额外发单。阶梯短测在停止接收新请求后冻结推送帧数、增量及停顿，记录仍未追平的私有连接。原连接须在 5 秒内追平最终账本序号，断线、超时或序号不符均失败。
+
+`exchange-qualification.json` 重新计算每份报告的版本、批次、负载配置、实测预算、核账和分档结论。任何一档缺失或失败均阻止通过。报告的 `sizing` 给出各档流程延迟和数据库压力。以从低到高连续通过的最高实测档作为复测起点。不得把配置上限减去单次观测峰值直接视为可售容量。出现锁等待、积压或延迟突增时，先在同机复测相邻档并核对数据库 CPU、连接池和排空速度，再决定增加读进程、对账进程或降低输入速率。保持单一写入者。
+
+#### V8.4 参照
+
+取自 [V8.4 主线 2262ff0 的离线原件](https://github.com/henryxu1008/fd-paper-trading/actions/runs/52520270732)，Linux、4 个可见逻辑 CPU、Python 3.12.16、uvloop。下表单位为毫秒，`delta_ms` 为本次减参照。硬件与后台负载可能不同，单次差值仅用于定位复测项。既有首单门槛、定速校验和恢复预算仍独立生效。
+
+| 4 首单/秒的 arrival | 首单 P50 | 首单 P95 | 首单 P99 | 重试 P95 | 查单 P95 | 撤单 P95 | 资产 P95 | 整个流程 P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| V8.4 | 5.40 | 8.85 | 25.16 | 9.50 | 7.36 | 5.88 | 5.01 | 33.56 |
+
+同批接管至新单生效 325 毫秒，进程重启 2,269 毫秒，恢复 2,004 毫秒。低到达率数据无法说明百并发首单是否达标。
+
+### 复跑
+
+本机诊断可单跑 `uv run --locked python scripts/exchange_capacity.py --profile ladder --report ladder.json`。完整复测需要已提交且干净的源码、历史对象、锁定依赖和本机 Docker。以下 PowerShell 示例为每次运行建立独立目录和批次，任何步骤异常时停止。CI 绑定运行编号与尝试次数，重试时重新采集整个后端作业。
+
+```powershell
+$env:FD_EXCHANGE_BATCH = "local-" + [guid]::NewGuid().ToString("N")
+$Dir = New-Item -ItemType Directory -Path (Join-Path $env:TEMP $env:FD_EXCHANGE_BATCH) -ErrorAction Stop
+function Invoke-OfflineMeasure {
+    uv run --locked python @args
+    if ($LASTEXITCODE -ne 0) { throw "离线验收中断，请检查该批原始报告" }
+}
+try {
+    Invoke-OfflineMeasure scripts/verify-paper-recovery.py --previous-release --adjacent-release --report "$Dir/exchange-drill.json"
+    Invoke-OfflineMeasure scripts/check-exchange-load.py --drill "$Dir/exchange-drill.json" --report "$Dir/exchange-release.json"
+    Invoke-OfflineMeasure scripts/exchange_kernels.py --report "$Dir/exchange-kernels.json"
+    foreach ($ProfileName in "smoke","mixed","cluster","arrival","ladder") {
+        $Label = if ($ProfileName -eq "smoke") { "capacity" } else { $ProfileName }
+        Invoke-OfflineMeasure scripts/exchange_capacity.py --profile $ProfileName --report "$Dir/exchange-$Label.json"
+    }
+    Invoke-OfflineMeasure scripts/exchange_qualification.py --folder $Dir --report "$Dir/exchange-qualification.json"
+} finally {
+    Remove-Item Env:FD_EXCHANGE_BATCH
+}
+```
+
+单独在 PR 正文加入 `[exchange-sustained]` 可执行下文的万户定速 60 分钟演练。原有 `[exchange-soak]` 与 `[exchange-scale]` 保留。每份长测仍独立判定。短测报告 `site=pending` 与 `scaled_load=separate`，不能替代长测、目标机采样或批准文件。
+
 ## V8.3.3 容量判定和定速负载
 
 [验收清单](./integrity.md)区分命令正确性、并发覆盖和操作延迟。报告在启动时置为 `incomplete`。核账、样本、订阅、调度或原有预算校验失败时，完整报告为 `failed`。完成这些校验后，再逐项判定 `acceptance`。覆盖或目标不达标为 `held`，返回非零退出码。只有全部满足才会得到 `passed`。下文旧版本的工作流成功记录不代表通过新门槛。

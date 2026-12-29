@@ -8,6 +8,13 @@ groups:
           severity: critical
         annotations:
           summary: "Check the independent paper exchange observer and its collector"
+      - alert: PaperObserverReadStale
+        expr: time() - paper_service_read_seconds{job="paper-observer"} > 20
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "The paper exchange monitor cannot read a fresh database snapshot"
       - alert: PaperServiceFault
         expr: paper_service_alert{job="paper-observer"} == 1
         for: 10s

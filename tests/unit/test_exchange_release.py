@@ -21,6 +21,7 @@ def gate(monkeypatch):
     import exchange_resilience
     # Unit runs may be shallow. The real CLI validates the archived app after fetching pins.
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("FD_EXCHANGE_BATCH", raising=False)
     monkeypatch.setattr(exchange_resilience, "_previous_schema", lambda _: exchange_resilience.ADJACENT_SCHEMA)
     spec = importlib.util.spec_from_file_location("load_probe", SCRIPTS / "check-exchange-load.py")
     mod = importlib.util.module_from_spec(spec)
@@ -38,6 +39,8 @@ def drill(gate):
         version="6.0", scope="offline", source="local_synthetic", at=NOW - 10, release=SHA,
         rollback=dict(previous=BASELINE, duration_ms=2000, total_ms=2300, disposition="rolled_back"),
         **{name: dict(previous=pin, previous_schema=schema, current_schema=HEAD, seed_ms=5000,
+                      source_revisions=[pin, SHA, pin, SHA],
+                      quick_revisions=[1, 2, 3, 3] if schema == HEAD else [0, 1, 0, 1],
                       upgrade_ms=3700, rollback_ms=3700, reupgrade_ms=3700, ledger_checks=4,
                       entries=5, disposition="verified") for name, (pin, schema) in roundtrips().items()},
         peak=dict(requests=48, replays=36, concurrency=48, errors=0, ledger_effects=12, p50_ms=530, p95_ms=700, p99_ms=920),
@@ -79,6 +82,9 @@ def test_median_absorbs_one_pause_and_fails_consistent_slowdown(gate, drill, tri
     ("pre_matching.entries", 4), ("pre_matching.previous", SHA), ("pre_matching.previous_schema", "venue_70_spaces"),
     ("pre_replicas.entries", 4), ("pre_replicas.previous", SHA), ("pre_replicas.previous_schema", "venue_70_spaces"),
     ("pre_feed.entries", 4), ("pre_feed.previous", SHA), ("pre_feed.previous_schema", "venue_751_feed"),
+    ("adjacent.quick_revisions", [0, 1, 0, 1]), ("adjacent.quick_revisions", [1, 2, 2, 2]),
+    ("adjacent.source_revisions", [SHA] * 4), ("pre_mobile.quick_revisions", [1, 2, 3, 3]),
+    ("pre_mobile.previous", SHA), ("pre_mobile.previous_schema", "venue_84_mobile"),
     ("adjacent.entries", 4), ("adjacent.ledger_checks", 2), ("adjacent.previous_schema", "unknown"),
     ("adjacent.previous", SHA), ("adjacent.current_schema", "unknown"), ("rollback.previous", None),
     ("rollback.disposition", "schema_only"), ("peak.errors", False), ("peak.p95_ms", "700"),
@@ -179,10 +185,11 @@ def test_same_schema_cannot_substitute_another_binary(gate, drill):
     from exchange_resilience import release_pins
 
     assert tuple(pin[:7] for pin in release_pins()) == (
-        "940205e", "1a8dada", "effd0cd", "8154060", "c16d0d9",
+        "940205e", "2262ff0", "1a8dada", "effd0cd", "8154060", "c16d0d9",
         "275778f", "787a090", "40d478b", "3e1e401", "10a474d",
     )
-    assert drill["adjacent"]["previous_schema"] == "venue_833_integrity"
+    assert drill["adjacent"]["previous_schema"] == drill["adjacent"]["current_schema"] == "venue_84_mobile"
+    assert drill["pre_mobile"]["previous_schema"] == "venue_833_integrity"
     assert drill["pre_integrity"]["previous_schema"] == "venue_83_appeals"
     assert drill["pre_appeals"]["previous_schema"] == "venue_751_feed"
     assert drill["pre_feed"]["previous_schema"] == drill["review_base"]["previous_schema"] == "venue_70_spaces"
@@ -192,7 +199,7 @@ def test_same_schema_cannot_substitute_another_binary(gate, drill):
 
 
 @pytest.mark.parametrize("pin", [
-    "BASELINE", "ADJACENT", "PRE_INTEGRITY", "PRE_APPEALS", "PRE_WORKSPACE",
+    "BASELINE", "ADJACENT", "PRE_MOBILE", "PRE_INTEGRITY", "PRE_APPEALS", "PRE_WORKSPACE",
     "PRE_MATCHING", "PRE_REPLICAS", "PRE_FEED", "REVIEW_BASE", "HISTORICAL",
 ])
 def test_release_must_differ_from_all_old_releases(gate, drill, pin):
@@ -270,13 +277,17 @@ def test_formal_drill_checks_sources_before_starting_docker(candidate, monkeypat
 
 
 @pytest.mark.parametrize("path", [
-    "scripts/exchange-budgets.toml", "uv.lock", "src/fd_paper_trading/new_module.py",
+    "scripts/exchange-budgets.toml", "scripts/exchange_batch.py", "scripts/exchange_qualification.py",
+    "scripts/capacity_ladder.py", "uv.lock", "src/fd_paper_trading/new_module.py",
 ])
 def test_release_refuses_uncommitted_changes_before_and_after_load(
     gate, drill, trials, candidate, path, monkeypatch,
 ):
     root, _, git = candidate
     drill["release"] = gate.checkout_revision()
+    for result in drill.values():
+        if isinstance(result, dict) and "source_revisions" in result:
+            result["source_revisions"][1::2] = [drill["release"]] * 2
     source = root / "test.json"
     source.write_text(json.dumps(drill), encoding="utf-8")
 
@@ -323,13 +334,66 @@ def test_predecessor_from_event_runs_even_on_same_schema(gate, drill, tmp_path, 
     # A shallow checkout must determine all fetch pins before attempting
     # to read a predecessor source tree it does not have yet.
     monkeypatch.setattr(probes, "_previous_schema", lambda _: pytest.fail("read before fetch"))
-    assert probes.release_pins()[1:3] == (prev, probes.PRE_INTEGRITY)
+    assert probes.release_pins()[1:3] == (prev, probes.PRE_MOBILE)
     monkeypatch.setattr(probes, "_previous_schema", lambda _: HEAD)
     assert probes.roundtrips()["adjacent"] == (prev, HEAD)
     with pytest.raises(gate.GateError, match="adjacent_ledger"):
         gate.Drill.model_validate(drill).verify(SHA, NOW)
     drill["adjacent"].update(previous=prev, previous_schema=HEAD)
+    with pytest.raises(gate.GateError, match="adjacent_ledger"):
+        gate.Drill.model_validate(drill).verify(SHA, NOW)
+    drill["adjacent"]["source_revisions"] = [prev, SHA, prev, SHA]
     gate.Drill.model_validate(drill).verify(SHA, NOW)
     path.write_text(json.dumps({"before": "main", "pull_request": {"base": {"sha": "main"}}}))
     with pytest.raises(probes.CheckoutError):
         probes.release_pins()
+
+
+def test_archived_application_reports_actual_commit_and_rejects_mixed_trees(gate, candidate, tmp_path):
+    import exchange_resilience as release
+
+    _, _, git = candidate
+    head = git("rev-parse", "HEAD")
+    source = tmp_path / "extracted"
+    with pytest.raises(gate.CheckoutError, match="checkout_changed"):
+        release.unpack_candidate(source, SHA)
+    release.unpack_candidate(source, head)
+    assert release.archived_revision(source) == head
+    with pytest.raises(gate.CheckoutError, match="not_empty"):
+        release.unpack_candidate(source, head)
+    (source / "src/fd_paper_trading/extra.py").write_bytes(b"new=True")
+    with pytest.raises(gate.CheckoutError, match="changed_release_source"):
+        release.archived_revision(source)
+    (source / "src/fd_paper_trading/extra.py").unlink()
+    (source / "src/fd_paper_trading/paper_exchange/migrate.py").write_bytes(b"modified=True")
+    with pytest.raises(gate.CheckoutError, match="changed_release_source"):
+        release.archived_revision(source)
+
+
+def test_every_pinned_release_is_required_and_adjacent_must_be_distinct(gate, drill, monkeypatch):
+    import exchange_resilience as release
+    from pydantic import ValidationError
+
+    for key in release.roundtrips():
+        with pytest.raises(ValidationError):
+            gate.Drill.model_validate({k: v for k, v in drill.items() if k != key})
+    monkeypatch.setattr(release, "ADJACENT", release.PRE_MOBILE)
+    with pytest.raises(release.CheckoutError, match="duplicate_previous_release"):
+        release.release_pins()
+
+
+def test_batch_must_match_before_the_first_load_sample(gate, drill, tmp_path, monkeypatch, trials):
+    source = tmp_path / "drill.json"
+    batch = "local-" + "a" * 32
+    monkeypatch.setenv("FD_EXCHANGE_BATCH", batch)
+    monkeypatch.setattr(gate, "measure", lambda _: pytest.fail("attempt mixed before measuring"))
+    for old in (None, "ci-123-1", "local-" + "b" * 32):
+        source.write_text(json.dumps(dict(drill, batch=old)), encoding="utf-8")
+        assert gate.release_report(source)["failures"] == ["drill_batch_mismatch"]
+
+    async def samples(n):
+        return trials
+
+    source.write_text(json.dumps(dict(drill, batch=batch)), encoding="utf-8")
+    monkeypatch.setattr(gate, "measure", samples)
+    assert gate.release_report(source)["drill"]["batch"] == batch
