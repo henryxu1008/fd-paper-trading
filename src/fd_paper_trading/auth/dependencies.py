@@ -1,5 +1,6 @@
 """FastAPI dependencies for authentication and per-request sessions."""
 
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -87,6 +88,35 @@ def jwt_identity(token: str, instance: uuid.UUID | None) -> tuple[uuid.UUID, uui
     except (TokenError, ValueError, KeyError, TypeError, AttributeError):
         return None
     return user_id, sid
+
+
+class RequestIdentity:
+    """Verify one HTTP bearer across a single await, never a database grant.
+
+    JOSE validates time claims in integral UTC seconds. If the wait crosses
+    a second (in either direction), validate again with the current signer.
+    No token or decision is shared between requests or stream frames.
+    """
+
+    __slots__ = ("_request", "_second", "_instance", "_signer", "_token", "identity")
+
+    def __init__(self, request: Request):
+        self._request = request
+        self._token = _bearer_token(request)
+        self._instance = request.app.state.exchange_instance
+        settings = get_settings()
+        self._signer = settings.jwt_algorithm, settings.jwt_secret
+        self._second = int(time.time())
+        self.identity = jwt_identity(self._token, self._instance)
+
+    def valid(self, request: Request) -> bool:
+        if (request is not self._request or not self.identity or request.app.state.exchange_instance != self._instance
+                or _bearer_token(request) != self._token):
+            return False
+        settings = get_settings()
+        if self._signer != (settings.jwt_algorithm, settings.jwt_secret) or self._second != int(time.time()):
+            return jwt_identity(self._token, self._instance) == self.identity
+        return True
 
 
 async def user_from_jwt(session: AsyncSession, token: str, connection: HTTPConnection, *,

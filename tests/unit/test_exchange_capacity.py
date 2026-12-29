@@ -29,7 +29,7 @@ async def test_reader_capacity_preserves_the_queue_and_reverts_on_failure(pool, 
     limits = WorkspaceLimits(pool_size=pool)
     limiter = limits.placements
     assert limiter.total_tokens == normal
-    async with limits.trading(placement=True):
+    async with limits.trading(operation="order"):
         with pytest.raises(RuntimeError, match="shutdown"), limits.with_readers():
             assert limits.placements is limiter and limiter.borrowed_tokens == 1
             assert limiter.total_tokens == cluster
@@ -64,11 +64,14 @@ def capacity(monkeypatch):
 
 @pytest.fixture
 def measurements(capacity):
+    def stage(n):
+        return dict(count=n, p50_ms=0, p95_ms=20, p99_ms=40)
+
     return dict(
         active=4, duration_seconds=6,
         http=dict(deferred_batches=1, parallel_batches=0, retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
-                  phases={name: {"count": 8} for name in capacity.ORDER_PHASES},
-                  followup={k: {"count": 4 if k.startswith("cancel.") else 8} for k in capacity.FOLLOWUP_PHASES},
+                  phases={name: stage(8) for name in capacity.ORDER_PHASES},
+                  followup={k: stage(4 if k.startswith("cancel.") else 8) for k in capacity.FOLLOWUP_PHASES},
                   round_peaks=[4, 4], server_place=dict(count=8, p50_ms=80, p95_ms=400, p99_ms=900),
                   latency={k: dict(count=4 if k == "cancel" else 8, p50_ms=100, p95_ms=500, p99_ms=1000)
                            for k in ("place", "lookup", "replay", "cancel", "portfolio")}),
@@ -87,10 +90,14 @@ def measurements(capacity):
     ("http.parallel_batches", -1), ("http.parallel_batches", 4),
     ("http.deferred_batches", 5), ("http.deferred_batches", -1), ("http.retry_batches", 0), ("http.confirmed_retries", 9),
     ("http.followup.cancel/auth.count", 8), ("http.followup.portfolio/execute.count", 6),
+    ("http.phases.order/admission.p95_ms", float("nan")), ("http.phases.order/risk.p50_ms", -1),
+    ("http.phases.order/admission", None), ("http.followup.cancel/admission.count", 4.0),
+    ("http.followup.cancel/execute.p99_ms", 10), ("http.followup.portfolio/admission.p50_ms", None),
     ("sql.per_request.place.count", 7), ("sql.per_request.cancel.total", 500),
+    ("http.latency.cancel.p50_ms", True), ("http.latency.place.p95_ms", "slow"),
     ("http.latency.portfolio.p95_ms", float("nan")), ("http.latency.cancel.p50_ms", 600),
     ("http.latency.lookup.p50_ms", 501), ("http.latency.replay.p99_ms", float("inf")),
-    ("http.latency.cancel.count", 3), ("http.latency.replay.count", 7),
+    ("http.latency.cancel.count", 3), ("http.latency.replay.count", 7), ("http.latency.place.count", 8.0),
     ("market.subscriptions", 7), ("market.min_frames", 1), ("market.min_updates", 0), ("market.max_stall_ms", 15000),
     ("ledger.wallets", 7), ("ledger.command_effects", 13), ("ledger.duplicates", 1),
     ("ledger.differences", 1), ("sql.statements", 225), ("sql.statements", 0),
@@ -242,7 +249,8 @@ def test_failed_measurement_keeps_diagnostics_but_cannot_pass(capacity, measurem
     assert rejected["status"] == "failed" and rejected["http"] == measurements["http"]
 
 
-def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, measurements):
+@pytest.fixture
+def soak_measurements(capacity, measurements):
     p = capacity.PROFILES["soak"]
     measurements.update(active=100, duration_seconds=1800, late_rounds=0)
     measurements["market"].update(subscriptions=500, min_frames=1700, min_updates=850)
@@ -262,6 +270,13 @@ def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, measurem
         n = http["latency"][key]["count"]
         op.update(count=n, total=4 * n)
     measurements["sql"]["statements"] = 120000
+    return measurements
+
+
+def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, soak_measurements):
+    p = capacity.PROFILES["soak"]
+    measurements = soak_measurements
+    http = measurements["http"]
     capacity.validate(p, measurements)
     assert not capacity.latency_review(http)["achieved"]
     for key, bad in (("p95_ms", 1500), ("p99_ms", 2200)):
@@ -279,6 +294,33 @@ def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, measurem
         capacity.validate(p, dict(measurements, late_rounds=1))
     with pytest.raises(RuntimeError, match="cadence"):
         capacity.validate(p, dict(measurements, duration_seconds=3600))
+
+
+@pytest.mark.parametrize("system", ["Windows", "Linux"])
+def test_soak_publishes_measured_queues_only_against_matching_linux_run(capacity, soak_measurements, system, tmp_path):
+    report = tmp_path / "soak.json"
+    http = soak_measurements["http"]
+    http["latency"]["place"].update(p50_ms=210, p95_ms=400, p99_ms=425)
+    http["phases"]["order.admission"].update(p50_ms=123, p95_ms=300, p99_ms=350)
+    http["followup"]["cancel.admission"].update(p50_ms=110, p95_ms=265, p99_ms=310)
+    http["followup"]["portfolio.admission"].update(p50_ms=120, p95_ms=230, p99_ms=300)
+    capacity.publish("soak", "5" * 40, dict(soak_measurements, environment={"system": system}), report)
+    payload = orjson.loads(report.read_bytes())
+    assert payload["status"] == "passed"
+    assert payload["first_order_goal"]["met"] == dict(p50_ms=False, p95_ms=True, p99_ms=True)
+    assert not payload["first_order_goal"]["achieved"]
+    assert "endurance_recovery" not in payload and "scale_recovery" not in payload
+    if system == "Windows":
+        assert "latency_vs_83" not in payload and "admission_vs_83" not in payload
+        return
+    assert set(payload["latency_vs_83"]) == set(http["latency"])
+    place = payload["latency_vs_83"]["place"]["p50_ms"]
+    assert (place["before"], place["after"]) == (237.57, 210) and place["change_pct"] < 0
+    queues = payload["admission_vs_83"]
+    assert queues["order.admission"]["p50_ms"]["after"] == 123
+    assert queues["cancel.admission"]["p95_ms"]["change_pct"] > 0
+    assert queues["portfolio.admission"]["p95_ms"]["change_pct"] < 0
+    assert queues["portfolio.admission"]["p99_ms"]["before"] == 300.11
 
 
 def test_subscribe_validates_owner_delta_and_inflight_sql(capacity):
@@ -404,12 +446,17 @@ def test_large_bursts_budget_each_operation_even_when_the_total_is_small(capacit
 
 def test_latency_comparison_keeps_each_workload_and_tail_independent(capacity, measurements):
     http = measurements["http"]
-    http["latency"]["cancel"]["p95_ms"] = 2000
+    http["latency"]["cancel"].update(p95_ms=2000, p99_ms=2200)
     public = capacity.latency_comparison("soak", http)
     mixed = capacity.latency_comparison("endurance", http)
     assert public["place"]["p95_ms"]["before"] == 855.38
     assert public["cancel"]["p95_ms"]["change_pct"] > 0 > mixed["cancel"]["p95_ms"]["change_pct"]
     assert mixed["portfolio"]["p99_ms"]["before"] == 4124.19
+    scale = capacity.latency_comparison("scale", http, capacity.REFERENCE_83)
+    assert scale["place"]["p50_ms"]["before"] == 502.04
+    del http["latency"]["cancel"]["p99_ms"]
+    with pytest.raises(RuntimeError, match="cancel"):
+        capacity.latency_comparison("scale", http, capacity.REFERENCE_83)
 
 
 def test_scale_must_recover_each_tail_even_when_faster_than_v81(capacity, measurements):
@@ -429,6 +476,25 @@ def test_scale_must_recover_each_tail_even_when_faster_than_v81(capacity, measur
     http["latency"]["lookup"]["p95_ms"] = float("nan")
     with pytest.raises(RuntimeError, match="invalid burst"):
         capacity.scale_review(http)
+
+
+@pytest.mark.parametrize("slow", ["cancel", "portfolio"])
+def test_endurance_must_recover_both_tails_even_when_faster_than_v83(capacity, measurements, slow):
+    http = measurements["http"]
+    targets = {"cancel": 1557.17, "portfolio": 1583.36}
+    for op, value in targets.items():
+        http["latency"][op].update(p95_ms=value, p99_ms=2100)
+    assert capacity.endurance_review(http)["achieved"]
+    http["latency"][slow]["p95_ms"] += 0.01
+    delta = capacity.latency_comparison("endurance", http, capacity.REFERENCE_83)
+    assert delta[slow]["p95_ms"]["change_pct"] < 0
+    assert delta["place"]["p50_ms"]["before"] == 697.96
+    review = capacity.endurance_review(http)
+    assert not review["achieved"] and review["target_p95_ms"] == targets
+    assert review["met"] == {op: op != slow for op in targets}
+    http["latency"][slow]["p95_ms"] = float("nan")
+    with pytest.raises(RuntimeError, match="invalid endurance"):
+        capacity.endurance_review(http)
 
 
 def test_monitor_removes_collection_hook_on_error(capacity):
@@ -499,8 +565,12 @@ def test_target_is_distinct_from_measured_capacity(capacity):
     latency = dict(p50_ms=200, p95_ms=500, p99_ms=1000)
     http = dict(latency=dict(place=latency))
     assert capacity.latency_review(http)["achieved"]
-    latency["p99_ms"] = 1001
-    assert not capacity.latency_review(http)["achieved"]
+    for key in latency:
+        latency[key] += 0.01
+        review = capacity.latency_review(http)
+        assert not review["achieved"] and review["observed"] == latency
+        assert review["met"] == {p: p != key for p in latency}
+        latency[key] -= 0.01
     latency["p95_ms"] = float("nan")
     with pytest.raises(RuntimeError, match="latency"):
         capacity.latency_review(http)

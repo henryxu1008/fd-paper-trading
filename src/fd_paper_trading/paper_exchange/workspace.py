@@ -50,6 +50,10 @@ class WorkspaceLimits:
         # One batch may yield to already queued placements without turning
         # every retry back into an individual writer.
         self.queued_placements = 0
+        # On a replicated writer retries progress in parallel. Limit how
+        # much of the FIFO any one class can occupy in front of the others.
+        # These windows include holders and do not reserve idle connections.
+        self._windows = None
         # Fewer active transactions shorten the ready queue at each
         # network round trip and leave room for feeds and background jobs.
         self._pool_size = pool_size
@@ -74,20 +78,29 @@ class WorkspaceLimits:
             yield
             return
         self.placements.total_tokens = expanded
+        self._windows = {
+            "order": CapacityLimiter(4 * expanded),
+            "cancel": CapacityLimiter(expanded),
+            "portfolio": CapacityLimiter(expanded),
+        }
         try:
             yield
         finally:
+            self._windows = None
             self.placements.total_tokens = prior
 
     @asynccontextmanager
-    async def trading(self, *, placement=False, phase=None):
+    async def trading(self, *, operation=None, phase=None):
         # No session, quote or quota is retained while waiting. Only time
         # acquisition, and keep cleanup outside the deadline.
         async with AsyncExitStack() as cleanup:
             with phase or nullcontext():
+                placement = operation == "order"
                 self.queued_placements += placement
                 try:
                     async with asyncio.timeout(30):
+                        if self._windows and operation in self._windows:
+                            await cleanup.enter_async_context(self._windows[operation])
                         await cleanup.enter_async_context(self.placements)
                 except TimeoutError:
                     raise APIError("busy", "Trading capacity temporarily exhausted", 503) from None

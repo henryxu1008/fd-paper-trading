@@ -342,12 +342,24 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
 LATENCY_GOALS = {"p50_ms": 200, "p95_ms": 500, "p99_ms": 1000}
 
 
+def _has_count(sample, expected):
+    return isinstance(sample, dict) and type(sample.get("count")) is int and sample["count"] == expected
+
+
+def _percentiles(sample, label, *, phase=False):
+    # Sub-millisecond phases such as risk checks can round to 0.00 ms.
+    # Missing, inverted or nonnumeric measurements must never count as fast.
+    require(isinstance(sample, dict), f"invalid {label}")
+    values = [sample.get(key) for key in LATENCY_GOALS]
+    require(all(type(x) in (int, float) and isfinite(x) and (x >= 0 if phase else x > 0) for x in values)
+            and values == sorted(values), f"invalid {label}")
+    return dict(zip(LATENCY_GOALS, values, strict=True))
+
+
 def latency_review(http):
-    observed = http["latency"]["place"]
-    values = [observed[p] for p in LATENCY_GOALS]
-    require(all(isfinite(x) and x > 0 for x in values) and values == sorted(values),
-            "missing or inconsistent order latency")
-    return dict(target=LATENCY_GOALS, achieved=all(observed[k] <= v for k, v in LATENCY_GOALS.items()))
+    observed = _percentiles(http["latency"]["place"], "order latency")
+    met = {key: observed[key] <= target for key, target in LATENCY_GOALS.items()}
+    return dict(target=LATENCY_GOALS, observed=observed, met=met, achieved=all(met.values()))
 
 
 # Same-host Linux reference from the three independent V7.7 CI jobs.
@@ -396,27 +408,86 @@ REFERENCE_81 = {
     },
 }
 
+# Linux CI 52441817191 on the V8.3 tree merged as 767d36b. Each tuple
+# is P50, P95, P99 in ms from that specific profile's completed run.
+REFERENCE_83 = {
+    "soak": {
+        "cancel": (206.43, 347.69, 408.75),
+        "lookup": (133.75, 358.25, 373.52),
+        "place": (237.57, 400.29, 427.67),
+        "portfolio": (227.96, 364.43, 401.39),
+        "replay": (208.05, 411.37, 432.79),
+    },
+    "scale": {
+        "cancel": (508.41, 767.43, 839.23),
+        "lookup": (42.31, 125.22, 219.49),
+        "place": (502.04, 1065.01, 1224.91),
+        "portfolio": (521.75, 800.64, 871.39),
+        "replay": (378.89, 703.21, 764.00),
+    },
+    "endurance": {
+        "cancel": (1273.21, 1812.86, 2098.55),
+        "lookup": (63.08, 120.06, 162.39),
+        "place": (697.96, 1400.13, 1539.24),
+        "portfolio": (1371.32, 1977.49, 2201.12),
+        "replay": (401.69, 1278.66, 1858.76),
+    },
+}
+
+# These are measured queue durations. Never infer queueing time by
+# subtracting two independent percentiles from HTTP or ASGI observations.
+ADMISSION_83 = {
+    "soak": {
+        "order.admission": (151.29, 317.02, 341.53),
+        "cancel.admission": (126.43, 259.12, 325.76),
+        "portfolio.admission": (137.65, 264.58, 300.11),
+    },
+    "scale": {
+        "order.admission": (360.19, 853.23, 981.83),
+        "cancel.admission": (393.83, 645.33, 712.82),
+        "portfolio.admission": (405.44, 669.10, 730.98),
+    },
+    "endurance": {
+        "order.admission": (471.59, 1126.07, 1226.76),
+        "cancel.admission": (1009.58, 1514.40, 1778.58),
+        "portfolio.admission": (1083.75, 1619.88, 1843.77),
+    },
+}
+
 # The 10k-wallet regression predates V8.1. Passing the V8.1 comparison
 # alone does not mean we have recovered the V7.9 tail.
 SCALE_TARGETS = dict(place=1518.00, replay=1477.35, lookup=411.33)
+ENDURANCE_TARGETS = {name: REFERENCE_81["endurance"][name][1] for name in ("cancel", "portfolio")}
+
+
+def _tail_review(http, targets, label):
+    observed = {op: _percentiles(http["latency"][op], label)["p95_ms"] for op in targets}
+    met = {op: observed[op] <= target for op, target in targets.items()}
+    return dict(target_p95_ms=targets, observed_p95_ms=observed, met=met, achieved=all(met.values()))
 
 
 def scale_review(http):
-    observed = {op: http["latency"][op]["p95_ms"] for op in SCALE_TARGETS}
-    require(all(isfinite(v) and v > 0 for v in observed.values()), "invalid burst observations")
-    met = {op: observed[op] <= target for op, target in SCALE_TARGETS.items()}
-    return dict(target_p95_ms=SCALE_TARGETS, observed_p95_ms=observed, met=met, achieved=all(met.values()))
+    return _tail_review(http, SCALE_TARGETS, "burst observations")
 
 
-def latency_comparison(profile, http, reference=REFERENCE_79):
+def endurance_review(http):
+    return _tail_review(http, ENDURANCE_TARGETS, "endurance observations")
+
+
+def _compare(reference, samples, *, phase=False):
     comparison = {}
-    for name, baseline in reference[profile].items():
+    for name, baseline in reference.items():
+        values = _percentiles(samples.get(name), name, phase=phase)
         row = {}
-        for key, before in zip(("p50_ms", "p95_ms", "p99_ms"), baseline, strict=True):
-            after = http["latency"][name][key]
+        for key, before in zip(LATENCY_GOALS, baseline, strict=True):
+            after = values[key]
             row[key] = dict(before=before, after=after, change_pct=round((after / before - 1) * 100, 2))
         comparison[name] = row
     return comparison
+
+
+def latency_comparison(profile, http, reference=REFERENCE_79):
+    return _compare(reference[profile], http["latency"])
 
 
 # Same synthetic workflows, independent of runner speed. Allow individual
@@ -427,8 +498,11 @@ MEAN_SQL_LIMITS = {"place": 6, "cancel": 4, "portfolio": 5}
 def validate_operations(http, sql, expected):
     stages = http.get("followup", {})
     require(set(stages) == set(FOLLOWUP_PHASES) and all(
-        value.get("count") == expected[name.split(".")[0]] for name, value in stages.items()
+        _has_count(value, expected[name.split(".")[0]])
+        for name, value in stages.items()
     ), "missing cancellation or portfolio samples")
+    for name, stage in stages.items():
+        _percentiles(stage, name, phase=True)
     totals = sql.get("per_request", {})
     require(set(totals) == {"place", "cancel", "portfolio"}, "missing per-request SQL counts")
     for name, stats in totals.items():
@@ -439,10 +513,7 @@ def validate_operations(http, sql, expected):
         if expected["place"] >= 100:
             require(stats["total"] <= n * MEAN_SQL_LIMITS[name], f"{name} SQL budget exceeded: {stats}")
     for name in expected:
-        latency = http["latency"][name]
-        values = [latency.get(k, 0) for k in ("p50_ms", "p95_ms", "p99_ms")]
-        require(all(isfinite(v) and v > 0 for v in values) and values == sorted(values),
-                "invalid operation latency")
+        _percentiles(http["latency"][name], "operation latency")
     require(sum(row["total"] for row in totals.values()) <= sql["statements"], "SQL attribution exceeds observations")
 
 
@@ -502,24 +573,27 @@ def validate(profile, report):
     peaks, server = http["round_peaks"], http["server_place"]
     require(len(peaks) == profile.rounds and all(type(n) is int and 0 < n <= profile.active for n in peaks)
             and max(peaks) == http["peak_server_order_requests"], "invalid server order peaks")
-    times = [server.get(key, 0) for key in LATENCY_GOALS]
-    require(server["count"] == count and all(isfinite(v) and v > 0 for v in times) and times == sorted(times),
-            "invalid server placement times")
+    require(_has_count(server, count), "invalid server placement count")
+    _percentiles(server, "server placement times")
     if profile.replicas:
         validate_cluster(profile, report)
     if profile == PROFILES["soak"] or profile.private:
         require(report["late_rounds"] == 0 and report["duration_seconds"] < seconds + profile.period_seconds,
                 "scheduled cadence missed")
     expected = dict(place=count, replay=count, lookup=count, cancel=count // 2, portfolio=count)
-    require(not http["errors"] and {k: v["count"] for k, v in http["latency"].items()} == expected,
+    require(not http["errors"] and http["latency"].keys() == expected.keys()
+            and all(_has_count(http["latency"][op], n) for op, n in expected.items()),
             "incomplete HTTP workload")
     require(ledger == dict(wallets=profile.enrolled, command_effects=count + count // 2,
                            duplicates=0, differences=0), "inconsistent ledger")
     # Budget per complete place/replay/lookup/(cancel)/portfolio workflow,
     # including session touches and hourly observations at period boundaries.
     phases = http["phases"]
-    require(set(phases) == set(ORDER_PHASES) and all(x["count"] == count for x in phases.values()),
+    require(set(phases) == set(ORDER_PHASES) and all(_has_count(x, count) for x in phases.values()),
             "missing first-placement phase observations")
+    for name, stage in phases.items():
+        _percentiles(stage, name, phase=True)
+    validate_operations(http, report["sql"], expected)
     # Performance targets are reported separately from the correctness gate.
     # Reject genuine regressions against the pre-optimization 30-minute reference.
     if profile == PROFILES["soak"]:
@@ -527,7 +601,6 @@ def validate(profile, report):
         require(observed["p95_ms"] <= 1308.22 and observed["p99_ms"] <= 2057.61,
                 f"order latency regression: {observed}, phases={phases}, sql={report['sql']}")
     validate_reads(http, count)
-    validate_operations(http, report["sql"], expected)
     budget = 28 * count
     if profile.private:
         m = report["mixed"]
@@ -578,8 +651,6 @@ async def run(url, profile):
                 slots = state.workspace_limits.placements.total_tokens
                 report = await exercise(state, client, profile, monitor, people)
         report["ledger"] = await audit(state, people)
-        if profile == PROFILES["soak"] or profile == PROFILES["burst"]:
-            report["first_order_goal"] = latency_review(report["http"])
         report["environment"] = dict(system=platform.system(), python=platform.python_version(),
                                      event_loop=type(asyncio.get_running_loop()).__module__,
                                      postgres=IMAGE, pool_size=state.settings.db_pool_size,
@@ -595,13 +666,21 @@ def publish(profile_name, revision, result, path):
     payload = dict(profile=profile_name, target=asdict(profile), revision=revision, **result)
     try:
         validate(profile, result)
+        if profile_name in ("soak", "burst"):
+            payload["first_order_goal"] = latency_review(result["http"])
         if profile_name in REFERENCE_77:
             review = payload["contention"] = contention(profile_name, result)
             if result["environment"]["system"] == "Linux":
-                payload["latency_vs_79"] = latency_comparison(profile_name, result["http"])
-                payload["latency_vs_81"] = latency_comparison(profile_name, result["http"], REFERENCE_81)
+                http = result["http"]
+                payload["latency_vs_79"] = latency_comparison(profile_name, http)
+                payload["latency_vs_81"] = latency_comparison(profile_name, http, REFERENCE_81)
+                payload["latency_vs_83"] = latency_comparison(profile_name, http, REFERENCE_83)
+                payload["admission_vs_83"] = _compare(
+                    ADMISSION_83[profile_name], http["phases"] | http["followup"], phase=True)
                 if profile_name == "scale":
-                    payload["scale_recovery"] = scale_review(result["http"])
+                    payload["scale_recovery"] = scale_review(http)
+                elif profile_name == "endurance":
+                    payload["endurance_recovery"] = endurance_review(http)
                 require(review["improved"]["replay_p95_ms"], f"replay regression: {review}")
     except RuntimeError:
         if path:

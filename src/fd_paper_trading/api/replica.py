@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Request
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from .. import venue_loop
-from ..auth.dependencies import _bearer_token, jwt_identity
+from ..auth.dependencies import RequestIdentity
 from ..errors import APIError
 from ..paper_exchange import access, command_receipts
 from ..paper_exchange.feed import ExchangeFeed
@@ -38,14 +38,14 @@ async def _receipt(request: Request, request_id: UUID):
     state = request.app.state
     if not state.replication.leader:
         raise APIError("unavailable", "Writer lease unavailable", 503)
-    token = _bearer_token(request)
-    identity = jwt_identity(token, state.exchange_instance)
+    proof = RequestIdentity(request)
+    identity = proof.identity
     if identity is None:
         raise APIError("unauthorized", "Session expired", 401)
     result = await state.receipts.lookup(*identity, request_id)
     if not state.replication.leader:
         raise APIError("unavailable", "Writer lease unavailable", 503)
-    if result is None or result.expires <= access.now() or jwt_identity(token, state.exchange_instance) != identity:
+    if result is None or result.expires <= access.now() or not proof.valid(request):
         raise APIError("unauthorized", "Session expired", 401)
     return command_receipts.status(identity[0], request_id, result.entry)
 

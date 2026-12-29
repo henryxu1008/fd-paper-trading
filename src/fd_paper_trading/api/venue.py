@@ -13,6 +13,7 @@ from ..paper_exchange.accounting import Accounting
 from ..paper_exchange.feed import ExchangeFeed
 from ..paper_exchange.laboratory import Laboratory
 from ..paper_exchange.order_reads import OrderReads
+from ..paper_exchange.portfolio import PortfolioHistory
 from ..paper_exchange.runtime import Runtime
 from ..paper_exchange.sweeper import ExchangeSweeper
 from ..paper_exchange.tape import SYNTHETIC
@@ -61,6 +62,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     state.exchange_accounting = Accounting(app)
     state.exchange_feed = ExchangeFeed(state)
     state.order_reads = OrderReads(state)
+    state.portfolio_history = PortfolioHistory()
     state.exchange_runtime = Runtime(app)
     app.add_middleware(TraceRequests, telemetry=state.telemetry)
     for module in (
