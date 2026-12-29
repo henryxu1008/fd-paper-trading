@@ -48,11 +48,11 @@ def holding_query(owner: UUID):
     return select(Holding).where(Holding.user_id == owner, Holding.quantity > 0)
 
 
-def contents(owner: UUID):
+def contents(owner: UUID, *, joined_holdings=False):
     """Probe the same predicates as the detail reads, without loading empty collections."""
     return Bundle("contents",
                   trade_query(owner).exists().label("trades"),
-                  holding_query(owner).exists().label("holdings"),
+                  (Holding.symbol.is_not(None) if joined_holdings else holding_query(owner).exists()).label("holdings"),
                   copying.active_query(owner).exists().label("plans"),
                   assets.balance_query(owner).exists().label("currencies"))
 
@@ -61,13 +61,16 @@ _TRADES = trade_query(_OWNER).order_by(Trade.created_at, Trade.id)
 _HOLDINGS = holding_query(_OWNER).order_by(Holding.symbol)
 
 
-async def snapshot(exchange: AccountContext, wallet: Wallet, now: int, *, present=None) -> Snapshot:
+async def snapshot(exchange: AccountContext, wallet: Wallet, now: int, *, present=None,
+                   loaded_holdings: list[Holding] | None = None) -> Snapshot:
     """Call with the wallet locked. Capture all marks together after the last await."""
     trades, holdings, plans, currencies = [], [], [], []
     params = {"wallet_owner": exchange.user_id}
     if present is None or present.trades:
         trades = list(await exchange.session.scalars(_TRADES, params))
-    if present is None or present.holdings:
+    if loaded_holdings is not None:
+        holdings = loaded_holdings
+    elif present is None or present.holdings:
         holdings = list(await exchange.session.scalars(_HOLDINGS, params))
     if present is None or present.plans:
         plans = await copying.active(exchange)

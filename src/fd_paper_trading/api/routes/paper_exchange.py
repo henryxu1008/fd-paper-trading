@@ -14,7 +14,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...auth.dependencies import _bearer_token, get_current_user, get_session, invalid_credentials, jwt_identity, resolve_user
+from ...auth.dependencies import RequestIdentity, get_current_user, get_session, invalid_credentials, jwt_identity, resolve_user
 from ...paper_exchange import access, command_receipts, inbox
 from ...paper_exchange.catalogue import TIMEFRAMES
 from ...paper_exchange.execution import orders_for
@@ -266,11 +266,18 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
     previous = None
     interval = 1 if owner else next(state.workspace_limits.public_intervals)
     compressed = owner is None and hello.get("encoding") == "gzip"
+    initial = True
     while True:
+        started = asyncio.get_running_loop().time()
+        # Give queued writes one short head start before a periodic public
+        # refresh on the same loop. Preserve each socket's own deadline
+        # (including this delay), initial snapshot and every private frame.
+        if not initial and owner is None and state.workspace_limits.queued_placements:
+            await asyncio.sleep(.2)
+        initial = False
         if state.exchange_runtime.scheduler and not state.exchange_runtime.leader:
             await socket.close(code=1013)
             return
-        started = asyncio.get_running_loop().time()
         market = await state.exchange_feed.market_snapshot(state.exchange_clock(), symbol, timeframe, 240)
         if owner is None:
             message = market.public_gzip if compressed else market.public_text
@@ -356,12 +363,12 @@ async def trade_slot(request: Request):
 async def command_status(request: Request, request_id: UUID) -> dict:
     """Absence is inconclusive. An in-flight command may still commit after this read."""
     state = request.app.state
-    token = _bearer_token(request)
-    identity = jwt_identity(token, state.exchange_instance)
+    proof = RequestIdentity(request)
+    identity = proof.identity
     if identity:
         checked = await state.order_reads.lookup(*identity, request_id)
         if checked is not None:
-            _confirm_session(request, token, identity, checked.expires)
+            _confirm_session(request, proof, checked.expires)
             require_primary(state)
             return command_receipts.status(identity[0], request_id, checked.entry)
     async with state.workspace_limits.trading(), state.db.session_factory() as db:
@@ -374,7 +381,7 @@ async def command_status(request: Request, request_id: UUID) -> dict:
 @trading.get("/portfolio", response_model=dict)
 async def wallet(request: Request) -> Response:
     async with trading_session(request, "portfolio") as (exchange, user, locked):
-        data = await observed_portfolio(exchange, locked=locked)
+        data = await observed_portfolio(exchange, locked=locked, history_cache=request.app.state.portfolio_history)
         data["user"] = {"id": str(user.id), "email": user.email, "created_at": user.created_at.isoformat(),
                         "is_admin": user.is_admin}
     return Response(orjson.dumps(data), media_type="application/json", headers={"Cache-Control": "private, no-store"})
@@ -464,22 +471,21 @@ async def change_assets(
     return await exchange.execute(payload.request_id, {"action": "asset", **fields})
 
 
-def _confirm_session(request, token, identity, expires):
-    if expires <= access.now() or jwt_identity(token, request.app.state.exchange_instance) != identity:
+def _confirm_session(request, proof, expires):
+    if expires <= access.now() or not proof.valid(request):
         raise invalid_credentials()
-    request.state.exchange_session_id = identity[1]
+    request.state.exchange_session_id = proof.identity[1]
 
 
 @trading.post("/orders")
 async def place(request: Request, payload: Annotated[Spot | Futures | Options, Field(discriminator="product")]) -> dict:
     state = request.app.state
-    token = _bearer_token(request)
     # Only use this identity as a hint. A queued write authenticates afresh.
-    identity = jwt_identity(token, state.exchange_instance) if payload.request_id in state.order_reads.commands else None
-    if identity:
+    proof = RequestIdentity(request) if payload.request_id in state.order_reads.commands else None
+    if proof and (identity := proof.identity):
         checked = await state.order_reads.check(*identity, payload.request_id)
         if checked is not None:
-            _confirm_session(request, token, identity, checked.expires)
+            _confirm_session(request, proof, checked.expires)
             require_primary(state)
             access.check_order_quota(state, identity[0])
             return await submit_local_order(request, payload, None, previous=checked.entry)

@@ -600,3 +600,61 @@ async def test_joined_spot_sell_and_partial_fallback_use_identical_ledger_rules(
         assert partial["execution"]["resting"]
     assert Decimal((await wallet(v))["holdings"][0]["quantity"]) == 3
     await reconciled(v)
+
+
+async def test_command_projection_keeps_mutable_positions_but_detaches_read_only_facts(venue):
+    from fd_paper_trading.paper_exchange import command_receipts, command_state
+    from fd_paper_trading.paper_exchange.models import Entry, Wallet
+
+    v = venue
+    original = order()
+    bought = await submit(v, original)
+    for price in ("101", "102"):
+        await submit(v, order(limit_price=price, quantity="0.02"))
+    owner = UUID((await wallet(v))["user"]["id"])
+    async with v.app.state.db.session_factory.begin() as db:
+        db.add(Discipline(user_id=owner, version=3, max_loss=Decimal("12.50"), max_orders=7, cooldown_until=NOW))
+    async with v.app.state.db.session_factory.begin() as db:
+        await db.get(Wallet, owner, with_for_update=True)
+        active, receipt, policy, inventory = await command_state.load(db, owner, UUID(original["request_id"]), BTC.symbol)
+        assert len(active) == 2 and all(row in db for row in active) and inventory in db
+        assert command_receipts.receipt(receipt, replayed=False) == bought
+        assert receipt.intent["quantity"] == original["quantity"]
+        assert not any(isinstance(row, (Entry, Discipline)) for row in db.identity_map.values())
+        assert (policy.user_id, policy.version, policy.max_orders, policy.max_loss, policy.cooldown_until) == (
+            owner, 3, 7, Decimal("12.5"), NOW,
+        )
+
+
+@pytest.mark.parametrize("extra", ["wallet", "trade"])
+async def test_unrelated_mutations_use_the_full_unit_of_work_on_cancel(venue, monkeypatch, extra):
+    from fd_paper_trading.paper_exchange import service
+    from fd_paper_trading.paper_exchange.models import Trade, Wallet
+
+    v, state = venue, venue.app.state
+    placed = await submit(v, order(limit_price="101", quantity="0.02"))
+    owner = UUID((await wallet(v))["user"]["id"])
+    post = service.post_single_spot
+
+    async def stage(db, account, entry, holding):
+        if extra == "wallet":
+            account.reset_at = NOW - 10
+        else:
+            entry.trade.plan = {**entry.trade.plan, "audit": "kept"}
+        await post(db, account, entry, holding)
+
+    monkeypatch.setattr(service, "post_single_spot", stage)
+    async with state.workspace_limits.placements:
+        with statements(v) as sql:
+            result = await asyncio.create_task(submit(v, {"request_id": order()["request_id"]},
+                                                     f"/{placed['id']}/cancel"))
+    assert result["event"] == "CANCEL"
+    assert not any("posted_wallet" in q for q in sql)
+    async with state.db.session_factory() as db:
+        trade = await db.get(Trade, UUID(placed["id"]))
+        account = await db.get(Wallet, owner)
+        assert trade.status == "CANCELLED" and account.sequence == result["sequence"]
+        if extra == "wallet":
+            assert account.reset_at == NOW - 10
+        else:
+            assert trade.plan["audit"] == "kept"

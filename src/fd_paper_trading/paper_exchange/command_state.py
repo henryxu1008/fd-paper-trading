@@ -6,6 +6,7 @@ from sqlalchemy import and_, bindparam, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from .command_receipts import Snapshot
 from .discipline import Discipline
 from .models import Entry, Holding, Trade
 from .rules import ACTIVE
@@ -22,7 +23,11 @@ _order = aliased(Trade, _active)
 # lookups to the first row only, never repeat a large receipt for every lot.
 _first = or_(_active.c.position.is_(None), _active.c.position == 1)
 _statement = (
-    select(_order, Entry, Discipline, Holding)
+    # Only orders and inventory participate in the unit of work. Avoid
+    # building identity-map loaders for two optional, read-only lookups.
+    select(_order, Holding, Entry.trade_id, Entry.request_id, Entry.sequence, Entry.kind, Entry.detail,
+           Entry.intent, Discipline.user_id, Discipline.version, Discipline.max_orders,
+           Discipline.max_loss, Discipline.cooldown_until)
     .select_from(select(1).subquery()).outerjoin(_active, true())
     .outerjoin(Entry, and_(_first, Entry.user_id == _owner, Entry.request_id == bindparam("request")))
     .outerjoin(Discipline, and_(_first, Discipline.user_id == _owner))
@@ -34,5 +39,11 @@ _statement = (
 
 async def load(db: AsyncSession, owner: UUID, request: UUID, symbol: str | None):
     rows = (await db.execute(_statement, {"owner": owner, "request": request, "inventory": symbol})).all()
-    _, previous, policy, holding = rows[0]
+    first = rows[0]
+    holding = first[1]
+    previous = Snapshot(*first[2:8]) if first.request_id is not None else None
+    policy = None
+    if first.user_id is not None:
+        policy = Discipline(user_id=owner, version=first.version, max_orders=first.max_orders,
+                            max_loss=first.max_loss, cooldown_until=first.cooldown_until)
     return [row[0] for row in rows if row[0] is not None], previous, policy, holding

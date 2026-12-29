@@ -73,7 +73,7 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holdi
     """Use only in a fresh HTTP command session immediately before commit."""
     if "stage_spot_owner" not in session.info:
         return  # Only a dedicated command session may opt into Core posting.
-    pending = session.new
+    pending, dirty = session.new, session.dirty
     if entry not in pending or session.deleted or session.in_nested_transaction():
         return
     trade = entry.trade
@@ -97,16 +97,19 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holdi
         return
     if (trade.user_id != entry.user_id or wallet.user_id != entry.user_id
             or wallet.sequence != entry.sequence or wallet.available != entry.balance
-            or wallet not in session.dirty):
+            or wallet not in dirty):
         return
     # Do not rewrite unrelated wallet state or a potentially large, unchanged
     # depth map when a limit rests or a cancellation releases funds.
     wallet_keys = ("available", "sequence", "liquidity") if notification is not None else ("available", "sequence")
-    if any(a.history.has_changes() for a in inspect(wallet).attrs if a.key not in wallet_keys):
+    # SQLAlchemy tracks the original value of every instrumented
+    # assignment. Conservatively fall back even on a reverted assignment,
+    # instead of materializing AttributeState/history for all mapped fields.
+    if set(inspect(wallet).committed_state).difference(wallet_keys):
         return
     if cancel:
-        if (trade not in session.dirty or trade.status != "CANCELLED"
-                or any(a.history.has_changes() for a in inspect(trade).attrs if a.key not in _cancelled)):
+        if (trade not in dirty or trade.status != "CANCELLED"
+                or set(inspect(trade).committed_state).difference(_cancelled)):
             return
         params = {_created[k].key: getattr(trade, k) for k in ("id", *_cancelled)}
         statement = _CANCEL
@@ -118,7 +121,7 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holdi
     params.update(_values(entry, _receipt))
     if notification is not None:
         if (holding is None or holding.user_id != entry.user_id or holding.symbol != trade.symbol
-                or (holding not in pending and holding not in session.dirty)):
+                or (holding not in pending and holding not in dirty)):
             return
         if holding in pending:
             statement = _OPEN
@@ -132,7 +135,7 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holdi
         stage(session.sync_session, wallet.user_id)
     if all(
         row is wallet or (cancel and row is trade) or (notification is not None and row is holding)
-        for row in session.dirty
+        for row in dirty
     ):
         # Only these rows were staged, all written by Core. A resting
         # SELL or its cancellation can have an extra inventory change:

@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastapi import Request
 
-from ...auth.dependencies import _bearer_token, invalid_credentials, jwt_identity, resolve_user
+from ...auth.dependencies import RequestIdentity, invalid_credentials, resolve_user
 from ...paper_exchange import access
 from ...paper_exchange.service import Exchange
 from ..errors import APIError
@@ -20,11 +20,11 @@ def require_primary(state):
 async def _principal(request, session, reading):
     state = request.app.state
     if state.workspace_limits.placements.borrowed_tokens > 1:
-        token = _bearer_token(request)
-        identity = jwt_identity(token, state.exchange_instance)
+        proof = RequestIdentity(request)
+        identity = proof.identity
         if identity:
             result = await access.trading_owner(session, state.exchange_instance, *identity, reading=reading)
-            if not result or jwt_identity(token, state.exchange_instance) != identity:
+            if not result or not proof.valid(request):
                 raise invalid_credentials()
             request.state.exchange_session_id = identity[1]
             return result
@@ -56,7 +56,7 @@ async def trading_session(request: Request, operation: Literal["order", "cancel"
     placing = operation == "order"
     timed = operation != "replace"
     wait = phase(f"{operation}.admission") if timed else None
-    async with state.workspace_limits.trading(placement=placing, phase=wait):
+    async with state.workspace_limits.trading(operation=operation, phase=wait):
         async with _command_session(state) as session:
             with phase(f"{operation}.auth") if timed else nullcontext():
                 user, locked = await _principal(request, session, reading)
