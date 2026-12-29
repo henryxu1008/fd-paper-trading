@@ -62,6 +62,10 @@ def entry_record(entry: Entry, trade: Trade | None, net: Decimal | None) -> dict
     return record
 
 
+def ledger_symbol():
+    return func.coalesce(Trade.symbol, Entry.detail["symbol"].astext)
+
+
 def ledger_events(exchange: AccountContext, *columns, symbol, product, source):
     # A copy plan is a cash sleeve. Only individual buy/sell executions represent orders.
     manual = Trade.id.is_not(None)
@@ -75,7 +79,7 @@ def ledger_events(exchange: AccountContext, *columns, symbol, product, source):
         .where(Entry.user_id == exchange.user_id, sources[source])
     )
     if symbol:
-        query = query.where(func.coalesce(Trade.symbol, Entry.detail["symbol"].astext) == symbol)
+        query = query.where(ledger_symbol() == symbol)
     if product:
         query = query.where(func.coalesce(Trade.product, Entry.detail["product"].astext) == product)
     return query

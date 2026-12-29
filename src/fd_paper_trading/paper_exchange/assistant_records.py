@@ -11,7 +11,7 @@ from uuid import UUID
 from sqlalchemy import String, cast, func, literal, select
 from sqlalchemy.orm import lazyload
 
-from . import execution_quality, order_evidence, plan_diagnostics, review, strategy_attribution
+from . import assistant_research as research, execution_quality, order_evidence, plan_diagnostics, review, strategy_attribution
 from .catalogue import DAY, PAIRS
 from .ledger_facts import number
 from .models import CopyPlan, Entry, Wallet
@@ -179,39 +179,42 @@ async def plans(view, answer, plan_id, template, compare_ids=None):
     if await future_inventory(view, wallet) or await view.session.scalar(select(future_action.exists())):
         findings.append("clock_gap")
         return
-    totals = {}
-    if answer["intent"] == "compare":
-        if not all(_valid_release(p) for p in hits):
-            findings.append("incomplete_release")
-            return
-        totals = await strategy_attribution.current_totals(view, hits, after, wallet.sequence)
-        _comparison(findings, hits, totals.values())
+    if not all(_valid_release(p) for p in hits):
+        findings.append("incomplete_release")
+        return
+    totals = await strategy_attribution.current_totals(view, hits, after, wallet.sequence)
+    compare = answer["intent"] == "compare"
+    verified = [r for r in totals.values() if r.verified and not r.unassigned]
+    if len(verified) != len(hits) or any(r.fills and (r.realized is None or r.fees is None) for r in verified):
+        findings.append("incomplete_release")
+    if compare:
+        _comparison(findings, hits, verified)
     for plan in hits:
-        answer["records"].append(_strategy_record(plan, view.at, findings, totals.get(plan.id)))
+        answer["records"].append(_strategy_record(plan, view.at, findings, totals.get(plan.id), not compare))
 
 
-def _comparison(findings, plans, rows):
+def _comparison(findings, plans, verified):
     if len(plans) < 2:
         findings.append("need_pair")
     if len({p.symbol for p in plans}) > 1:
         findings.append("mixed_symbols")
-    verified = [r for r in rows if r.verified and not r.unassigned]
-    if len(verified) != len(plans) or any(r.fills and (r.realized is None or r.fees is None) for r in verified):
-        findings.append("incomplete_release")
     if len(verified) == len(plans) and not any(r.fills for r in verified):
         findings.append("no_fills")
     elif any(r.closed < 5 for r in verified):
         findings.append("small_sample")
 
 
-def _strategy_record(plan, at, findings, totals):
+def _strategy_record(plan, at, findings, totals, explain):
     spec = plan.spec
     version = spec.get("version", 1)
     release = spec.get("release", str(plan.id))
     # Never attribute a shadow run or a previous activation of the same
     # version to the funded strategy being explained.
-    recent = next((e for e in plan_diagnostics.funded(plan) if e.get("version") == version
-                   and e.get("release") == release and e["at"] <= at), None)
+    verified = totals is not None and totals.verified
+    events = [research.decision(e) for e in plan_diagnostics.funded(plan)
+              if verified and type(e.get("version")) is int and e["version"] == version
+              and e.get("release") == release and plan.started_at <= e["at"] <= at]
+    recent = events[0] if events else None
     facts = [fact("budget", plan.budget, "USDT")]
     if recent and recent.get("signal") is not None:
         facts.append(fact("signal", recent["signal"], PAIRS[plan.symbol].base))
@@ -224,7 +227,11 @@ def _strategy_record(plan, at, findings, totals):
         symbol=plan.symbol, status=plan.status, version=version, template=spec["template"], params=params,
         reason=recent["reason"] if recent else "no_evidence", facts=facts,
     )
-    if totals is None or not totals.verified or totals.unassigned:
+    if explain:
+        # The diagnostics log is newest first and bounded per lane. Never
+        # serialize the raw event, which can contain unrelated context.
+        record["decisions"] = events[:DISPLAY]
+    if not verified or totals.unassigned:
         return record
     record["release"] = release
     facts.extend([fact("fills", totals.fills), fact("closed", totals.closed)])
@@ -277,9 +284,9 @@ def _behavior(answer, report, days, end):
     days.sort(key=lambda day: -day["fills"])
 
 
-async def _checked_report(view, answer, start, end, filters):
+async def _checked_report(view, answer, start, end, filters, *, by_symbol=False):
     try:
-        report = await review.review(view, start=start, end=end, **filters)
+        report = await review.review(view, start=start, end=end, by_symbol=by_symbol, **filters)
     except review.EvidenceGap as error:
         # The report and its CSV cannot display an incomplete aggregate.
         # Link the exact, owner-scoped source instead of a second broken report.
@@ -299,10 +306,13 @@ async def _checked_report(view, answer, start, end, filters):
 
 async def review_report(view, answer, window, filters):
     start, end = window
-    report = await _checked_report(view, answer, start, end, filters)
+    breakdown = answer["intent"] != "behavior"
+    report = await _checked_report(view, answer, start, end, filters, by_symbol=breakdown)
     if report is None:
         return
     summary = report["summary"]
+    if breakdown and summary["fills"]:
+        answer["research"]["attribution"] = research.attribution(report)
     findings, facts = answer["findings"], answer["facts"]
     for key in ("fills", "closed", "realized_pnl", "fees", "win_rate", "max_drawdown"):
         unit = "USDT" if key in ("realized_pnl", "fees") else "%" if key in ("win_rate", "max_drawdown") else ""

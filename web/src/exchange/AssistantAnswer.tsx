@@ -10,6 +10,7 @@ import { ordersPath, reviewPath, versionsPath, type Turn } from "./assistantEvid
 import { factValue, Figures, Records } from "./AssistantRecords";
 import { insightsText } from "./locales/insights";
 import { FocusLabel, insightFinding } from "./AssistantInsights";
+import { AssistantResearch } from "./AssistantResearch";
 import { recordText } from "./locales/assistantRecords";
 
 function References({ turn }: { turn: Turn }) {
@@ -71,6 +72,7 @@ export function AssistantAnswer({ turn, owner, edit, repeat }: {
       </span>;
     })}</div>
     <Figures facts={facts} />
+    {answer.research && <AssistantResearch research={answer.research} />}
     {facts.some(f => f.key === "prior_pnl") && <small>{w("comparison")}</small>}
     {(intent === "orders" || intent === "anomalies") && !turn.focus && <small>{w("orderRange")}</small>}
     {intent === "behavior" && !!answer.records?.length && <small>{insightsText(t)("method")}</small>}

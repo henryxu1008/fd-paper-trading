@@ -5,13 +5,13 @@ import io
 import re
 from decimal import Decimal, localcontext
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, tuple_
 
 from ..errors import APIError
 from ..strategy.run_stats import max_drawdown
-from .catalogue import DAY, GRANT
+from .catalogue import DAY, GRANT, PAIRS
 from .ledger_facts import CASH_PATTERN, COPY_FILLS, FILLS, ORDER_FILLS, PRICE_STEP, SETTLEMENTS
-from .ledger_projection import entry_record, ledger_events, order_links, order_status, realized_amount
+from .ledger_projection import entry_record, ledger_events, ledger_symbol, order_links, order_status, realized_amount
 from .models import Entry, Trade, Wallet
 from .rules import ZERO, number
 from .account_context import AccountContext
@@ -149,7 +149,7 @@ class EvidenceGap(APIError):
         super().__init__("evidence_gap", "Incomplete settlement evidence in this review period", 409)
 
 
-async def _daily(exchange, wallet, start, end, filters):
+async def _breakdown(exchange, wallet, start, end, filters, by_symbol):
     # The reset and subsequent trades can have the same clock tick. Use the
     # ledger sequence, bounded by the wallet snapshot even during concurrent writes.
     after = 0
@@ -161,8 +161,13 @@ async def _daily(exchange, wallet, start, end, filters):
         )
     realized = realized_amount()
     day = Entry.occurred_at // DAY * DAY
+    dimensions = [day.label("time")]
+    if by_symbol:
+        # Unknown historical instruments form one unattributed group, never
+        # an arbitrary label in a private answer or an unbounded dimension.
+        dimensions.append(case((ledger_symbol().in_(list(PAIRS)), ledger_symbol())).label("symbol"))
     fills = ledger_events(
-        exchange, day.label("time"), Entry.sequence, Entry.kind, Entry.fee, realized.label("net"), **filters,
+        exchange, *dimensions, Entry.sequence, Entry.kind, Entry.fee, realized.label("net"), **filters,
     ).where(
         Entry.kind.in_(FILLS), Entry.occurred_at >= start, Entry.occurred_at < end,
         Entry.sequence > after, Entry.sequence <= wallet.sequence,
@@ -175,22 +180,38 @@ async def _daily(exchange, wallet, start, end, filters):
         case((func.count(fills.fee) == func.count(), func.sum(fills.fee))).label("fees"),
         func.coalesce(func.sum(fills.net), ZERO).label("realized_pnl"),
         func.max(fills.sequence).filter(fills.kind.in_(SETTLEMENTS), fills.net.is_(None)).label("gap"),
-    ).group_by(fills.time).order_by(fills.time.desc())
-    result = {}
+    )
+    if by_symbol:
+        # One pass over the exact same ledger events for each projection.
+        # GROUPING distinguishes a NULL symbol from a daily subtotal.
+        query = query.add_columns(fills.symbol, func.grouping(fills.time).label("instrument")).group_by(
+            func.grouping_sets(tuple_(fills.time), tuple_(fills.symbol)),
+        )
+    else:
+        query = query.group_by(fills.time)
+    # Continue to cite the latest damaged day first. Grouping sets also
+    # contain undated instrument rows covering the same evidence.
+    query = query.order_by(fills.time.desc().nulls_last())
+    result, instruments = {}, []
     for row in (await exchange.session.execute(query)).mappings():
         values = dict(row)
         gap = values.pop("gap")
         if gap is not None:
             raise EvidenceGap(gap, start)
-        result[row["time"]] = values
-    return result
+        if values.pop("instrument", False):
+            values.pop("time")
+            instruments.append(_metrics(values))
+        else:
+            values.pop("symbol", None)
+            result[row["time"]] = values
+    return result, instruments
 
 
 def _metrics(row):
     return {**row, "fees": number(row["fees"]), "realized_pnl": number(row["realized_pnl"])}
 
 
-async def review(exchange: AccountContext, *, start, end, **filters) -> dict:
+async def review(exchange: AccountContext, *, start, end, by_symbol=False, **filters) -> dict:
     tomorrow = (exchange.clock() // DAY + 1) * DAY
     end = min(end, tomorrow) if end is not None else tomorrow
     start = max(0, end - 30 * DAY) if start is None else start
@@ -199,7 +220,9 @@ async def review(exchange: AccountContext, *, start, end, **filters) -> dict:
     wallet = await exchange.session.get(Wallet, exchange.user_id)
     reset_at = wallet.reset_at if wallet else 0
     start = min(end, max(start, reset_at))
-    results = await _daily(exchange, wallet, start, end, filters) if wallet and start < end else {}
+    results, instruments = {}, []
+    if wallet and start < end:
+        results, instruments = await _breakdown(exchange, wallet, start, end, filters, by_symbol)
     daily = []
     equity = [GRANT]
     empty = dict(fills=0, closed=0, wins=0, losses=0, fees=ZERO, realized_pnl=ZERO)
@@ -220,7 +243,10 @@ async def review(exchange: AccountContext, *, start, end, **filters) -> dict:
         "win_rate": number(rate * 100) if rate is not None else None,
         "max_drawdown": number(max_drawdown(equity) * 100),
     }
-    return {"summary": summary, "start": start, "end": end, "reset_at": reset_at, "daily": daily}
+    report = {"summary": summary, "start": start, "end": end, "reset_at": reset_at, "daily": daily}
+    if by_symbol:
+        report["instruments"] = instruments
+    return report
 
 
 def review_csv(report: dict) -> str:

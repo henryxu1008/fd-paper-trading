@@ -1,11 +1,12 @@
 """Ground the intent in read-only venue projections, never free-form model output."""
 
+import math
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
 
 from ..errors import APIError
-from . import assistant_records as records, strategy_parameters, stress, valuation
+from . import assistant_records as records, assistant_research as research, strategy_parameters, stress, valuation
 from .assistant_draft import draft, template_of, templates_in
 from .assistant_intent import symbols
 from .assistant_records import cite as _cite, fact as _fact
@@ -15,16 +16,22 @@ from .models import Wallet
 
 async def _market(answer, feed, text):
     symbol, now = answer["symbol"], answer["at"]
-    snapshot = await feed.market(now, None, "1m", 240)
-    row = next(item for item in snapshot["markets"] if item["symbol"] == symbol)
-    price = Decimal(row["price"])
+    # One coalesced local tape frame supplies both mark and candles. No
+    # history fetch or public backfill is performed for an incomplete window.
+    snapshot = await feed.market(now, symbol if answer["intent"] == "market" else None, "1m", 240)
+    row = next((item for item in snapshot["markets"] if item.get("symbol") == symbol), {})
     citations, facts, findings = answer["citations"], answer["facts"], answer["findings"]
-    citations.append(_cite("market", row["observed_at"] or snapshot["time"], provider=row.get("source", answer["source"])))
-    if not row["observed_at"] or not price:
+    observed = row.get("observed_at")
+    if type(observed) is not int or not 0 < observed <= snapshot["time"] <= now:
+        findings.append("unavailable")
+        return
+    price = research.price(row.get("price"))
+    citations.append(_cite("market", observed, provider=row.get("source", answer["source"])))
+    if price is None:
         findings.append("unavailable")
         return
     facts.append(_fact("price", price, PAIRS[symbol].quote))
-    if not row["open"] or row["quality"] != "ok":
+    if not row.get("open") or row.get("quality") != "ok":
         findings.append("stale")
         return
     if answer["intent"] == "strategy":
@@ -41,12 +48,15 @@ async def _market(answer, feed, text):
         findings.append("draft")
         facts.append(_fact("order_cost", cost, "USDT"))
         return
-    spread = Decimal(row["ask"]) - Decimal(row["bid"])
-    high, low = Decimal(row["high"]), Decimal(row["low"])
-    change = row["change_pct"]
-    facts.extend((_fact("change_pct", change, "%"), _fact("spread_pct", round(spread * 100 / price, 4), "%")))
-    findings.append("up" if change > 0 else "down" if change < 0 else "flat")
-    if high >= price >= low > 0:
+    answer["research"]["trend"] = research.trend(snapshot, row)
+    ask, bid, high, low = (research.price(row.get(k)) for k in ("ask", "bid", "high", "low"))
+    change = row.get("change_pct")
+    if type(change) in (float, int) and math.isfinite(change):
+        facts.append(_fact("change_pct", change, "%"))
+        findings.append("up" if change > 0 else "down" if change < 0 else "flat")
+    if ask and bid and ask >= bid:
+        facts.append(_fact("spread_pct", round((ask - bid) * 100 / price, 4), "%"))
+    if high and low and high >= price >= low:
         facts.append(_fact("range_pct", round((high - low) * 100 / low, 3), "%"))
         if high > low and (high - price) * 10 <= high - low:
             findings.append("near_high")
@@ -89,8 +99,10 @@ async def _portfolio(answer, exchange):
         findings.append("breach")
     answer["facts"] = [_fact("equity", report["equity"], "USDT"), _fact("available", wallet.available, "USDT"),
                        _fact("exposed", report["invested"], "USDT"), _fact("shock", report["change"], "USDT")]
+    upward = stress.project(book, at, Decimal(5), {}, exchange.tape)
+    if report["rows"]:
+        answer["research"]["exposure"] = research.exposure(report, upward)
     if answer["intent"] == "diagnosis":
-        upward = stress.project(book, at, Decimal(5), {}, exchange.tape)
         answer["facts"].extend([_fact("up_shock", upward["change"], "USDT"), _fact("positions", len(report["rows"]))])
         if _breach(upward):
             findings.append("up_breach")
@@ -162,7 +174,7 @@ _PERIOD = re.compile(r"\d|" + "|".join(_CALENDAR.values()), re.I)
 
 async def answer(exchange, feed, text, default, intent, engine, *, order_id=None, plan_id=None, compare_ids=None):
     data = dict(owner_id=exchange.user_id, intent=intent, engine=engine, source=exchange.tape.name,
-                at=exchange.at, symbol=None, facts=[], findings=[], citations=[], records=[], draft=None)
+                at=exchange.at, symbol=None, facts=[], findings=[], citations=[], records=[], draft=None, research={})
     findings = data["findings"]
     # Classification cannot turn a request to act into a strategy draft,
     # or a reference into a fallback query of unrelated account records.
@@ -178,6 +190,10 @@ async def answer(exchange, feed, text, default, intent, engine, *, order_id=None
           or (plan_id and intent != "explain") or (compare_ids and intent != "compare")
           or ((plan_id or order_id) and _PERIOD.search(text))):
         findings.append("clarify")
+    elif intent == "market" and _PERIOD.search(re.sub(
+        r"(?<![\d.+−-])20[ -]*(?:分[钟鐘]?|minutes?\b|min\b|m\b)", "", text, count=1, flags=re.I,
+    )):
+        findings.append("trend_period")
     elif intent == "portfolio":
         await _portfolio(data, exchange)
     else:

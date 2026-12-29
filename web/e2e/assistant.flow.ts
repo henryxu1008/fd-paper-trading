@@ -12,6 +12,11 @@ test("inspect a private analysis and replay an assistant draft without funding i
   await root.getByRole("button", { name: /行情解读/ }).click();
   await expect(answer.getByText("标记价", { exact: true })).toBeVisible({ timeout: 20000 });
   await expect(answer.locator(".ai-refs a")).toHaveAttribute("href", "/trade/ETHUSDT");
+  await expect(answer.getByRole("heading", { name: /近 20 分钟走势/ })).toBeVisible();
+  await answer.getByText(/核对 21 个一分钟收盘价/).click();
+  await expect(answer.locator(".ai-research time")).toHaveCount(21);
+  await expect(answer.locator(".ai-research li").first()).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
   await root.getByRole("button", { name: "新问题" }).click();
   await root.getByRole("button", { name: /分析我的持仓风险/ }).click();
   await expect(answer).toContainText("目前没有持仓");
@@ -65,15 +70,21 @@ test("trace a paper fill to its evidence and review without issuing commands", a
   await expect(page).toHaveURL(url => url.searchParams.get("q") === reference && url.searchParams.get("environment") === "paper");
   await expect(row).toHaveCount(1);
   await page.goto("/assistant");
+  await root.getByRole("button", { name: /分析我的持仓风险/ }).click();
+  await expect(answer.getByRole("heading", { name: "持仓集中度" })).toBeVisible();
+  await expect(answer.locator("meter")).toHaveAttribute("value", "100");
+  await expect(answer.getByRole("link", { name: "核对组合压力测试" })).toHaveAttribute("href", "/stress");
+  await root.getByRole("button", { name: "新问题" }).click();
   await root.getByRole("button", { name: /分析最近 7 天交易异常/ }).click();
   await expect(answer).toContainText("抽查订单数");
   await root.getByRole("button", { name: "新问题" }).click();
   await root.getByRole("button", { name: /生成最近 7 天复盘报告/ }).click();
   await expect(answer).toContainText("当前无法比较");
   await expect(answer).toContainText("成交天数");
+  await expect(answer).toContainText("没有可按品种核对的平仓结果");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
   await answer.getByRole("link", { name: "查看当日复盘" }).click();
   await expect(page).toHaveURL(url => url.pathname === "/review" && !!url.searchParams.get("start")
     && url.searchParams.get("start") === url.searchParams.get("end"));
-  expect(posts).toEqual(Array(3).fill("/api/v1/exchange/assistant"));
+  expect(posts).toEqual(Array(4).fill("/api/v1/exchange/assistant"));
 });
