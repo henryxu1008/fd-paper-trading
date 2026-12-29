@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import orjson
 from cachetools import TTLCache
-from sqlalchemy import BigInteger, String, any_, bindparam, func, literal_column, or_, select, true
+from sqlalchemy import BigInteger, String, any_, bindparam, case, func, literal_column, or_, select, true
 from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, array_agg, insert
 from sqlalchemy.orm import Bundle
 
@@ -15,7 +15,7 @@ from . import advanced, assets, copying, inbox, order_book, risk, valuation
 from .catalogue import DAY, GRANT
 from .ledger_facts import SETTLEMENTS
 from .ledger_projection import entry_record, realized_amount
-from .models import Entry, EquityPoint, Trade, Wallet
+from .models import Entry, EquityPoint, Holding, Trade, Wallet
 from .rules import number, threshold
 from .account_context import BATCH_OWNERS, AccountContext, WalletObserver
 
@@ -215,10 +215,15 @@ def _active(trade: Trade, mark: Decimal, fresh: bool, value: Decimal) -> dict:
 _OBSERVED = (select(EquityPoint.hour)
              .where(EquityPoint.user_id == _OWNER, EquityPoint.hour == bindparam("portfolio_hour"))
              .exists().label("observed"))
-_CONTENTS = valuation.contents(_OWNER)
-_ACCOUNT = inbox.SUMMARY.add_columns(_CONTENTS, _OBSERVED).where(User.id == _OWNER)
-_ACCOUNT_WITH_VERSIONS = _ACCOUNT.add_columns(_VERSIONS)
-_PROBE = select(_CONTENTS, _OBSERVED)
+# Only holdings fan out. Never multiply these rows by the ledger or the
+# active order book. Keep the bounded version vector on the first row only.
+_ACCOUNT = (inbox.SUMMARY.add_columns(valuation.contents(_OWNER, joined_holdings=True), _OBSERVED, Holding)
+            .outerjoin(Holding, (Holding.user_id == User.id) & (Holding.quantity > 0))
+            .where(User.id == _OWNER).order_by(Holding.symbol)
+            .execution_options(populate_existing=True))
+_ACCOUNT_WITH_VERSIONS = _ACCOUNT.add_columns(
+    case((func.row_number().over(order_by=Holding.symbol) == 1, _VERSIONS)).label("versions"))
+_PROBE = select(valuation.contents(_OWNER), _OBSERVED)
 
 
 async def observed_portfolio(exchange: WalletObserver, *, positions_only=False, history_slot=None,
@@ -258,7 +263,14 @@ async def observed_portfolio(exchange: WalletObserver, *, positions_only=False, 
         query = query.add_columns(User.email, User.is_admin, User.created_at).where(User.id == wallet.user_id)
     if inbox_slot is not None:
         query = query.add_columns(*inbox.summary_key(exchange))
-    state = (await session.execute(query, params)).one()
+    result = await session.execute(query, params)
+    loaded_holdings = None
+    if direct:
+        rows = result.all()
+        state = rows[0]
+        loaded_holdings = [row.Holding for row in rows if row.Holding is not None]
+    else:
+        state = result.one()
     if history_read and history_read.previous:
         history_read.versions = state.versions or []
     badge = None
@@ -267,7 +279,7 @@ async def observed_portfolio(exchange: WalletObserver, *, positions_only=False, 
     slot = history_slot(wallet.user_id, wallet.reset_at, wallet.sequence) if history_slot and not positions_only else None
     result = await portfolio(exchange, wallet, now, positions_only=positions_only, present=state.contents,
                              cached_history=slot.get("page") if slot is not None else None,
-                             history_read=history_read,
+                             history_read=history_read, loaded_holdings=loaded_holdings,
                              inbox_page=inbox.badge(state._mapping) if direct else (badge or {}).get("page"),
                              release_snapshot=bool(state.observed))
     if include_user:
@@ -287,7 +299,7 @@ async def observed_portfolio(exchange: WalletObserver, *, positions_only=False, 
 
 async def portfolio(exchange: AccountContext, wallet: Wallet, now: int, *, positions_only=False,
                     cached_history=None, present=None, inbox_page=None, release_snapshot=False,
-                    history_read: _HistoryRead | None = None) -> dict:
+                    history_read: _HistoryRead | None = None, loaded_holdings=None) -> dict:
     """Project committed balances, positions and risk without matching or writing."""
     rows = None
     if not positions_only:
@@ -295,7 +307,7 @@ async def portfolio(exchange: AccountContext, wallet: Wallet, now: int, *, posit
             inbox_page = await inbox.summary(exchange)
         if cached_history is None:
             rows = await history_read.load(exchange) if history_read else await _history_rows(exchange)
-    book = await valuation.snapshot(exchange, wallet, now, present=present)
+    book = await valuation.snapshot(exchange, wallet, now, present=present, loaded_holdings=loaded_holdings)
     if release_snapshot:
         # The read model is complete and our sessions keep loaded attributes.
         # Release the wallet and pool slot before pricing/formatting. Commands

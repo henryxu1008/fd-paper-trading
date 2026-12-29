@@ -533,7 +533,7 @@ def latency_comparison(profile, http, reference=REFERENCE_79):
 
 # Same synthetic workflows, independent of runner speed. Allow individual
 # misses, login touches and hourly observations, but not systematic fallback.
-MEAN_SQL_LIMITS = {"place": 6, "cancel": 4, "portfolio": 5}
+MEAN_SQL_LIMITS = {"place": 6, "cancel": 4, "portfolio": 4}
 
 
 def validate_operations(http, sql, expected):

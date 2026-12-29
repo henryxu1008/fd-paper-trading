@@ -24,7 +24,7 @@ async def test_parallel_http_portfolio_prelocks_with_session_and_keeps_private_r
     assert response.status_code == 200 and response.json() == expected
     assert response.headers["cache-control"] == "private, no-store"
     assert response.headers["content-type"] == "application/json"
-    assert len(sql) == 4
+    assert len(sql) == 3 and "JOIN exchange_holdings" in sql[1]
     assert "exchange_sessions" in sql[0] and "FOR SHARE SKIP LOCKED" in sql[0]
     assert not any("password_hash" in q for q in sql)
     assert "exchange_equity" in sql[1] and "exchange_messages" in sql[1]
@@ -54,12 +54,35 @@ async def test_prelocked_projection_has_a_bounded_sql_budget_and_releases_before
         with capture(state) as sql:
             result = await portfolio.observed_portfolio(exchange, locked=locked)
         assert calls == [2 if invested else 1] and result == expected
-        assert len(sql) == (3 if invested else 2)
+        assert len(sql) == 2 and "JOIN exchange_holdings" in sql[0]
         assert "exchange_messages" in sql[0] and "exchange_equity" in sql[0]
         assert "FROM exchange_entries" in sql[1]
         assert "exchange_entries.intent" not in sql[1] and "exchange_trades.plan" not in sql[1]
         assert not any("FOR SHARE" in item or "FOR UPDATE" in item for item in sql)
         assert not any(isinstance(row, (Entry, Trade)) for row in db.identity_map.values())
+
+
+async def test_multiple_spot_lots_share_a_probe_without_multiplying_history_or_inbox(venue):
+    v, state = venue, venue.app.state
+    peer = await user(v.client)
+    await submit(v, order(symbol="LTCUSDT", quantity="2"), auth=peer)
+    await submit(v, order(symbol="LTCUSDT", quantity="1"))
+    await submit(v, order())
+    await submit(v, order(symbol="ETHUSDT", quantity="0.1"))
+    await submit(v, order(symbol="LTCUSDT", side="SELL", quantity="0.25", limit_price="99999"))
+    cold = await wallet(v)
+    with capture(state) as sql:
+        warm = await wallet(v)
+    assert cold == warm
+    assert [h["symbol"] for h in warm["holdings"]] == ["BTCUSDT", "ETHUSDT", "LTCUSDT"]
+    ltc = warm["holdings"][-1]
+    assert float(ltc["quantity"]) == 1 and float(ltc["available"]) == .75
+    assert len(warm["history"]["entries"]) == 5 and warm["inbox"]["unread"] == 3
+    probe, = [q for q in sql if "exchange_holdings" in q]
+    assert "JOIN exchange_holdings" in probe and "exchange_entries.xmin" in probe
+    assert "row_number()" in probe and "exchange_messages" in probe
+    other = await wallet(v, peer)
+    assert len(other["holdings"]) == 1 and float(other["holdings"][0]["quantity"]) == 2
 
 
 async def test_prefetch_never_substitutes_a_different_owner_or_session(venue):
