@@ -50,6 +50,7 @@ source_modules = [
     "fd_paper_trading.paper_exchange.portfolio",
     "fd_paper_trading.paper_exchange.discipline",
     "fd_paper_trading.paper_exchange.access",
+    "fd_paper_trading.paper_exchange.preferences",
     "fd_paper_trading.paper_exchange.work_queue",
     "fd_paper_trading.paper_exchange.supervision",
 ]

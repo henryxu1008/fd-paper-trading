@@ -4,7 +4,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { IconX } from "@tabler/icons-react";
 import { api } from "../api/client";
-import { products, tradeSymbol } from "./routes";
+import { acceptsTicket, tradeSymbol } from "./routes";
 import { latestMarket, matchesMarket } from "./marketSnapshot";
 export { latestMarket } from "./marketSnapshot";
 import { backoffDelay } from "../realtime/useRealtime";
@@ -407,7 +407,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
           const wallet = client.getQueryData<Portfolio>(walletKey);
           if (activeTicket.current !== ticket || !wallet || wallet.reset_at !== resetAt) return false;
           if (action.action === "place") {
-            if (action.order.symbol !== symbol || !instrument.startsWith(products[action.order.product] + "/")) return false;
+            if (!acceptsTicket(instrument, action.order.product, action.order.symbol)) return false;
           } else if (!wallet.active.some(order => order.id === action.id && order.status === "PENDING" &&
               order.limit_price === action.expected_limit_price && order.quantity === action.expected_quantity)) return false;
         }

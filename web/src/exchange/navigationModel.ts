@@ -5,7 +5,7 @@ import type { Product } from "./types";
 
 type Label = [string, string];
 const labels: Record<keyof typeof pages, Label> = {
-  markets: ["行情", "Markets"], orders: ["订单中心", "Order center"], orderCenter: ["统一订单", "Unified orders"],
+  quick: ["快捷交易", "Quick trade"], markets: ["行情", "Markets"], orders: ["订单中心", "Order center"], orderCenter: ["统一订单", "Unified orders"],
   review: ["交易复盘", "Trade review"], journal: ["交易日志", "Trading journal"], discipline: ["交易纪律", "Trading discipline"],
   accounting: ["资金对账", "Reconciliation"], stress: ["组合分析", "Portfolio analysis"],
   strategies: ["策略中心", "Strategies"], research: ["量化回测", "Research"], data: ["数据中心", "Data center"],
@@ -34,7 +34,7 @@ export function directory(symbol: string | undefined, signedIn: boolean, canMana
     { title: ["交易与复盘", "Trading & review"], icon: "orders", links: [
       { to: pages.wallet + "?tab=orders", label: ["管理挂单", "Manage open orders"],
         keywords: [["撤单", "Cancel order"], ["改单", "Replace order"], ["当前委托", "Open orders"], ["改价", "Amend price"]] },
-      page("orderCenter"), page("review"), page("journal"),
+      page("quick"), page("orderCenter"), page("review"), page("journal"),
     ] },
     { title: ["资金与风险", "Assets & risk"], icon: "capital", links: [
       { to: pages.wallet + "?tab=history", label: ["资金流水", "Ledger"] },
@@ -59,7 +59,7 @@ export function directory(symbol: string | undefined, signedIn: boolean, canMana
   ];
   const profile: LinkGroup[] = [
     { title: ["常用功能", "Shortcuts"], links: [
-      page("orders"), page("wallet"), { to: pages.wallet + "?tab=history", label: ["资金流水", "Ledger"] },
+      page("quick"), page("orders"), page("wallet"), { to: pages.wallet + "?tab=history", label: ["资金流水", "Ledger"] },
       { to: pages.leaders + "?tab=mine", label: ["我的跟单", "Following"] }, page("messages"),
     ] },
     { title: ["账户与安全", "Account & security"], links: [
@@ -84,6 +84,7 @@ export function activeProduct(pathname: string) {
 export function routeTitle(pathname: string, t: Translate) {
   const symbol = tradeSymbol(pathname);
   const product = activeProduct(pathname);
+  if (symbol && pathname.toLowerCase().startsWith(pages.quick + "/")) return symbol + " · " + t(...labels.quick);
   if (symbol && product) return symbol + " · " + t(...productLabel[product]);
   const id = (Object.keys(pages) as (keyof typeof pages)[]).find(key => pages[key] === pathname.replace(/\/$/, ""));
   return id && t(...labels[id]);

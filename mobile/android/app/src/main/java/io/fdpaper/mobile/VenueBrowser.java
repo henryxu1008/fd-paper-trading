@@ -27,6 +27,8 @@ final class VenueBrowser extends WebViewClient {
         void offline(boolean transientFailure);
         void loaded();
         boolean active();
+        LaunchRoute pendingRoute();
+        void consumed(LaunchRoute delivered);
     }
 
     final WebView view;
@@ -38,6 +40,8 @@ final class VenueBrowser extends WebViewClient {
     private boolean initial = true;
     private boolean failed;
     private int navigation;
+    private int readiness;
+    private LaunchRoute sending;
 
     @SuppressLint("SetJavaScriptEnabled") // The first-party React terminal needs JavaScript.
     VenueBrowser(Context context, Venue venue, Owner owner) {
@@ -67,7 +71,34 @@ final class VenueBrowser extends WebViewClient {
             Alerts alerts = new Alerts(context, venue);
             listen("fdPaperDevice", false, alerts);
             listen("fdPaperDelivery", true, alerts);
+            WebViewCompat.addWebMessageListener(view, "fdPaperNavigation", Collections.singleton(venue.origin),
+                    (sender, message, source, topFrame, reply) -> {
+                        if (destroyed || failed || sender != view || !topFrame || !venue.allows(source.toString())
+                                || message.getType() != WebMessageCompat.TYPE_STRING
+                                || !"ready".equals(message.getData())) return;
+                        readiness++;
+                        dispatch();
+                    });
         }
+    }
+
+    void dispatch() {
+        if (destroyed || failed || sending != null) return;
+        LaunchRoute route = owner.pendingRoute();
+        if (route == null || !route.available(venue, view.getUrl(),
+                owner.active() && view.isShown() && view.hasWindowFocus(), online, readiness > 0)) return;
+        int page = navigation;
+        int attempt = readiness;
+        sending = route;
+        // Only the two native constants are inserted. No links, form fields or commands.
+        view.evaluateJavascript("typeof window.fdPaperNavigate === 'function' && window.fdPaperNavigate('"
+                + route.name + "') === true", accepted -> {
+            if (destroyed || failed || page != navigation) return;
+            sending = null;
+            if ("true".equals(accepted)) owner.consumed(route);
+            // A remount or a new tap during evaluation must not be swallowed.
+            if (owner.pendingRoute() != route || readiness != attempt) dispatch();
+        });
     }
 
     private void listen(String name, boolean withReply, Alerts alerts) {
@@ -111,6 +142,8 @@ final class VenueBrowser extends WebViewClient {
 
     @Override public void onPageStarted(WebView sender, String url, Bitmap favicon) {
         online = false;
+        readiness = 0;
+        sending = null;
         if (++navigation > 1 || !(venue.origin + "/").equals(url)) initial = false;
         if (!destroyed && !venue.allows(url)) {
             sender.stopLoading();
@@ -141,7 +174,10 @@ final class VenueBrowser extends WebViewClient {
 
     private void loaded(String url) {
         online = !destroyed && !failed && venue.allows(url);
-        if (online) owner.loaded();
+        if (online) {
+            owner.loaded();
+            dispatch();
+        }
     }
 
     private void fail(boolean transientFailure) {

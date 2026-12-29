@@ -61,6 +61,7 @@ function Settings({ owner, preferences }: { owner: string; preferences?: Notific
         <p>{w("swipeHint")}</p>
         <label><input type="checkbox" checked={swipe} onChange={e =>
           setError(setSwipe(e.target.checked) ? "" : storageError)} />{w("swipeOn")}</label>
+        <Link to="/quick" className="text-action">{t("快捷交易", "Quick trade")}<IconArrowUpRight size={16} /></Link>
         <Link to="/trade/BTCUSDT#order" className="text-action">{t("现货交易", "Spot")}<IconArrowUpRight size={16} /></Link>
       </section>
       <section className="panel" aria-label={w("notify")}><h2><IconBell />{w("notify")}</h2>

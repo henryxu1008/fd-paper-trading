@@ -1,0 +1,113 @@
+.quick-desk {
+  max-width: 1016px;
+  margin-inline: auto;
+  padding: 20px 24px 56px;
+  font-variant-numeric: tabular-nums;
+}
+.quick-title, .quick-heading, .quick-tick, .quick-spread, .quick-links {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.quick-title h1 { margin: 0; font-size: 23px; }
+.quick-title span { font-size: 12px; font-weight: 600; color: var(--gold); }
+.quick-title button, .quick-heading a, .quick-links a, .quick-tick button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.quick-title button, .quick-heading a, .quick-tick button, .quick-spread time { margin-left: auto; }
+.quick-title button:hover, .quick-heading a:hover, .quick-tick button[aria-expanded="true"], .quick-links a:hover { color: var(--gold); }
+.quick-heading a, .quick-tick button { color: var(--sub); }
+.quick-tabs { margin-block: 6px 14px; display: flex; flex-wrap: wrap; gap: 5px; }
+.quick-tabs a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  min-height: 42px;
+  padding: 0 13px;
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--sub);
+}
+.quick-tabs a[aria-current], .quick-tabs a:hover, .quick-pins button[aria-pressed=true],
+.quick-amounts button[aria-pressed=true] { background: var(--workflow-tint); color: var(--gold); }
+.quick-amounts button[aria-pressed=true] { border-color: var(--gold); }
+.quick-layout {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(355px, 1fr);
+  align-items: start;
+  grid-template-rows: auto 1fr;
+}
+.quick-layout > * { min-width: 0; }
+.quick-ticket { grid-column: 2; grid-row: 1 / 3; }
+.quick-quote { padding: 12px 18px 16px; }
+.quick-heading label {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  gap: 7px;
+  font-size: 18px;
+  font-weight: 650;
+  min-height: 44px;
+}
+.quick-heading label:focus-within { outline: 2px solid var(--gold); outline-offset: 2px; }
+.quick-heading select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
+.quick-tick { flex-wrap: wrap; gap: 8px; padding: 6px 0; }
+.quick-tick strong { font-size: 30px; font-weight: 650; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.quick-tick .change { font-size: 14px; }
+.quick-quote .chart-pane { border: none; height: 248px; margin: 6px -8px 12px; }
+.quick-spread { flex-wrap: wrap; color: var(--sub); font-size: 12px; }
+.quick-spread b { margin-left: 3px; }
+.quick-ticket .order-ticket fieldset { min-width: 0; gap: 12px; }
+.quick-ticket .percentages { flex-wrap: wrap; }
+.quick-ticket .percentages button { min-height: 43px; font-size: 14px; padding-inline: 6px; }
+.quick-ticket .direction button { min-height: 40px; }
+.quick-ticket .input-row input { min-height: 48px; font-size: 20px; }
+.quick-ticket .place { min-height: 48px; }
+.quick-ticket .ticket-hint { margin: 0; color: var(--sub); }
+.quick-links { justify-content: space-between; flex-wrap: wrap; padding-inline: 6px; }
+.quick-warning, .quick-editor p, .quick-editor small, .quick-editor [role=alert] { color: var(--sub); font-size: 13px; line-height: 1.6; }
+.quick-warning button, .quick-editor [role=alert] button { padding: 8px; }
+.quick-editor, .quick-editor fieldset { display: grid; gap: 12px; min-width: 0; }
+.quick-editor fieldset { gap: 8px; }
+.quick-editor legend { padding: 0 0 8px; font-size: 14px; font-weight: 600; }
+.quick-editor select { width: 100%; padding-inline: 10px; }
+.quick-editor :is(button, select, input) { min-height: 44px; }
+.quick-editor :is(input,select) { font-size: 16px; }
+.quick-pins { display: flex; flex-wrap: wrap; gap: 6px; }
+.quick-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.quick-fields label, .quick-pins > div { display: flex; align-items: center; background: var(--raised); border-radius: 6px; }
+.quick-pins button, .quick-fields button { min-width: 40px; font-size: 13px; border-radius: 6px; }
+.quick-pins button:first-child { padding: 0 8px; }
+.quick-fields input { width: 100%; min-width: 0; border: 0; background: transparent; padding-inline: 9px 2px; }
+.quick-editor small.down { color: var(--red); }
+@media (max-width: 839px) {
+  .quick-desk { max-width: 560px; margin-block-start: -10px; padding: 0 0 calc(72px + env(safe-area-inset-bottom)); }
+  .quick-desk :is(button, select, input, a) { scroll-margin-block: 12px calc(76px + env(safe-area-inset-bottom)); }
+  .quick-layout { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+  .quick-title h1 { font-size: 19px; }
+  .quick-quote { padding: 4px 12px 12px; }
+  .quick-quote .chart-pane { height: 190px; }
+  .quick-tick { padding: 0 0 6px; }
+  .quick-tick strong { font-size: 24px; }
+  .quick-spread { gap: 5px 9px; }
+  .quick-spread time { font-size: 11px; }
+  .quick-tabs { margin-block: 0 8px; }
+  .quick-tabs a { flex: 1 1 26%; padding-inline: 5px; font-size: 12px; min-height: 40px; }
+  .quick-ticket .order-ticket form { padding: 12px; }
+  .quick-ticket .order-ticket fieldset { gap: 8px; }
+}
+@media (max-width: 400px) {
+  .quick-fields { grid-template-columns: 1fr; }
+  .quick-tick { padding-bottom: 2px; }
+  .quick-ticket .order-ticket form { padding: 10px 12px; }
+  .quick-spread { font-size: 11px; }
+  .quick-spread b { margin-left: 1px; }
+  .quick-heading label { font-size: 16px; gap: 4px; }
+}

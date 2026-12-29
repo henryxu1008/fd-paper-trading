@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">FD Paper</string>
+    <string name="quick">快捷交易</string>
+    <string name="quick_spot">现货快捷交易</string>
+    <string name="messages">消息中心</string>
     <string name="synthetic">合成行情 ▾</string>
     <string name="quotes">公开行情 ▾</string>
     <string name="switch_title">切换模拟盘？</string>
@@ -19,7 +22,7 @@
     <string name="allow">允许</string>
     <string name="settings">系统设置</string>
     <string name="alert_blocked">通知已被系统阻止。请在系统设置允许后，再回到 FD Paper 开启通知。</string>
-    <string name="legacy">请更新 Android System WebView 以启用设备通知。</string>
+    <string name="legacy">请更新 Android System WebView 以使用快捷入口和设备通知。</string>
     <string name="channel">模拟盘消息</string>
     <string name="notice">有新消息，请打开应用查看。</string>
     <string name="offline">无法连接本机模拟盘端口 %1$d。请检查电脑端服务和 USB 端口转发。重新连接不会提交订单。</string>

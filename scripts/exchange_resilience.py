@@ -17,12 +17,13 @@ from zipfile import ZipFile
 import httpx
 
 BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
-ADJACENT = "effd0cd8b68768c16fa7818976f84f1947afab63"  # V8.3.1 for an offline branch build
+ADJACENT = "1a8dada8fae1fdb17fc9194b2e3c94677ab304c2"  # V8.3.3 for an offline branch build
+ADJACENT_SCHEMA = "venue_833_integrity"
+PRE_INTEGRITY = "effd0cd8b68768c16fa7818976f84f1947afab63"  # V8.3.1
 PRE_APPEALS = "8154060c5801c2b789823b7d7b14672cf01d4c1b"  # V8.1
 PRE_WORKSPACE = "c16d0d96f99003d8f05dd7a2b207c2d9ad2fa777"  # V7.9
 PRE_MATCHING = "275778f5a98a3bafe4ac418cac856145d269f62f"  # V7.7
 PRE_REPLICAS = "787a09070dc821f100667cdf6885003cfc8b4397"  # V7.5.2
-ADJACENT_SCHEMA = "venue_83_appeals"
 PRE_FEED = "40d478bb045bef8f16de7e50d53c176cc4d3596f"  # V7.5
 REVIEW_BASE = "3e1e4010b0807993f3f259adf5032ace63df50ea"  # V7.3
 PRE_FEED_SCHEMA = "venue_70_spaces"
@@ -75,6 +76,7 @@ def _previous_schema(revision):
 
 def _historical():
     return {
+        "pre_integrity": (PRE_INTEGRITY, "venue_83_appeals"),
         "pre_appeals": (PRE_APPEALS, "venue_751_feed"),
         "pre_workspace": (PRE_WORKSPACE, "venue_751_feed"),
         "pre_matching": (PRE_MATCHING, "venue_751_feed"),

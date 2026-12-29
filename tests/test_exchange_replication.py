@@ -83,7 +83,8 @@ async def test_replica_only_exposes_authenticated_receipts_and_read_only_snapsho
         assert receipt.status_code == 200
         assert receipt.json()["result"] == dict(placed, replayed=True)
         assert (await client.get(path, headers=other)).json()["result"] is None
-        for route in [BASE + "/portfolio", BASE + "/orders", "/api/v1/auth/register", "/docs"]:
+        assert (await client.put(BASE + "/mobile/quick", headers=v.auth, json={})).status_code == 404
+        for route in [BASE + "/mobile/quick", BASE + "/portfolio", BASE + "/orders", "/api/v1/auth/register", "/docs"]:
             assert (await client.get(route, headers=v.auth)).status_code == 404
             assert (await client.post(route, headers=v.auth)).status_code == 404
         async with app.state.db.session_factory() as db:

@@ -119,6 +119,8 @@ async def test_operator_rollback_is_the_rehearsed_schema_and_keeps_receipts(venu
     async with db.engine.begin() as conn:
         await conn.execute(text("INSERT INTO exchange_notification_preferences(user_id, revision, categories) "
                                 "SELECT user_id, 4, '{}' FROM exchange_wallets"))
+        await conn.execute(text("INSERT INTO exchange_mobile_quick(user_id, revision, symbols, amounts) "
+                                "SELECT user_id, 7, '{BTCUSDT}', '{50,10.5}' FROM exchange_wallets"))
         with pytest.raises(ValueError, match="Unsupported rollback"):
             await migrate.rollback(conn, db.exchange_source, "venue_54")
     for operation, expected in (("rehearse", migrate.HEAD), ("rollback", target), ("upgrade", migrate.HEAD)):
@@ -129,6 +131,7 @@ async def test_operator_rollback_is_the_rehearsed_schema_and_keeps_receipts(venu
         if operation != "upgrade":
             plan = json.loads(lines[-2])["preflight"]
             assert plan["current"] == migrate.HEAD and plan["target"] == target
+            assert plan["mobile_quick"] == "preserved_inactive"
             assert (plan["permissions"] == "preserve") == (target != migrate.BASE)
             assert (plan["queue"] == "preserve") == (target != migrate.BASE)
         async with db.engine.connect() as conn:
@@ -136,6 +139,8 @@ async def test_operator_rollback_is_the_rehearsed_schema_and_keeps_receipts(venu
             assert await conn.scalar(text("SELECT count(*) FROM exchange_entries")) == 2
             assert await conn.scalar(text("SELECT revision=4 AND cardinality(categories)=0 "
                                           "FROM exchange_notification_preferences"))
+            assert await conn.scalar(text("SELECT revision=7 AND symbols[1]='BTCUSDT' AND amounts[2]='10.5' "
+                                          "FROM exchange_mobile_quick"))
     replay = await submit(venue, body)
     assert replay["replayed"] and replay["id"] == result["id"] and (await wallet(venue))["sequence"] == 2
 

@@ -35,7 +35,10 @@ import { executionQualityJa } from "./executionQuality";
 import { workspaceJa } from "./workspace";
 import { tradingAccountsJa } from "./tradingAccounts";
 
-export default { ...core, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
+import { quickJa } from "./quick";
+import { alertsJa } from "./alerts";
+
+export default { ...core, ...quickJa, ...alertsJa, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...evidenceJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
   ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa,
   ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa, ...experienceJa, ...firstTradeJa, ...navigationJa, ...terminalJa,

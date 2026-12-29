@@ -35,6 +35,10 @@ export default defineConfig(({ mode }) => ({
         id: "/", start_url: "/", scope: "/", display: "standalone",
         name: "FD Paper", short_name: "FD Paper", description: "多市场模拟交易 · Paper trading",
         lang: "zh-CN", background_color: "#0b0e11", theme_color: "#0b0e11",
+        shortcuts: [
+          { name: "快捷交易", url: "/quick" },
+          { name: "消息中心", url: "/messages" },
+        ],
         icons: [
           { src: "/fd-paper-192.png", sizes: "192x192", type: "image/png" },
           { src: "/fd-paper-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" },

@@ -9,17 +9,17 @@ from uuid import UUID
 import orjson
 from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...auth.dependencies import RequestIdentity, get_current_user, get_session, invalid_credentials, jwt_identity, resolve_user
-from ...paper_exchange import access, command_receipts, inbox
-from ...paper_exchange.catalogue import TIMEFRAMES
+from ...paper_exchange import access, command_receipts, inbox, preferences
+from ...paper_exchange.catalogue import PAIRS, TIMEFRAMES
 from ...paper_exchange.execution import orders_for
 from ...paper_exchange.leaders import EXAMPLES, leaderboard
-from ...paper_exchange.models import Entry, Following
+from ...paper_exchange.models import Entry, Following, MobileQuickPreference
 from ...paper_exchange.portfolio import export_csv, history, observed_portfolio, performance
 from ...paper_exchange.replication import shared_stream
 from ...paper_exchange.rules import PREMIUM_RATES, number
@@ -28,12 +28,13 @@ from ...persistence.models import User
 from ..errors import APIError
 from .exchange_admission import require_primary, trading_session
 from .exchange_workspace import export_slot
-from .exchange_security import Owner, private
+from .exchange_security import DB, Owner, private
 from .ws import stream_identity
 
 router = APIRouter(prefix="/exchange", tags=["local paper exchange"])
 trading = APIRouter(prefix="/exchange", tags=["local paper exchange"])
 
+_SpotBudget = Annotated[str, StringConstraints(strict=True, pattern=r"^[1-9][0-9]{0,8}(?:\.[0-9]{1,2})?$")]
 _Amount = Annotated[str, StringConstraints(strict=True, pattern=r"^(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,6})?$")]
 _OrderId = Annotated[str, Field(pattern=r"^(?:copy-[1-9][0-9]{0,18}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$")]
 _Symbol = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Z]{5,12}$")]
@@ -47,6 +48,31 @@ class AlertRequest(BaseModel):
     symbol: _Symbol
     direction: Literal["above", "below"]
     target: _Amount
+
+
+class QuickRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    owner: UUID
+    revision: StrictInt = Field(ge=0, lt=2**53 - 1)
+    symbols: list[_Symbol] = Field(min_length=1, max_length=6)
+    amounts: list[_SpotBudget] = Field(min_length=1, max_length=4)
+
+    @field_validator("symbols")
+    @classmethod
+    def instruments(cls, values: list[str]) -> list[str]:
+        if len(set(values)) != len(values) or not all(symbol in PAIRS for symbol in values):
+            raise ValueError("Use distinct practice instruments")
+        return values
+
+    @field_validator("amounts")
+    @classmethod
+    def budgets(cls, values: list[str]) -> list[str]:
+        # Inclusive of fees. Keep the same precision on every client and
+        # reject duplicates such as "50" and "50.00" before saving.
+        budgets = [Decimal(value) for value in values]
+        if len(set(budgets)) != len(budgets) or min(budgets) < 2:
+            raise ValueError("Use distinct budgets of at least 2 USDT")
+        return [format(budget.normalize(), "f") for budget in budgets]
 
 
 class NotificationRequest(BaseModel):
@@ -416,6 +442,17 @@ async def messages(
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
     return await inbox.messages(exchange, category, unread, before)
+
+
+@router.get("/mobile/quick", dependencies=[Depends(private)])
+async def quick_settings(owner: Owner, db: DB) -> dict:
+    return await preferences.quick(db, owner.id)
+
+
+@router.put("/mobile/quick", dependencies=[Depends(private)])
+async def save_quick_settings(payload: QuickRequest, owner: Owner, db: DB) -> dict:
+    values = await preferences.save_revision(db, MobileQuickPreference, owner.id, **payload.model_dump())
+    return dict(owner=payload.owner, **values)
 
 
 @router.put("/messages/preferences", dependencies=[Depends(private)])

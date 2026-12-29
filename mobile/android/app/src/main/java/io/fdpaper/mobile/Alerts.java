@@ -6,7 +6,6 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
-import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.service.notification.StatusBarNotification;
@@ -72,7 +71,7 @@ final class Alerts implements NoticePolicy.Channel {
 
     @Override public NoticePolicy.Result post() {
         PendingIntent launch = PendingIntent.getActivity(context, 0,
-                new Intent(context, VenueActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                ShortcutActivity.open(context, LaunchRoute.notice(venue)),
                 PendingIntent.FLAG_IMMUTABLE);
         Notification notice = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notice)

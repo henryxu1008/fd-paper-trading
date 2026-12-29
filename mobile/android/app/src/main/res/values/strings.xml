@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">FD Paper</string>
+    <string name="quick">Quick trade</string>
+    <string name="quick_spot">Quick spot trade</string>
+    <string name="messages">Messages</string>
     <string name="synthetic">Simulated ▾</string>
     <string name="quotes">Public ▾</string>
     <string name="switch_title">Switch practice venue?</string>
@@ -19,7 +22,7 @@
     <string name="allow">Allow</string>
     <string name="settings">Device settings</string>
     <string name="alert_blocked">Device settings block notifications. After allowing them, enable alerts again in FD Paper.</string>
-    <string name="legacy">Update Android System WebView to use device notifications.</string>
+    <string name="legacy">Update Android System WebView to use shortcuts and device notifications.</string>
     <string name="channel">Practice messages</string>
     <string name="notice">New message. Open the app to view it.</string>
     <string name="offline">Cannot connect to the local simulator on port %1$d. Check the desktop service and USB forwarding. Reconnecting will not submit orders.</string>

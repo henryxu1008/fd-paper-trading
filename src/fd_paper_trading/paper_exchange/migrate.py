@@ -62,6 +62,8 @@ HEALTHY_SCHEMA = """
     AND 2 = (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('exchange_candles')
              AND attname IN ('revision', 'recorded_at') AND atttypid='bigint'::regtype AND NOT attisdropped)
     AND to_regclass('ix_exchange_candles_revision') IS NOT NULL
+    AND 4 = (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('exchange_mobile_quick')
+             AND attname IN ('user_id', 'revision', 'symbols', 'amounts') AND NOT attisdropped)
     AND 5 = (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('exchange_notification_preferences')
              AND attname IN ('user_id', 'revision', 'categories', 'quiet_start', 'quiet_end') AND NOT attisdropped)
     AND 2 = (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('exchange_venue_plans')
@@ -135,6 +137,8 @@ async def rollback_plan(connection, source, target):
                 queue="drain_then_remove" if target == BASE else "preserve",
                 permissions="pause_affected_plans_revoke_affected_permits" if target == BASE else "preserve",
                 preferences="active" if REVISIONS.index(target) >= REVISIONS.index("venue_64_notifications")
+                else "preserved_inactive",
+                mobile_quick="active" if REVISIONS.index(target) >= REVISIONS.index("venue_84_mobile")
                 else "preserved_inactive",
                 pending_recovery=await connection.scalar(text("SELECT count(*) FROM exchange_work.recovery")),
                 missing_orders=await connection.scalar(text(

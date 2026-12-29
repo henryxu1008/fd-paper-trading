@@ -14,6 +14,7 @@ import { Wallet, ProfilePage } from "./Wallet";
 import { pages, products } from "./routes";
 import "./exchange.css";
 
+const Quick = lazy(() => import("./Quick"));
 const Terminal = lazy(() => import("./Terminal"));
 const Recover = lazy(() => import("./Recover"));
 const Activities = lazy(() => import("./Activities"));
@@ -37,6 +38,8 @@ const screens = [
   [pages.security, lazy(() => import("./Security"))],
   [pages.admin, lazy(() => import("./Admin"))],
   [pages.assistant, lazy(() => import("./Assistant"))],
+  [pages.quick, Quick],
+  [pages.quick + "/:symbol", Quick],
   [pages.mobile, lazy(() => import("./Mobile"))],
   [pages.developer, lazy(() => import("./Developer"))],
   [pages.connections, lazy(() => import("./Connections"))],

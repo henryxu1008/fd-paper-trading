@@ -12,6 +12,7 @@ import { SiteSearch } from "./SiteSearch";
 import { Brand, Change, Closed, Quote } from "./ui";
 import { FAQ } from "./help";
 import { usePortal } from "./portal";
+import { useNativeNavigation } from "./nativeNavigation";
 import { pages, tradeSymbol } from "./routes";
 
 function Header({ onHelp }: { onHelp: () => void }) {
@@ -129,12 +130,14 @@ function FloatingHelp({ open }: { open: () => void }) {
 }
 
 export default function Shell() {
+  useNativeNavigation();
   const t = useT();
   const { lang } = useLanguage();
   const { marketFailed, walletFailed, refresh, snapshot, streaming, offline, checking } = useExchange();
   const connections = useMatch(pages.connections);
   const live = !!useMatch(pages.venues);
   const center = !!useMatch(pages.orderCenter);
+  const compact = !!useMatch(pages.quick + "/*");
   const { pathname, hash } = useLocation();
   const help = useRef<HTMLDialogElement>(null);
   const showHelp = () => help.current?.showModal();
@@ -171,7 +174,7 @@ export default function Shell() {
         : t("行情尚未同步，暂停下单。已有挂单仍可撤销。", "Prices out of sync. New orders paused. You can still cancel open orders.")}
         {!offline && <button onClick={refresh}>{t("刷新", "Refresh")}</button>}</div>}
     <main id="main-content" tabIndex={-1}><Outlet /></main>
-    {!live && !center && <Footer onHelp={showHelp} />}
+    {!live && !center && !compact && <Footer onHelp={showHelp} />}
     <MobileDock />
     <NewMessage />
     {["/", "/login", "/register"].includes(pathname) && <FloatingHelp key={pathname} open={showHelp} />}

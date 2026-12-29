@@ -14,6 +14,8 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
@@ -94,8 +96,10 @@ public class VenueSmokeTest {
 
     @Test public void protectedColdStartNeverCreatesAnAuthenticatedTab() {
         settings.edit().putBoolean("locked", true).commit();
-        try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(VenueActivity.class)) {
+        Intent alert = ShortcutActivity.open(context, LaunchRoute.notice(Venue.SYNTHETIC));
+        try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(alert)) {
             assertLockedWindow(scenario);
+            scenario.onActivity(activity -> assertEquals("messages", activity.pendingRoute().name));
             // AndroidX's shared EmptyActivity can be finishing from the previous
             // scenario. Keep our own opaque window open until the original
             // activity has actually stopped, then return to that same instance.
@@ -128,8 +132,75 @@ public class VenueSmokeTest {
             assertLockedWindow(scenario);
             scenario.onActivity(activity -> {
                 assertSame(original.get(), activity);
+                assertEquals("messages", activity.pendingRoute().name);
                 assertEquals(Stage.RESUMED, ActivityLifecycleMonitorRegistry.getInstance().getLifecycleStageOf(activity));
             });
+        }
+    }
+
+    private Intent launcherShortcut(String id, String action) {
+        ShortcutInfo item = context.getSystemService(ShortcutManager.class).getManifestShortcuts().stream()
+                .filter(shortcut -> id.equals(shortcut.getId())).findFirst().orElseThrow(AssertionError::new);
+        Intent intent = item.getIntent();
+        assertEquals(ShortcutActivity.class.getName(), intent.getComponent().getClassName());
+        assertEquals(action, intent.getAction());
+        return intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+    }
+
+    private static void awaitScreen(ActivityScenario<VenueActivity> scenario, String title) {
+        await(scenario, title, activity -> activity.hasWindowFocus() && activity.pendingRoute() == null
+                && page(activity) != null && title.equals(page(activity).getTitle()));
+    }
+
+    @Test public void coldShortcutWarmLauncherAndNotificationReuseTheSamePendingTab() throws Exception {
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        Intent quick = launcherShortcut("quick", LaunchRoute.QUICK);
+        Intent messages = launcherShortcut("messages", LaunchRoute.MESSAGES);
+        AtomicInteger roots = new AtomicInteger();
+        AtomicInteger writes = new AtomicInteger();
+        try (MockWebServer server = new MockWebServer()) {
+            server.start(InetAddress.getByName("127.0.0.1"), Venue.SYNTHETIC.port);
+            server.setDispatcher(new okhttp3.mockwebserver.Dispatcher() {
+                @Override public MockResponse dispatch(okhttp3.mockwebserver.RecordedRequest request) {
+                    if (!"GET".equals(request.getMethod())) writes.incrementAndGet();
+                    if (!"/".equals(request.getPath())) return new MockResponse().setResponseCode(404);
+                    roots.incrementAndGet();
+                    return new MockResponse().setHeader("Content-Type", "text/html").setBody(
+                            "<title>Boot</title><script>"
+                            + "let calls=0;sessionStorage.pending='original';"
+                            + "window.fdPaperNavigate=name=>{history.pushState({},'', '/'+name);"
+                            + "document.title=name+':'+(++calls)+':'+sessionStorage.pending;return true};"
+                            + "fdPaperNavigation.postMessage('quick');</script>");
+                }
+            });
+            Intent cold = ShortcutActivity.open(context, quick.getAction());
+            try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(cold)) {
+                await(scenario, "loaded before router handshake", activity -> page(activity) != null
+                        && "Boot".equals(page(activity).getTitle()) && !activity.findViewById(R.id.connecting).isShown());
+                AtomicReference<WebView> original = new AtomicReference<>();
+                scenario.onActivity(activity -> {
+                    original.set(page(activity));
+                    assertEquals("quick", activity.pendingRoute().name);
+                    page(activity).evaluateJavascript(
+                            "fdPaperNavigation.postMessage('ready');fdPaperNavigation.postMessage('ready')", null);
+                });
+                awaitScreen(scenario, "quick:1:original");
+                scenario.onActivity(activity -> activity.startActivity(messages));
+                awaitScreen(scenario, "messages:2:original");
+                scenario.onActivity(activity -> activity.startActivity(quick));
+                awaitScreen(scenario, "quick:3:original");
+
+                Alerts.toggle(context, Venue.SYNTHETIC, true);
+                assertEquals(NoticePolicy.Result.POSTED, new Alerts(context, Venue.SYNTHETIC).post());
+                await(scenario, "generic notification", activity -> notifications.getActiveNotifications().length == 1);
+                Notification alert = notifications.getActiveNotifications()[0].getNotification();
+                assertTrue(alert.contentIntent.isImmutable());
+                alert.contentIntent.send();
+                awaitScreen(scenario, "messages:4:original");
+                scenario.onActivity(activity -> assertSame(original.get(), page(activity)));
+                assertEquals(1, roots.get());
+                assertEquals(0, writes.get());
+            }
         }
     }
 
@@ -154,16 +225,20 @@ public class VenueSmokeTest {
                                 .throttleBody(head.length(), 1, TimeUnit.SECONDS);
                     }
                     recovered.countDown();
-                    return response.setBody("<title>Recovered</title><p>Connected</p>");
+                    return response.setBody("<title>Recovered</title><p>Connected</p><script>"
+                            + "window.fdPaperNavigate=name=>{document.title+=':'+name;return true};"
+                            + "fdPaperNavigation.postMessage('ready')</script>");
                 }
             });
-            try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(VenueActivity.class)) {
+            Intent launch = ShortcutActivity.open(context, LaunchRoute.MESSAGES);
+            try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(launch)) {
                 await(scenario, "offline document recognition", activity -> activity.findViewById(R.id.retry).isShown());
                 scenario.onActivity(activity -> assertTrue(((TextView) activity.findViewById(R.id.help))
                         .getText().toString().contains(context.getString(R.string.reconnecting, 4))));
                 assertTrue("No retry of the initial GET", recovered.await(10, TimeUnit.SECONDS));
                 await(scenario, "visible recovered page", activity -> page(activity) != null
-                        && page(activity).isShown() && "Recovered".equals(page(activity).getTitle())
+                        && page(activity).isShown() && "Recovered:messages".equals(page(activity).getTitle())
+                        && activity.pendingRoute() == null
                         && !activity.findViewById(R.id.connecting).isShown());
                 assertEquals(2, roots.get());
                 assertEquals(0, writes.get());

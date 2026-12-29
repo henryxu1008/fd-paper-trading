@@ -35,6 +35,7 @@ export default function TradeJourney({ market, product, openOrders, goToTicket }
       </button>
       <Link to={pages.orders + filters}><IconHistory size={16} aria-hidden />{t("委托记录", "Order history")}</Link>
       <Link to={review}><IconReportAnalytics size={16} aria-hidden />{t("盈亏复盘", "Review P&L")}</Link>
+      {spot && <Link to={pages.quick + "/" + market.symbol}>{t("快捷交易", "Quick trade")}</Link>}
       {spot && <button type="button" onClick={openGuide} aria-haspopup="dialog" aria-keyshortcuts="Shift+I">
         <IconBook2 size={16} aria-hidden />{t("练习指南", "Guide")}</button>}
     </nav>
