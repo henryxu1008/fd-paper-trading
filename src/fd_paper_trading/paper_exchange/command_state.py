@@ -6,7 +6,8 @@ from sqlalchemy import and_, bindparam, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from .command_receipts import Snapshot
+from ..errors import APIError
+from .command_receipts import ClosedCommand, Snapshot
 from .discipline import Discipline
 from .models import Entry, Holding, Trade
 from .rules import ACTIVE
@@ -19,15 +20,18 @@ _active = select(
     Trade, func.row_number().over(order_by=(Trade.created_at, Trade.id)).label("position"),
 ).where(Trade.user_id == _owner, Trade.status.in_(ACTIVE)).subquery()
 _order = aliased(Trade, _active)
-# Yield one row even for a wallet with no orders. Attach the three unique
+# Yield one row even for a wallet with no orders. Attach the unique
 # lookups to the first row only, never repeat a large receipt for every lot.
 _first = or_(_active.c.position.is_(None), _active.c.position == 1)
 _statement = (
     # Only orders and inventory participate in the unit of work. Avoid
-    # building identity-map loaders for two optional, read-only lookups.
+    # building identity-map loaders for optional, read-only lookups.
     select(_order, Holding, Entry.trade_id, Entry.request_id, Entry.sequence, Entry.kind, Entry.detail,
            Entry.intent, Discipline.user_id, Discipline.version, Discipline.max_orders,
-           Discipline.max_loss, Discipline.cooldown_until)
+           Discipline.max_loss, Discipline.cooldown_until,
+           select(ClosedCommand.request_id).where(
+               ClosedCommand.user_id == _owner, ClosedCommand.request_id == bindparam("request")
+           ).scalar_subquery().label("withdrawn"))
     .select_from(select(1).subquery()).outerjoin(_active, true())
     .outerjoin(Entry, and_(_first, Entry.user_id == _owner, Entry.request_id == bindparam("request")))
     .outerjoin(Discipline, and_(_first, Discipline.user_id == _owner))
@@ -40,6 +44,8 @@ _statement = (
 async def load(db: AsyncSession, owner: UUID, request: UUID, symbol: str | None):
     rows = (await db.execute(_statement, {"owner": owner, "request": request, "inventory": symbol})).all()
     first = rows[0]
+    if first.withdrawn is not None:
+        raise APIError("command_closed", "This request was closed without execution", 409)
     holding = first[1]
     previous = Snapshot(*first[2:8]) if first.request_id is not None else None
     policy = None

@@ -19,6 +19,7 @@
 .replace-ticket header span { font-size: 13px; }
 .replace-ticket p { line-height: 1.6; font-size: 13px; }
 .replace-ticket code { user-select: all; }
+.replace-ticket h3:focus { outline: 2px solid var(--gold); outline-offset: 3px; }
 .replace-ticket .input-row { display: grid; grid-template-columns: auto minmax(54px, 1fr) auto; }
 .replace-ticket .input-row > span { white-space: normal; }
 .replace-ticket .input-row input { width: 100%; min-width: 0; font-size: 16px; }

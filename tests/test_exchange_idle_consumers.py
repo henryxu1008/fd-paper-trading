@@ -54,6 +54,7 @@ async def test_parked_lanes_share_one_probe_then_wake_for_work(venue, monkeypatc
         assert (await db.get(Reconciliation, uid)).verified_sequence == 1
         assert (await db.execute(text("SELECT sum(processed), sum(failed) FROM exchange_work.audit_totals"))).one() == (1, 0)
         assert (await supervision.latest_trace(db))["result"] == "ok"
+        assert await db.scalar(text("SELECT count(*) FROM exchange_work.worker_instances")) == 1
 
 
 async def test_failed_guard_cancels_parked_lanes(venue, monkeypatch):

@@ -220,7 +220,7 @@ it("keeps an unverified restore locked and shows scoped field results separately
     emulator: { id: "device", status: "passed" }, decision: "hold",
     incidents: [{ check: "restore", at: 1799999000, disposition: "recovered", resolved_at: 1799999900 }], checks: [
     { id: "restore", status: "failed", measured_at: 1800000000, disposition: "pending",
-      measures: { missing_entries: 13, gap_seconds: 17, controls_changed: 1, strategies_changed: 0 } },
+      measures: { missing_entries: 13, gap_seconds: 17, controls_changed: 1, strategies_changed: 0, days_changed: 1, blocked_days: 2 } },
     { id: "peak", status: "expired" },
   ] };
   await show();
@@ -239,6 +239,8 @@ it("keeps an unverified restore locked and shows scoped field results separately
   expect(screen.getByText("数据缺口 (s)")).toBeVisible();
   expect(screen.getByText("风控或授权变动")).toBeVisible();
   expect(screen.getByText("策略版本或决策变动")).toBeVisible();
+  expect(screen.getByText("日结变动")).toBeVisible();
+  expect(screen.getByText("阻断日结数")).toBeVisible();
   expect(screen.getByText("17")).toBeVisible();
   expect(api.post).not.toHaveBeenCalled();
 });

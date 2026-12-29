@@ -15,6 +15,7 @@ from ..paper_exchange.laboratory import Laboratory
 from ..paper_exchange.order_reads import OrderReads
 from ..paper_exchange.portfolio import PortfolioHistory
 from ..paper_exchange.runtime import Runtime
+from ..paper_exchange.writer_epoch import WriterSession
 from ..paper_exchange.sweeper import ExchangeSweeper
 from ..paper_exchange.tape import SYNTHETIC
 from ..paper_exchange.telemetry import Telemetry, TraceRequests
@@ -64,6 +65,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     state.order_reads = OrderReads(state)
     state.portfolio_history = PortfolioHistory()
     state.exchange_runtime = Runtime(app)
+    state.db.session_factory.configure(sync_session_class=WriterSession, runtime=state.exchange_runtime)
     app.add_middleware(TraceRequests, telemetry=state.telemetry)
     for module in (
         paper_exchange, exchange_workspace, exchange_social, exchange_accounting, exchange_review, exchange_security,

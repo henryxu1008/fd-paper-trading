@@ -131,7 +131,7 @@ function FloatingHelp({ open }: { open: () => void }) {
 export default function Shell() {
   const t = useT();
   const { lang } = useLanguage();
-  const { marketFailed, walletFailed, refresh, snapshot, streaming, offline } = useExchange();
+  const { marketFailed, walletFailed, refresh, snapshot, streaming, offline, checking } = useExchange();
   const connections = useMatch(pages.connections);
   const live = !!useMatch(pages.venues);
   const center = !!useMatch(pages.orderCenter);
@@ -163,7 +163,7 @@ export default function Shell() {
         t("离线行情 · 可回放", "Offline · Replayable prices")}</span>
       <b>{t("仅模拟成交", "Simulated fills only")}</b>
     </div>}
-    {(offline || (!connections && !live && !center && marketFailed) || walletFailed) &&
+    {!(offline && checking) && (offline || (!connections && !live && !center && marketFailed) || walletFailed) &&
       <div className="offline" role="status">{offline
         ? t("当前离线，暂停提交。联网后将核对原请求。", "Offline. Submissions paused. Pending results will be checked on reconnect.")
         : walletFailed && marketFailed ? t("行情和账户同步中，暂停下单。", "Refreshing prices and account. Orders paused.")

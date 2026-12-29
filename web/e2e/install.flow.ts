@@ -29,6 +29,7 @@ test("install guidance and a reconnect-only offline page keep private routes out
   await expect(page.getByRole("button", { name: "已安装 FD Paper" })).toBeVisible();
   await page.goto("/markets");
   await expect(page.locator(".site-header")).toBeVisible();
+  await expect(page.locator("meta[name=fd-paper-offline]")).toHaveCount(0);
   const cached = await page.evaluate(async () => {
     const entries = await Promise.all((await caches.keys()).map(async name => (await caches.open(name)).keys()));
     return entries.flat().map(request => new URL(request.url).pathname).sort();
@@ -38,6 +39,7 @@ test("install guidance and a reconnect-only offline page keep private routes out
   try {
     await page.reload();
     await expect(page.getByRole("heading", { name: "暂时无法连接模拟服务" })).toBeVisible();
+    await expect(page.locator("meta[name=fd-paper-offline]")).toHaveAttribute("content", "1");
     await expect(page.locator(".site-header")).toHaveCount(0);
     expect(await page.evaluate(() => fetch("/api/v1/exchange/portfolio").then(() => false, () => true))).toBe(true);
   } finally {

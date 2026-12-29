@@ -346,7 +346,8 @@ def drill(directory, previous_release=False, adjacent_release=False):
         assert asyncio.run(audit_restored(url, VENUE, factor_key)) == expected
         restored = int(sandbox.sql("SELECT count(*) FROM exchange_entries"))
         assert int(sandbox.sql("SELECT count(*) FROM exchange_entries", saved)) == before
-        assert measurements["missing_entries"] == before - restored == report["peak"]["ledger_effects"] + 4  # four new wallets
+        new_entries = report["peak"]["ledger_effects"] + report["failover"]["fresh_effects"]
+        assert measurements["missing_entries"] == before - restored == new_entries + 4  # four new wallets
         assert sandbox.sql("SELECT count(*) FROM exchange_work.pulse") == "0"
         assert sandbox.sql("SELECT count(*) FROM exchange_work.fd_pgqueuer") == "0"
         report["restore"] = dict(rto_ms=elapsed(failure), gap_seconds=ceil(failure - backup_point),

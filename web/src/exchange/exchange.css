@@ -235,7 +235,20 @@ body:has(dialog[open]) { overflow: hidden; }
 .notice { background: #123629; color: #64ecb8; border-color: #126344; }
 .notice.negative { color: #ffa1a9; background: #371822; border-color: #692639; }
 .offline button, .ex-alert button { text-decoration: underline; }
-.command-recovery { width: min(94%, 490px); gap: 6px 16px; max-height: 70dvh; overflow-y: auto; overscroll-behavior: contain; }
+.ex-alert.command-recovery {
+  position: static;
+  transform: none;
+  margin: max(8px, env(safe-area-inset-top)) auto 8px;
+  width: min(94%, 660px);
+  gap: 6px 16px;
+  overflow-wrap: anywhere;
+  box-shadow: none;
+}
+.command-lookup { padding: 6px 0; font-size: 14px; overflow-wrap: anywhere; }
+.command-lookup summary { color: var(--gold); width: fit-content; padding: 10px 0; }
+.command-lookup form { margin: 8px 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.command-lookup form input { flex: 1 1 19rem; min-width: 0; font-size: 16px; }
+.command-lookup form button { min-height: 44px; white-space: normal; }
 .command-recovery span, .command-recovery code { width: 100%; text-align: center; overflow-wrap: anywhere; }
 .command-recovery code { font-size: 12px; user-select: all; }
 .command-recovery button, .command-recovery a { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; }

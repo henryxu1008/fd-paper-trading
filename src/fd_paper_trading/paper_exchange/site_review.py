@@ -31,6 +31,8 @@ class Summary(Evidence):
     leader_changes: Counter
     verified_samples: Counter
     identity_changes: Counter
+    min_workers: Counter
+    max_workers: Counter
     peak_due: Counter
     peak_unqueued: Counter
     max_overdue_seconds: Counter
@@ -72,11 +74,13 @@ def soak(item, site):
             or m.duration_seconds > record.requested_seconds + m.max_gap_seconds
             or m.leader_changes >= m.samples or m.identity_changes >= m.samples
             or m.errors > m.samples or any(count > m.errors for count in record.alert_samples.values())
-            or m.verified_samples > m.samples or m.peak_unqueued > m.peak_due
+            or m.min_workers > m.max_workers or m.verified_samples > m.samples or m.peak_unqueued > m.peak_due
             or set(record.alert_samples) != set(ALERTS)
             or m.failed_checks > m.processed_checks):
         return None
-    passed = (record.ended == "duration" and record.requested_seconds >= MIN_DURATION
+    expected = site["plan"].get("workers") if isinstance(site.get("plan"), dict) else None
+    passed = (type(expected) is int and m.min_workers == m.max_workers == expected > 0
+              and record.ended == "duration" and record.requested_seconds >= MIN_DURATION
               and m.duration_seconds >= record.requested_seconds and m.oldest_seconds <= LAG
               and max(m.max_gap_seconds, record.interval_seconds) <= MAX_GAP
               and m.max_overdue_seconds <= LAG and m.verified_samples == m.samples and not m.identity_changes

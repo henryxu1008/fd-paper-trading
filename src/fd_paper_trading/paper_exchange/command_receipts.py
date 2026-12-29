@@ -2,11 +2,36 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import ForeignKey, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Mapped, mapped_column
 
 from ..errors import APIError
-from .models import Entry
+from ..persistence.base import ExchangeBase
+from ..persistence.models import User
+from .models import Entry, Wallet
+
+
+class ClosedCommand(ExchangeBase):
+    """Owner-scoped terminal withdrawal, never a simulated cash movement."""
+    __tablename__ = "exchange_closed_commands"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(primary_key=True)
+
+
+async def resolve(session: AsyncSession, owner: UUID, request_id: UUID) -> dict:
+    # The interactive principal has locked the user, excluding concurrent
+    # wallet enrollment. Existing commands lock the wallet before reading
+    # their receipt. Take that same lock and THEN read a fresh snapshot.
+    await session.scalar(select(Wallet.user_id).where(Wallet.user_id == owner).with_for_update())
+    entry = await lookup(session, owner, request_id)
+    if entry is None:
+        await session.execute(insert(ClosedCommand).values(
+            user_id=owner, request_id=request_id).on_conflict_do_nothing())
+    result = status(owner, request_id, entry)
+    await session.commit()
+    return dict(result, closed=True)
 
 
 @dataclass(frozen=True, slots=True)

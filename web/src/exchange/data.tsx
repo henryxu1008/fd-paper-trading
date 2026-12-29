@@ -71,10 +71,18 @@ export function latestAccount(current: Portfolio | undefined, next: Portfolio) {
   if (!current || next.user.id !== current.user.id) return next;
   const diff = (next.sequence ?? 0) - (current.sequence ?? 0);
   const [latest, other] = diff < 0 || (!diff && next.time < current.time) ? [current, next] : [next, current];
-  // Inbox preferences change independently of the wallet's ledger sequence.
-  // Keep the selected arrival and unread watermark from the same projection.
-  return (other.inbox?.preferences?.revision ?? -1) > (latest.inbox?.preferences?.revision ?? -1)
-    ? { ...latest, inbox: other.inbox } : latest;
+  // Reads, preferences and balance changes advance three independent clocks.
+  const a = latest.inbox, b = other.inbox;
+  if (!a || !b) return !a && b ? { ...latest, inbox: b } : latest;
+  const prefsNewer = (b.preferences?.revision ?? -1) > (a.preferences?.revision ?? -1);
+  const delta = (b.generation ?? -1) - (a.generation ?? -1);
+  if (!delta) return prefsNewer ? { ...latest, inbox: b } : latest;
+  const messages = delta > 0 ? b : a;
+  const preferences = prefsNewer ? b.preferences : a.preferences;
+  // Arrival is filtered by both message state and preferences. Never revive
+  // an already read message or notify from a superseded policy.
+  const arrival = messages.preferences?.revision === preferences?.revision ? messages.arrival : null;
+  return { ...latest, inbox: { ...messages, alerts: a.alerts, preferences, arrival } };
 }
 
 type MarketKey = readonly ["exchange", "markets", string | undefined, Interval, string, number];
@@ -371,7 +379,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
       void client.invalidateQueries({ queryKey: ["exchange", "versions", row.owner] });
     }
     if (!result) {
-      setNotice({ text: t("已解除待核对状态，请留意后续流水。", "Pending check cleared. Monitor your ledger."), error: false });
+      setNotice({ text: t("服务已关闭该请求，未入账。", "The server closed this request without posting it."), error: false });
     } else {
       const message = result.replayed ? t("已核实原记录", "Original order confirmed") :
         row.kind === "replace" ? t("模拟改单成功", "Paper order replaced") :
@@ -450,13 +458,13 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     actionError: notice?.error ? notice.text : undefined,
     streaming, stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,
   }}>
-    {children}
-    {noLock && <div className="ex-alert" role="alert">
+    {noLock && !pending && <div className="ex-alert command-recovery" role="alert">
       {t("浏览器无法协调多个窗口，已暂停模拟操作。请更新浏览器或系统 WebView，仍可查询原请求。",
         "Paper commands paused. Update the browser or WebView to support cross-tab locks. Receipt lookup is still available.")}
     </div>}
     {pending && !busy && <PendingResult key={pending.request_id + ":" + link.generation} receipt={pending}
       unavailable={readBlocked} current={current} generation={link.generation} finish={result => finish(pending, result)} />}
+    {children}
     {notice && !pending && <div className={"notice " + (notice.error ? "negative" : "")} role={notice.error ? "alert" : "status"}>
       {notice.text}
       {notice.replacement && <Link className="gold" to={"/orders?order_id=" + encodeURIComponent(notice.replacement)}

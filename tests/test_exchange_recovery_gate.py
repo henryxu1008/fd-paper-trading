@@ -293,7 +293,10 @@ async def test_restored_halt_never_replays_writes_and_cancel_pending_cannot_rele
     v.client_stub.place.assert_awaited_once()
 
 
-async def test_leadership_change_during_permission_check_never_mints_an_approval(account):
+# Each simulated handover ends the original writer's lifetime. A second
+# permission check on the stale instance would fail before its remote lookup.
+@pytest.mark.parametrize("action", ["arm", "check-keys"])
+async def test_leadership_change_during_permission_check_never_mints_an_approval(account, action):
     v = account
     await rehearse(v)
     await post(v, "sync")
@@ -302,10 +305,11 @@ async def test_leadership_change_during_permission_check_never_mints_an_approval
         v.state.exchange_runtime.lease = uuid4()
         return "123456789"
 
+    v.client_stub.identity.reset_mock()
     v.client_stub.identity.side_effect = switched
-    await post(v, "arm", YES, 409)
-    assert not (await desk(v))["armed"]
-    await post(v, "check-keys", dict(PASSWORD, review_id=(await desk(v))["review_id"]), 409)
+    body = YES if action == "arm" else dict(PASSWORD, review_id=(await desk(v))["review_id"])
+    await post(v, action, body, 409)
+    v.client_stub.identity.assert_awaited()
     row = await desk(v)
     assert not row["keys_checked_at"] and not row["armed"]
     v.client_stub.place.assert_not_awaited()

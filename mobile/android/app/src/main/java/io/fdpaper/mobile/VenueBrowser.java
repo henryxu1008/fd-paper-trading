@@ -37,6 +37,7 @@ final class VenueBrowser extends WebViewClient {
     private boolean online;
     private boolean initial = true;
     private boolean failed;
+    private int navigation;
 
     @SuppressLint("SetJavaScriptEnabled") // The first-party React terminal needs JavaScript.
     VenueBrowser(Context context, Venue venue, Owner owner) {
@@ -110,15 +111,35 @@ final class VenueBrowser extends WebViewClient {
 
     @Override public void onPageStarted(WebView sender, String url, Bitmap favicon) {
         online = false;
-        if (!(venue.origin + "/").equals(url)) initial = false;
+        if (++navigation > 1 || !(venue.origin + "/").equals(url)) initial = false;
         if (!destroyed && !venue.allows(url)) {
             sender.stopLoading();
             fail(false);
         }
     }
 
-    @Override public void onPageCommitVisible(WebView sender, String url) {
-        initial = false;
+    // Commit visibility may precede parsing the offline marker. Use the
+    // completed main-frame document for this decision, including slow loads.
+    @Override public void onPageFinished(WebView sender, String url) {
+        if (destroyed || failed || sender != view || !venue.allows(url)) return;
+        boolean startup = StartupRetry.eligible(venue, initial, "GET", url, 0);
+        if (!startup) {
+            loaded(url);
+            return;
+        }
+        // A controlled WebView may receive the Workbox fallback as a successful
+        // root navigation. Read one static marker, never the page's contents.
+        int page = navigation;
+        sender.evaluateJavascript("!!document.querySelector('meta[name=fd-paper-offline]')", offline -> {
+            if (destroyed || failed || navigation != page) return;
+            initial = false;
+            if ("true".equals(offline)) fail(true);
+            else if ("false".equals(offline)) loaded(url);
+            else fail(false);
+        });
+    }
+
+    private void loaded(String url) {
         online = !destroyed && !failed && venue.allows(url);
         if (online) owner.loaded();
     }

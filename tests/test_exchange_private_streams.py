@@ -20,6 +20,28 @@ from test_exchange_venue_accounts import configure, entry, event
 from test_exchange_venue_execution import YES, account, desk, post, rehearse, ticket
 from test_paper_exchange import venue
 
+# The shared account fixture normally stubs this property for HTTP-only tests.
+_elected_leader = Runtime.leader
+
+
+@pytest.fixture
+async def stream_account(account, monkeypatch):
+    state = account.state
+    runtime = state.exchange_runtime
+    monkeypatch.setattr(Runtime, "leader", _elected_leader)
+    try:
+        # Elect a real writer against disposable PostgreSQL. Drive the manager
+        # manually so neither the public feed nor periodic work ever starts.
+        await asyncio.wait_for(runtime.wait_for_leadership(), timeout=10)
+        assert runtime.leader and runtime.lease is not None
+        with monkeypatch.context() as worker:
+            worker.setattr(runtime, "scheduler", object())
+            yield account
+    finally:
+        # Only the mock account uses public mode. The underlying tape is synthetic.
+        monkeypatch.setattr(state, "public_quotes", False)
+        await runtime.stop()
+
 
 async def until(predicate):
     async with asyncio.timeout(10):
@@ -27,8 +49,8 @@ async def until(predicate):
             await asyncio.sleep(0.01)
 
 
-async def test_stream_opt_in_catches_up_before_writes_and_coalesces_repeated_fills(account, configure, monkeypatch):
-    v = account
+async def test_stream_opt_in_catches_up_before_writes_and_coalesces_repeated_fills(stream_account, configure, monkeypatch):
+    v = stream_account
     await rehearse(v)
     state, client = v.state, v.client_stub
     assert not await sources(state)
@@ -51,7 +73,6 @@ async def test_stream_opt_in_catches_up_before_writes_and_coalesces_repeated_fil
     client.listen.side_effect = listen
     rt = state.exchange_runtime
     manager = streams.Streams(rt)
-    monkeypatch.setattr(rt, "scheduler", object())
     monkeypatch.setattr(rt, "streams", manager)
     monkeypatch.setattr(streams, "COALESCE", 0.03)
     try:

@@ -22,6 +22,7 @@ class Plan(BaseModel):
     approved_at: Annotated[int, Field(gt=0, le=10**12)]
     reference: Annotated[str, Field(min_length=1, max_length=256, pattern=r"\S")]
     peak_seconds: Annotated[int, Field(ge=30, le=3600)]
+    workers: Annotated[int, Field(ge=1, le=10000)]
     previous_release: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
 
 

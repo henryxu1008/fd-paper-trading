@@ -1,6 +1,7 @@
 """Opt-in copy trading. Cash, fills and signal cursors commit under the same wallet lock."""
 
 from decimal import Decimal
+from typing import NamedTuple
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -15,6 +16,12 @@ from .models import CopyPlan, Wallet
 from .rules import ZERO, cash, number
 from .tape import Frame, after_close, close_wait
 
+
+class Opening(NamedTuple):
+    """An unattached plan. Its analysis may finish after the quote expires."""
+    plan: CopyPlan
+    frame: Frame
+    position: Decimal
 
 
 def active_query(owner):
@@ -194,7 +201,7 @@ class Copier:
             raise APIError("feed_stale", "Waiting for completed candles", 409)
         return leader, None, EXAMPLES[leader][0], Decimal(signal["position"])
 
-    async def start(self, intent: dict):
+    async def prepare_start(self, intent: dict) -> Opening:
         budget, fixed, stop, take = funding(intent)
         plans = await active(self.exchange)
         if intent["action"] != "copy_start" and sum(p.spec is not None for p in plans) >= strategies.MAX_FUNDED_PLANS:
@@ -209,17 +216,21 @@ class Copier:
                      status="RUNNING", publication=None, budget=budget, cash=budget, fixed=fixed, stop_pct=stop,
                      take_pct=take, quantity=ZERO, avg_price=ZERO, cost_basis=ZERO,
                      realized_pnl=ZERO, fees=ZERO, fills=0, started_at=self.now, last_bar=self.end)
+        return Opening(p, frame, position)
+
+    async def start(self, intent: dict, opening: Opening):
+        p, frame, position = opening
         self.exchange.session.add(p)
         if strategies.origin(p) == "strategy":
             await self.exchange.session.flush()
             self.exchange.session.add(decisions.version(p, self.now))
         metadata = {}
-        if spec and spec.get("bot") == "grid":
+        if p.spec and p.spec.get("bot") == "grid":
             p.last_bar = self.now
         if strategies.origin(p) == "bot":
-            metadata["bot_settings"] = bots.summary(spec, p.last_bar)["bot_settings"]
-        entry = self.record(p, "COPY_START", -budget, fixed=number(fixed), stop_pct=number(stop),
-                            take_pct=number(take), mirror=intent["mirror"], **metadata)
+            metadata["bot_settings"] = bots.summary(p.spec, p.last_bar)["bot_settings"]
+        entry = self.record(p, "COPY_START", -p.budget, fixed=number(p.fixed), stop_pct=number(p.stop_pct),
+                            take_pct=number(p.take_pct), mirror=intent["mirror"], **metadata)
         if intent["mirror"] and position > 0:
             p.reason = "MIRROR"
             self.fill(p, frame, True, position)

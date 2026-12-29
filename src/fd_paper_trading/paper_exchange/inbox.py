@@ -230,6 +230,7 @@ def _summary_query():
     arrival = recent.where(Message.read_at.is_(None), allowed).lateral()
     return (select(
         User.id.label("owner"), func.coalesce(_state.c.unread, 0).label("unread"),
+        func.coalesce(_state.c.generation, 0).label("generation"),
         _alert_count(User.id).label("alerts"), func.coalesce(last.c.id, 0).label("latest_id"),
         last.c.kind, last.c.symbol, last.c.origin, pref, arrival.c.id.label("arrival_id"),
         arrival.c.kind.label("arrival_kind"), arrival.c.symbol.label("arrival_symbol"),
@@ -250,7 +251,7 @@ async def summary_rows(db, users, now):
 
 
 def badge(row):
-    result = {k: row[k] for k in ("unread", "alerts", "latest_id", "kind", "symbol", "origin")}
+    result = {k: row[k] for k in ("generation", "unread", "alerts", "latest_id", "kind", "symbol", "origin")}
     result["preferences"] = preferences(row["NotificationPreference"])
     result["arrival"] = {k: row["arrival_" + k] for k in ("id", "kind", "symbol", "origin")}
     if result["arrival"]["id"] is None:

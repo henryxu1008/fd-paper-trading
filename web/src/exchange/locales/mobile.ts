@@ -2,7 +2,8 @@ import type { Translate } from "../language";
 
 const messages = {
   filters: ["账户通知偏好", "Account alerts"],
-  filterHint: ["同步到本账户的所有设备。未勾选或免打扰时段内的消息仍保留在消息中心。每台设备需单独授权。", "Syncs across your devices. Muted messages stay in the inbox. Allow notifications on each device separately."],
+  filterHint: ["已读状态和偏好在本账户的设备间同步。每个已授权的浏览器或应用对同一条消息最多提醒一次。免打扰和未勾选的消息仍保留在消息中心。",
+    "Read status and preferences sync across devices. Each authorized browser or app alerts at most once per message. Muted messages stay in the inbox."],
   quiet: ["免打扰时段（UTC）", "Quiet hours (UTC)"],
   from: ["开始时间", "Start"],
   to: ["结束时间", "End"],
@@ -69,7 +70,7 @@ export const mobileJa = {
   "原请求核对": "元のリクエストを確認",
   "跳到主要内容": "本文に移動",
   "账户通知偏好": "アカウントの通知設定",
-  "同步到本账户的所有设备。未勾选或免打扰时段内的消息仍保留在消息中心。每台设备需单独授权。": "全端末で同期します。通知しないメッセージも受信箱に残ります。各端末で通知の許可が必要です。",
+  "已读状态和偏好在本账户的设备间同步。每个已授权的浏览器或应用对同一条消息最多提醒一次。免打扰和未勾选的消息仍保留在消息中心。": "既読状態と設定は端末間で同期されます。通知を許可した各ブラウザとアプリで、同じメッセージを通知するのは最大1回です。通知しないメッセージも受信箱に残ります。",
   "免打扰时段（UTC）": "通知休止時間（UTC）",
   "开始时间": "開始時刻",
   "结束时间": "終了時刻",

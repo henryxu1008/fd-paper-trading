@@ -18,6 +18,10 @@ NOW = 1_797_840_082
 @pytest.fixture
 def gate(monkeypatch):
     monkeypatch.syspath_prepend(str(SCRIPTS))
+    import exchange_resilience
+    # Unit runs may be shallow. The real CLI validates the archived app after fetching pins.
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setattr(exchange_resilience, "_previous_schema", lambda _: exchange_resilience.ADJACENT_SCHEMA)
     spec = importlib.util.spec_from_file_location("load_probe", SCRIPTS / "check-exchange-load.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -36,10 +40,12 @@ def drill(gate):
         **{name: dict(previous=pin, previous_schema=schema, current_schema=HEAD, seed_ms=5000,
                       upgrade_ms=3700, rollback_ms=3700, reupgrade_ms=3700, ledger_checks=4,
                       entries=5, disposition="verified") for name, (pin, schema) in roundtrips().items()},
-        peak=dict(requests=96, concurrency=48, errors=0, ledger_effects=12, p50_ms=530, p95_ms=700, p99_ms=920),
+        peak=dict(requests=48, replays=36, concurrency=48, errors=0, ledger_effects=12, p50_ms=530, p95_ms=700, p99_ms=920),
         failover=dict(nodes=2, duration_ms=128, duplicates=0, previous_http=503, process_restart_ms=2500,
-                      disposition="taken_over"),
-        restore=dict(rto_ms=1800, gap_seconds=9, activation_ms=880, missing_entries=16, retained_entries=19,
+                      inflight_http=503, fresh_order_ms=23, first_write_ms=182, fresh_effects=1,
+                      replay=dict(concurrency=48, requests=48, errors=0, replays=48,
+                                  p50_ms=320, p95_ms=450, p99_ms=500), disposition="taken_over"),
+        restore=dict(rto_ms=1800, gap_seconds=9, activation_ms=880, missing_entries=17, retained_entries=20,
                      missing_orders=1, unassigned_orders=0, held_accounts=1, pending_orders=3,
                      disposition="held_for_review"),
     )
@@ -76,7 +82,9 @@ def test_median_absorbs_one_pause_and_fails_consistent_slowdown(gate, drill, tri
     ("adjacent.entries", 4), ("adjacent.ledger_checks", 2), ("adjacent.previous_schema", "unknown"),
     ("adjacent.previous", SHA), ("adjacent.current_schema", "unknown"), ("rollback.previous", None),
     ("rollback.disposition", "schema_only"), ("peak.errors", False), ("peak.p95_ms", "700"),
-    ("peak.p95_ms", float("nan")), ("peak.p50_ms", 720), ("peak.requests", 48), ("peak.ledger_effects", 13),
+    ("peak.p95_ms", float("nan")), ("peak.p50_ms", 720), ("peak.requests", 96), ("peak.ledger_effects", 13),
+    ("failover.inflight_http", 200), ("failover.fresh_effects", 2), ("failover.first_write_ms", 90),
+    ("peak.replays", 48), ("peak.concurrency", 1),
     ("failover.duplicates", 1), ("failover.previous_http", 200), ("restore.missing_entries", 0),
     ("restore.unassigned_orders", 1), ("restore.held_accounts", 0), ("restore.retained_entries", 18),
 ])
@@ -170,15 +178,16 @@ async def test_inconsistent_hit_count_is_rejected(gate, monkeypatch):
 def test_same_schema_cannot_substitute_another_binary(gate, drill):
     from exchange_resilience import release_pins
 
-    assert tuple(pin[:7] for pin in release_pins()) == ("940205e", "8154060", "c16d0d9", "275778f", "787a090", "40d478b", "3e1e401", "10a474d")
-    assert drill["adjacent"]["previous_schema"] == "venue_751_feed"
+    assert tuple(pin[:7] for pin in release_pins()) == ("940205e", "effd0cd", "8154060", "c16d0d9", "275778f", "787a090", "40d478b", "3e1e401", "10a474d")
+    assert drill["adjacent"]["previous_schema"] == "venue_83_appeals"
+    assert drill["pre_appeals"]["previous_schema"] == "venue_751_feed"
     assert drill["pre_feed"]["previous_schema"] == drill["review_base"]["previous_schema"] == "venue_70_spaces"
     drill["pre_feed"] = drill["review_base"]
     with pytest.raises(gate.GateError, match="pre_feed_ledger"):
         gate.Drill.model_validate(drill).verify(SHA, NOW)
 
 
-@pytest.mark.parametrize("pin", ["BASELINE", "ADJACENT", "PRE_WORKSPACE", "PRE_MATCHING", "PRE_REPLICAS", "PRE_FEED", "REVIEW_BASE", "HISTORICAL"])
+@pytest.mark.parametrize("pin", ["BASELINE", "ADJACENT", "PRE_APPEALS", "PRE_WORKSPACE", "PRE_MATCHING", "PRE_REPLICAS", "PRE_FEED", "REVIEW_BASE", "HISTORICAL"])
 def test_release_must_differ_from_all_old_releases(gate, drill, pin):
     import exchange_resilience
 
@@ -274,3 +283,42 @@ def test_release_refuses_uncommitted_changes_before_and_after_load(
     git("add", path)
     monkeypatch.setattr(gate, "measure", lambda _: pytest.fail("dirty checkout ran load test"))
     assert gate.release_report(source)["failures"] == ["uncommitted_release_inputs"]
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("concurrency", 1), ("replays", 47), ("errors", 1), ("requests", 49),
+])
+def test_replacement_must_instrument_its_own_replay_window(gate, drill, field, value):
+    drill["failover"]["replay"][field] = value
+    with pytest.raises(gate.GateError, match="peak_ledger"):
+        gate.Drill.model_validate(drill).verify(SHA, NOW)
+
+
+def test_budget_includes_fresh_order_and_separate_replay_latency(gate, drill, trials):
+    drill["failover"].update(first_write_ms=6100)
+    drill["failover"]["replay"].update(p95_ms=6001, p99_ms=6160)
+    result = gate.evaluate(gate.Drill.model_validate(drill), trials, SHA, NOW)
+    assert set(result["failures"]) == {"order_p95", "lease_failover"}
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+def test_predecessor_from_event_runs_even_on_same_schema(gate, drill, tmp_path, monkeypatch, event):
+    from exchange_release import HEAD
+    import exchange_resilience as probes
+
+    path = tmp_path / "event.json"
+    prev = "f" * 40
+    path.write_text(json.dumps({"before": prev} if event == "push" else {"pull_request": {"base": {"sha": prev}}}))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(path))
+    monkeypatch.setattr(probes, "_previous_schema", lambda _: HEAD)
+    assert probes.release_pins()[1] == prev and probes.roundtrips()["adjacent"] == (prev, HEAD)
+    with pytest.raises(gate.GateError, match="adjacent_ledger"):
+        gate.Drill.model_validate(drill).verify(SHA, NOW)
+    drill["adjacent"].update(previous=prev, previous_schema=HEAD)
+    gate.Drill.model_validate(drill).verify(SHA, NOW)
+    path.write_text(json.dumps({"before": "main", "pull_request": {"base": {"sha": "main"}}}))
+    with pytest.raises(probes.CheckoutError):
+        probes.release_pins()

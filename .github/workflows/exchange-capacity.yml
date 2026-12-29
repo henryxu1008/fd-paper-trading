@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       distributed:
-        description: Include 10k-wallet burst and 60-minute distributed run
+        description: Include 10k-wallet burst, endurance and 60-minute fixed-rate load
         type: boolean
         default: false
   pull_request:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON((inputs.distributed || contains(github.event.pull_request.body, '[exchange-scale]')) && '["soak","scale","endurance"]' || '["soak"]') }}
+        profile: ${{ fromJSON((inputs.distributed || contains(github.event.pull_request.body, '[exchange-scale]')) && '["soak","scale","endurance","sustained"]' || '["soak"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 100
     concurrency:

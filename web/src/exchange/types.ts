@@ -291,7 +291,7 @@ export interface Portfolio {
   source?: Snapshot["source"];
   matching?: Record<string, MatchingBook>;
   risk?: AccountRisk;
-  inbox?: { unread: number; latest_id: number; alerts: number; kind?: Arrival["kind"] | null; symbol?: string | null;
+  inbox?: { generation?: number; unread: number; latest_id: number; alerts: number; kind?: Arrival["kind"] | null; symbol?: string | null;
     origin?: Origin; preferences?: NotificationPreferences; arrival?: Arrival | null };
   copies?: CopyPlan[];
   currencies?: { asset: string; amount: string; value: string }[];

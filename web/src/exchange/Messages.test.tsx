@@ -81,6 +81,30 @@ it("refreshes on background notices and marks only through the latest known mess
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/messages/read", { through: 22 }, expect.anything()));
 });
 
+it("does not restore another device's read message from a delayed first page", async () => {
+  account = { ...account, inbox: { ...account.inbox!, generation: 5 } };
+  const normal = api.get.getMockImplementation()!;
+  let complete!: () => void;
+  const older = page;
+  let first = true;
+  api.get.mockImplementation(async (path: string) => {
+    if (path !== "/exchange/messages" || !first) return normal(path);
+    first = false;
+    await new Promise<void>(resolve => { complete = resolve; });
+    return { data: older };
+  });
+  renderMessages();
+  await waitFor(() => expect(complete).toBeDefined());
+  page = { ...page, items: [{ ...fill, read: true }], unread: 0 };
+  account = { ...account, inbox: { ...account.inbox!, unread: 0, generation: 6 } };
+  cache.setQueryData(["exchange", "portfolio"], account);
+  await screen.findByRole("link", { name: "资金流水 #5" });
+  complete();
+  await waitFor(() => expect(cache.isFetching()).toBe(0));
+  expect(button("仅未读 · 0")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "标为已读" })).toBeNull();
+});
+
 it("uses cursor pagination and clears the previous cursor on an unread filter change", async () => {
   page.before = 20;
   renderMessages();

@@ -108,6 +108,13 @@ jobs:
         run: uv run python scripts/check_contract_drift.py --check
       - name: Prove the drift gate can fail
         run: uv run python scripts/check_contract_drift.py --selfcheck
+      - name: Fetch the actual predecessor and historical rollback sources
+        run: |
+          uv run --locked python - <<'PY'
+          import subprocess
+          from scripts.exchange_resilience import release_pins
+          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", *release_pins()], check=True)
+          PY
       - name: Run backend tests with isolated PostgreSQL clones
         env:
           FD_EXCHANGE_TEST_REQUIRED: '1'
@@ -115,11 +122,6 @@ jobs:
         run: uv run --locked pytest -ra -n 2 --max-worker-restart=0 --durations=15
       - name: Verify isolated exchange backup and restore
         run: |
-          uv run --locked python - <<'PY'
-          import subprocess
-          from scripts.exchange_resilience import release_pins
-          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", *release_pins()], check=True)
-          PY
           uv run --locked python scripts/verify-paper-recovery.py --previous-release --adjacent-release --report "$RUNNER_TEMP/exchange-drill.json"
       - name: Check ledger evidence and performance budgets
         run: uv run --locked python scripts/check-exchange-load.py --drill "$RUNNER_TEMP/exchange-drill.json" --report "$RUNNER_TEMP/exchange-release.json"
@@ -131,6 +133,8 @@ jobs:
         run: uv run --locked python scripts/exchange_capacity.py --profile mixed --report "$RUNNER_TEMP/exchange-mixed.json"
       - name: Check isolated readers, restart, authenticated traffic and concurrent PgQueuer consumers
         run: uv run --locked python scripts/exchange_capacity.py --profile cluster --report "$RUNNER_TEMP/exchange-cluster.json"
+      - name: Check independent fixed-rate order arrivals and per-wallet reconciliation
+        run: uv run --locked python scripts/exchange_capacity.py --profile arrival --report "$RUNNER_TEMP/exchange-arrival.json"
       - name: Preserve aggregate offline measurements
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -142,6 +146,7 @@ jobs:
             ${{ runner.temp }}/exchange-capacity.json
             ${{ runner.temp }}/exchange-mixed.json
             ${{ runner.temp }}/exchange-cluster.json
+            ${{ runner.temp }}/exchange-arrival.json
             ${{ runner.temp }}/exchange-kernels.json
           if-no-files-found: error
           retention-days: 14

@@ -422,6 +422,36 @@ async function restingButton(order = limit, quote = btc) {
   return screen.findByRole("button", { name: "改单" });
 }
 
+it("shows reusable funds, fees and the net increase, focusing the non-submitting preview", async () => {
+  fireEvent.click(await restingButton({ ...limit, collateral: "20.02000000", limit_price: "20000" }));
+  fireEvent.change(screen.getByLabelText(/新限价/), { target: { value: "22000" } });
+  fireEvent.change(screen.getByLabelText(/新剩余量/), { target: { value: "0.002" } });
+  fireEvent.click(screen.getByText("预览改单"));
+  expect(screen.getByText("核对改单")).toHaveFocus();
+  expect(screen.getByText("20.02 USDT")).toBeVisible();
+  expect(screen.getByText("0.044 USDT")).toBeVisible();
+  expect(screen.getByText("44.044 USDT")).toBeVisible();
+  expect(screen.getByText("24.024 USDT")).toBeVisible();
+  fireEvent.click(screen.getByText("返回修改"));
+  expect(screen.getByLabelText(/新限价/)).toHaveFocus();
+  fireEvent.change(screen.getByLabelText(/新剩余量/), { target: { value: "1" } });
+  expect(screen.getByText("预览改单")).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("credits only the unfilled quantity against a replacement sell", async () => {
+  fireEvent.click(await restingButton({ ...limit, side: "SELL", limit_price: "53000", quantity: "0.002",
+    plan: { original_quantity: "0.003", post_only: true } }));
+  const quantity = screen.getByLabelText(/新剩余量/);
+  fireEvent.change(quantity, { target: { value: "0.013" } });
+  expect(screen.getByText("预览改单")).toBeDisabled();
+  fireEvent.change(quantity, { target: { value: "0.012" } });
+  fireEvent.click(screen.getByText("预览改单"));
+  expect(screen.getByText("0.002 BTC")).toBeVisible();
+  expect(screen.getByText("0.01 BTC")).toBeVisible();
+  expect(screen.getByText("确认模拟改单")).toBeEnabled();
+});
+
 it("tests the amended minimum at the ask while displaying the full limit notional", async () => {
   const quote = { ...btc, ask: "100", bid: "99", price: "99.5" };
   fireEvent.click(await restingButton({ ...limit, quantity: "2", limit_price: "95", plan: {} }, quote));

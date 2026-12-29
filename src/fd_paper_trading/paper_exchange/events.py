@@ -15,6 +15,16 @@ from .tape import Frame
 PROTECTION = ("take_profit", "stop_loss", "trail_pct")
 
 
+def _perpetual_event(trade: Trade, at: int, mark: Decimal) -> str | None:
+    """An unfilled protection is still an open lot. Only liquidation preempts funding."""
+    plan = trade.plan or {}
+    if plan.get("exit") == "LIQUIDATED" or isolated_breach(trade, mark):
+        return "LIQUIDATED"
+    if plan.get("next_funding") and at >= plan["next_funding"]:
+        return "FUNDING"
+    return plan.get("exit")
+
+
 def check(trade: Trade, frame: Frame) -> str | None:
     plan = trade.plan or {}
     if trade.product == "options":
@@ -43,13 +53,17 @@ def check(trade: Trade, frame: Frame) -> str | None:
         return None
     long = trade.side != "SHORT"
     if trade.product == "futures":
-        if plan.get("exit"):
-            return plan["exit"]
-        if isolated_breach(trade, frame.mark):
-            return "LIQUIDATED"
-        if plan.get("next_funding") and frame.at >= plan["next_funding"]:
-            return "FUNDING"
-    if plan.get("exit"):
+        reason = _perpetual_event(trade, frame.at, frame.mark)
+        if reason == "FUNDING" and (not frame.usable(frame.at) or any(
+            not frame.book.get(side) or Decimal(str(frame.book[side][0]["quantity"])) <= 0
+            for side in ("bids", "asks")
+        )):
+            # A valuation-only sample cannot stand in for a funding book.
+            # Keep next_funding due until the next executable publication.
+            return None
+        if reason:
+            return reason
+    elif plan.get("exit"):
         return plan["exit"]
     for field, reason in (("stop_loss", "STOP_LOSS"), ("take_profit", "TAKE_PROFIT")):
         if plan.get(field):
@@ -99,7 +113,13 @@ def synthetic_event(trade: Trade, now: int) -> tuple[int, str] | None:
         # Closed sessions carry Friday's already consumed book. Scheduling
         # every clock tick cannot uncover any new depth.
         due = pair.open_tick(after + TICK, now)
-        return (due, plan["exit"]) if due is not None else None
+        if due is None:
+            return None
+        if trade.product == "futures":
+            reason = _perpetual_event(trade, due, market.price_at(pair, due))
+            if reason:
+                return due, reason
+        return due, plan["exit"]
     candidate = None
     if trade.status == "PENDING" and plan.get("oco_limit"):
         buy = trade.side == "BUY"

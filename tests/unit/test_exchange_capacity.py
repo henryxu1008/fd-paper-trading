@@ -306,7 +306,9 @@ def test_soak_publishes_measured_queues_only_against_matching_linux_run(capacity
     http["followup"]["portfolio.admission"].update(p50_ms=120, p95_ms=230, p99_ms=300)
     capacity.publish("soak", "5" * 40, dict(soak_measurements, environment={"system": system}), report)
     payload = orjson.loads(report.read_bytes())
-    assert payload["status"] == "passed"
+    assert payload["status"] == "held"
+    assert payload["acceptance"]["correctness"] is True
+    assert payload["acceptance"]["failures"] == ["first_order_goal"]
     assert payload["first_order_goal"]["met"] == dict(p50_ms=False, p95_ms=True, p99_ms=True)
     assert not payload["first_order_goal"]["achieved"]
     assert "endurance_recovery" not in payload and "scale_recovery" not in payload
@@ -646,3 +648,45 @@ def test_all_order_stages_must_cover_the_measured_burst(capacity, measurements):
     measurements["http"]["phases"]["order.commit"]["count"] -= 1
     with pytest.raises(RuntimeError, match="phase"):
         capacity.validate(capacity.PROFILES["smoke"], measurements)
+
+
+def test_one_peak_cannot_promote_full_soak(capacity, soak_measurements, tmp_path):
+    http = soak_measurements["http"]
+    http["latency"]["place"].update(p50_ms=162, p95_ms=270, p99_ms=321)
+    http["round_peaks"][1:] = [1] * 59
+    path = tmp_path / "report.json"
+    gate = capacity.publish("soak", "5" * 40, dict(soak_measurements, environment={"system": "Linux"}), path)
+    payload = orjson.loads(path.read_bytes())
+    assert payload["status"] == "held" and payload["first_order_goal"]["achieved"]
+    assert gate["failures"] == ["concurrency_coverage"]
+    assert gate["required_rounds"] == 57 and gate["achieved_rounds"] == 1
+
+
+@pytest.mark.parametrize("field", ["completed", "started", "scheduled", "timeouts", "rejected", "dropped",
+                                    "failed", "target_per_second", "drain_ms", "per_window"])
+def test_fixed_rate_rejects_missing_load(capacity, field):
+    profile = capacity.PROFILES["sustained"]
+    assert profile.paced and profile.enrolled == 10000 and profile.rounds * profile.period_seconds == 3600
+    assert profile.active / profile.period_seconds == 20
+    sample = dict(scheduled=72000, completed=72000, started=72000, per_window=[600] * 120, target_per_second=20,
+                  dropped=0, failed=0, timeouts=0, rejected=0, peak_outstanding=10, pending_at_end=1, drain_ms=100,
+                  scheduled_to_complete={"count": 72000}, launch_delay={"p99_ms": 10, "count": 72000})
+    capacity.validate_arrival(profile, sample)
+    sample[field] = [1200, 0] * 60 if field == "per_window" else 99999
+    with pytest.raises(RuntimeError):
+        capacity.validate_arrival(profile, sample)
+
+
+async def test_fixed_rate_never_silently_waits_for_a_slow_client(capacity):
+    import asyncio
+    from capacity_arrival import schedule, perf_counter
+
+    class Slow:
+        async def trade(self, owner, rest):
+            await asyncio.sleep(.2)
+
+    profile = capacity.Profile(2, 2, 2, 2, .05, paced=True)
+    report = await schedule(Slow(), [1, 2], profile, perf_counter())
+    assert report["started"] == report["completed"] == 2 and report["dropped"] == 2
+    with pytest.raises(RuntimeError):
+        capacity.validate_arrival(profile, report)

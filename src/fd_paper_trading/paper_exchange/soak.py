@@ -17,7 +17,8 @@ class Samples:
         self.summary = dict(duration_seconds=0, samples=0, max_gap_seconds=0, errors=0,
                             peak_depth=0, oldest_seconds=0, processed_checks=0, failed_checks=0,
                             peak_due=0, peak_unqueued=0, max_overdue_seconds=0,
-                            leader_changes=0, verified_samples=0, identity_changes=0)
+                            leader_changes=0, verified_samples=0, identity_changes=0,
+                            min_workers=0, max_workers=0)
         self.counts = dict.fromkeys(ALERTS, 0)
         self.changes = []
         self.omitted = 0
@@ -47,14 +48,17 @@ class Samples:
             out["peak_due"] = max(out["peak_due"], view["due"])
             out["peak_unqueued"] = max(out["peak_unqueued"], view["unqueued"])
             out["max_overdue_seconds"] = max(out["max_overdue_seconds"], view["overdue"])
+            workers = view.get("workers", 0)
+            out["min_workers"] = workers if out["samples"] == 1 else min(workers, out["min_workers"])
+            out["max_workers"] = max(workers, out["max_workers"])
             identity = view.get("target"), view.get("release")
-            if not all(identity) or view["leader"] is None:
+            if not all(identity) or view["leader"] is None or not workers:
                 alerts.add("identity_missing")
             else:
                 if self._identity is not None and self._identity != identity:
                     out["identity_changes"] += 1
                 self._identity = identity
-                if identity == self.identity:
+                if identity == self.identity and view.get("unverified_workers") == 0:
                     out["verified_samples"] += 1
                 else:
                     alerts.add("identity_mismatch")

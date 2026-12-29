@@ -13,13 +13,14 @@ from sqlalchemy import String, case, func, null, select, text
 from ..persistence import base
 from . import acceptance, migrate
 from .accounting import inspect_wallet
+from .command_receipts import ClosedCommand
 from .discipline import Discipline
 from .models import Balance, CopyPlan, Entry, Holding, Publication, Trade, Wallet
 from .ops_identity import read_venue
 from .order_receipts import TERMINAL
 from .quant_models import Decision, PortfolioPolicy, Version, VersionAction
 from .recovery_proof import SUPPORTED, Inventory, Observation, Snapshot
-from .venue_models import Control, Plan, VenueOrder, VenuePosting
+from .venue_models import Control, Plan, VenueDay, VenueOrder, VenuePosting
 from .work_store import LEADER, MIGRATE, WORKERS
 
 
@@ -39,6 +40,12 @@ async def _digest(session, *models, sealed=False):
     for model in models:
         table = model.__table__
         digest.update((table.name + "\n").encode())
+        # A previous installation may predate command withdrawals altogether.
+        # Hash its empty table marker just as on a fresh upgrade.
+        if model is ClosedCommand and not await session.scalar(text(
+            "SELECT to_regclass('public.exchange_closed_commands') IS NOT NULL"
+        )):
+            continue
         # Any non-zero lease is separately counted as an unresolved order.
         columns = [_sealed(c) if sealed else c for c in table.c if not (model is VenueOrder and c.name == "busy_until")]
         keys = [c.collate("C") if isinstance(c.type, String) else c for c in table.primary_key]
@@ -68,12 +75,14 @@ async def _inventory(session):
     orders, tickets = await _digest(session, Trade, VenueOrder)
     _, funds = await _digest(session, Wallet, Holding, Balance, CopyPlan)
     _, strategies = await _digest(session, Publication, Version, Decision, VersionAction)
-    controls = (Discipline, PortfolioPolicy, Control, Plan)
+    _, days = await _digest(session, VenueDay)
+    blocked = await session.scalar(select(func.count()).select_from(VenueDay).where(VenueDay.blocked))
+    controls = (Discipline, PortfolioPolicy, Control, Plan, ClosedCommand)
     _, raw = await _digest(session, *controls)
     _, sealed = await _digest(session, *controls, sealed=True)
     return Inventory(wallets=wallets, entries=entries, orders=orders, ledger_digest=ledger,
                      funds_digest=funds, orders_digest=tickets, strategies_digest=strategies,
-                     controls_digest=raw, sealed_controls_digest=sealed), failures
+                     days_digest=days, blocked_days=blocked, controls_digest=raw, sealed_controls_digest=sealed), failures
 
 
 def _ms():
@@ -170,9 +179,9 @@ def main(argv=None):
         if args.operation == "snapshot":
             result = asyncio.run(snapshot("public" if args.public_quotes else "local_synthetic",
                                           "target" if args.target_drill else "rehearsal"))
-            ok = not (result.failures or result.unresolved)
+            ok = not (result.failures or result.unresolved or result.inventory.blocked_days)
             stats = dict(mode=result.mode, finished_ms=result.finished_ms, failures=result.failures,
-                         unresolved=result.unresolved)
+                         unresolved=result.unresolved, blocked_days=result.inventory.blocked_days)
         else:
             rows = [Snapshot.model_validate(acceptance.read(path.resolve())) for path in args.snapshots]
             result = Observation(operation=args.operation, snapshots=rows, backup_ms=getattr(args, "backup_ms", None),
