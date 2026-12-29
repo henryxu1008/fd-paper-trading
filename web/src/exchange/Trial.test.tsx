@@ -11,7 +11,7 @@ import { directory } from "./navigationModel";
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../api/client", () => ({ api }));
 
-const email = "guest@example.invalid", password = "trial-example-only", code = "ABC012DE".repeat(4);
+const email = "guest@example.com", password = "trial-example-only", code = "ABC012DE".repeat(4);
 let cache: QueryClient;
 
 function Location() {

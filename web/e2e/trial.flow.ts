@@ -4,7 +4,8 @@ import { quotes, wallet } from "../src/exchange/fixtures.testdata";
 // Exercise the production UI with an isolated, synthetic trial. Never send
 // credentials to the normal practice server or require a real mailbox.
 test.use({ serviceWorkers: "block" });
-const email = "trial@example.invalid", password = "trial-password-example", code = "abc012de".repeat(4);
+const email = "trial@example.com", adminEmail = "staff@example.com";
+const password = "trial-password-example", code = "abc012de".repeat(4);
 const invitations = "/exchange/admin/trial/invitations";
 
 async function mockTrial(page: Page, admin = false) {
@@ -32,7 +33,7 @@ async function mockTrial(page: Page, admin = false) {
       if (path === "/auth/trial") return route.fulfill({ json: { enabled: true } });
       if (path === "/exchange/markets") return route.fulfill({ json: quotes });
       if (path === "/exchange/portfolio") return route.fulfill({ json: {
-        ...wallet, user: { ...wallet.user, is_admin: admin },
+        ...wallet, user: { ...wallet.user, email: admin ? adminEmail : email, is_admin: admin },
       } });
       if (path === "/exchange/community/portal") return route.fulfill({ json: {
         role: admin ? "admin" : "member", permissions: admin ? ["users"] : [], announcements: [], activities: [],
@@ -88,7 +89,7 @@ test("trial administrators confirm invitations and see refreshed status after re
   const posts = await mockTrial(page, true);
   await page.goto("/admin");
   const form = page.locator(".auth-form");
-  await form.getByLabel("邮箱", { exact: true }).fill(wallet.user.email);
+  await form.getByLabel("邮箱", { exact: true }).fill(adminEmail);
   await form.getByLabel("密码", { exact: true }).fill(password);
   await form.getByRole("button", { name: "登录", exact: true }).click();
   const panel = page.getByRole("region", { name: "客户试用邀请" });

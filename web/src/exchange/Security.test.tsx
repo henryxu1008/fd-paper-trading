@@ -31,7 +31,7 @@ function Login() {
 }
 
 const invitePath = "/exchange/admin/trial/invitations";
-const pending = { id: "invitation-1", email: "invite@example.invalid", created_at: 1, expires_at: 3, status: "pending" };
+const pending = { id: "invitation-1", email: "invite@example.com", created_at: 1, expires_at: 3, status: "pending" };
 
 function openPage(route: string, admin = false, trial = false) {
   const account = { ...wallet, user: { ...wallet.user, is_admin: admin } };
@@ -204,7 +204,7 @@ it("lets trial administrators issue and revoke invitations without exposing cred
   const panel = await screen.findByRole("region", { name: "客户试用邀请" });
   expect(await screen.findByRole("button", { name: "管理" })).toBeVisible();
   click("邀请客户");
-  const email = "another@example.invalid";
+  const email = "another@example.com";
   fill("邮箱", email.toUpperCase());
   fill("管理员密码", pwd);
   click("发送邀请");
