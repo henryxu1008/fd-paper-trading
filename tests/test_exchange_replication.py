@@ -9,6 +9,7 @@ import httpx
 import pytest
 from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 from fd_paper_trading.api.replica import create_replica
 from fd_paper_trading.errors import APIError
@@ -116,7 +117,7 @@ async def test_receipt_batch_joins_each_owner_and_live_session_in_one_snapshot(v
         engine = reader.state.db.engine.sync_engine
 
         def count(conn, cursor, statement, parameters, context, executemany):
-            if "exchange_entries" in statement:
+            if "exchange_entries" in statement or "pg_locks" in statement:
                 statements.append(statement)
 
         event.listen(engine, "before_cursor_execute", count)
@@ -124,7 +125,10 @@ async def test_receipt_batch_joins_each_owner_and_live_session_in_one_snapshot(v
             results = await asyncio.gather(*(client.get(path, headers=h) for h in (v.auth, other) * 5))
             assert [r.json()["result"] for r in results] == [dict(x, replayed=True) for x in (mine, theirs)] * 5
             assert 0 < len(statements) < len(results)
-            assert all("exchange_sessions" in q and "FOR UPDATE" not in q for q in statements)
+            assert all("exchange_sessions" in q and "pg_locks" in q and "FOR UPDATE" not in q
+                       and "exchange_entries.intent" not in q and "exchange_entries.balance" not in q
+                       for q in statements)
+            assert all(r.headers["Cache-Control"] == "no-store" for r in results)
             async with v.app.state.db.session_factory.begin() as db:
                 await db.execute(delete(Login).where(Login.user_id == uid))
             ok, denied = await asyncio.gather(client.get(path, headers=v.auth), client.get(path, headers=other))
@@ -194,6 +198,46 @@ async def test_replica_streams_record_hourly_equity_only_for_connected_owners(ve
         assert sequences == {UUID(account["user"]["id"]): account["sequence"] for account in (owner, other)}
 
 
+async def test_core_fill_notifies_only_after_commit_without_a_synthetic_flush(venue):
+    v, state = venue, venue.app.state
+    uid = UUID((await wallet(v))["user"]["id"])
+    payload = order()
+    async with sibling(v) as (app, _), AsyncExitStack() as cleanup:
+        writer, reader = state.replication, app.state.replication
+        feed = app.state.exchange_feed
+        old = await feed.account(uid, NOW, stream=True)
+        attempts, flushes = [], []
+
+        def observe(session, context):
+            if session.info.get("stage_spot_owner") == writer.stage_spot_owner:
+                flushes.append(context)
+
+        def before_commit(session):
+            if session.info.get("stage_spot_owner") != writer.stage_spot_owner or writer not in session.info:
+                return
+            assert session.info[writer] == {session.get_transaction(): {uid}}
+            assert not writer._changed and not writer.sent
+            attempts.append(session)
+            if len(attempts) == 1:
+                raise APIError("abort_fill", "Interrupt after Core posting", 409)
+
+        for name, callback in (("after_flush", observe), ("before_commit", before_commit)):
+            event.listen(Session, name, callback)
+            cleanup.callback(event.remove, Session, name, callback)
+        async with state.workspace_limits.placements:
+            failed = await asyncio.create_task(submit(v, payload, status=409))
+            assert failed["error"]["code"] == "abort_fill"
+            assert writer not in attempts[0].info and not writer._changed
+            async with state.db.session_factory() as db:
+                assert (await db.get(Wallet, uid)).sequence == old["sequence"]
+            assert writer.sent == reader.received == 0
+            placed = await asyncio.create_task(submit(v, payload))
+        assert placed["event"] == "BUY" and not placed["replayed"]
+        assert len(attempts) == 2 and writer not in attempts[1].info and not flushes
+        await eventually(lambda: reader.received > 0)
+        assert (await feed.account(uid, NOW, stream=True))["sequence"] == placed["sequence"] == old["sequence"] + 1
+
+
 async def test_only_commits_notify_and_listener_loss_clears_cache(venue):
     v, state = venue, venue.app.state
     uid = UUID((await wallet(v))["user"]["id"])
@@ -250,6 +294,25 @@ async def test_same_owner_budget_across_siblings_and_control_disconnect(venue):
         await eventually(lambda: bus.leader)
         async with shared_stream(first.state, uid):
             assert len(bus._held) == 1
+
+
+async def test_empty_grant_group_still_checks_the_reader_lease(venue):
+    from types import SimpleNamespace
+
+    from fd_paper_trading.paper_exchange.order_reads import ReplicaReceipts
+
+    async with sibling(venue) as (app, _):
+        state = app.state
+        missing = (uuid4(), uuid4(), uuid4())
+        assert await state.receipts.lookup(*missing) is None
+        stale = ReplicaReceipts(SimpleNamespace(db=state.db, exchange_instance=state.exchange_instance,
+                                               replication=SimpleNamespace(leader=True, lease=uuid4())))
+        try:
+            with pytest.raises(APIError) as exc:
+                await stale.lookup(*missing)
+            assert exc.value.status_code == 503
+        finally:
+            await stale.close()
 
 
 async def test_previous_lease_cannot_serve_after_takeover(venue):

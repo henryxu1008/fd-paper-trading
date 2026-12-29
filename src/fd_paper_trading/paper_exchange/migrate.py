@@ -22,6 +22,12 @@ HEALTHY_SCHEMA = """
     EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_venue')
             AND attname='workspace_id' AND atttypid='uuid'::regtype AND attnotnull AND NOT attisdropped)
     AND to_regclass('exchange_inbox_state') IS NOT NULL
+    AND to_regclass('ix_exchange_trader_archive') IS NOT NULL
+    AND 8 = (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('exchange_social_appeals')
+             AND attname IN ('id','item_id','hide_id','policy','status','reason','appealed_at','review_id')
+             AND NOT attisdropped)
+    AND to_regclass('ix_exchange_social_active_hide') IS NOT NULL
+    AND to_regclass('ix_exchange_social_appeals_queue') IS NOT NULL
     AND to_regclass('exchange_work.ix_fd_log_expiry') IS NOT NULL
     AND 3 = (SELECT count(*) FROM pg_trigger WHERE tgrelid=to_regclass('exchange_messages')
              AND tgname IN ('exchange_inbox_insert','exchange_inbox_delete','exchange_inbox_update')
@@ -122,7 +128,7 @@ async def rollback_plan(connection, source, target):
     return dict(current=HEAD, target=target, queue_depth=depth,
                 queue="drain_then_remove" if target == BASE else "preserve",
                 permissions="pause_affected_plans_revoke_affected_permits" if target == BASE else "preserve",
-                preferences="active" if target in ("venue_64_notifications", "venue_651_operations", "venue_70_spaces")
+                preferences="active" if REVISIONS.index(target) >= REVISIONS.index("venue_64_notifications")
                 else "preserved_inactive",
                 pending_recovery=await connection.scalar(text("SELECT count(*) FROM exchange_work.recovery")),
                 missing_orders=await connection.scalar(text(

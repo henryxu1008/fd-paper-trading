@@ -32,6 +32,7 @@ from .exchange_security import Owner, private
 from .ws import stream_identity
 
 router = APIRouter(prefix="/exchange", tags=["local paper exchange"])
+trading = APIRouter(prefix="/exchange", tags=["local paper exchange"])
 
 _Amount = Annotated[str, StringConstraints(strict=True, pattern=r"^(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,6})?$")]
 _OrderId = Annotated[str, Field(pattern=r"^(?:copy-[1-9][0-9]{0,18}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$")]
@@ -263,6 +264,8 @@ async def stream(socket: WebSocket, symbol: _Symbol | None = None, timeframe: st
 async def _frames(socket, symbol, timeframe, hello, owner=None):
     state = socket.app.state
     previous = None
+    interval = 1 if owner else next(state.workspace_limits.public_intervals)
+    compressed = owner is None and hello.get("encoding") == "gzip"
     while True:
         if state.exchange_runtime.scheduler and not state.exchange_runtime.leader:
             await socket.close(code=1013)
@@ -270,7 +273,7 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
         started = asyncio.get_running_loop().time()
         market = await state.exchange_feed.market_snapshot(state.exchange_clock(), symbol, timeframe, 240)
         if owner is None:
-            message = market.public_text
+            message = market.public_gzip if compressed else market.public_text
         else:
             account = await state.exchange_feed.account(owner, state.exchange_clock(), stream=True)
             # Recheck the original signed grant after any wait for the wallet,
@@ -282,14 +285,20 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
                 return
             # Existing clients continue to get full frames. A delta always
             # refers to this socket's last full sequence, never another user.
-            message = market.private_text(account, delta=hello.get("delta") is True and previous == account["sequence"])
+            message = market.private_text(
+                account, delta=hello.get("delta") is True and previous == account["sequence"],
+                packed_market=hello.get("encoding") == "market-gzip",
+            )
             previous = account["sequence"]
         if state.exchange_runtime.scheduler and not state.exchange_runtime.leader:
             await socket.close(code=1013)
             return
         async with asyncio.timeout(5):
             try:
-                await socket.send_text(message)
+                if compressed:
+                    await socket.send_bytes(message)
+                else:
+                    await socket.send_text(message)
             except RuntimeError as exc:
                 # Uvicorn SansIO can write after uvloop queued a disconnect.
                 # Only translate that transport failure, never ASGI state errors.
@@ -301,7 +310,8 @@ async def _frames(socket, symbol, timeframe, hello, owner=None):
             bus.delivered(owner)
         # A buffered send can succeed after a tab has gone away. Consume
         # disconnects before doing more market and wallet work for it.
-        delay = max(0.1, 1 - (asyncio.get_running_loop().time() - started))
+        delay = max(0.1, interval - (asyncio.get_running_loop().time() - started))
+        interval = 1
         try:
             async with asyncio.timeout(delay):
                 while True:
@@ -342,7 +352,7 @@ async def trade_slot(request: Request):
         yield
 
 
-@router.get("/commands/{request_id}", dependencies=[Depends(private)])
+@trading.get("/commands/{request_id}", dependencies=[Depends(private)])
 async def command_status(request: Request, request_id: UUID) -> dict:
     """Absence is inconclusive. An in-flight command may still commit after this read."""
     state = request.app.state
@@ -361,7 +371,7 @@ async def command_status(request: Request, request_id: UUID) -> dict:
         return command_receipts.status(owner.id, request_id, entry)
 
 
-@router.get("/portfolio", response_model=dict)
+@trading.get("/portfolio", response_model=dict)
 async def wallet(request: Request) -> Response:
     async with trading_session(request, "portfolio") as (exchange, user, locked):
         data = await observed_portfolio(exchange, locked=locked)
@@ -460,7 +470,7 @@ def _confirm_session(request, token, identity, expires):
     request.state.exchange_session_id = identity[1]
 
 
-@router.post("/orders")
+@trading.post("/orders")
 async def place(request: Request, payload: Annotated[Spot | Futures | Options, Field(discriminator="product")]) -> dict:
     state = request.app.state
     token = _bearer_token(request)
@@ -479,7 +489,7 @@ async def place(request: Request, payload: Annotated[Spot | Futures | Options, F
 
 
 async def submit_local_order(request: Request, payload: Spot | Futures | Options, exchange: Exchange | None,
-                             *, previous: Entry | None = None) -> dict:
+                             *, previous: Entry | command_receipts.Snapshot | None = None) -> dict:
     """Both HTTP adapters provide an independently authenticated, rate-limited owner."""
     state = request.app.state
     if isinstance(payload, Options) and payload.duration not in PREMIUM_RATES:
@@ -501,7 +511,7 @@ async def submit_local_order(request: Request, payload: Spot | Futures | Options
         return result
 
 
-@router.post("/orders/{order_id}/cancel")
+@trading.post("/orders/{order_id}/cancel")
 async def cancel(request: Request, order_id: UUID, payload: Command) -> dict:
     async with trading_session(request, "cancel") as (exchange, _, _):
         return await orders_for(exchange, "local").cancel(order_id, request_id=payload.request_id)

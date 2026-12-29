@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from ...paper_exchange import access, strategies, strategy_versions as versions
+from ...paper_exchange import access, copy_attribution, rankings, strategies, strategy_versions as versions
 from ...paper_exchange.leaders import STEP
 from ...paper_exchange.service import Exchange
 from ...paper_exchange.workshop import Workshop
@@ -194,6 +194,26 @@ async def replay(plan_id: UUID, payload: Sample, request: Request, owner: Owner,
 @router.get("/traders")
 async def traders(exchange: Venue, days: Literal["7", "30", "90"] | None = None) -> dict:
     return await strategies.traders(exchange.session, exchange.user_id, exchange.clock(), int(days) if days else None)
+
+
+@router.get("/traders/{publication_id}/evidence")
+async def evidence(request: Request, publication_id: UUID, owner: Owner, exchange: Venue,
+                   days: Literal["7", "30", "90"] = "30") -> dict:
+    with request.app.state.workspace_limits.compute.claim(owner.id):
+        return await rankings.evidence(exchange.session, owner.id, publication_id.hex, exchange.clock(), int(days))
+
+
+@router.get("/copies/archive")
+async def archived_copies(owner: Owner, exchange: Venue, before: UUID | None = None) -> dict:
+    return await copy_attribution.archive(exchange.session, owner.id, before)
+
+
+@router.get("/copies/{plan_id}/attribution")
+async def attribution(request: Request, plan_id: UUID, owner: Owner, exchange: Venue,
+                      before: int | None = Query(None, ge=1, le=2**63 - 1),
+                      as_of: int | None = Query(None, ge=0, le=2**63 - 1)) -> dict:
+    with request.app.state.workspace_limits.compute.claim(owner.id):
+        return await copy_attribution.attribution(exchange.session, owner.id, plan_id, before, as_of)
 
 
 @router.post("/traders/{publication_id}/copy", dependencies=_Writes)

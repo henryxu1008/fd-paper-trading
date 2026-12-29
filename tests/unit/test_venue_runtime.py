@@ -170,7 +170,8 @@ def test_main_keeps_loopback_and_rotates_only_session_secret(config, tmp_path, m
     assert state.exchange_factor_key == runtime.factor_key
     factory.assert_called_with(database_url=DSN, web_dist_dir=runtime.web_dist, paper_only=True,
                                paper_exchange=True, public_quotes=False)
-    uv_config.assert_called_with(app, host="127.0.0.1", port=38581, ws_per_message_deflate=False)
+    uv_config.assert_called_with(app, host="127.0.0.1", port=38581, ws_per_message_deflate=False,
+                                 timeout_keep_alive=45)
     assert state.db.engine.dispose.await_count == 2
 
 

@@ -31,7 +31,7 @@ from .routes import paper_exchange
 from .routes.exchange_security import DB, private
 
 log = logging.getLogger(__name__)
-HTTP_IDLE_SECONDS = 5
+HTTP_IDLE_SECONDS = venue_loop.HTTP_IDLE_SECONDS
 
 
 async def _receipt(request: Request, request_id: UUID):
@@ -93,7 +93,7 @@ def create_replica(database_url: str, *, instance: UUID, lease: UUID) -> FastAPI
     state.receipts = ReplicaReceipts(state)
     app.add_api_websocket_route("/api/v1/exchange/stream", paper_exchange.stream)
     app.add_api_route("/api/v1/exchange/commands/{request_id}", _receipt,
-                      methods=["GET"], dependencies=[Depends(private)])
+                      methods=["GET"], response_model=dict, dependencies=[Depends(private)])
 
     @app.get("/health", dependencies=[Depends(_current)])
     async def health():
@@ -130,7 +130,7 @@ def _serve(listener, url, instance, lease, clock):
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)
 
-    venue_loop.run(run())
+    venue_loop.run_server(run())
 
 
 async def _ready(workers):
@@ -217,7 +217,8 @@ async def serve_replicas(state, ports, *, clock=None):
                         raise RuntimeError("Writer retired during startup")
             await _ready(workers)
             monitor = asyncio.create_task(watch())
-            yield workers
+            with state.workspace_limits.with_readers():
+                yield workers
         finally:
             if monitor:
                 monitor.cancel()

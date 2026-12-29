@@ -9,14 +9,13 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import APIError
-from ..persistence.models import User
 from ..strategy.ctx import StrategyContext
 from ..strategy.spec import TemplateSpec
 from ..strategy.templates import make_evaluator
 from .catalogue import DAY, SPOT_FEE
 from .leaders import STEP, WINDOW, completed_bars, replay_score, required_bars
 from .models import CopyPlan, Publication
-from .rankings import with_performance
+from .rankings import active_listing, assessment, with_performance
 from .rules import ZERO, number
 from .social_models import Item, Profile
 from .strategy_parameters import PARAM_LIMITS, SCAN_LIMIT, SYMBOLS, validate
@@ -97,13 +96,11 @@ def public_params(spec: dict) -> dict:
 
 
 def published():
-    return select(
+    return active_listing(select(
         Publication.id, Publication.alias, Publication.started_at, CopyPlan.symbol, CopyPlan.spec,
-        CopyPlan.user_id, CopyPlan.last_bar,
+        CopyPlan.user_id, CopyPlan.last_bar, CopyPlan.status,
         ((CopyPlan.quantity > 0) & (CopyPlan.status == "RUNNING")).label("holding"),
-    ).select_from(Publication).join(CopyPlan, Publication.plan_id == CopyPlan.id).join(
-        User, CopyPlan.user_id == User.id,
-    ).where(User.is_active, CopyPlan.status.in_(("RUNNING", "SELLING")))
+    ).select_from(Publication))
 
 
 async def traders(
@@ -135,7 +132,8 @@ async def traders(
         {"id": r.id, "alias": r.alias, "symbol": r.symbol, "template": r.spec["template"],
          "params": public_params(r.spec), "started_at": r.started_at, "followers": r.followers or 0,
          "mine": r.user_id == viewer, "holding": r.holding,
-         **({"performance": r.performance, "social_author": r.social_author} if days else {})} for r in rows
+         **({"performance": r.performance, "assessment": assessment(r), "selling": r.status == "SELLING",
+             "social_author": r.social_author} if days else {})} for r in rows
     ]}
 
 

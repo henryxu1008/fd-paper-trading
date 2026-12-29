@@ -3,6 +3,7 @@ import { IconActivity, IconChartBar, IconArrowsDiff, IconListCheck } from "@tabl
 import { useExchange } from "./data";
 import { Dialog } from "./Dialog";
 import { useT, type Translate } from "./language";
+import { researchText } from "./locales/assistantResearch";
 import { insightsText } from "./locales/insights";
 import { words } from "./assistantText";
 import type { Answer, Focus } from "./assistantEvidence";
@@ -54,6 +55,7 @@ export function InsightTools({ busy, ask }: { busy: boolean; ask: (prompt: strin
 export function insightFinding(t: Translate, intent: Answer["intent"], key: string) {
   const w = insightsText(t);
   switch (key) {
+    case "trend_period": return researchText(t)(key);
     case "up_breach": case "need_pair": case "incomplete_release": case "mixed_symbols": case "clock_gap": case "evidence_gap": case "fee_gap":
       return w(key);
     case "small_sample": return intent === "compare" ? w("few") : undefined;

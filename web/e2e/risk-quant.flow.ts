@@ -83,11 +83,15 @@ test("backtest an edit, shadow and replay a closed bar, then promote and roll ba
   await page.getByRole("link", { name: "请助手解释策略" }).click();
   await expect(page.locator(".ai-selected code")).toHaveText(strategy);
   await click("提问");
-  const card = page.locator(".ai-records li");
+  const card = page.locator(".ai-records > ol > li");
   await expect(card).toHaveCount(1, { timeout: 20000 });
   await expect(card).toContainText("定期买入 · 4h · v1");
   await expect(card).toContainText("已结束");
   await expect(card).toContainText(strategy);
+  // Decisions belong to the funded record, including after archival.
+  const decisions = card.locator(".execution-evidence ol > li");
+  await expect(decisions.first()).toBeAttached();
+  await expect(decisions.filter({ hasText: "影子" })).toHaveCount(0);
   await width();
   await card.getByRole("link", { name: "查看策略版本" }).click();
   await expect(page.getByLabel("选择个人策略")).toHaveValue(strategy);

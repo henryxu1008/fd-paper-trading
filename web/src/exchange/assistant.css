@@ -79,10 +79,10 @@
 .ai-selected { background: var(--raised); border-radius: 8px; margin-bottom: 12px; padding: 6px 10px; }
 .ai-selected button { padding: 6px; }
 .ai-records { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 16px; }
-.ai-records ol { padding: 0; list-style: none; margin: 8px 0 0; }
-.ai-records li { padding: 16px 0; font-size: 14px; line-height: 1.55; }
-.ai-records li + li { border-top: 1px solid var(--line); }
-.ai-records li:last-child { padding-bottom: 0; }
+.ai-records > ol { padding: 0; list-style: none; margin: 8px 0 0; }
+.ai-records > ol > li { padding: 16px 0; font-size: 14px; line-height: 1.55; }
+.ai-records > ol > li + li { border-top: 1px solid var(--line); }
+.ai-records > ol > li:last-child { padding-bottom: 0; }
 .ai-records dl { margin: 12px 0; gap: 12px; }
 .ai-records p, .ai-records details { margin-top: 5px; }
 .ai-records summary { cursor: pointer; color: var(--sub); }
@@ -128,4 +128,23 @@
   .ai-insights > button { flex:1 1 auto; font-size:13px; padding:8px; min-height:44px; }
   .ai-matrix { font-size:12px; }
   .ai-matrix th, .ai-matrix td { padding:8px 5px; }
+}
+
+.ai-research { margin: 18px 0; padding: 16px; border-radius: 8px; background: var(--raised);
+  font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.ai-research h3 { font-size: 15px; }
+.ai-research small { display: block; color: var(--sub); }
+.ai-research summary { cursor: pointer; padding-block: 6px; color: var(--gold); }
+.ai-research dl { margin: 10px 0; }
+.ai-research ol { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr));
+  gap: 6px 18px; font-size: 13px; margin: 10px 0 0; padding: 0; list-style: none; }
+.ai-research li { display: flex; justify-content: space-between; gap: 8px; }
+.ai-research time { color: var(--sub); }
+.ai-research a { display: inline-flex; align-items: center; gap: 4px; padding-block: 6px; }
+.ai-instrument { border-top: 1px solid var(--line); margin-block: 10px; padding-top: 8px; }
+.ai-instrument meter { width: 100%; height: 10px; display: block; margin-block: 4px; }
+.ai-instrument meter::-webkit-meter-optimum-value { background: var(--gold); }
+@media (max-width: 560px) {
+  .ai-research { padding: 12px; }
+  .ai-answer .ai-research dl { grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); }
 }

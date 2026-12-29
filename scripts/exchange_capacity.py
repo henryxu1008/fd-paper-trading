@@ -1,6 +1,7 @@
 """Offline mixed load on one loopback Uvicorn worker and a disposable PostgreSQL."""
 import argparse
 import asyncio
+import gc
 import json
 import os
 import platform
@@ -44,7 +45,7 @@ class Profile:
     consumers: int = 0
 
 
-PRIMARY_IDLE_SECONDS = 45
+PRIMARY_IDLE_SECONDS = venue_loop.HTTP_IDLE_SECONDS
 
 PROFILES = {
     "mixed": Profile(64, 12, 24, 3, 10, private=12, extra_tabs=2),
@@ -63,7 +64,11 @@ class Monitor:
     def __init__(self, app):
         self.app = app
         self.peak_orders = self.orders = self.peak_pool = self.queries = 0
+        self.round_peak = 0
+        self.placement_ms = []
         self.connects = 0
+        self.collections = 0
+        self.gc_ms = self.gc_peak = self.gc_start = 0
         self.slow = Counter()
         self.phases = {name: [] for name in ORDER_PHASES + FOLLOWUP_PHASES}
         self.operations = {name: [] for name in ("place", "cancel", "portfolio")}
@@ -85,7 +90,9 @@ class Monitor:
         if operation is None:
             return await self.app(scope, receive, send)
         if operation == "place":
+            arrived = perf_counter()
             self.orders += 1
+            self.round_peak = max(self.round_peak, self.orders)
             self.peak_orders = max(self.peak_orders, self.orders)
         count = Counter()
         token = self.current.set(count)
@@ -97,6 +104,7 @@ class Monitor:
             self.operations[operation].append(count["sql"])
             if operation == "place":
                 self.orders -= 1
+                self.placement_ms.append((perf_counter() - arrived) * 1000)
 
     def timing(self, name, elapsed):
         self.phases[name].append(elapsed * 1000)
@@ -134,14 +142,36 @@ class Monitor:
             table = re.search(r"\b(?:FROM|UPDATE|INTO)\s+(exchange_\w+|users)\b", statement)
             self.slow[table[1] if table else "other"] += 1
 
+    def collection(self, phase, info):
+        if phase == "start":
+            self.gc_start = perf_counter()
+        elif self.gc_start:
+            elapsed = (perf_counter() - self.gc_start) * 1000
+            self.gc_peak = max(self.gc_peak, elapsed)
+            self.gc_ms += elapsed
+            self.collections += 1
+            self.gc_start = 0
+
+    def process(self):
+        rss = None
+        if sys.platform == "linux":
+            from resource import RUSAGE_SELF, getrusage
+
+            rss = getrusage(RUSAGE_SELF).ru_maxrss
+        return dict(gc_threshold=gc.get_threshold(), collections=self.collections,
+                    gc_ms=round(self.gc_ms, 2), longest_gc_ms=round(self.gc_peak, 2),
+                    process_peak_rss_kib=rss)
+
     @contextmanager
     def observe(self, engine):
+        gc.callbacks.append(self.collection)
         event.listen(engine, "connect", self.connected)
         event.listen(engine, "before_cursor_execute", self.before)
         event.listen(engine, "after_cursor_execute", self.after)
         try:
             yield
         finally:
+            gc.callbacks.remove(self.collection)
             event.remove(engine, "connect", self.connected)
             event.remove(engine, "before_cursor_execute", self.before)
             event.remove(engine, "after_cursor_execute", self.after)
@@ -214,17 +244,21 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
         first_hour = state.exchange_clock() // 3600
         retries = state.order_reads
         recovered, batches, yielded = retries.recovered, retries.batches, retries.yielded
+        parallel = retries.parallel
         start, cpu = perf_counter(), process_time()
         late = 0
+        peaks = []
         started.set()
         with monitor.observe(state.db.engine.sync_engine):
             for index in range(profile.rounds):
+                monitor.round_peak = 0
                 async with asyncio.TaskGroup() as trades:
                     if readers:
                         passive = trades.create_task(passive_reads(
                             readers, people[profile.private:profile.online], profile.period_seconds))
                     for i, person in enumerate(people[:profile.active]):
                         trades.create_task(workload.trade(person, (i + index) % 2 == 0))
+                peaks.append(monitor.round_peak)
                 if readers:
                     stats["passive_reads"] += passive.result()
                 deadline = start + (index + 1) * profile.period_seconds
@@ -296,9 +330,10 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                      reconciled=checks, failures=errors, seeded_unread=10000)
 
     return dict(cluster=stats, mixed=mixed, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
-                late_rounds=late,
+                late_rounds=late, process=monitor.process(),
                 http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders,
-                          deferred_batches=retries.yielded - yielded,
+                          server_place=distribution(monitor.placement_ms), round_peaks=peaks,
+                          deferred_batches=retries.yielded - yielded, parallel_batches=retries.parallel - parallel,
                           retry_batches=retries.batches - batches, confirmed_retries=retries.recovered - recovered,
                           phases=monitor.order_phases(), followup=monitor.samples(FOLLOWUP_PHASES)),
                 sql=monitor.stats(), market=market)
@@ -336,9 +371,46 @@ REFERENCE_79 = {
 }
 
 
-def latency_comparison(profile, http):
+# Linux CI 52333133795, V8.1. Keep operations and scenarios distinct.
+REFERENCE_81 = {
+    "soak": {
+        "cancel": (192.82, 399.69, 501.45),
+        "lookup": (188.04, 463.69, 510.81),
+        "place": (315.96, 548.52, 596.33),
+        "portfolio": (189.81, 403.08, 473.29),
+        "replay": (210.10, 417.12, 502.66),
+    },
+    "scale": {
+        "cancel": (963.12, 1385.54, 1450.46),
+        "lookup": (259.28, 947.89, 1041.79),
+        "place": (1151.53, 2006.15, 2113.76),
+        "portfolio": (922.58, 1317.73, 1477.94),
+        "replay": (1483.96, 1836.55, 1985.67),
+    },
+    "endurance": {
+        "cancel": (877.07, 1557.17, 1792.05),
+        "lookup": (150.07, 952.13, 1205.73),
+        "place": (842.19, 1660.49, 1868.31),
+        "portfolio": (916.58, 1583.36, 1804.93),
+        "replay": (1203.70, 1950.27, 2482.07),
+    },
+}
+
+# The 10k-wallet regression predates V8.1. Passing the V8.1 comparison
+# alone does not mean we have recovered the V7.9 tail.
+SCALE_TARGETS = dict(place=1518.00, replay=1477.35, lookup=411.33)
+
+
+def scale_review(http):
+    observed = {op: http["latency"][op]["p95_ms"] for op in SCALE_TARGETS}
+    require(all(isfinite(v) and v > 0 for v in observed.values()), "invalid burst observations")
+    met = {op: observed[op] <= target for op, target in SCALE_TARGETS.items()}
+    return dict(target_p95_ms=SCALE_TARGETS, observed_p95_ms=observed, met=met, achieved=all(met.values()))
+
+
+def latency_comparison(profile, http, reference=REFERENCE_79):
     comparison = {}
-    for name, baseline in REFERENCE_79[profile].items():
+    for name, baseline in reference[profile].items():
         row = {}
         for key, before in zip(("p50_ms", "p95_ms", "p99_ms"), baseline, strict=True):
             after = http["latency"][name][key]
@@ -366,6 +438,7 @@ def validate_operations(http, sql, expected):
                 "invalid per-request SQL counts")
         if expected["place"] >= 100:
             require(stats["total"] <= n * MEAN_SQL_LIMITS[name], f"{name} SQL budget exceeded: {stats}")
+    for name in expected:
         latency = http["latency"][name]
         values = [latency.get(k, 0) for k in ("p50_ms", "p95_ms", "p99_ms")]
         require(all(isfinite(v) and v > 0 for v in values) and values == sorted(values),
@@ -392,8 +465,10 @@ def validate_reads(http, count):
     # competing writer can legitimately require the full settlement path.
     reads, confirmed = http.get("retry_batches", 0), http.get("confirmed_retries", 0)
     deferred = http.get("deferred_batches")
+    parallel = http.get("parallel_batches")
     require(type(reads) is int and type(confirmed) is int and 0 < reads <= count
             and type(deferred) is int and 0 <= deferred <= reads
+            and type(parallel) is int and 0 <= parallel <= reads - deferred
             and 0 < confirmed <= min(64 * reads, count), "invalid retry batch counts")
 
 
@@ -422,6 +497,14 @@ def validate(profile, report):
             and market["min_updates"] >= seconds // 6, "insufficient sustained market updates")
     require(http["peak_clients"] == profile.active and http["peak_server_order_requests"] == profile.active,
             f"order concurrency missed: client={http['peak_clients']} server={http['peak_server_order_requests']}")
+    # A single peak must not hide incomplete or impossible measurements
+    # from the other rounds. Preserve the full series for cross-run diagnosis.
+    peaks, server = http["round_peaks"], http["server_place"]
+    require(len(peaks) == profile.rounds and all(type(n) is int and 0 < n <= profile.active for n in peaks)
+            and max(peaks) == http["peak_server_order_requests"], "invalid server order peaks")
+    times = [server.get(key, 0) for key in LATENCY_GOALS]
+    require(server["count"] == count and all(isfinite(v) and v > 0 for v in times) and times == sorted(times),
+            "invalid server placement times")
     if profile.replicas:
         validate_cluster(profile, report)
     if profile == PROFILES["soak"] or profile.private:
@@ -489,8 +572,10 @@ async def run(url, profile):
                         "incomplete unread workload")
             if profile.replicas:
                 async with cluster(state, profile, epoch, consumers) as (readers, stats, ports):
+                    slots = state.workspace_limits.placements.total_tokens
                     report = await exercise(state, client, profile, monitor, people, readers, stats, ports)
             else:
+                slots = state.workspace_limits.placements.total_tokens
                 report = await exercise(state, client, profile, monitor, people)
         report["ledger"] = await audit(state, people)
         if profile == PROFILES["soak"] or profile == PROFILES["burst"]:
@@ -499,7 +584,8 @@ async def run(url, profile):
                                      event_loop=type(asyncio.get_running_loop()).__module__,
                                      postgres=IMAGE, pool_size=state.settings.db_pool_size,
                                      max_overflow=state.settings.db_max_overflow,
-                                     placement_slots=state.workspace_limits.placements.total_tokens)
+                                     placement_slots=slots,
+                                     public_encoding="gzip", private_encoding="market-gzip" if profile.private else None)
         return report
 
 
@@ -513,6 +599,9 @@ def publish(profile_name, revision, result, path):
             review = payload["contention"] = contention(profile_name, result)
             if result["environment"]["system"] == "Linux":
                 payload["latency_vs_79"] = latency_comparison(profile_name, result["http"])
+                payload["latency_vs_81"] = latency_comparison(profile_name, result["http"], REFERENCE_81)
+                if profile_name == "scale":
+                    payload["scale_recovery"] = scale_review(result["http"])
                 require(review["improved"]["replay_p95_ms"], f"replay regression: {review}")
     except RuntimeError:
         if path:
@@ -544,7 +633,7 @@ def main():
     pin_local_docker()
     revision = checkout_revision() if args.profile in ("soak", "endurance") or os.environ.get("GITHUB_ACTIONS") else None
     with isolated(VENUE) as (_, url):
-        result = venue_loop.run(run(url, profile))
+        result = venue_loop.run_server(run(url, profile))
     if revision:
         require(checkout_revision() == revision, "checkout changed during run")
     publish(args.profile, revision, result, args.report)

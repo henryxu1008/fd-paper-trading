@@ -140,6 +140,17 @@ def _explicit(text):
     if re.search(r"解释|解釋|说明|說明|解説|説明|为什么|為什麼|为何|為何|なぜ|\b(?:explain|why)\b", text, re.I):
         if re.search(r"策略|戦略|\bstrategy\b", text, re.I) or templates_in(text):
             return "explain"
+    if re.search(r"持[仓倉](?:[诊診][断斷]|集中)|集中度|ポジション診断|\b(?:exposure|position|portfolio) concentration\b",
+                 text, re.I):
+        return "portfolio"
+    if re.search(r"(?:[亏虧][损損]|[损損]益|盈[亏虧])(?:[贡貢][献獻]|[归歸]因|拆解|分解)|損益の内訳"
+                 r"|\b(?:loss|profit|p&l) (?:contributors?|breakdown|attribution)\b", text, re.I):
+        return "review"
+    if re.search(r"短[线線][趋趨][势勢]|短期トレンド|\bshort[ -]term trend\b|20\s*(?:分[钟鐘]?|minutes?)\s*(?:[走趋趨][势勢]|trend)",
+                 text, re.I):
+        return "market"
+    if re.search(r"策略(?:近期表[现現]|[决決]策)|戦略の判断|\bstrategy decisions?\b", text, re.I):
+        return "explain"
 
 
 def _offline(text: str) -> str:

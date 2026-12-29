@@ -15,13 +15,15 @@ async function signIn(page: Page, identity: ReturnType<typeof account>) {
 
 test("publish a strategy post, bookmark, comment and resolve a report", async ({ page, request, context }, info) => {
   test.setTimeout(90000);
-  const owner = account(), viewer = account(), admin = account();
-  for (const data of [owner, viewer, admin]) {
+  const owner = account(), viewer = account(), admin = account(), reviewer = account();
+  for (const data of [owner, viewer, admin, reviewer]) {
     expect((await request.post("/api/v1/auth/register", { data })).status()).toBe(201);
   }
   const python = process.platform === "win32" ? ".venv\\Scripts\\python.exe" : ".venv/bin/python";
-  execFileSync(python, ["-m", "fd_paper_trading.paper_exchange.admin_cli", "--grant", "--email", admin.email],
-    { cwd: "..", env: { ...process.env, PAPER_DATABASE_URL: process.env.FD_EXCHANGE_TEST_URL } });
+  for (const { email } of [admin, reviewer]) {
+    execFileSync(python, ["-m", "fd_paper_trading.paper_exchange.admin_cli", "--grant", "--email", email],
+      { cwd: "..", env: { ...process.env, PAPER_DATABASE_URL: process.env.FD_EXCHANGE_TEST_URL } });
+  }
 
   // The ordinary strategy API provisions exactly one public signal. Only the
   // owner's explicit form confirmation may attach it to their community name.
@@ -94,6 +96,7 @@ test("publish a strategy post, bookmark, comment and resolve a report", async ({
   const report = moderator.locator(".social-report").filter({ hasText: post });
   await report.getByRole("button", { name: "隐藏内容" }).click();
   const confirm = moderator.getByRole("dialog");
+  await confirm.getByRole("combobox").selectOption("misleading");
   await confirm.getByLabel("处理原因").fill("已核实说明不完整");
   await confirm.getByLabel("管理员密码").fill(admin.password);
   await confirm.getByRole("button", { name: "确认 · 隐藏内容" }).click();
@@ -104,7 +107,37 @@ test("publish a strategy post, bookmark, comment and resolve a report", async ({
   await other.goto("/social?tab=saved");
   await expect(other.getByText("暂无收藏")).toBeVisible();
   await expect(card).toHaveCount(0);
-  await other.close();
+  await page.goto("/social?tab=cases");
+  const restriction = page.locator(".social-report").filter({ hasText: post });
+  await expect(restriction).toContainText("误导性陈述");
+  await expect(restriction).not.toContainText("已核实说明不完整");
+  await restriction.getByRole("button", { name: "提交申诉" }).click();
+  await modal.getByLabel("申诉理由").fill("模拟记录中已标注区间");
+  await modal.getByRole("button", { name: "确认 · 提交申诉" }).click();
+  await expect(restriction).toContainText("申诉待复核");
+  await moderator.getByRole("button", { name: "申诉复核" }).click();
+  await expect(report).toContainText("请由另一位审核员处理");
   await moderator.close();
+
+  const independent = await context.newPage();
+  independent.on("pageerror", e => errors.push(e));
+  await signIn(independent, reviewer);
+  await independent.goto("/social?tab=appeals");
+  const appeal = independent.locator(".social-report").filter({ hasText: post });
+  await expect(appeal).toContainText("模拟记录中已标注区间");
+  await fit(independent, "appeal");
+  await appeal.getByRole("button", { name: "解除隐藏" }).click();
+  const decision = independent.getByRole("dialog");
+  await decision.getByLabel("复核答复").fill("已核对模拟记录");
+  await decision.getByLabel("管理员密码").fill(reviewer.password);
+  await decision.getByRole("button", { name: "确认 · 解除隐藏" }).click();
+  await expect(decision).toHaveCount(0);
+  await page.reload();
+  await expect(restriction).toContainText("已核对模拟记录");
+  await other.reload();
+  await expect(card).toBeVisible();
+  await expect(card).not.toContainText("模拟记录中已标注区间");
+  await other.close();
+  await independent.close();
   expect(errors).toEqual([]);
 });

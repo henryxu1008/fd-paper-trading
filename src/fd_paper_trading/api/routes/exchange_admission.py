@@ -1,4 +1,5 @@
 """One bounded local trading session. Release database resources before sending HTTP bytes."""
+import asyncio
 from contextlib import asynccontextmanager, nullcontext
 from typing import Literal
 
@@ -31,6 +32,23 @@ async def _principal(request, session, reading):
 
 
 @asynccontextmanager
+async def _command_session(state):
+    session = state.db.session_factory()
+    try:
+        bus = getattr(state, "replication", None)
+        session.info["stage_spot_owner"] = bus.stage_spot_owner if bus is not None else None
+        yield session
+    finally:
+        # A committed session has already returned its connection. Avoid
+        # queuing a new close task behind the rest of a burst in that case.
+        # Preserve shielded rollback for all pending transactions.
+        if session.in_transaction():
+            await asyncio.shield(session.close())
+        else:
+            await session.close()
+
+
+@asynccontextmanager
 async def trading_session(request: Request, operation: Literal["order", "cancel", "portfolio", "replace"]):
     state = request.app.state
     phase = state.telemetry.phase
@@ -39,7 +57,7 @@ async def trading_session(request: Request, operation: Literal["order", "cancel"
     timed = operation != "replace"
     wait = phase(f"{operation}.admission") if timed else None
     async with state.workspace_limits.trading(placement=placing, phase=wait):
-        async with state.db.session_factory() as session:
+        async with _command_session(state) as session:
             with phase(f"{operation}.auth") if timed else nullcontext():
                 user, locked = await _principal(request, session, reading)
                 require_primary(state)

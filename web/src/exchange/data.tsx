@@ -78,6 +78,38 @@ export function latestAccount(current: Portfolio | undefined, next: Portfolio) {
 }
 
 type MarketKey = readonly ["exchange", "markets", string | undefined, Interval, string, number];
+type StreamFrame = {
+  market?: Snapshot;
+  market_gzip?: string;
+  account?: Portfolio;
+  account_delta?: Omit<Portfolio, "history">;
+};
+
+async function inflateMarket(bytes: ArrayBuffer, signal: AbortSignal) {
+  const compressed = new Response(bytes).body!;
+  const json = compressed.pipeThrough(new DecompressionStream("gzip"), { signal });
+  return new Response(json).text();
+}
+
+async function privateMarket(frame: StreamFrame, signal: AbortSignal): Promise<Snapshot> {
+  // The compressed part is exactly a public snapshot. Never merge decoded
+  // keys into the outer envelope, which owns the authenticated account data.
+  const encoded = frame.market_gzip;
+  const update = frame.account ?? frame.account_delta;
+  if (!encoded || typeof encoded !== "string" || Object.keys(frame).length !== 2 ||
+      !update?.user?.id || !Number.isSafeInteger(update.sequence) ||
+      (frame.account ? !Array.isArray(frame.account.history?.entries) : "history" in update)) {
+    throw new Error("Invalid market envelope");
+  }
+  const binary = atob(encoded);
+  if (btoa(binary) !== encoded) throw new Error("Invalid market encoding");
+  const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+  const payload = JSON.parse(await inflateMarket(bytes.buffer, signal));
+  if (Object.keys(payload).length !== 1 || !Array.isArray(payload.market?.markets)) {
+    throw new Error("Invalid public snapshot");
+  }
+  return payload.market;
+}
 
 function useStream(key: MarketKey, token: string | null,
                    link: ReturnType<typeof useVenueConnection>["link"], current: () => boolean) {
@@ -91,34 +123,45 @@ function useStream(key: MarketKey, token: string | null,
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("timeframe", timeframe);
     if (symbol) url.searchParams.set("symbol", symbol);
-    let socket: WebSocket | undefined;
+    let stop: (() => void) | undefined;
+    let gzip = typeof DecompressionStream === "function" && typeof Response === "function" &&
+      (token === null || (typeof atob === "function" && typeof btoa === "function"));
     let retry: number | undefined;
     let watchdog: number | undefined;
     let attempts = 0;
     let disposed = false;
     const connect = () => {
       const ws = new WebSocket(url);
-      socket = ws;
+      const encoding = gzip ? (token === null ? "gzip" : "market-gzip") : undefined;
+      if (encoding === "gzip") ws.binaryType = "arraybuffer";
+      const connection = new AbortController();
+      const active = () => !disposed && !connection.signal.aborted && useAuth.getState().token === token &&
+        (document.hidden || current());
+      const close = () => {
+        connection.abort();
+        ws.close();
+      };
+      stop = close;
       function heartbeat() {
         window.clearTimeout(watchdog);
         watchdog = window.setTimeout(() => {
+          if (decoding) gzip = false;
           setStreaming(false);
-          ws.close();
+          close();
         }, 6000);
       }
       heartbeat();
-      ws.onopen = () => ws.send(JSON.stringify({ type: "subscribe", token, delta: true }));
-      ws.onmessage = ({ data }) => {
-        if (disposed || ws !== socket || useAuth.getState().token !== token || (!document.hidden && !current())) return;
-        let frame: { market: Snapshot; account?: Portfolio; account_delta?: Omit<Portfolio, "history"> };
-        try { frame = JSON.parse(data); } catch { ws.close(); return; }
+      ws.onopen = () => {
+        if (active()) ws.send(JSON.stringify({ type: "subscribe", token, delta: true, encoding }));
+      };
+      function apply(frame: StreamFrame) {
         if (token && frame.account_delta) {
           const old = cache.getQueryData<Portfolio>(walletKey);
           const delta = frame.account_delta;
           // A newer HTTP result can win the race against an older socket
           // frame. Never splice a ledger onto a different account or sequence.
           if (!old || old.user.id !== delta.user.id || old.sequence !== delta.sequence) {
-            if (!old || old.user.id !== delta.user.id || (old.sequence ?? 0) < (delta.sequence ?? 0)) ws.close();
+            if (!old || old.user.id !== delta.user.id || (old.sequence ?? 0) < (delta.sequence ?? 0)) close();
             return;
           }
           frame.account = { ...delta, history: old.history };
@@ -129,14 +172,78 @@ function useStream(key: MarketKey, token: string | null,
         cache.setQueryData<Snapshot>(key, frame.market);
         if (token && frame.account) cache.setQueryData<Portfolio>(walletKey, frame.account);
         setStreaming(true);
+      }
+
+      // Public snapshots can supersede one another. Private deltas depend
+      // on the preceding full frame, so decode those strictly in order.
+      let decoding = false;
+      const waiting: (string | ArrayBuffer)[] = [];
+      function read(data: string | ArrayBuffer): StreamFrame | Promise<StreamFrame> {
+        if (typeof data === "string") {
+          const frame: StreamFrame = JSON.parse(data);
+          if (!("market_gzip" in frame)) return frame;
+          if (encoding !== "market-gzip") throw new Error("Unexpected compressed market");
+          return privateMarket(frame, connection.signal).then(market => ({ ...frame, market }));
+        }
+        if (encoding !== "gzip") throw new Error("Unexpected binary frame");
+        return inflateMarket(data, connection.signal).then(text => JSON.parse(text));
+      }
+      async function decode(pending: Promise<StreamFrame>) {
+        decoding = true;
+        try {
+          for (;;) {
+            const frame = await pending;
+            if (!active()) return;
+            apply(frame);
+            if (!active() || !waiting.length) return;
+            pending = Promise.resolve(read(waiting.shift()!));
+          }
+        } catch {
+          if (!active()) return;
+          gzip = false;
+          close();
+        } finally {
+          decoding = false;
+          waiting.length = 0;
+        }
+      }
+      ws.onmessage = ({ data }) => {
+        if (!active()) return;
+        if (!decoding) {
+          // Legacy text is ready synchronously. Only a compressed frame
+          // creates asynchronous work and queues subsequent messages.
+          try {
+            const frame = read(data);
+            if (frame instanceof Promise) return decode(frame);
+            return apply(frame);
+          } catch {
+            gzip = false;
+            close();
+            return;
+          }
+        }
+        if (!token) waiting.length = 0;
+        if (waiting.length >= 4) {
+          // Restart from a fresh full account instead of skipping a delta.
+          gzip = false;
+          close();
+          return;
+        }
+        waiting.push(data);
       };
       ws.onclose = event => {
-        if (disposed || ws !== socket) return;
+        connection.abort();
+        waiting.length = 0;
+        if (disposed || stop !== close) return;
+        stop = undefined;
         setStreaming(false);
         window.clearTimeout(watchdog);
         if (event.code === 4401) {
           void cache.invalidateQueries({ queryKey: walletKey });
-        } else if (event.code !== 4400) {
+        } else if (event.code !== 4400 || encoding) {
+          // An older server can reject an unknown hello field. Retry once
+          // with its original text protocol, just as for an unreadable frame.
+          if (event.code === 4400) gzip = false;
           // Over-quota tabs retain HTTP polling. Give closed tabs time to
           // release a stream instead of retrying the subscription in a loop.
           retry = window.setTimeout(connect, event.code === 4429 ? 30000 : backoffDelay(attempts++));
@@ -148,7 +255,7 @@ function useStream(key: MarketKey, token: string | null,
       disposed = true;
       window.clearTimeout(retry);
       window.clearTimeout(watchdog);
-      socket?.close();
+      stop?.();
     };
   }, [cache, key, symbol, timeframe, token, link, current]);
   return streaming;

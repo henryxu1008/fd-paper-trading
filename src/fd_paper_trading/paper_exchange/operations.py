@@ -22,7 +22,8 @@ from .rules import number
 class AuditFilters(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     action: Literal["grant_admin", "revoke_admin", "credit", "debit", "enable", "disable", "revoke",
-                    "social_hide", "social_dismiss", "set_role", "settings", "activity", "announcement",
+                    "social_hide", "social_dismiss", "social_restore", "social_uphold",
+                    "set_role", "settings", "activity", "announcement",
                     "analytics_export", "audit_export", "metrics_export", "capacity_export",
                     "incident_acknowledge", "incident_handle", "incident_verify"] | None = None
     q: str = Field("", max_length=320)

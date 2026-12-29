@@ -7,6 +7,8 @@ import { amount, signed, tone, utc } from "./format";
 import { useT } from "./language";
 import { automationText } from "./locales/automation";
 import { Dialog } from "./Dialog";
+import { AttributionDialog } from "./CommunityEvidence";
+import { evidenceText } from "./locales/evidence";
 import { BotLadder } from "./BotLadder";
 import { PlanDiagnostics } from "./PlanDiagnostics";
 import { strategySummary } from "./strategyLabels";
@@ -141,8 +143,7 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
           <input type="checkbox" checked={performance} disabled={busy} onChange={e => setPerformance(e.target.checked)} />
           {t("公开模拟绩效（可选）", "Share simulated performance (optional)")}
         </label>
-        <p>{t("勾选后公开本次发布期间的已实现回报率、胜率和成交次数，不公开金额。不勾选也可以被跟单。",
-          "Shares realized return, win rate and fill count during this listing. Amounts stay private. Other users can still copy you if you leave this unchecked.")}</p>
+        <p>{evidenceText(t)("consent")}</p>
       </>}
       {operation === "unpublish" && <p>{t("你自己的策略会继续运行。", "Your own strategy will keep running.")}</p>}
       {own && (joining || plan.publication_id) && <p>{t("撤下、暂停或结束公开策略会让所有跟单计划退出。恢复策略后需重新发布。",
@@ -160,8 +161,10 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
 
 export function CopyPlans({ plans }: { plans: CopyPlan[] }) {
   const t = useT();
-  const { busy, run, unavailable } = useExchange();
+  const { busy, run, unavailable, portfolio } = useExchange();
   const [selected, setSelected] = useState<{ id: string; operation: Operation }>();
+  const [inspected, setInspected] = useState<string>();
+  const attribution = plans.find(p => p.origin === "trader" && p.id === inspected);
   const current = plans.find(p => p.id === selected?.id);
   const states = { RUNNING: t("跟单中", "Running"), PAUSED: t("已暂停", "Paused"),
     SELLING: t("卖出中", "Selling"), EXITING: t("结算中", "Exiting") };
@@ -194,6 +197,9 @@ export function CopyPlans({ plans }: { plans: CopyPlan[] }) {
           <div><dt>{t("成交 / 手续费", "Fills / fees")}</dt><dd>{p.fills} / {amount(p.fees)}</dd></div>
         </dl>
         <div className="copy-actions">
+          {p.origin === "trader" && portfolio && <button type="button" className="outline" onClick={() => setInspected(p.id)}>
+            {evidenceText(t)("copy")}
+          </button>}
           {own && running && <button className="outline" disabled={busy || unavailable}
             onClick={() => manage(p.publication_id ? "unpublish" : "publish")}>
             {p.publication_id ? t("撤下策略", "Unpublish") : t("交易员入驻", "Become a trader")}</button>}
@@ -221,5 +227,7 @@ export function CopyPlans({ plans }: { plans: CopyPlan[] }) {
       </article>;
     })}
     {current && selected && <ManagePlan plan={current} operation={selected.operation} close={() => setSelected(undefined)} />}
+    {attribution && portfolio && <AttributionDialog key={attribution.id} owner={portfolio.user.id} plan={attribution}
+      close={() => setInspected(undefined)} />}
   </div>;
 }

@@ -171,6 +171,12 @@ def create_app(
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
     # Versioned API surface, registered before the SPA fallback so they win.
+    if paper_exchange:
+        # FastAPI scans included routers in order. Avoid walking all the
+        # exercise routes on every placement, receipt and portfolio read.
+        from .routes import paper_exchange as exchange_routes
+
+        app.include_router(exchange_routes.trading, prefix="/api/v1")
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(accounts.router, prefix="/api/v1")
     app.include_router(orders.router, prefix="/api/v1")

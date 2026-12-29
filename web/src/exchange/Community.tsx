@@ -4,9 +4,11 @@ import { useQuery } from "@tanstack/react-query";
 import { IconArrowUpRight, IconRefresh } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { CopyPlans, CopySetup } from "./CopyPlans";
+import { AttributionDialog, Grade, ReturnEvidence, type Assessment, type Performance } from "./CommunityEvidence";
 import { useExchange } from "./data";
 import { fmt, pairName, signed, tone, utc } from "./format";
 import { useT } from "./language";
+import { evidenceText } from "./locales/evidence";
 import { strategySummary } from "./strategyLabels";
 import { AssetIcon, Loading } from "./ui";
 import type { CopyPlan, Template } from "./types";
@@ -21,16 +23,20 @@ export interface Listing {
   started_at: number;
   followers: number;
   holding: boolean;
+  selling?: boolean;
   mine: boolean;
-  performance?: { fills: number; exits: number; wins: number; realized_pct: number | null } | null;
+  performance?: Performance | null;
+  assessment?: Assessment | null;
 }
 
-type Metric = "return" | "win" | "followers" | "fills" | "latest";
+type Metric = "return" | "win" | "followers" | "fills" | "latest" | "grade" | "drawdown";
 function metric(row: Listing, order: Metric) {
   const stats = row.performance;
   switch (order) {
     case "return": return stats?.realized_pct ?? null;
-    case "win": return stats?.exits ? 100 * stats.wins / stats.exits : null;
+    case "win": return stats?.exits && stats.realized_pct != null ? 100 * stats.wins / stats.exits : null;
+    case "grade": return row.assessment?.grade ? { A: 3, B: 2, C: 1 }[row.assessment.grade] : null;
+    case "drawdown": return row.assessment?.drawdown_pct == null ? null : -row.assessment.drawdown_pct;
     case "followers": return row.followers;
     case "fills": return stats?.fills ?? null;
     case "latest": return row.started_at;
@@ -56,9 +62,11 @@ export function useTraderBoard(owner: string, days: string) {
 }
 
 export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }) {
-  const t = useT();
+  const t = useT(), w = evidenceText(t);
   const { snapshot } = useExchange();
   const [selectedId, setSelected] = useState<string>();
+  const [inspected, setInspected] = useState<string>();
+  const [archive, setArchive] = useState(false);
   const [search, setSearch] = useState("");
   const [days, setDays] = useState("30");
   const [order, setOrder] = useState<Metric>("return");
@@ -67,10 +75,12 @@ export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }
   const list = board.data && !board.isError ? rankTraders(board.data.items.filter(row =>
     (row.alias + " " + row.symbol).toLowerCase().includes(term)), order) : undefined;
   const selected = list?.find(row => row.id === selectedId);
+  const evidence = list?.find(row => row.id === inspected && row.assessment);
   return <>
     <div className="trader-intro">
       <p>{t("跟随本机用户公开的自动策略。只同步策略信号，手动订单不参与。每个计划独立分配模拟资金。",
         "Copy the signals of local users’ published strategies. Manual trades are excluded. Each plan has a separate practice budget.")}</p>
+      <button type="button" className="outline" onClick={() => setArchive(true)}>{w("archive")}</button>
       <Link to="/strategies?tab=mine" className="outline">{t("交易员入驻", "Become a trader")}<IconArrowUpRight size={15} /></Link>
     </div>
     {!!plans.length && <CopyPlans plans={plans} />}
@@ -82,6 +92,8 @@ export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }
       </select>
       <select aria-label={t("排行依据", "Rank by")} value={order} onChange={e => setOrder(e.target.value as Metric)}>
         <option value="return">{t("已实现回报率", "Realized return")}</option>
+        <option value="grade">{w("rating")}</option>
+        <option value="drawdown">{w("drawdown")} ↑</option>
         <option value="win">{t("胜率", "Win rate")}</option>
         <option value="followers">{t("跟单人数", "Followers")}</option>
         <option value="fills">{t("成交次数", "Fills")}</option>
@@ -120,12 +132,18 @@ export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }
               {result == null ? "—" : signed(result) + "%"}</dd></div>
             <div><dt>{t("胜率", "Win rate")}</dt><dd>{wins == null ? "—" : fmt(wins, 1) + "%"}</dd></div>
             <div><dt>{t("成交 / 卖出", "Fills / sells")}</dt><dd>{row.performance.fills} / {row.performance.exits}</dd></div>
+            {row.assessment && <Grade assessment={row.assessment} />}
           </dl> : <p className="rank-note">{t("未公开绩效", "Performance not shared")}</p>}
           <dl>
             <div><dt>{t("跟单人数", "Followers")}</dt><dd>{row.followers}</dd></div>
-            <div><dt>{t("当前状态", "Status")}</dt><dd>{row.holding ? t("持仓中", "Holding") : t("空仓", "Flat")}</dd></div>
+            <div><dt>{t("当前状态", "Status")}</dt><dd>
+              {row.selling ? t("卖出中", "Selling") : row.holding ? t("持仓中", "Holding") : t("空仓", "Flat")}
+            </dd></div>
             <div><dt>{t("开始时间", "Started")} · UTC</dt><dd>{utc(row.started_at, true).slice(0, 16)}</dd></div>
           </dl>
+          {row.assessment && <button type="button" className="outline trader-evidence" onClick={() => setInspected(row.id)}>
+            {w("verify")}
+          </button>}
           {row.mine ? <Link className="outline" to="/strategies?tab=mine">{t("管理我的策略", "Manage my strategy")}</Link>
             : <button className="primary" disabled={active || !market?.open} onClick={() => setSelected(row.id)}>
               {active ? t("已启用", "Enabled") : t("自动跟单", "Auto copy")}</button>}
@@ -134,5 +152,7 @@ export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }
     </div>
     {selected && <CopySetup origin="trader" id={selected.id} alias={selected.alias} symbol={selected.symbol}
       holding={selected.holding} close={() => setSelected(undefined)} />}
+    {evidence && <ReturnEvidence owner={owner} row={evidence} days={days} close={() => setInspected(undefined)} />}
+    {archive && <AttributionDialog key={owner} owner={owner} close={() => setArchive(false)} />}
   </>;
 }

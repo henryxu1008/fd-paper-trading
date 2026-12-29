@@ -7,6 +7,7 @@ import { metricLabels, words } from "./assistantText";
 import { amount, utc } from "./format";
 import { productLabel, sideLabel, useT } from "./language";
 import { recordText } from "./locales/assistantRecords";
+import { Decisions } from "./AssistantResearch";
 import { diagnosticReason } from "./locales/diagnostics";
 import { qualityText } from "./locales/executionQuality";
 import { labels } from "./strategyInputs";
@@ -39,6 +40,7 @@ function RecordDetails({ record: r }: { record: Evidence }) {
     <strong>{r.symbol} · {strategySummary(r.template, r.params, t)} · v{r.version}</strong>
     <p>{text(r.status)} · {w("decision")} · {r.reason === "no_evidence" ? text(r.reason) : diagnosticReason(r.reason, t)}</p>
     <p>{w("rules")} · {text(r.template)}</p>
+    {r.decisions && <Decisions plan={r} />}
     <details>
       <summary>{w("params")}</summary>
       <dl>{Object.entries(r.params).map(([key, value]) => <div key={key}>
@@ -83,7 +85,7 @@ export function Records({ records, comparison = false }: { records: Evidence[]; 
           : <Figures facts={r.facts} record={r} />}
         <div className="ai-source">
           {r.kind !== "day" && <small><time>{utc(r.at, true)}</time> · <code>{r.reference}</code></small>}
-          {comparison && r.kind === "strategy" && r.fill_order && /^copy-[1-9]\d*$/.test(r.fill_order) &&
+          {r.kind === "strategy" && r.fill_order && /^copy-[1-9]\d*$/.test(r.fill_order) &&
             <Link className="gold" to={"/orders?order_id=" + r.fill_order}>{insightsText(t)("fill")}<IconArrowUpRight size={14} /></Link>}
           <Link className="gold" to={path}>{action}<IconArrowUpRight size={14} /></Link>
         </div>

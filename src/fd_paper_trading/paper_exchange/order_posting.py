@@ -5,7 +5,7 @@ fees, ledger facts or notification rules. Complex postings retain the
 ordinary unit of work.
 """
 from sqlalchemy import bindparam, inspect, select, true
-from sqlalchemy.orm.attributes import flag_dirty, set_committed_value
+from sqlalchemy.orm.attributes import set_committed_value
 
 from .models import Entry, Holding, Message, Trade, Wallet
 
@@ -71,6 +71,8 @@ def _values(row, fields):
 
 async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holding | None) -> None:
     """Use only in a fresh HTTP command session immediately before commit."""
+    if "stage_spot_owner" not in session.info:
+        return  # Only a dedicated command session may opt into Core posting.
     pending = session.new
     if entry not in pending or session.deleted or session.in_nested_transaction():
         return
@@ -84,7 +86,7 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holdi
     # staged rows take the normal flush path. No other owner's data is grouped.
     notification = None
     for row in pending:
-        if row is trade or row is entry or row is holding:
+        if row is trade or row is entry or (row is holding and entry.kind in ("BUY", "SELL")):
             continue
         if (isinstance(row, Message) and notification is None and row.user_id == entry.user_id
                 and row.id is None and row.detail.get("sequence") == entry.sequence):
@@ -123,14 +125,23 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holdi
         params.update(_values(holding, _inventory))
         params.update(_values(notification, _event))
         params[_liquidity.key] = wallet.liquidity
-    connection = await session.connection()
-    if await connection.scalar(statement, params) != entry.sequence:
-        raise RuntimeError("Spot posting did not record the expected receipt")
-    # Keep the wallet in the flush event for after-commit invalidation,
-    # including reservations with no inventory change and no other ORM writes.
+    with session.no_autoflush:
+        if await session.scalar(statement, params) != entry.sequence:
+            raise RuntimeError("Spot posting did not record the expected receipt")
+    if (stage := session.info["stage_spot_owner"]) is not None:
+        stage(session.sync_session, wallet.user_id)
+    if all(
+        row is wallet or (cancel and row is trade) or (notification is not None and row is holding)
+        for row in session.dirty
+    ):
+        # Only these rows were staged, all written by Core. A resting
+        # SELL or its cancellation can have an extra inventory change:
+        # never detach such a row before the remaining ORM flush.
+        session.expunge_all()
+        return
+    # Only detach the posted rows. Leave other changes to the unit of work.
     for key in wallet_keys:
         set_committed_value(wallet, key, getattr(wallet, key))
-    flag_dirty(wallet)
     session.expunge(entry)
     if notification is not None:
         session.expunge(notification)

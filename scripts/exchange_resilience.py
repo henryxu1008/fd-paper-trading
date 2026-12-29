@@ -16,7 +16,8 @@ from zipfile import ZipFile
 import httpx
 
 BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
-ADJACENT = "c16d0d96f99003d8f05dd7a2b207c2d9ad2fa777"  # V7.9
+ADJACENT = "8154060c5801c2b789823b7d7b14672cf01d4c1b"  # V8.1
+PRE_WORKSPACE = "c16d0d96f99003d8f05dd7a2b207c2d9ad2fa777"  # V7.9
 PRE_MATCHING = "275778f5a98a3bafe4ac418cac856145d269f62f"  # V7.7
 PRE_REPLICAS = "787a09070dc821f100667cdf6885003cfc8b4397"  # V7.5.2
 ADJACENT_SCHEMA = "venue_751_feed"
@@ -44,6 +45,7 @@ def roundtrips():
     """Use the same independent source/schema pairs for execution and verification."""
     return {
         "adjacent": (ADJACENT, ADJACENT_SCHEMA),
+        "pre_workspace": (PRE_WORKSPACE, "venue_751_feed"),
         "pre_matching": (PRE_MATCHING, "venue_751_feed"),
         "pre_replicas": (PRE_REPLICAS, "venue_751_feed"),
         "pre_feed": (PRE_FEED, PRE_FEED_SCHEMA),

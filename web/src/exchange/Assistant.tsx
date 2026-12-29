@@ -22,13 +22,13 @@ import { useStrategyCatalog } from "./useStrategyCatalog";
 import "./assistant.css";
 
 const starters = [
-  ["orders", "ordersPrompt", IconListSearch],
-  ["explain", "explainPrompt", IconRoute],
-  ["anomalies", "anomaliesPrompt", IconAlertTriangle],
-  ["report", "reportPrompt", IconReportAnalytics],
   ["market", "marketPrompt", IconChartCandle],
   ["portfolio", "portfolioPrompt", IconChartPie],
   ["review", "reviewPrompt", IconZoomCheck],
+  ["explain", "explainPrompt", IconRoute],
+  ["orders", "ordersPrompt", IconListSearch],
+  ["anomalies", "anomaliesPrompt", IconAlertTriangle],
+  ["report", "reportPrompt", IconReportAnalytics],
   ["strategy", "strategyPrompt", IconTimeline],
 ] as const;
 

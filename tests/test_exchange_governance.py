@@ -56,7 +56,7 @@ async def delegate(v, admin, name):
     ("analyst", {REPORT, REPORT + ".csv"}),
     ("operator", {REPORT, CONTENT}),
     ("auditor", {"/admin/overview", "/admin/traces", "/admin/metrics", "/admin/audit", "/admin/audit.csv"}),
-    ("moderator", {"/social/reports"}),
+    ("moderator", {"/social/reports", "/social/appeals"}),
     ("support", {"/support?staff=true"}),
 ])
 async def test_permission_matrix(venue, name, granted):
@@ -65,7 +65,8 @@ async def test_permission_matrix(venue, name, granted):
     actor = await delegate(v, admin, name)
     assert (await read(v, actor, PORTAL))["role"] == name
     for path in ["/admin/users", CONTENT, REPORT, REPORT + ".csv", "/admin/overview", "/admin/traces",
-                 "/admin/metrics", "/admin/audit", "/admin/audit.csv", "/social/reports", "/support?staff=true"]:
+                 "/admin/metrics", "/admin/audit", "/admin/audit.csv", "/social/reports", "/social/appeals",
+                 "/support?staff=true"]:
         r = await v.client.get(BASE + path, headers=actor)
         assert r.status_code == (200 if path in granted else 403), (name, path, r.text)
     target = (await wallet(v, actor))["user"]
@@ -74,6 +75,7 @@ async def test_permission_matrix(venue, name, granted):
     await write(v, actor, path + "/role", 403, role="analyst", previous_role=name)
     if name != "moderator":
         await write(v, actor, "/social/reports/1/resolve", 403, action="hide", password=PASSWORD, reason="blocked")
+        await write(v, actor, "/social/appeals/1/resolve", 403, action="restore", password=PASSWORD, reason="blocked")
     if name != "operator":
         await write(v, actor, "/admin/settings", 403, revision=1, enrollment_open=False, claims_open=False)
 

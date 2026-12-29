@@ -3,7 +3,7 @@
 import secrets
 from uuid import UUID
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..persistence.base import ExchangeBase
@@ -66,6 +66,30 @@ class Report(ExchangeBase):
     status: Mapped[str] = mapped_column(String(12), default="open")
     decision: Mapped[str | None] = mapped_column(String(200))
     decided_at: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class Appeal(ExchangeBase):
+    """One case per hide, keyed by the report selected in its audit record."""
+
+    __tablename__ = "exchange_social_appeals"
+    __table_args__ = (
+        CheckConstraint("policy IN ('spam','abuse','misleading','other')"),
+        CheckConstraint("status IN ('hidden','pending','restored','upheld')"),
+        CheckConstraint("(status = 'hidden') = (reason IS NULL) AND (reason IS NULL) = (appealed_at IS NULL)"),
+        CheckConstraint("(status IN ('restored','upheld')) = (review_id IS NOT NULL)"),
+        CheckConstraint("char_length(reason) BETWEEN 3 AND 200"),
+        Index("ix_exchange_social_appeals_queue", "status", "id"),
+        Index("ix_exchange_social_active_hide", "item_id", unique=True, postgresql_where=text("status <> 'restored'")),
+    )
+
+    id: Mapped[int] = mapped_column(ForeignKey(Report.id), primary_key=True, autoincrement=False)
+    item_id: Mapped[int] = mapped_column(ForeignKey(Item.id))
+    hide_id: Mapped[int] = mapped_column(ForeignKey("exchange_audit.id"), unique=True)
+    policy: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(12), default="hidden")
+    reason: Mapped[str | None] = mapped_column(String(200))
+    appealed_at: Mapped[int | None] = mapped_column(BigInteger)
+    review_id: Mapped[int | None] = mapped_column(ForeignKey("exchange_audit.id"), unique=True)
 
 
 class Receipt(ExchangeBase):

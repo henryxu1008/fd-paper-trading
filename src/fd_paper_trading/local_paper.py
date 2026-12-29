@@ -8,6 +8,7 @@ import socket
 
 import uvicorn
 
+from . import venue_loop
 from .api.app import create_app
 from .config import get_settings
 from .persistence.base import init_db
@@ -54,7 +55,8 @@ def main() -> None:
     async def run() -> None:
         try:
             config = uvicorn.Config(app, host="127.0.0.1", port=runtime.port,
-                                    ws_per_message_deflate=not runtime.exchange)
+                                    ws_per_message_deflate=not runtime.exchange,
+                                    timeout_keep_alive=venue_loop.HTTP_IDLE_SECONDS if runtime.exchange else 5)
             server = uvicorn.Server(config)
             if runtime.standby:
                 # No HTTP, feeds, trading jobs or DDL before winning the lease.
@@ -71,9 +73,7 @@ def main() -> None:
             await app.state.db.engine.dispose()
 
     if runtime.exchange:
-        from . import venue_loop
-
-        venue_loop.run(run())
+        venue_loop.run_server(run())
     else:
         asyncio.run(run())
 

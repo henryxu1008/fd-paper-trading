@@ -1,11 +1,11 @@
-import type { Market, Product, Side, StrategySpec, Template } from "./types";
+import type { Market, PlanDiagnostic, Product, Side, StrategySpec, Template } from "./types";
 
 export type Fact = { key: string; value: string; unit: string };
 type Fields = { at: number; symbol: string | null; reference: string; reason: string; facts: Fact[] };
 export type Evidence = Fields & (
   | { kind: "order"; status: string; product: Product; side: Side | null; benchmark?: "arrival" | "signal_close" | null }
   | { kind: "strategy"; status: string; template: Template; params: Record<string, number>; version: number;
-      release?: string | null; fill_order?: string | null }
+      release?: string | null; fill_order?: string | null; decisions?: PlanDiagnostic[] }
   | { kind: "day" }
 );
 export type Citation = {
@@ -13,12 +13,25 @@ export type Citation = {
   source: "market" | "portfolio" | "review" | "strategies" | "orders" | "plans"; at: number;
   start: number | null; provider: Market["source"] | "local_synthetic" | null;
 };
+export type Trend = {
+  start: number; end: number; unit: string; closes: string[]; change_pct: string;
+  sma5: number; sma20: number; rsi14: number | null; direction: "rising" | "falling" | "flat" | "mixed";
+};
+export type Exposure = {
+  gross: string; sequence: number; at: number;
+  rows: { symbol: string; mark: string; unit: string; gross: string; share: string; down: string; up: string }[];
+};
+export type Attribution = {
+  start: number; at: number;
+  rows: { symbol: string; fills: number; closed: number; fees: string | null; realized_pnl: string | null }[];
+};
+export type Research = { trend?: Trend | null; exposure?: Exposure | null; attribution?: Attribution | null };
 export type Answer = {
   owner_id: string;
   intent: "diagnosis" | "compare" | "behavior" | "market" | "portfolio" | "review" | "strategy" | "orders" | "explain" | "anomalies" | "report" | "unknown";
   at: number; symbol: string | null; engine: "local" | "ollama" | "fallback";
   source: "local_synthetic" | "public"; facts: Fact[]; findings: string[];
-  draft: StrategySpec | null; citations: Citation[]; records?: Evidence[];
+  draft: StrategySpec | null; research?: Research; citations: Citation[]; records?: Evidence[];
 };
 export type Focus = { kind: "order" | "strategy"; reference: string } | { kind: "pair"; ids: [string, string] };
 

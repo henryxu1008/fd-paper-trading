@@ -24,18 +24,44 @@ export interface Profile {
   comments: number;
   traders: Listing[];
 }
-export interface Report {
+export interface MyReport {
   id: number;
   item_id: number;
   kind: "post" | "comment";
-  author: string;
-  text: string;
   reason: string;
   created_at: number;
   status: "open" | "hidden" | "dismissed";
-  decision: string | null;
   decided_at: number | null;
 }
+export interface Report extends MyReport {
+  author: string;
+  text: string;
+  decision: string | null;
+}
+export interface Appeal {
+  id: number;
+  item_id: number;
+  kind: "post" | "comment";
+  text: string;
+  policy: "spam" | "misleading" | "abuse" | "other";
+  hidden_at: number;
+  withdrawn: boolean;
+  status: "hidden" | "pending" | "upheld" | "restored";
+  reason: string | null;
+  appealed_at: number | null;
+  response: string | null;
+  reviewed_at: number | null;
+  notes?: string;
+  can_review?: boolean;
+}
+
+export function policies(t: Translate) {
+  return {
+    misleading: t("误导性陈述", "Misleading claims"), spam: t("垃圾广告", "Spam"),
+    abuse: t("骚扰或辱骂", "Harassment or abuse"), other: t("其他原因", "Other"),
+  };
+}
+
 type Page<T> = { items: T[]; before: number | null };
 type Params = Record<string, number | string | undefined>;
 
@@ -72,6 +98,8 @@ export function socialError(error: unknown, t: Translate): string {
     case "own_report": return t("不能举报自己的内容。", "You cannot report your own content.");
     case "already_reported": return t("已收到你的举报。", "We already received your report.");
     case "report_closed": return t("这条举报已处理。", "This report has already been reviewed.");
+    case "appeal_closed": return t("申诉状态已更新，请刷新查看。", "The appeal status has changed. Refresh for updates.");
+    case "review_conflict": return t("请由另一位审核员处理。", "A different moderator must handle this case.");
     case "not_found": return t("该内容已不可见。", "This content is no longer available.");
     case "idempotency_conflict": return t("请求发生冲突，请刷新后核对。", "Conflicting request. Refresh to check the result.");
     default: return localError(error, t);

@@ -8,7 +8,7 @@ from uuid import UUID
 
 import httpx
 import pytest
-from sqlalchemy import event, text, update
+from sqlalchemy import event, select, text, update
 
 from fd_paper_trading.paper_exchange.access import Login
 from fd_paper_trading.paper_exchange.discipline import Discipline
@@ -58,7 +58,9 @@ async def test_spot_statement_budget_and_single_write_per_new_trade(venue, resti
     assert tuple(timings) == ("order.admission", "order.auth", "order.wallet", "order.prepare", "order.commit")
     assert receipt["event"] == ("HOLD" if resting else "BUY")
     assert len(first) <= (6 if resting else 8)
-    assert len(replay) <= 3
+    assert len(replay) == 2
+    assert "FOR SHARE SKIP LOCKED" in replay[0]
+    assert "UNION ALL" in replay[1] and "exchange_trades" in replay[1] and "exchange_entries" in replay[1]
     assert "exchange_sessions" in first[0] and "user_groups" in first[0]
     assert "users.password_hash" not in first[0] and "users.email" not in first[0]
     assert sum(s.startswith("INSERT INTO exchange_trades") for s in first) == 1
@@ -208,9 +210,45 @@ async def test_concurrent_placement_locks_with_grant_and_reads_post_lock_state(v
         clock.advance(61)
         with statements(v) as refreshed:
             await asyncio.create_task(submit(v, order()))
+        assert len(refreshed) == 4
+        assert "UPDATE exchange_sessions" in refreshed[0] and "SKIP LOCKED" in refreshed[0]
         assert sum("UPDATE exchange_sessions" in q for q in refreshed) == 1
         assert sum("SKIP LOCKED" in q for q in refreshed) == 2
     assert (await wallet(v))["sequence"] == 4
+
+
+async def test_standalone_joined_posting_keeps_independent_inventory_writes(venue):
+    from sqlalchemy.orm import Session
+
+    v, state = venue, venue.app.state
+    await wallet(v)
+    flushed = []
+
+    def observe(session, context):
+        if session.bind is state.db.engine.sync_engine:
+            flushed.append(tuple(type(item).__name__ for item in session.dirty))
+
+    event.listen(Session, "after_flush", observe)
+    try:
+        async with state.workspace_limits.placements:
+            # The Core booking covers the entire market buy. An additional
+            # ORM flush here used to be needed only for replica invalidation.
+            bought = await asyncio.create_task(submit(v, order()))
+            assert bought["event"] == "BUY" and not flushed
+            sell = order(side="SELL", limit_price="99999")
+            with statements(v) as writes:
+                held = await asyncio.create_task(submit(v, sell))
+            assert held["event"] == "HOLD" and "Holding" in flushed[-1]
+            assert sum("UPDATE exchange_holdings" in q for q in writes) == 1
+            assert Decimal((await asyncio.create_task(wallet(v)))["holdings"][0]["available"]) == 0
+            cancel = {"request_id": order()["request_id"]}
+            with statements(v) as writes:
+                released = await asyncio.create_task(submit(v, cancel, f"/{held['id']}/cancel"))
+            assert released["event"] == "CANCEL"
+            assert sum("UPDATE exchange_holdings" in q for q in writes) == 1
+            assert Decimal((await asyncio.create_task(wallet(v)))["holdings"][0]["available"]) == Decimal(sell["quantity"])
+    finally:
+        event.remove(Session, "after_flush", observe)
 
 
 async def test_retry_batch_yields_to_queued_placement_before_opening_its_snapshot(venue):
@@ -233,6 +271,29 @@ async def test_retry_batch_yields_to_queued_placement_before_opening_its_snapsho
     assert state.order_reads.yielded == 1
     assert not limits.queued_placements and not slots.borrowed_tokens
     assert (await wallet(v))["sequence"] == 3
+
+
+@pytest.mark.parametrize("leader,pool,parallel", [(True, 30, True), (False, 30, False), (True, 18, False)])
+async def test_replay_only_overlaps_placements_with_a_leader_and_spare_capacity(
+    venue, monkeypatch, leader, pool, parallel,
+):
+    state = venue.app.state
+    payload = order()
+    receipt = await submit(venue, payload)
+    async with state.db.session_factory() as db:
+        session = await db.scalar(select(Login))
+    monkeypatch.setattr(state, "replication", SimpleNamespace(writer=True, leader=leader), raising=False)
+    monkeypatch.setattr(state, "settings", state.settings.model_copy(update={"db_pool_size": pool}))
+    limits = state.workspace_limits
+    monkeypatch.setattr(limits, "queued_placements", 1)
+    reads = state.order_reads
+    key = session.user_id, session.id, UUID(payload["request_id"])
+    with statements(venue) as sql:
+        checked, = await reads._read([key])
+    assert str(checked.entry.trade_id) == receipt["id"]
+    assert "SKIP LOCKED" in sql[0] and len(sql) == 2
+    assert (reads.parallel, reads.yielded) == (int(parallel), int(not parallel))
+    assert not limits.placements.borrowed_tokens
 
 
 async def test_full_retry_queue_falls_back_without_skipping_auth_or_settlement(venue, monkeypatch):
@@ -295,10 +356,37 @@ async def test_retry_settles_due_work_before_returning_the_original_receipt(venu
         assert await db.scalar(text("SELECT sequence FROM exchange_wallets")) == 3
 
 
+async def test_post_lock_probe_separates_duplicate_and_due_owners(venue, monkeypatch):
+    v, state = venue, venue.app.state
+    v.clock.freeze_access(monkeypatch)
+    other = await user(v.client)
+    first, second = order(limit_price="100"), order(limit_price="120")
+    await submit(v, first)
+    await submit(v, second)
+    settled = await submit(v, order(request_id=first["request_id"]), auth=other)
+    assert settled["event"] == "BUY"
+    async with state.db.session_factory() as db:
+        grants = {login.user_id: login.id for login in await db.scalars(select(Login))}
+    uid = UUID((await wallet(v))["user"]["id"])
+    peer = next(k for k in grants if k != uid)
+    keys = [(owner, grants[owner], UUID(intent["request_id"]))
+            for owner, intent in [(uid, first), (peer, first), (uid, second), (uid, first)]]
+    with statements(v) as queries:
+        batch = await state.order_reads._probe(keys)
+    assert len(queries) == 2
+    assert [item.entry.sequence for item in batch] == [2, 2, 3, 2]
+    assert str(batch[1].entry.trade_id) == settled["id"]
+    assert batch[0].entry.intent != batch[2].entry.intent
+    v.clock.advance(60)
+    # Both of this owner's resting orders require a checkpoint. The other
+    # wallet can still replay its own market receipt with the shared ID.
+    assert await state.order_reads._probe(keys) == [None, batch[1], None, None]
+
+
 async def test_queued_orders_are_fifo_and_cancel_without_using_a_session(venue):
     state = venue.app.state
     slots = state.workspace_limits.placements
-    assert slots.total_tokens == min(24, state.settings.db_pool_size)
+    assert slots.total_tokens == min(18, state.settings.db_pool_size)
     slots.total_tokens = 1
     await wallet(venue)
     async with slots:

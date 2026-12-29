@@ -1,6 +1,8 @@
 """Offline fan-out workload, colocated or driven by isolated loopback processes."""
 
 import asyncio
+import base64
+import gzip
 import multiprocessing
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import lru_cache
@@ -19,9 +21,18 @@ from fd_paper_trading import venue_loop
 def public_tick(frame):
     # All sockets still read and compare every byte. Avoid parsing the same
     # 240 candles 500 times within a load process.
-    payload = orjson.loads(frame)
+    payload = orjson.loads(gzip.decompress(frame) if isinstance(frame, bytes) else frame)
     require(payload.keys() == {"market"}, "unexpected public frame")
+    if isinstance(frame, bytes):
+        require(len(payload["market"].get("detail", {}).get("candles", ())) == 240, "incomplete public candles")
     return payload["market"]["time"]
+
+
+@lru_cache(maxsize=2)
+def _market_tick(encoded: str):
+    # The cache key is the complete public field, never an owner or
+    # sequence. Every private envelope is still parsed and checked.
+    return public_tick(base64.b64decode(encoded, validate=True))
 
 
 class Subscription:
@@ -42,7 +53,8 @@ class Subscription:
         payload = orjson.loads(frame)
         delta = "account_delta" in payload
         key = "account_delta" if delta else "account"
-        require(payload.keys() == {"market", key}, "unexpected private frame")
+        require(payload.keys() == {"market_gzip", key}, "unexpected private frame")
+        tick = _market_tick(payload["market_gzip"])
         account = payload[key]
         require(account["user"]["id"] == str(self.owner.uid), "wrong stream owner")
         sequence = account["sequence"]
@@ -53,17 +65,21 @@ class Subscription:
             require(account["history"]["entries"][0]["sequence"] == sequence, "incomplete private frame")
         self.sequence = sequence
         self.deltas += int(delta)
-        return payload["market"]["time"]
+        return tick
 
     async def read(self, client, started):
         async with client.ws_connect(API + "/stream?symbol=BTCUSDT") as ws:
             hello = {"type": "subscribe"}
             if self.owner:
-                hello.update(token=self.owner.headers["Authorization"].split()[1], delta=True)
+                hello.update(token=self.owner.headers["Authorization"].split()[1], delta=True,
+                             encoding="market-gzip")
+            else:
+                hello["encoding"] = "gzip"
             await ws.send_json(hello)
+            receive = ws.receive_str if self.owner else ws.receive_bytes
             last = perf_counter()
             while True:
-                tick = self.tick(await ws.receive_str(timeout=15))
+                tick = self.tick(await receive(timeout=15))
                 now = perf_counter()
                 require(tick >= self.last_tick, "regressing market")
                 if started.is_set():

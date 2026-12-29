@@ -18,7 +18,7 @@ from ...persistence.models import User
 from ..errors import APIError
 
 
-def private(response: Response):
+async def private(response: Response):
     response.headers["Cache-Control"] = "no-store"
 
 

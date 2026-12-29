@@ -10,9 +10,10 @@ import { CopySetup } from "./CopyPlans";
 import { useExchange } from "./data";
 import { fmt, signed, tone, utc } from "./format";
 import { useT } from "./language";
+import { CaseCenter, Pager } from "./SocialCases";
 import { Composer, ReviewDialog } from "./SocialForms";
 import {
-  socialError, useSocialPage, useSocialQuery, useSocialWrite, type Comment, type Post, type Profile, type Report,
+  socialError, useSocialPage, useSocialQuery, useSocialWrite, type Comment, type Post, type Profile,
 } from "./socialData";
 import { strategySummary } from "./strategyLabels";
 import type { Portfolio } from "./types";
@@ -37,16 +38,6 @@ function Byline({ item }: { item: Comment }) {
   </div>;
 }
 
-function Pager({ page, previous, next }: { page: number; previous?: () => void; next?: () => void }) {
-  const t = useT();
-  if (!previous && !next) return null;
-  return <div className="social-pager">
-    <button className="outline" disabled={!previous} onClick={previous}>{t("上一页", "Previous")}</button>
-    <span>{page}</span>
-    <button className="outline" disabled={!next} onClick={next}>{t("下一页", "Next")}</button>
-  </div>;
-}
-
 function Strategy({ trader }: { trader: Listing }) {
   const { snapshot, portfolio } = useExchange();
   const market = snapshot?.markets.find(m => m.symbol === trader.symbol);
@@ -65,7 +56,7 @@ function Strategy({ trader }: { trader: Listing }) {
     {stats ? <dl>
       <div><dt>{t("30 天已实现回报率", "30d realized return")}</dt>
         <dd className={tone(stats.realized_pct ?? 0)}>{stats.realized_pct == null ? "—" : signed(stats.realized_pct) + "%"}</dd></div>
-      <div><dt>{t("胜率", "Win rate")}</dt><dd>{stats.exits ? fmt(100 * stats.wins / stats.exits, 1) + "%" : "—"}</dd></div>
+      <div><dt>{t("胜率", "Win rate")}</dt><dd>{stats.exits && stats.realized_pct != null ? fmt(100 * stats.wins / stats.exits, 1) + "%" : "—"}</dd></div>
       <div><dt>{t("成交 / 卖出", "Fills / sells")}</dt><dd>{stats.fills} / {stats.exits}</dd></div>
     </dl> : <p>{t("未公开绩效", "Performance not shared")}</p>}
     {copy && <CopySetup origin="trader" id={trader.id} alias={trader.alias} symbol={trader.symbol}
@@ -221,46 +212,6 @@ function Feed({ wallet, view, author, strategy }: {
   </div>;
 }
 
-function ReportList({ owner, view }: { owner: string; view: string }) {
-  const t = useT();
-  const pager = useSocialPage<Report>(owner, "/reports", { view });
-  const { data, isError, refetch } = pager.query;
-  const [review, setReview] = useState<{ item: Report; action: "hide" | "dismiss" }>();
-  if (isError || !data) return <Loading retry={isError ? () => void refetch() : undefined} />;
-  return <div className="social-list">
-    {!data.items.length && <p className="social-empty">{t("暂无举报", "No reports")}</p>}
-    {data.items.map(row => <article key={row.id} className="panel social-report">
-      <div className="social-line"><b>#{row.id} · {row.kind === "post" ? t("动态", "Post") : t("评论", "Comment")}</b>
-        <span>{row.author}</span><time>{utc(row.created_at, true)} UTC</time></div>
-      <p className="social-body">{row.text}</p>
-      <p>{t("举报原因", "Report reason")} · {row.reason}</p>
-      {row.status === "open" ? <div className="social-line">
-        <button className="outline" onClick={() => setReview({ item: row, action: "dismiss" })}>{t("驳回举报", "Dismiss report")}</button>
-        <button className="primary" onClick={() => setReview({ item: row, action: "hide" })}>{t("隐藏内容", "Hide content")}</button>
-      </div> : <>
-        <b>{row.status === "hidden" ? t("已隐藏", "Hidden") : t("已驳回", "Dismissed")}</b>
-        {row.decided_at && <time>{utc(row.decided_at, true)} UTC</time>}
-        <p>{t("处理原因", "Decision reason")} · {row.decision}</p>
-      </>}
-    </article>)}
-    <Pager {...pager} />
-    {review && <ReviewDialog task={review} close={() => setReview(undefined)} owner={owner} />}
-  </div>;
-}
-
-function Reports({ owner }: { owner: string }) {
-  const t = useT();
-  const [closed, setClosed] = useState(false);
-  const view = closed ? "closed" : "open";
-  return <div className="social-reports">
-    <div className="money-switch">
-      <button aria-pressed={!closed} onClick={() => setClosed(false)}>{t("待处理", "Pending")}</button>
-      <button aria-pressed={closed} onClick={() => setClosed(true)}>{t("已处理", "Reviewed")}</button>
-    </div>
-    <ReportList owner={owner} key={view} view={view} />
-  </div>;
-}
-
 function Center({ wallet }: { wallet: Portfolio }) {
   const t = useT();
   const [params, setParams] = useSearchParams();
@@ -268,7 +219,10 @@ function Center({ wallet }: { wallet: Portfolio }) {
   const tabs = {
     all: t("最新动态", "Latest"), saved: t("我的收藏", "Saved"), mine: t("我的动态", "My posts"),
     ranking: t("绩效排行", "Performance"),
-    ...((wallet.user.is_admin || permissions.includes("moderation")) && { reports: t("社区举报", "Reports") }),
+    cases: t("我的申诉与举报", "My appeals and reports"),
+    ...((wallet.user.is_admin || permissions.includes("moderation")) && {
+      reports: t("社区举报", "Reports"), appeals: t("申诉复核", "Appeal review"),
+    }),
   };
   const requested = params.get("tab") ?? "";
   const author = params.get("trader") || undefined;
@@ -281,7 +235,8 @@ function Center({ wallet }: { wallet: Portfolio }) {
     </div>
     {!author && <div className="category-tabs">{Object.entries(tabs).map(([key, label]) =>
       <button key={key} aria-pressed={view === key} onClick={() => setParams(key === "all" ? {} : { tab: key })}>{label}</button>)}</div>}
-    {view === "reports" ? <Reports owner={wallet.user.id} />
+    {view === "reports" || view === "cases" || view === "appeals"
+      ? <CaseCenter key={view} tab={view} owner={wallet.user.id} />
       : view === "ranking" ? <Community owner={wallet.user.id} plans={wallet.copies?.filter(p => p.origin === "trader") ?? []} />
       : <Feed key={author || view} wallet={wallet} view={view} author={author} strategy={params.get("strategy")} />}
   </section>;

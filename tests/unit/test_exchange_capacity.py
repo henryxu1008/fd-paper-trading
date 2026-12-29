@@ -1,4 +1,6 @@
 """Negative controls for the offline drill, independent of the Docker smoke test."""
+import base64
+import gzip
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -7,6 +9,36 @@ import orjson
 import pytest
 
 from fd_paper_trading.config import Settings
+
+
+def test_public_reconnects_have_separate_venue_cadences():
+    from fd_paper_trading.paper_exchange.workspace import WorkspaceLimits
+
+    first, second = WorkspaceLimits(), WorkspaceLimits()
+    delays = [next(first.public_intervals) for _ in range(500)]
+    assert all(.1 <= delay <= 1 for delay in delays)
+    assert max(delays.count(d) for d in set(delays)) <= 27
+    assert next(second.public_intervals) == delays[0] == 1
+
+
+@pytest.mark.parametrize("pool,normal,cluster", [(0, 18, 18), (5, 5, 5), (20, 18, 18), (28, 18, 22),
+                                                  (30, 18, 24), (50, 18, 24)])
+async def test_reader_capacity_preserves_the_queue_and_reverts_on_failure(pool, normal, cluster):
+    from fd_paper_trading.paper_exchange.workspace import WorkspaceLimits
+
+    limits = WorkspaceLimits(pool_size=pool)
+    limiter = limits.placements
+    assert limiter.total_tokens == normal
+    async with limits.trading(placement=True):
+        with pytest.raises(RuntimeError, match="shutdown"), limits.with_readers():
+            assert limits.placements is limiter and limiter.borrowed_tokens == 1
+            assert limiter.total_tokens == cluster
+            raise RuntimeError("shutdown")
+        assert limiter.total_tokens == normal and limiter.borrowed_tokens == 1
+    assert not limiter.borrowed_tokens
+    limiter.total_tokens = 1
+    with limits.with_readers():
+        assert limiter.total_tokens == 1
 
 
 def test_paper_pool_reuses_burst_connections_without_overriding_config(monkeypatch):
@@ -34,9 +66,10 @@ def capacity(monkeypatch):
 def measurements(capacity):
     return dict(
         active=4, duration_seconds=6,
-        http=dict(deferred_batches=1, retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
+        http=dict(deferred_batches=1, parallel_batches=0, retry_batches=4, confirmed_retries=8, peak_clients=4, peak_server_order_requests=4, errors=0,
                   phases={name: {"count": 8} for name in capacity.ORDER_PHASES},
                   followup={k: {"count": 4 if k.startswith("cancel.") else 8} for k in capacity.FOLLOWUP_PHASES},
+                  round_peaks=[4, 4], server_place=dict(count=8, p50_ms=80, p95_ms=400, p99_ms=900),
                   latency={k: dict(count=4 if k == "cancel" else 8, p50_ms=100, p95_ms=500, p99_ms=1000)
                            for k in ("place", "lookup", "replay", "cancel", "portfolio")}),
         market=dict(subscriptions=8, min_frames=6, min_updates=3, max_stall_ms=2000),
@@ -48,11 +81,15 @@ def measurements(capacity):
 
 @pytest.mark.parametrize(("path", "bad"), [
     ("active", 3), ("duration_seconds", 5.9), ("http.peak_clients", 3),
+    ("http.round_peaks", [4]), ("http.round_peaks", [4, 0]), ("http.round_peaks", [3, 3]),
+    ("http.server_place.count", 7), ("http.server_place.p95_ms", float("nan")),
     ("http.peak_server_order_requests", 2), ("http.errors", 1),
+    ("http.parallel_batches", -1), ("http.parallel_batches", 4),
     ("http.deferred_batches", 5), ("http.deferred_batches", -1), ("http.retry_batches", 0), ("http.confirmed_retries", 9),
     ("http.followup.cancel/auth.count", 8), ("http.followup.portfolio/execute.count", 6),
     ("sql.per_request.place.count", 7), ("sql.per_request.cancel.total", 500),
     ("http.latency.portfolio.p95_ms", float("nan")), ("http.latency.cancel.p50_ms", 600),
+    ("http.latency.lookup.p50_ms", 501), ("http.latency.replay.p99_ms", float("inf")),
     ("http.latency.cancel.count", 3), ("http.latency.replay.count", 7),
     ("market.subscriptions", 7), ("market.min_frames", 1), ("market.min_updates", 0), ("market.max_stall_ms", 15000),
     ("ledger.wallets", 7), ("ledger.command_effects", 13), ("ledger.duplicates", 1),
@@ -84,6 +121,11 @@ async def test_http_pool_retires_idle_connections_before_server_close(capacity, 
     # Hold two different sockets open and let both look connected until
     # the next request crosses the server's idle deadline. No wall sleeps.
     server_idle = capacity.PRIMARY_IDLE_SECONDS if role == "primary" else HTTP_IDLE_SECONDS
+    if role == "old-replica":
+        # Reproduce the old 45-second client / 5-second server mismatch.
+        server_idle = 5
+    else:
+        assert server_idle > capacity.PROFILES["scale"].period_seconds
     shift = 0
     monkeypatch.setattr(aiohttp.connector, "monotonic", lambda: monotonic() + shift)
     warm = set()
@@ -134,6 +176,14 @@ def test_frame_validation_keys_on_all_received_bytes_and_includes_the_final_stal
     capacity.public_tick.cache_clear()
     assert capacity.public_tick(valid) == capacity.public_tick(valid) == 10
     assert capacity.public_tick.cache_info().hits == 1
+    with pytest.raises(RuntimeError, match="public candles"):
+        capacity.public_tick(gzip.compress(valid.encode()))
+    packed = gzip.compress(orjson.dumps({"market": {"time": 10, "detail": {"candles": [{}] * 240}}}))
+    assert capacity.public_tick(packed) == 10
+    with pytest.raises((gzip.BadGzipFile, EOFError)):
+        capacity.public_tick(packed[:-4])
+    with pytest.raises(RuntimeError, match="unexpected public frame"):
+        capacity.public_tick(gzip.compress(b'{"market":{"time":10},"account":{}}'))
     with pytest.raises(RuntimeError, match="unexpected public frame"):
         capacity.public_tick('{"market":{"time":10},"account":{}}')
     sub = capacity.Subscription()
@@ -199,6 +249,8 @@ def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, measurem
     measurements["ledger"].update(wallets=1000, command_effects=9000)
     http = measurements["http"]
     http.update(retry_batches=600, confirmed_retries=6000, peak_clients=100, peak_server_order_requests=100)
+    http["round_peaks"] = [100] * p.rounds
+    http["server_place"]["count"] = 6000
     for stage in http["phases"].values():
         stage["count"] = 6000
     http["latency"]["place"].update(p50_ms=300, p95_ms=740, p99_ms=1112)
@@ -234,8 +286,17 @@ def test_subscribe_validates_owner_delta_and_inflight_sql(capacity):
     sub = capacity.Subscription(owner)
     profile = {"user": {"id": str(owner.uid)}, "sequence": 1}
 
+    market = {"market": {"time": 2, "detail": {"candles": [{}] * 240}}}
+    field = base64.b64encode(gzip.compress(orjson.dumps(market))).decode("ascii")
+
     def frame(key, account):
-        return orjson.dumps({"market": {"time": 2}, key: account})
+        return orjson.dumps({"market_gzip": field, key: account})
+
+    with pytest.raises(RuntimeError, match="private frame"):
+        sub.tick(orjson.dumps(dict(market, account=profile)))
+    with pytest.raises(RuntimeError, match="public frame"):
+        bad = base64.b64encode(gzip.compress(orjson.dumps(dict(market, account=profile)))).decode("ascii")
+        sub.tick(orjson.dumps({"market_gzip": bad, "account": profile}))
 
     with pytest.raises(RuntimeError, match="delta"):
         sub.tick(frame("account_delta", profile))
@@ -351,6 +412,85 @@ def test_latency_comparison_keeps_each_workload_and_tail_independent(capacity, m
     assert mixed["portfolio"]["p99_ms"]["before"] == 4124.19
 
 
+def test_scale_must_recover_each_tail_even_when_faster_than_v81(capacity, measurements):
+    http = measurements["http"]
+    for name, goal in (("place", 1518), ("replay", 1477.35), ("lookup", 411.33)):
+        http["latency"][name].update(p95_ms=goal, p99_ms=goal + 100)
+    assert capacity.scale_review(http)["achieved"]
+    for op in ("place", "replay", "lookup"):
+        latency = http["latency"][op]
+        latency["p95_ms"] += 1
+        delta = capacity.latency_comparison("scale", http, capacity.REFERENCE_81)
+        assert set(delta) == set(http["latency"])
+        assert delta[op]["p95_ms"]["change_pct"] < 0
+        review = capacity.scale_review(http)
+        assert not review["achieved"] and not review["met"][op]
+        latency["p95_ms"] -= 1
+    http["latency"]["lookup"]["p95_ms"] = float("nan")
+    with pytest.raises(RuntimeError, match="invalid burst"):
+        capacity.scale_review(http)
+
+
+def test_monitor_removes_collection_hook_on_error(capacity):
+    import gc
+    from sqlalchemy import create_engine
+
+    engine = create_engine("sqlite://")
+    probe = capacity.Monitor(None)
+    with pytest.raises(ValueError), probe.observe(engine):
+        assert probe.collection in gc.callbacks
+        probe.collection("start", {})
+        probe.collection("stop", {})
+        raise ValueError
+    assert probe.collection not in gc.callbacks
+    assert probe.process()["collections"] >= 1
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_server_collection_policy_is_scoped_and_respects_overrides(monkeypatch, configured):
+    from fd_paper_trading import venue_loop
+
+    previous = (123, 4, 5) if configured else (700, 10, 10)
+    thresholds = [previous]
+    monkeypatch.setattr(venue_loop, "sys", SimpleNamespace(implementation=SimpleNamespace(name="cpython"),
+                                                        version_info=(3, 12)))
+    monkeypatch.setattr(venue_loop, "gc", SimpleNamespace(
+        get_threshold=lambda: thresholds[-1], set_threshold=lambda *v: thresholds.append(v),
+        isenabled=lambda: True, collect=lambda: None,
+    ))
+
+    def abort(_):
+        assert thresholds[-1] == (previous if configured else (16384, 10, 10))
+        raise RuntimeError("early server exit")
+
+    monkeypatch.setattr(venue_loop, "run", abort)
+    with pytest.raises(RuntimeError, match="early server exit"):
+        venue_loop.run_server(None)
+    assert thresholds[-1] == previous
+    assert len(thresholds) == (1 if configured else 3)
+
+
+@pytest.mark.parametrize("platform,current,called", [
+    ("win32", 0, False), ("linux", 0, True), ("linux", 8, False), ("linux", -1, False),
+])
+def test_worker_priority_is_only_a_background_hint(monkeypatch, platform, current, called):
+    from fd_paper_trading import venue_loop
+
+    changes = []
+
+    def hint(*args):
+        changes.append(args)
+        raise PermissionError
+
+    monkeypatch.setattr(venue_loop, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(venue_loop, "os", SimpleNamespace(
+        getpriority=lambda *args: current, setpriority=hint, PRIO_PROCESS=1,
+    ))
+    monkeypatch.setattr(venue_loop, "run_server", lambda task: task)
+    assert venue_loop.run_accounting_worker("running") == "running"
+    assert changes == ([(1, 0, 5)] if called else [])
+
+
 def test_target_is_distinct_from_measured_capacity(capacity):
     assert capacity.PROFILES["scale"].enrolled == 10000
     p = capacity.PROFILES["endurance"]
@@ -364,6 +504,33 @@ def test_target_is_distinct_from_measured_capacity(capacity):
     latency["p95_ms"] = float("nan")
     with pytest.raises(RuntimeError, match="latency"):
         capacity.latency_review(http)
+
+
+async def test_server_measurement_excludes_retries_and_preserves_each_burst(capacity, monkeypatch):
+    import asyncio
+
+    ready, resume = asyncio.Event(), asyncio.Event()
+
+    async def request(scope, receive, send):
+        if scope.get("block"):
+            ready.set()
+            await resume.wait()
+
+    monitor = capacity.Monitor(request)
+    clock = iter((1, 1.125, 1.25, 1.5, 3, 4))
+    monkeypatch.setattr(capacity, "perf_counter", lambda: next(clock))
+    order = dict(type="http", path=capacity.API + "/orders", headers=[(b"x-probe-operation", b"place")])
+    first = asyncio.create_task(monitor(dict(order, block=True), None, None))
+    await ready.wait()
+    await monitor(dict(order, headers=[(b"x-probe-operation", b"replay")]), None, None)
+    await monitor(order, None, None)
+    resume.set()
+    await first
+    assert monitor.round_peak == 2 and monitor.orders == 0
+    monitor.round_peak = 0
+    await monitor(order, None, None)
+    assert monitor.round_peak == 1 and monitor.peak_orders == 2
+    assert monitor.placement_ms == [125, 500, 1000]
 
 
 async def test_phase_sample_is_request_local_and_resets_even_when_rejected(capacity):

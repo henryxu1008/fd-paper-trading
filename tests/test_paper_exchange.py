@@ -30,6 +30,7 @@ async def test_stream_stops_on_disconnect_or_lost_scheduler_lock(leader):
 
     from fd_paper_trading.api.routes import paper_exchange
     from fd_paper_trading.paper_exchange.feed import MarketSnapshot
+    from fd_paper_trading.paper_exchange.workspace import WorkspaceLimits
 
     # Some transports accept buffered sends even after the disconnect event.
     updates = AsyncMock(side_effect=[MarketSnapshot({"time": NOW}), AssertionError("refreshed a closed subscription")])
@@ -40,6 +41,7 @@ async def test_stream_stops_on_disconnect_or_lost_scheduler_lock(leader):
     ])
     send = AsyncMock()
     state = SimpleNamespace(exchange_runtime=SimpleNamespace(scheduler=object(), leader=leader),
+                            workspace_limits=WorkspaceLimits(),
                             exchange_feed=SimpleNamespace(market_snapshot=updates), exchange_clock=lambda: NOW)
     socket = WebSocket({"type": "websocket", "app": SimpleNamespace(state=state)}, receive, send)
     await paper_exchange.stream(socket)
@@ -83,7 +85,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
             "exchange_quotes", "exchange_venue", "exchange_candles", "exchange_research_reports",
             "exchange_reconciliations", "exchange_statements",
             "exchange_social_profiles", "exchange_social_items", "exchange_social_saves",
-            "exchange_social_reports", "exchange_social_requests",
+            "exchange_social_reports", "exchange_social_requests", "exchange_social_appeals",
             "exchange_assignments", "exchange_operations", "exchange_bulletins", "exchange_activity_members",
             "exchange_developer_keys", "exchange_webhooks", "exchange_journal", "exchange_discipline",
             "exchange_sandbox_orders", "exchange_demo_rehearsals", "exchange_venue_order_changes",

@@ -252,3 +252,72 @@ it("does not present a different pair from the same owner's previous comparison"
   expect(await screen.findByRole("alert")).toHaveTextContent("无法核对");
   expect(screen.queryByRole("table")).toBeNull();
 });
+
+it("shows the exact completed closes, separates missing data from flat prices and clears research on reset", async () => {
+  const view = render(<Page />);
+  const end = Date.UTC(2026, 1, 1, 0, 10) / 1000;
+  const trend = { start: end - 1200, end, unit: "USDT", closes: Array(21).fill("42"),
+    direction: "flat", change_pct: "0", sma5: 42, sma20: 42, rsi14: null };
+  api.post.mockResolvedValueOnce({ data: { ...answer, at: end, findings: [], facts: [], research: { trend } } });
+  ask("BTC 短线趋势");
+  await screen.findByText("收盘价没有变化，无法判断动量。");
+  fireEvent.click(screen.getByText(/核对 21 个一分钟收盘价/));
+  expect(view.container.querySelectorAll(".ai-research time")).toHaveLength(21);
+  expect(screen.getByText("23:50:00")).toBeVisible();
+  expect(screen.getByText("00:10:00")).toBeVisible();
+  expect(screen.getByText("RSI 14").nextElementSibling).toHaveTextContent("—");
+  api.post.mockResolvedValueOnce({ data: { ...answer, research: { trend: null } } });
+  fireEvent.click(screen.getByRole("button", { name: "重新分析" }));
+  expect(await screen.findByText(/缺少最近连续 21 根/)).toBeVisible();
+  expect(screen.queryByText("SMA 5")).toBeNull();
+  round++;
+  view.rerender(<Page />);
+  expect(screen.queryByRole("article")).toBeNull();
+});
+
+it("keeps exposure shocks and per-symbol review links scoped to their evidence", async () => {
+  const at = Date.UTC(2026, 1, 8, 8) / 1000;
+  const exposure = { at, gross: "12", sequence: 82,
+    rows: [{ symbol: "BTCUSDT", gross: "12", mark: "43000", unit: "USDT", share: "100", down: "-0.6", up: "0.6" }] };
+  const attribution = { start: at - 6 * 86400, at, rows: [
+    { symbol: "ETHUSDT", fills: 2, closed: 1, realized_pnl: "-2.1", fees: null },
+    { symbol: "BTCUSDT", fills: 1, closed: 0, realized_pnl: null, fees: "0.10" },
+  ] };
+  api.post.mockResolvedValueOnce({ data: { ...answer, intent: "diagnosis", symbol: null, facts: [], findings: [],
+    research: { exposure, attribution }, citations: [] } });
+  render(<Page />);
+  ask("账户诊断");
+  await screen.findByText("持仓集中度");
+  expect(screen.getByRole("meter", { name: "BTCUSDT" })).toHaveAttribute("value", "100");
+  expect(screen.getByText("-0.6 USDT")).toBeVisible();
+  expect(screen.getByText("0.6 USDT")).toBeVisible();
+  expect(screen.getByText("-2.1")).toBeVisible();
+  expect(screen.getAllByText("—")).toHaveLength(2);
+  expect(screen.getByRole("link", { name: "核对组合压力测试" })).toHaveAttribute("href", "/stress");
+  expect(screen.getByRole("link", { name: "ETHUSDT" })).toHaveAttribute("href",
+    "/review?start=2026-02-02&end=2026-02-08&symbol=ETHUSDT");
+  expect(screen.getByRole("link", { name: "BTCUSDT" })).toHaveAttribute("href",
+    "/review?start=2026-02-02&end=2026-02-08&symbol=BTCUSDT");
+  api.post.mockResolvedValueOnce({ data: { ...answer, intent: "diagnosis", research: { exposure: null, attribution: null } } });
+  fireEvent.click(screen.getByRole("button", { name: "重新分析" }));
+  expect(await screen.findByText(/无法计算集中度/)).toBeVisible();
+  expect(screen.getByText(/无法拆解净损益/)).toBeVisible();
+  expect(screen.queryByRole("meter")).toBeNull();
+});
+
+it("explains the current release with bounded decision history and a direct paper receipt", async () => {
+  render(<Page />);
+  const record = { kind: "strategy", symbol: "BTCUSDT", template: "dca", params: { interval_bars: 1 },
+    status: "RUNNING", version: 1, reason: "SIGNAL", at: quotes.time, reference: id, release: id,
+    fill_order: "copy-26", facts: [{ key: "closed", value: "0", unit: "" }, { key: "fills", value: "1", unit: "" },
+      { key: "fees", value: "0.03", unit: "USDT" }],
+    decisions: [{ at: quotes.time, lane: "paper", status: "filled", reason: "SIGNAL" },
+      { at: quotes.time - 60, lane: "paper", status: "started", reason: "ROLLBACK" }] };
+  api.post.mockResolvedValueOnce({ data: { ...answer, intent: "explain", findings: [], records: [record] } });
+  ask("解释我的策略");
+  expect(await screen.findByText(/本批次尚无平仓/)).toBeVisible();
+  fireEvent.click(screen.getByText("执行诊断"));
+  expect(screen.getByText(/已回退策略版本/)).toBeVisible();
+  expect(screen.getByRole("link", { name: "回查模拟成交" })).toHaveAttribute("href", "/orders?order_id=copy-26");
+  expect(screen.queryByText("带入策略中心回测")).toBeNull();
+});
