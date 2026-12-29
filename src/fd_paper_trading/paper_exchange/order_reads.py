@@ -6,11 +6,12 @@ from uuid import UUID
 from async_batcher import AsyncBatcher
 from async_batcher.exceptions import QueueFullException
 from cachetools import TTLCache
-from sqlalchemy import ARRAY, Uuid, and_, any_, bindparam, func, select
+from sqlalchemy import ARRAY, Uuid, and_, any_, bindparam, func, null, select, true
 
 from ..errors import APIError
 from ..persistence.models import User
 from . import access
+from .command_receipts import Snapshot
 from .access import Login
 from .models import Entry, Trade, Wallet
 from .rules import ACTIVE
@@ -37,7 +38,8 @@ _PENDING = select(Trade.user_id, Trade.status, Trade.product, Trade.checked_at, 
 _keys = func.unnest(_owners, _logins, bindparam("commands", type_=ARRAY(Uuid))).table_valued(
     "owner", "sid", "command").render_derived()
 _RECEIPTS = (
-    select(_keys.c.owner, _keys.c.sid, _keys.c.command, Entry, Login.expires_at).select_from(_keys)
+    select(_keys.c.owner, _keys.c.sid, _keys.c.command, Login.expires_at, Entry.trade_id,
+           Entry.request_id, Entry.sequence, Entry.kind, Entry.detail).select_from(_keys)
     .outerjoin(Entry, and_(Entry.user_id == _keys.c.owner, Entry.request_id == _keys.c.command))
     .join(Login, and_(Login.user_id == _keys.c.owner, Login.id == _keys.c.sid))
     .join(User, User.id == Login.user_id)
@@ -49,13 +51,39 @@ _RECEIPTS = (
 # account-management writer while holding a different owner's shared lock.
 _OWNERS = (select(User.id).where(User.id == any_(_owners), User.is_active)
            .order_by(User.id).with_for_update(read=True, skip_locked=True))
-_RECENT_RECEIPTS = _RECEIPTS.where(Login.last_seen > bindparam("active_after", callable_=lambda: access.now() - 60))
+_RECENT_RECEIPTS = _RECEIPTS.where(
+    Login.last_seen > bindparam("active_after", callable_=lambda: access.now() - 60))
+
+# Start with exactly one lease verdict. An empty set of authorized rows
+# must still distinguish a retired reader (503) from a revoked login (401).
+_lease = select(CHECK_LEASE.scalar_subquery().label("valid")).cte("reader_lease")
+_authorized = _RECEIPTS.subquery()
+_REPLICA = (
+    select(_lease.c.valid, _authorized)
+    .select_from(_lease.outerjoin(_authorized, true()))
+)
 
 
-@dataclass(frozen=True)
+# Return both sets after the lock probe. UNION ALL avoids multiplying
+# active orders by intents and preserves native Decimal, UUID and JSONB types.
+_intents = _RECEIPTS.add_columns(Entry.intent)
+_CONFIRM = _intents.add_columns(*(null().label(c.key) for c in _PENDING.selected_columns)).union_all(
+    _PENDING.with_only_columns(*(null() for _ in _intents.selected_columns), *_PENDING.selected_columns)
+)
+
+
+@dataclass(frozen=True, slots=True)
 class Checked:
-    entry: Entry | None
+    entry: Snapshot | None
     expires: int
+
+
+def _checked(row, *, replay=False):
+    entry = None
+    if row.sequence is not None:
+        entry = Snapshot(row.trade_id, row.request_id, row.sequence, row.kind, row.detail,
+                         row.intent if replay else None)
+    return Checked(entry, row.expires_at)
 
 
 class OrderReads:
@@ -101,7 +129,10 @@ class OrderReads:
             eligible = {k for k in keys if k[0] in held}
             # A fresh statement after locking sees committed revocations and
             # receipts. Old grants fall back to the normal touch and recheck.
-            found = await _lookup(db, eligible, state.exchange_instance, _RECENT_RECEIPTS) if eligible else {}
+            found = {}
+            if eligible:
+                rows = await db.execute(_RECENT_RECEIPTS, _params(eligible, state.exchange_instance))
+                found = {(r.owner, r.sid, r.command): _checked(r) for r in rows}
         return [found.get(key) for key in keys]
 
     async def check(self, owner: UUID, sid: UUID, command: UUID):
@@ -152,22 +183,20 @@ class OrderReads:
         state = self.state
         at = state.exchange_clock()
         at -= at % SYNTHETIC.tick
-        rows = await db.execute(_PENDING, {"owners": list({uid for uid, _, _ in keys})})
-        due = {row.user_id for row in rows if needs_tick(row, at)}
-        eligible = [key for key in keys if key[0] not in due]
-        if not eligible:
-            return {}
-        found = await _lookup(db, eligible, state.exchange_instance)
-        return {key: row for key, row in found.items() if row.entry is not None}
+        rows = await db.execute(_CONFIRM, _params(keys, state.exchange_instance))
+        due, found = set(), {}
+        for row in rows:
+            if row.user_id is not None:
+                if row.user_id not in due and needs_tick(row, at):
+                    due.add(row.user_id)
+            elif row.sequence is not None:
+                found[row.owner, row.sid, row.command] = _checked(row, replay=True)
+        return {key: result for key, result in found.items() if key[0] not in due}
 
 
-async def _lookup(db, keys, instance, query=_RECEIPTS):
-    # Each triple comes from a distinct request. A valid grant with a missing
-    # receipt is different from a missing or revoked grant.
+def _params(keys, instance):
     owners, logins, commands = zip(*keys, strict=True)
-    params = dict(owners=owners, logins=logins, commands=commands, instance=instance)
-    return {(owner, sid, command): Checked(entry, expires)
-            for owner, sid, command, entry, expires in await db.execute(query, params)}
+    return dict(owners=owners, logins=logins, commands=commands, instance=instance)
 
 
 class ReplicaReceipts:
@@ -193,7 +222,11 @@ class ReplicaReceipts:
         state = self.state
         async with state.db.session_factory.begin() as db:
             bus = state.replication
-            if not bus.leader or not await db.scalar(CHECK_LEASE, {"lease": bus.lease}):
+            if not bus.leader:
                 raise APIError("unavailable", "Writer lease unavailable", 503)
-            found = await _lookup(db, set(keys), state.exchange_instance)
+            rows = (await db.execute(_REPLICA, dict(_params(set(keys), state.exchange_instance), lease=bus.lease))).all()
+            if not rows or not rows[0].valid:
+                raise APIError("unavailable", "Writer lease unavailable", 503)
+            found = {(row.owner, row.sid, row.command): _checked(row)
+                     for row in rows if row.owner is not None}
         return [found.get(key) for key in keys]

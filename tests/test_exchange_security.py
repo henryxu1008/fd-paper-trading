@@ -76,7 +76,8 @@ async def test_session_ownership_logout_and_stream_revocation(venue):
     await profile(v, stranger)
 
 
-async def test_simultaneous_activity_and_revocation_during_session_refresh(venue, monkeypatch):
+@pytest.mark.parametrize("admit", [access.session_user, access.trading_owner])
+async def test_simultaneous_activity_and_revocation_during_session_refresh(venue, monkeypatch, admit):
     state = venue.app.state
     uid = UUID((await wallet(venue))["user"]["id"])
     sid = UUID(next(s["id"] for s in (await profile(venue, venue.auth))["sessions"] if s["current"]))
@@ -101,7 +102,7 @@ async def test_simultaneous_activity_and_revocation_during_session_refresh(venue
                 await other.execute(delete(Login).where(Login.id == sid))
 
         monkeypatch.setattr(db, "commit", revoke_after_touch)
-        assert await access.session_user(db, state.exchange_instance, uid, sid) is None
+        assert await admit(db, state.exchange_instance, uid, sid) is None
     await profile(venue, venue.auth, 401)
 
 

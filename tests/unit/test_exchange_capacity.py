@@ -9,6 +9,16 @@ import pytest
 from fd_paper_trading.config import Settings
 
 
+def test_public_reconnects_have_separate_venue_cadences():
+    from fd_paper_trading.paper_exchange.workspace import WorkspaceLimits
+
+    first, second = WorkspaceLimits(), WorkspaceLimits()
+    delays = [next(first.public_intervals) for _ in range(500)]
+    assert all(.1 <= delay <= 1 for delay in delays)
+    assert max(delays.count(d) for d in set(delays)) <= 27
+    assert next(second.public_intervals) == delays[0] == 1
+
+
 def test_paper_pool_reuses_burst_connections_without_overriding_config(monkeypatch):
     for name in ("DB_POOL_SIZE", "DB_MAX_OVERFLOW"):
         monkeypatch.delenv(name, raising=False)
@@ -53,6 +63,7 @@ def measurements(capacity):
     ("http.followup.cancel/auth.count", 8), ("http.followup.portfolio/execute.count", 6),
     ("sql.per_request.place.count", 7), ("sql.per_request.cancel.total", 500),
     ("http.latency.portfolio.p95_ms", float("nan")), ("http.latency.cancel.p50_ms", 600),
+    ("http.latency.lookup.p50_ms", 501), ("http.latency.replay.p99_ms", float("inf")),
     ("http.latency.cancel.count", 3), ("http.latency.replay.count", 7),
     ("market.subscriptions", 7), ("market.min_frames", 1), ("market.min_updates", 0), ("market.max_stall_ms", 15000),
     ("ledger.wallets", 7), ("ledger.command_effects", 13), ("ledger.duplicates", 1),
@@ -84,6 +95,7 @@ async def test_http_pool_retires_idle_connections_before_server_close(capacity, 
     # Hold two different sockets open and let both look connected until
     # the next request crosses the server's idle deadline. No wall sleeps.
     server_idle = capacity.PRIMARY_IDLE_SECONDS if role == "primary" else HTTP_IDLE_SECONDS
+    assert server_idle > capacity.PROFILES["scale"].period_seconds
     shift = 0
     monkeypatch.setattr(aiohttp.connector, "monotonic", lambda: monotonic() + shift)
     warm = set()
@@ -349,6 +361,64 @@ def test_latency_comparison_keeps_each_workload_and_tail_independent(capacity, m
     assert public["place"]["p95_ms"]["before"] == 855.38
     assert public["cancel"]["p95_ms"]["change_pct"] > 0 > mixed["cancel"]["p95_ms"]["change_pct"]
     assert mixed["portfolio"]["p99_ms"]["before"] == 4124.19
+
+
+def test_scale_must_recover_each_tail_even_when_faster_than_v81(capacity, measurements):
+    http = measurements["http"]
+    for name, goal in (("place", 1518), ("replay", 1477.35), ("lookup", 411.33)):
+        http["latency"][name].update(p95_ms=goal, p99_ms=goal + 100)
+    assert capacity.scale_review(http)["achieved"]
+    for op in ("place", "replay", "lookup"):
+        latency = http["latency"][op]
+        latency["p95_ms"] += 1
+        delta = capacity.latency_comparison("scale", http, capacity.REFERENCE_81)
+        assert set(delta) == set(http["latency"])
+        assert delta[op]["p95_ms"]["change_pct"] < 0
+        review = capacity.scale_review(http)
+        assert not review["achieved"] and not review["met"][op]
+        latency["p95_ms"] -= 1
+    http["latency"]["lookup"]["p95_ms"] = float("nan")
+    with pytest.raises(RuntimeError, match="invalid burst"):
+        capacity.scale_review(http)
+
+
+def test_monitor_removes_collection_hook_on_error(capacity):
+    import gc
+    from sqlalchemy import create_engine
+
+    engine = create_engine("sqlite://")
+    probe = capacity.Monitor(None)
+    with pytest.raises(ValueError), probe.observe(engine):
+        assert probe.collection in gc.callbacks
+        probe.collection("start", {})
+        probe.collection("stop", {})
+        raise ValueError
+    assert probe.collection not in gc.callbacks
+    assert probe.process()["collections"] >= 1
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_server_collection_policy_is_scoped_and_respects_overrides(monkeypatch, configured):
+    from fd_paper_trading import venue_loop
+
+    previous = (123, 4, 5) if configured else (700, 10, 10)
+    thresholds = [previous]
+    monkeypatch.setattr(venue_loop, "sys", SimpleNamespace(implementation=SimpleNamespace(name="cpython"),
+                                                        version_info=(3, 12)))
+    monkeypatch.setattr(venue_loop, "gc", SimpleNamespace(
+        get_threshold=lambda: thresholds[-1], set_threshold=lambda *v: thresholds.append(v),
+        isenabled=lambda: True, collect=lambda: None,
+    ))
+
+    def abort(_):
+        assert thresholds[-1] == (previous if configured else (16384, 10, 10))
+        raise RuntimeError("early server exit")
+
+    monkeypatch.setattr(venue_loop, "run", abort)
+    with pytest.raises(RuntimeError, match="early server exit"):
+        venue_loop.run_server(None)
+    assert thresholds[-1] == previous
+    assert len(thresholds) == (1 if configured else 3)
 
 
 def test_target_is_distinct_from_measured_capacity(capacity):

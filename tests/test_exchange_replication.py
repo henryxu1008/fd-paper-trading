@@ -116,7 +116,7 @@ async def test_receipt_batch_joins_each_owner_and_live_session_in_one_snapshot(v
         engine = reader.state.db.engine.sync_engine
 
         def count(conn, cursor, statement, parameters, context, executemany):
-            if "exchange_entries" in statement:
+            if "exchange_entries" in statement or "pg_locks" in statement:
                 statements.append(statement)
 
         event.listen(engine, "before_cursor_execute", count)
@@ -124,7 +124,10 @@ async def test_receipt_batch_joins_each_owner_and_live_session_in_one_snapshot(v
             results = await asyncio.gather(*(client.get(path, headers=h) for h in (v.auth, other) * 5))
             assert [r.json()["result"] for r in results] == [dict(x, replayed=True) for x in (mine, theirs)] * 5
             assert 0 < len(statements) < len(results)
-            assert all("exchange_sessions" in q and "FOR UPDATE" not in q for q in statements)
+            assert all("exchange_sessions" in q and "pg_locks" in q and "FOR UPDATE" not in q
+                       and "exchange_entries.intent" not in q and "exchange_entries.balance" not in q
+                       for q in statements)
+            assert all(r.headers["Cache-Control"] == "no-store" for r in results)
             async with v.app.state.db.session_factory.begin() as db:
                 await db.execute(delete(Login).where(Login.user_id == uid))
             ok, denied = await asyncio.gather(client.get(path, headers=v.auth), client.get(path, headers=other))
@@ -250,6 +253,25 @@ async def test_same_owner_budget_across_siblings_and_control_disconnect(venue):
         await eventually(lambda: bus.leader)
         async with shared_stream(first.state, uid):
             assert len(bus._held) == 1
+
+
+async def test_empty_grant_group_still_checks_the_reader_lease(venue):
+    from types import SimpleNamespace
+
+    from fd_paper_trading.paper_exchange.order_reads import ReplicaReceipts
+
+    async with sibling(venue) as (app, _):
+        state = app.state
+        missing = (uuid4(), uuid4(), uuid4())
+        assert await state.receipts.lookup(*missing) is None
+        stale = ReplicaReceipts(SimpleNamespace(db=state.db, exchange_instance=state.exchange_instance,
+                                               replication=SimpleNamespace(leader=True, lease=uuid4())))
+        try:
+            with pytest.raises(APIError) as exc:
+                await stale.lookup(*missing)
+            assert exc.value.status_code == 503
+        finally:
+            await stale.close()
 
 
 async def test_previous_lease_cannot_serve_after_takeover(venue):

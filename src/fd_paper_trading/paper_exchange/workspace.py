@@ -1,6 +1,7 @@
 """Admission limits for one elected practice venue."""
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
+from itertools import cycle
 from uuid import UUID
 
 from anyio import CapacityLimiter, WouldBlock
@@ -50,6 +51,10 @@ class WorkspaceLimits:
         # every retry back into an individual writer.
         self.queued_placements = 0
         self.placements = CapacityLimiter(min(24, pool_size) if pool_size > 0 else 24)
+        # Smooth public fan-out after a shared reconnect. Every socket gets
+        # an immediate frame, then reaches its own one-second cadence within
+        # the first second. Private streams retain batched grant checks.
+        self.public_intervals = cycle(i / 20 for i in range(20, 1, -1))
         self.exports = Slots(per_owner=1, total=4)
         self.export_rate = RateLimiter(rate=1, burst=8)
         self.compute = Slots(per_owner=2, total=8)

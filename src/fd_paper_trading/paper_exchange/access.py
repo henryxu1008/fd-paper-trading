@@ -153,12 +153,16 @@ _IDENTITY = _SESSION.options(load_only(User.id, User.is_active, User.group_id, r
 
 
 # Under contention, take a nonblocking lock on this login's wallet in
-# the same round trip. Never hold it across a login refresh or wait for
-# a writer inside the grant query. A missing lock has no authority.
+# the same round trip. The touch and wallet predicates use the same
+# timestamp, so we never wait for a login update holding a wallet.
+_activity = bindparam("activity", callable_=lambda: now(), type_=BigInteger)
+_due = _activity - 60
+
+
 def _wallet_query(*, reading):
     candidate = select(Wallet).where(
         Wallet.user_id == Login.user_id, User.is_active,
-        Login.last_seen > bindparam("recent_after", callable_=lambda: now() - 60),
+        Login.last_seen > _due,
     ).correlate(Login, User).with_for_update(read=reading, skip_locked=True).lateral()
     # These endpoints consume the owner ID, and the read additionally displays
     # the profile header. No group or relationship data enters a trading command.
@@ -172,6 +176,16 @@ def _wallet_query(*, reading):
 
 _ORDER = _wallet_query(reading=False)
 _PORTFOLIO = _wallet_query(reading=True)
+
+# PostgreSQL executes a modifying CTE even when none of its rows are
+# consumed. The SELECT sees the original last_seen. Never grant a wallet
+# on the basis of this write. A touch must commit before a fresh check.
+_due_touch = (Login.__table__.update().where(
+    *_session(bindparam("venue"), bindparam("owner"), bindparam("grant")),
+    Login.last_seen <= _due,
+).values(last_seen=_activity).cte("refresh_activity"))
+_ADMIT = _ORDER.add_cte(_due_touch).add_columns(_activity.label("at_check"))
+
 # Many logins become due in the same burst. Bind the clocks and identities at
 # execution, so the conditional update is compiled once across all owners.
 _TOUCH = (Login.__table__.update()
@@ -188,23 +202,26 @@ async def session_user(db: AsyncSession, instance: UUID, uid: UUID, sid: UUID, *
 
 
 async def trading_owner(db, instance, uid, sid, *, reading=False):
-    row = await _session_row(db, instance, uid, sid, _PORTFOLIO if reading else _ORDER, True)
+    row = await _session_row(db, instance, uid, sid, _PORTFOLIO if reading else _ORDER, True,
+                             probe=None if reading else _ADMIT)
     return (row[0], row[3]) if row and row[0].is_active else None
 
 
-async def _session_row(db, instance, uid, sid, query, touch):
+async def _session_row(db, instance, uid, sid, query, touch, *, probe=None):
     args = {"venue": instance, "owner": uid, "grant": sid}
-    row = (await db.execute(query, args)).one_or_none()
+    row = (await db.execute(query if probe is None else probe, args)).one_or_none()
     if row is None or row[2] <= now():
         return None
     last = row[1]
-    if not touch or last > now() - 60:
+    refreshed = probe is not None and last <= row.at_check - 60
+    if not refreshed and (not touch or last > now() - 60):
         return row
     if len(row) > 3 and row[3] is not None:
         # A minute boundary elapsed while receiving the result. Release
         # the wallet before touching the session and re-reading the grant.
         await db.commit()
-    await db.execute(_TOUCH, dict(args, previous_activity=last))
+    if not refreshed:
+        await db.execute(_TOUCH, dict(args, previous_activity=last))
     await db.commit()
     # The session can be revoked or another tab can touch it while waiting.
     # Re-read both the session and its owner with a fresh expiry check.

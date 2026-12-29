@@ -1,6 +1,7 @@
 """Offline mixed load on one loopback Uvicorn worker and a disposable PostgreSQL."""
 import argparse
 import asyncio
+import gc
 import json
 import os
 import platform
@@ -44,7 +45,7 @@ class Profile:
     consumers: int = 0
 
 
-PRIMARY_IDLE_SECONDS = 45
+PRIMARY_IDLE_SECONDS = venue_loop.HTTP_IDLE_SECONDS
 
 PROFILES = {
     "mixed": Profile(64, 12, 24, 3, 10, private=12, extra_tabs=2),
@@ -64,6 +65,8 @@ class Monitor:
         self.app = app
         self.peak_orders = self.orders = self.peak_pool = self.queries = 0
         self.connects = 0
+        self.collections = 0
+        self.gc_ms = self.gc_peak = self.gc_start = 0
         self.slow = Counter()
         self.phases = {name: [] for name in ORDER_PHASES + FOLLOWUP_PHASES}
         self.operations = {name: [] for name in ("place", "cancel", "portfolio")}
@@ -134,14 +137,36 @@ class Monitor:
             table = re.search(r"\b(?:FROM|UPDATE|INTO)\s+(exchange_\w+|users)\b", statement)
             self.slow[table[1] if table else "other"] += 1
 
+    def collection(self, phase, info):
+        if phase == "start":
+            self.gc_start = perf_counter()
+        elif self.gc_start:
+            elapsed = (perf_counter() - self.gc_start) * 1000
+            self.gc_peak = max(self.gc_peak, elapsed)
+            self.gc_ms += elapsed
+            self.collections += 1
+            self.gc_start = 0
+
+    def process(self):
+        rss = None
+        if sys.platform == "linux":
+            from resource import RUSAGE_SELF, getrusage
+
+            rss = getrusage(RUSAGE_SELF).ru_maxrss
+        return dict(gc_threshold=gc.get_threshold(), collections=self.collections,
+                    gc_ms=round(self.gc_ms, 2), longest_gc_ms=round(self.gc_peak, 2),
+                    process_peak_rss_kib=rss)
+
     @contextmanager
     def observe(self, engine):
+        gc.callbacks.append(self.collection)
         event.listen(engine, "connect", self.connected)
         event.listen(engine, "before_cursor_execute", self.before)
         event.listen(engine, "after_cursor_execute", self.after)
         try:
             yield
         finally:
+            gc.callbacks.remove(self.collection)
             event.remove(engine, "connect", self.connected)
             event.remove(engine, "before_cursor_execute", self.before)
             event.remove(engine, "after_cursor_execute", self.after)
@@ -296,7 +321,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                      reconciled=checks, failures=errors, seeded_unread=10000)
 
     return dict(cluster=stats, mixed=mixed, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
-                late_rounds=late,
+                late_rounds=late, process=monitor.process(),
                 http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders,
                           deferred_batches=retries.yielded - yielded,
                           retry_batches=retries.batches - batches, confirmed_retries=retries.recovered - recovered,
@@ -336,9 +361,46 @@ REFERENCE_79 = {
 }
 
 
-def latency_comparison(profile, http):
+# Linux CI 52333133795, V8.1. Keep operations and scenarios distinct.
+REFERENCE_81 = {
+    "soak": {
+        "cancel": (192.82, 399.69, 501.45),
+        "lookup": (188.04, 463.69, 510.81),
+        "place": (315.96, 548.52, 596.33),
+        "portfolio": (189.81, 403.08, 473.29),
+        "replay": (210.10, 417.12, 502.66),
+    },
+    "scale": {
+        "cancel": (963.12, 1385.54, 1450.46),
+        "lookup": (259.28, 947.89, 1041.79),
+        "place": (1151.53, 2006.15, 2113.76),
+        "portfolio": (922.58, 1317.73, 1477.94),
+        "replay": (1483.96, 1836.55, 1985.67),
+    },
+    "endurance": {
+        "cancel": (877.07, 1557.17, 1792.05),
+        "lookup": (150.07, 952.13, 1205.73),
+        "place": (842.19, 1660.49, 1868.31),
+        "portfolio": (916.58, 1583.36, 1804.93),
+        "replay": (1203.70, 1950.27, 2482.07),
+    },
+}
+
+# The 10k-wallet regression predates V8.1. Passing the V8.1 comparison
+# alone does not mean we have recovered the V7.9 tail.
+SCALE_TARGETS = dict(place=1518.00, replay=1477.35, lookup=411.33)
+
+
+def scale_review(http):
+    observed = {op: http["latency"][op]["p95_ms"] for op in SCALE_TARGETS}
+    require(all(isfinite(v) and v > 0 for v in observed.values()), "invalid burst observations")
+    met = {op: observed[op] <= target for op, target in SCALE_TARGETS.items()}
+    return dict(target_p95_ms=SCALE_TARGETS, observed_p95_ms=observed, met=met, achieved=all(met.values()))
+
+
+def latency_comparison(profile, http, reference=REFERENCE_79):
     comparison = {}
-    for name, baseline in REFERENCE_79[profile].items():
+    for name, baseline in reference[profile].items():
         row = {}
         for key, before in zip(("p50_ms", "p95_ms", "p99_ms"), baseline, strict=True):
             after = http["latency"][name][key]
@@ -366,6 +428,7 @@ def validate_operations(http, sql, expected):
                 "invalid per-request SQL counts")
         if expected["place"] >= 100:
             require(stats["total"] <= n * MEAN_SQL_LIMITS[name], f"{name} SQL budget exceeded: {stats}")
+    for name in expected:
         latency = http["latency"][name]
         values = [latency.get(k, 0) for k in ("p50_ms", "p95_ms", "p99_ms")]
         require(all(isfinite(v) and v > 0 for v in values) and values == sorted(values),
@@ -513,6 +576,9 @@ def publish(profile_name, revision, result, path):
             review = payload["contention"] = contention(profile_name, result)
             if result["environment"]["system"] == "Linux":
                 payload["latency_vs_79"] = latency_comparison(profile_name, result["http"])
+                payload["latency_vs_81"] = latency_comparison(profile_name, result["http"], REFERENCE_81)
+                if profile_name == "scale":
+                    payload["scale_recovery"] = scale_review(result["http"])
                 require(review["improved"]["replay_p95_ms"], f"replay regression: {review}")
     except RuntimeError:
         if path:
@@ -544,7 +610,7 @@ def main():
     pin_local_docker()
     revision = checkout_revision() if args.profile in ("soak", "endurance") or os.environ.get("GITHUB_ACTIONS") else None
     with isolated(VENUE) as (_, url):
-        result = venue_loop.run(run(url, profile))
+        result = venue_loop.run_server(run(url, profile))
     if revision:
         require(checkout_revision() == revision, "checkout changed during run")
     publish(args.profile, revision, result, args.report)
