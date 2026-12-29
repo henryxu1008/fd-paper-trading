@@ -118,10 +118,11 @@ final class VenueBrowser extends WebViewClient {
         }
     }
 
-    @Override public void onPageCommitVisible(WebView sender, String url) {
-        if (destroyed || failed || sender != view) return;
+    // Commit visibility may precede parsing the offline marker. Use the
+    // completed main-frame document for this decision, including slow loads.
+    @Override public void onPageFinished(WebView sender, String url) {
+        if (destroyed || failed || sender != view || !venue.allows(url)) return;
         boolean startup = StartupRetry.eligible(venue, initial, "GET", url, 0);
-        initial = false;
         if (!startup) {
             loaded(url);
             return;
@@ -131,8 +132,10 @@ final class VenueBrowser extends WebViewClient {
         int page = navigation;
         sender.evaluateJavascript("!!document.querySelector('meta[name=fd-paper-offline]')", offline -> {
             if (destroyed || failed || navigation != page) return;
+            initial = false;
             if ("true".equals(offline)) fail(true);
-            else loaded(url);
+            else if ("false".equals(offline)) loaded(url);
+            else fail(false);
         });
     }
 

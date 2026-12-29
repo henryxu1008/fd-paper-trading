@@ -63,6 +63,10 @@ public class VenueSmokeTest {
     }
 
     private static void await(ActivityScenario<VenueActivity> scenario, Predicate<VenueActivity> check) {
+        await(scenario, "a native venue state", check);
+    }
+
+    private static void await(ActivityScenario<VenueActivity> scenario, String label, Predicate<VenueActivity> check) {
         AtomicBoolean ok = new AtomicBoolean(false);
         long deadline = SystemClock.elapsedRealtime() + 20000;
         do {
@@ -70,7 +74,7 @@ public class VenueSmokeTest {
             if (ok.get()) return;
             SystemClock.sleep(100);
         } while (SystemClock.elapsedRealtime() < deadline);
-        fail("Timed out waiting for a native venue state");
+        fail("Timed out waiting for " + label);
     }
 
     private static void assertLockedWindow(ActivityScenario<VenueActivity> scenario) {
@@ -132,6 +136,7 @@ public class VenueSmokeTest {
     @Test public void offlineFallbackWithHttpSuccessStillRetriesOnlyTheStartupGet() throws Exception {
         AtomicInteger roots = new AtomicInteger();
         AtomicInteger writes = new AtomicInteger();
+        CountDownLatch recovered = new CountDownLatch(1);
         try (MockWebServer server = new MockWebServer()) {
             server.start(InetAddress.getByName("127.0.0.1"), Venue.SYNTHETIC.port);
             server.setDispatcher(new okhttp3.mockwebserver.Dispatcher() {
@@ -140,17 +145,25 @@ public class VenueSmokeTest {
                     if (!"/".equals(request.getPath())) return new MockResponse().setResponseCode(404);
                     // A controlling service worker can supply an offline navigation
                     // document with status 200 and without a WebView network error.
-                    return new MockResponse().setHeader("Content-Type", "text/html")
-                            .setBody(roots.incrementAndGet() == 1
-                                    ? "<meta name='fd-paper-offline' content='1'><title>Offline</title><p>Retry</p>"
-                                    : "<title>Ready</title><p>Connected</p>");
+                    MockResponse response = new MockResponse().setHeader("Content-Type", "text/html; charset=utf-8")
+                            .setHeader("Cache-Control", "no-store");
+                    if (roots.incrementAndGet() == 1) {
+                        // Deliver the marker after the initial head, as on a slow connection.
+                        String head = "<!doctype html><html><head><title>Offline</title>";
+                        return response.setBody(head + "<meta name='fd-paper-offline' content='1'></head><p>Retry</p>")
+                                .throttleBody(head.length(), 1, TimeUnit.SECONDS);
+                    }
+                    recovered.countDown();
+                    return response.setBody("<title>Recovered</title><p>Connected</p>");
                 }
             });
             try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(VenueActivity.class)) {
-                await(scenario, activity -> activity.findViewById(R.id.retry).isShown());
+                await(scenario, "offline document recognition", activity -> activity.findViewById(R.id.retry).isShown());
                 scenario.onActivity(activity -> assertTrue(((TextView) activity.findViewById(R.id.help))
                         .getText().toString().contains(context.getString(R.string.reconnecting, 4))));
-                await(scenario, activity -> page(activity) != null && "Ready".equals(page(activity).getTitle())
+                assertTrue("No retry of the initial GET", recovered.await(10, TimeUnit.SECONDS));
+                await(scenario, "visible recovered page", activity -> page(activity) != null
+                        && page(activity).isShown() && "Recovered".equals(page(activity).getTitle())
                         && !activity.findViewById(R.id.connecting).isShown());
                 assertEquals(2, roots.get());
                 assertEquals(0, writes.get());
