@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -16,11 +17,12 @@ from zipfile import ZipFile
 import httpx
 
 BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
-ADJACENT = "8154060c5801c2b789823b7d7b14672cf01d4c1b"  # V8.1
+ADJACENT = "effd0cd8b68768c16fa7818976f84f1947afab63"  # V8.3.1 for an offline branch build
+PRE_APPEALS = "8154060c5801c2b789823b7d7b14672cf01d4c1b"  # V8.1
 PRE_WORKSPACE = "c16d0d96f99003d8f05dd7a2b207c2d9ad2fa777"  # V7.9
 PRE_MATCHING = "275778f5a98a3bafe4ac418cac856145d269f62f"  # V7.7
 PRE_REPLICAS = "787a09070dc821f100667cdf6885003cfc8b4397"  # V7.5.2
-ADJACENT_SCHEMA = "venue_751_feed"
+ADJACENT_SCHEMA = "venue_83_appeals"
 PRE_FEED = "40d478bb045bef8f16de7e50d53c176cc4d3596f"  # V7.5
 REVIEW_BASE = "3e1e4010b0807993f3f259adf5032ace63df50ea"  # V7.3
 PRE_FEED_SCHEMA = "venue_70_spaces"
@@ -36,15 +38,44 @@ RELEASE_INPUTS = (
     "scripts/verify-paper-recovery.py", "scripts/exchange_resilience.py", "scripts/exchange_adjacent.py",
     "scripts/check-exchange-load.py", "scripts/exchange_release.py", "scripts/exchange-budgets.toml",
     "scripts/exchange_capacity.py", "scripts/capacity_workload.py", "scripts/capacity_cluster.py", "scripts/capacity_streams.py",
-    "scripts/exchange_kernels.py", "scripts/risk_kernel.py",
+    "scripts/capacity_arrival.py", "scripts/exchange_kernels.py", "scripts/risk_kernel.py",
     "pyproject.toml", "uv.lock", ".python-version",
 )
 
 
-def roundtrips():
-    """Use the same independent source/schema pairs for execution and verification."""
+def _previous_revision():
+    """Bind CI to the target branch before the change, not to this script's historical fixture."""
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        event = os.getenv("GITHUB_EVENT_NAME")
+        if event == "pull_request" or (event == "push" and os.getenv("GITHUB_REF") == "refs/heads/main"):
+            try:
+                payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+                pin = payload["pull_request"]["base"]["sha"] if event == "pull_request" else payload["before"]
+            except (KeyError, TypeError, OSError, ValueError) as exc:
+                raise CheckoutError("missing_previous_release") from exc
+            if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{40}", pin) or pin == "0" * 40:
+                raise CheckoutError("invalid_previous_release")
+            return pin
+    return ADJACENT
+
+
+def _previous_schema(revision):
+    # Read the previous package's own constant without executing its Python.
+    # The worker independently asserts its actual migration head and source.
+    source = f"{revision}:src/fd_paper_trading/paper_exchange/venue_revisions.py"
+    try:
+        raw = subprocess.check_output(["git", "show", source], cwd=ROOT, stderr=subprocess.PIPE)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        raise CheckoutError("missing_previous_schema") from exc
+    heads = re.findall(rb'^HEAD = "([a-z0-9_]+)"\r?$', raw, flags=re.MULTILINE)
+    if len(heads) != 1:
+        raise CheckoutError("unknown_previous_schema")
+    return heads[0].decode("ascii")
+
+
+def _historical():
     return {
-        "adjacent": (ADJACENT, ADJACENT_SCHEMA),
+        "pre_appeals": (PRE_APPEALS, "venue_751_feed"),
         "pre_workspace": (PRE_WORKSPACE, "venue_751_feed"),
         "pre_matching": (PRE_MATCHING, "venue_751_feed"),
         "pre_replicas": (PRE_REPLICAS, "venue_751_feed"),
@@ -54,8 +85,15 @@ def roundtrips():
     }
 
 
+def roundtrips():
+    """Compare independent applications even when both use the same schema."""
+    pin = _previous_revision()
+    return {"adjacent": (pin, _previous_schema(pin)), **_historical()}
+
+
 def release_pins():
-    return (BASELINE, *(revision for revision, _ in roundtrips().values()))
+    # Used before the shallow CI checkout has fetched the pinned objects.
+    return (BASELINE, _previous_revision(), *(revision for revision, _ in _historical().values()))
 
 
 def elapsed(start):
@@ -131,9 +169,12 @@ async def login(client, user):
 
 
 async def burst_and_failover(url):
-    """Use the normal API limits. Repeat every write on both sides of a leader failure."""
+    """Use ASGI counters for both bursts and prove a fresh order commits after election."""
     from sqlalchemy import text
 
+    from fd_paper_trading.paper_exchange.site_capacity import Window
+
+    orders = "/api/v1/exchange/orders"
     async with application(url) as (primary, client), application(url) as (standby, replacement):
         first, second = primary.exchange_runtime, standby.exchange_runtime
         retired = asyncio.Event()
@@ -149,58 +190,96 @@ async def burst_and_failover(url):
                             quoted_at=TICK, request_id=str(uuid4()), limit_price="100", post_only=True))
                             for _ in range(3))
 
-        times = []
-        orders = "/api/v1/exchange/orders"
-
         async def request(transport, i, body):
             start = perf_counter()
             result = await transport.post(orders, headers=headers[i], json=body)
-            times.append(elapsed(start))
-            if result.is_error:
-                raise RuntimeError(f"Synthetic order HTTP {result.status_code} {result.json().get('error', {}).get('code')}")
+            receipt = result.raise_for_status().json()
+            assert receipt["event"] == "HOLD" and type(receipt["replayed"]) is bool
+            return elapsed(start), receipt["replayed"]
 
-        async def burst(transport):
-            await asyncio.gather(*(request(transport, i, body) for i, body in commands * 4))
+        async def burst(state, transport, expected_replays):
+            window = state.order_window = Window(60, "offline")
+            try:
+                samples = await asyncio.gather(*(request(transport, i, body) for i, body in commands * 4))
+                reading = window.status()
+            finally:
+                state.order_window = None
+            assert reading["requests"] == len(samples) == reading["concurrency"] == 48
+            assert reading["errors"] == reading["inflight"] == 0
+            assert reading["replays"] == sum(replayed for _, replayed in samples) == expected_replays
+            times = sorted(ms for ms, _ in samples)
+            return dict(concurrency=reading["concurrency"], requests=reading["requests"], errors=reading["errors"],
+                        replays=reading["replays"], p50_ms=times[ceil(len(times) * .50) - 1],
+                        p95_ms=times[ceil(len(times) * .95) - 1], p99_ms=times[ceil(len(times) * .99) - 1])
 
-        async def effects():
+        async def effects(exclude=()):
             async with standby.db.engine.connect() as db:
                 rows = await db.execute(text("SELECT request_id FROM exchange_entries WHERE request_id IS NOT NULL"))
-                return sorted(str(r[0]) for r in rows)
+                return sorted(str(r[0]) for r in rows if str(r[0]) not in exclude)
 
         original = set(await effects())
         expected = sorted(body["request_id"] for _, body in commands)
-        await burst(client)
-        assert [key for key in await effects() if key not in original] == expected
+        peak = await burst(primary, client, 36)
+        before = await effects(original)
+        assert before == expected
+        # Suspend a *different* order already admitted by the old primary.
+        # The lease connection must be able to fail while this wallet is locked.
         follower = asyncio.create_task(second.wait_for_leadership(.05))
+        blocked = None
         try:
-            await asyncio.sleep(.12)
-            assert not follower.done() and not second.leader
-            start = perf_counter()
-            first._connection.terminate()
-            await asyncio.wait_for(retired.wait(), 5)
-            await asyncio.wait_for(follower, 10)
-            assert second.leader and not first.leader
-            (await replacement.get("/api/v1/exchange/markets")).raise_for_status()
-            duration = elapsed(start)
+            async with primary.db.engine.connect() as db:
+                assert await db.scalar(text("""
+                    SELECT user_id FROM exchange_wallets WHERE user_id=(
+                        SELECT user_id FROM exchange_entries WHERE request_id=:id
+                    ) FOR UPDATE
+                """), {"id": commands[0][1]["request_id"]})
+                body = dict(commands[0][1], request_id=str(uuid4()))
+                blocked = asyncio.create_task(client.post(orders, headers=headers[0], json=body))
+                async with asyncio.timeout(10):
+                    while not await db.scalar(text("""
+                        SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND locktype='transactionid'
+                            AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+                    """)):
+                        assert not blocked.done()
+                        await asyncio.sleep(.01)
+                assert not follower.done() and not second.leader
+                start = perf_counter()
+                first._connection.terminate()
+                await asyncio.wait_for(retired.wait(), 5)
+                await asyncio.wait_for(follower, 10)
+                assert second.leader and not first.leader
+                (await replacement.get("/api/v1/exchange/markets")).raise_for_status()
+                duration = elapsed(start)
+            inflight = await asyncio.wait_for(blocked, 10)
+            assert inflight.status_code == 503 and await effects(original) == before
             old = await client.post(orders, headers=headers[0], json=commands[0][1])
             assert old.status_code == 503
-            headers[:] = [await login(replacement, user) for user in users]
-            await burst(replacement)
-            actual = [key for key in await effects() if key not in original]
-            assert actual == expected
+            headers[0] = await login(replacement, users[0])
+            fresh = dict(commands[0][1], request_id=str(uuid4()))
+            fresh_ms, replayed = await request(replacement, 0, fresh)
+            first_write_ms = elapsed(start)
+            assert not replayed
+            after = await effects(original)
+            assert after == sorted([*before, fresh["request_id"]])
+            assert (await request(replacement, 0, fresh))[1]
+            headers[1:] = [await login(replacement, user) for user in users[1:]]
+            replay = await burst(standby, replacement, 48)
+            actual = await effects(original)
+            assert actual == after
             for auth in headers:
                 summary = await replacement.post("/api/v1/exchange/accounting/reconcile", headers=auth)
                 assert summary.json()["ok"]
         finally:
-            follower.cancel()
-            await asyncio.gather(follower, return_exceptions=True)
-        times.sort()
+            pending = [follower] if blocked is None else [follower, blocked]
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
         return {
-            "peak": dict(concurrency=len(commands) * 4, requests=len(times), errors=0,
-                         ledger_effects=len(actual), p50_ms=times[ceil(len(times) * .50) - 1],
-                         p95_ms=times[ceil(len(times) * .95) - 1], p99_ms=times[ceil(len(times) * .99) - 1]),
+            "peak": dict(peak, ledger_effects=len(before)),
             "failover": dict(nodes=2, duration_ms=duration, duplicates=len(actual) - len(set(actual)),
-                             previous_http=old.status_code, disposition="taken_over"),
+                             previous_http=old.status_code, inflight_http=inflight.status_code,
+                             fresh_order_ms=fresh_ms, first_write_ms=first_write_ms,
+                             fresh_effects=len(after) - len(before), replay=replay, disposition="taken_over"),
         }
 
 

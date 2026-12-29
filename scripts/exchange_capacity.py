@@ -21,6 +21,7 @@ import aiohttp
 import uvicorn
 from sqlalchemy import event, func, select, text
 
+from capacity_arrival import load_process, validate_arrival
 from capacity_cluster import cluster, consumers_pool, passive_reads, validate_cluster
 from capacity_streams import Subscription, market_stats, public_tick, remote_streams
 from capacity_workload import API, Workload, audit, distribution, http_pool, require, seed, warmup
@@ -43,6 +44,7 @@ class Profile:
     online: int = 0
     replicas: int = 0
     consumers: int = 0
+    paced: bool = False
 
 
 PRIMARY_IDLE_SECONDS = venue_loop.HTTP_IDLE_SECONDS
@@ -52,6 +54,9 @@ PROFILES = {
     "smoke": Profile(8, 4, 8, 2, 3),
     "burst": Profile(1000, 100, 500, 2, 15),
     "soak": Profile(1000, 100, 500, 60, 30),
+    "arrival": Profile(80, 48, 30, 2, 12, private=12, online=60, replicas=2, consumers=1, paced=True),
+    "sustained": Profile(10000, 600, 2500, 120, 30, private=500, online=1000, replicas=3,
+                         consumers=3, paced=True),
     "cluster": Profile(48, 8, 30, 2, 12, private=10, online=20, replicas=2, consumers=1),
     "scale": Profile(10000, 200, 2500, 3, 30, private=500, online=1000, replicas=3, consumers=3),
     "endurance": Profile(1000, 200, 2500, 120, 30, private=500, online=1000, replicas=3, consumers=2),
@@ -231,6 +236,7 @@ async def loopback(monitor):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
+        monitor.port = port
         config = uvicorn.Config(monitor, lifespan="off", access_log=False, log_level="error",
                                 ws="websockets-sansio", ws_per_message_deflate=False, interface="asgi3", timeout_graceful_shutdown=5,
                                 timeout_keep_alive=PRIMARY_IDLE_SECONDS)
@@ -262,11 +268,13 @@ def authenticated_users(people):
     return len({p.uid for p in people if p.headers.get("Authorization")})
 
 
-async def exercise(state, client, profile, monitor, people, readers=(), stats=None, ports=None):
+async def exercise(state, client, profile, monitor, people, readers=(), stats=None, ports=None, epoch=None):
     workload = Workload(client, state, readers)
     started = asyncio.Event()
     remote = remote_streams(ports, people, profile) if readers else nullcontext()
-    async with remote as driver, asyncio.TaskGroup() as group:
+    generator = (load_process(profile, people, [monitor.port, *ports], epoch)
+                 if profile.paced else nullcontext())
+    async with remote as driver, generator as arrivals, asyncio.TaskGroup() as group:
         tasks = []
         subscriptions = []
         if not readers:
@@ -291,15 +299,19 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
         peaks = []
         started.set()
         with monitor.observe(state.db.engine.sync_engine):
+            rates = group.create_task(arrivals(start, workload)) if arrivals else None
             for index in range(profile.rounds):
-                monitor.start_round(profile.active)
+                if not rates:
+                    monitor.start_round(profile.active)
                 async with asyncio.TaskGroup() as trades:
                     if readers:
                         passive = trades.create_task(passive_reads(
                             readers, people[profile.private:profile.online], profile.period_seconds))
-                    for i, person in enumerate(people[:profile.active]):
-                        trades.create_task(workload.trade(person, (i + index) % 2 == 0))
-                peaks.append(monitor.round_peak)
+                    if not rates:
+                        for i, person in enumerate(people[:profile.active]):
+                            trades.create_task(workload.trade(person, (i + index) % 2 == 0))
+                if not rates:
+                    peaks.append(monitor.round_peak)
                 if readers:
                     stats["passive_reads"] += passive.result()
                 deadline = start + (index + 1) * profile.period_seconds
@@ -307,7 +319,11 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                 # Windows event-loop timers can wake one clock tick early.
                 while (remaining := deadline - perf_counter()) > 0:
                     await asyncio.sleep(max(0.01, remaining))
-                if index == 0 or (index + 1) % 5 == 0:
+                if rates:
+                    if index == 0 or (index + 1) % 5 == 0:
+                        print(f"Window {index + 1}/{profile.rounds}, server placements "
+                              f"{len(monitor.placement_ms)}", file=sys.stderr, flush=True)
+                elif index == 0 or (index + 1) % 5 == 0:
                     load = f"{len(readers)} replicas" if readers else f"{sum(s.frames for s in subscriptions)} frames"
                     phases = {k: v["p95_ms"] for k, v in monitor.order_phases().items()}
                     print(f"Round {index + 1}/{profile.rounds}, {load}, "
@@ -316,6 +332,11 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                           f"place {distribution(workload.samples['place'])}, "
                           f"phase p95 ms {phases}",
                           file=sys.stderr, flush=True)
+            arrival_report = await rates if rates else None
+            if arrival_report is not None:
+                # Preserve aggregate diagnostics even if reconciliation later
+                # rejects the run (e.g. a timeout after the server committed).
+                print("Fixed-rate results", json.dumps(arrival_report), file=sys.stderr, flush=True)
         end = perf_counter()
         seconds, cpu_seconds = end - start, process_time() - cpu
         for task in tasks:
@@ -370,7 +391,7 @@ async def exercise(state, client, profile, monitor, people, readers=(), stats=No
                      verified_at_stop=initial, drain_ms=round((perf_counter() - end) * 1000),
                      reconciled=checks, failures=errors, seeded_unread=10000)
 
-    return dict(cluster=stats, mixed=mixed, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
+    return dict(cluster=stats, mixed=mixed, arrivals=arrival_report, duration_seconds=round(seconds, 3), active=active, process_cpu_seconds=round(cpu_seconds, 2),
                 late_rounds=late, process=dict(monitor.process(), half_bursts=monitor.half_bursts),
                 http=dict(workload.stats(seconds), peak_server_order_requests=monitor.peak_orders,
                           server_place=distribution(monitor.placement_ms), round_peaks=peaks,
@@ -607,13 +628,18 @@ def validate(profile, report):
     require(market["subscriptions"] == profile.streams and market["max_stall_ms"] < 15000
             and market["min_frames"] >= seconds // 3
             and market["min_updates"] >= seconds // 6, "insufficient sustained market updates")
-    require(http["peak_clients"] == profile.active and http["peak_server_order_requests"] == profile.active,
-            f"order concurrency missed: client={http['peak_clients']} server={http['peak_server_order_requests']}")
-    # A single peak must not hide incomplete or impossible measurements
-    # from the other rounds. Preserve the full series for cross-run diagnosis.
     peaks, server = http["round_peaks"], http["server_place"]
-    require(len(peaks) == profile.rounds and all(type(n) is int and 0 < n <= profile.active for n in peaks)
-            and max(peaks) == http["peak_server_order_requests"], "invalid server order peaks")
+    if profile.paced:
+        validate_arrival(profile, report["arrivals"])
+        for name in ("scheduled_to_complete", "launch_delay"):
+            _percentiles(report["arrivals"][name], name, phase=name == "launch_delay")
+        require(not peaks and 0 < http["peak_server_order_requests"] <= http["peak_clients"] <= profile.active,
+                "invalid fixed-rate concurrency")
+    else:
+        require(http["peak_clients"] == profile.active and http["peak_server_order_requests"] == profile.active,
+                f"order concurrency missed: client={http['peak_clients']} server={http['peak_server_order_requests']}")
+        require(len(peaks) == profile.rounds and all(type(n) is int and 0 < n <= profile.active for n in peaks)
+                and max(peaks) == http["peak_server_order_requests"], "invalid server order peaks")
     require(_has_count(server, count), "invalid server placement count")
     _percentiles(server, "server placement times")
     if profile.replicas:
@@ -635,7 +661,7 @@ def validate(profile, report):
     for name, stage in phases.items():
         _percentiles(stage, name, phase=True)
     validate_operations(http, report["sql"], expected)
-    # Performance targets are reported separately from the correctness gate.
+    # Validate historical budgets before the independent acceptance decision.
     # Reject genuine regressions against the pre-optimization 30-minute reference.
     if profile == PROFILES["soak"]:
         observed = http["latency"]["place"]
@@ -687,7 +713,7 @@ async def run(url, profile):
             if profile.replicas:
                 async with cluster(state, profile, epoch, consumers) as (readers, stats, ports):
                     slots = state.workspace_limits.placements.total_tokens
-                    report = await exercise(state, client, profile, monitor, people, readers, stats, ports)
+                    report = await exercise(state, client, profile, monitor, people, readers, stats, ports, epoch)
             else:
                 slots = state.workspace_limits.placements.total_tokens
                 report = await exercise(state, client, profile, monitor, people)
@@ -699,6 +725,27 @@ async def run(url, profile):
                                      placement_slots=slots,
                                      public_encoding="gzip", private_encoding="market-gzip" if profile.private else None)
         return report
+
+
+def acceptance(profile_name, payload):
+    """Called only after integrity, sampling and historical budget validation."""
+    profile = PROFILES[profile_name]
+    if profile.paced:
+        return dict(correctness=True, passed=True, failures=[], goal="fixed_rate",
+                    scheduled=payload["arrivals"]["scheduled"], completed=payload["arrivals"]["completed"])
+    peaks = payload["http"]["round_peaks"]
+    reached = sum(peak == profile.active for peak in peaks)
+    # Require full overlap in at least 95% of scheduled rounds, rounded up.
+    # A single peak cannot certify a long run. All three scale rounds count.
+    required = profile.rounds - profile.rounds // 20
+    reasons = [] if reached >= required else ["concurrency_coverage"]
+    goals = {"soak": "first_order_goal", "burst": "first_order_goal",
+             "scale": "scale_recovery", "endurance": "endurance_recovery"}
+    goal = goals.get(profile_name)
+    if goal and payload.get(goal, {}).get("achieved") is not True:
+        reasons.append(goal)
+    return dict(correctness=True, passed=not reasons, failures=reasons, goal=goal,
+                achieved_rounds=reached, required_rounds=required, total_rounds=profile.rounds)
 
 
 def publish(profile_name, revision, result, path):
@@ -718,19 +765,21 @@ def publish(profile_name, revision, result, path):
                 payload["latency_vs_83"] = latency_comparison(profile_name, http, REFERENCE_83)
                 payload["admission_vs_83"] = _compare(
                     ADMISSION_83[profile_name], http["phases"] | http["followup"], phase=True)
-                if profile_name == "scale":
-                    payload["scale_recovery"] = scale_review(http)
-                elif profile_name == "endurance":
-                    payload["endurance_recovery"] = endurance_review(http)
                 require(review["improved"]["replay_p95_ms"], f"replay regression: {review}")
+            if profile_name == "scale":
+                payload["scale_recovery"] = scale_review(result["http"])
+            elif profile_name == "endurance":
+                payload["endurance_recovery"] = endurance_review(result["http"])
+        gate = payload["acceptance"] = acceptance(profile_name, payload)
     except RuntimeError:
         if path:
             path.write_text(json.dumps(dict(payload, status="failed"), indent=2) + "\n", encoding="utf-8")
         raise
-    encoded = json.dumps(dict(payload, status="passed"), indent=2, sort_keys=True)
+    encoded = json.dumps(dict(payload, status="passed" if gate["passed"] else "held"), indent=2, sort_keys=True)
     if path:
         path.write_text(encoded + "\n", encoding="utf-8")
     print(encoded)
+    return gate
 
 
 def main():
@@ -751,12 +800,14 @@ def main():
 
     get_settings.cache_clear()
     pin_local_docker()
-    revision = checkout_revision() if args.profile in ("soak", "endurance") or os.environ.get("GITHUB_ACTIONS") else None
+    revision = checkout_revision() if args.profile in ("soak", "endurance", "sustained") or os.environ.get("GITHUB_ACTIONS") else None
     with isolated(VENUE) as (_, url):
         result = venue_loop.run_server(run(url, profile))
     if revision:
         require(checkout_revision() == revision, "checkout changed during run")
-    publish(args.profile, revision, result, args.report)
+    gate = publish(args.profile, revision, result, args.report)
+    if not gate["passed"]:
+        raise SystemExit("Capacity held: " + ", ".join(gate["failures"]))
 
 
 if __name__ == "__main__":

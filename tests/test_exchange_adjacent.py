@@ -62,3 +62,32 @@ def test_adjacent_preserves_historical_pin_and_rejects_arbitrary_refs(probe, tmp
     assert probe.ADJACENT_SCHEMA in migrate.REVISIONS and probe.ADJACENT_SCHEMA != migrate.BASE
     with pytest.raises(ValueError, match="pinned"):
         probe.unpack_previous(tmp_path, "HEAD")
+
+
+async def test_measured_failover_fences_inflight_and_accepts_new_order(exchange_database_url, probe):
+    import exchange_resilience
+
+    result = await exchange_resilience.burst_and_failover(exchange_database_url)
+    peak, failover = result["peak"], result["failover"]
+    assert peak["concurrency"] == failover["replay"]["concurrency"] == 48
+    assert peak["replays"] == 36 and failover["replay"]["replays"] == 48
+    assert peak["ledger_effects"] == 12 and failover["fresh_effects"] == 1
+    assert failover["first_write_ms"] >= failover["duration_ms"] > 0
+    assert failover["inflight_http"] == failover["previous_http"] == 503
+
+
+def test_adjacent_archived_schema_requires_one_head(probe, monkeypatch):
+    import exchange_resilience as releases
+
+    seen = []
+
+    def read(command, **kwargs):
+        seen.append(command)
+        return b'BASE = "venue_51"\nHEAD = "venue_83_appeals"\n'
+
+    monkeypatch.setattr(releases.subprocess, "check_output", read)
+    assert releases._previous_schema(probe.ADJACENT) == "venue_83_appeals"
+    assert seen == [["git", "show", probe.ADJACENT + ":src/fd_paper_trading/paper_exchange/venue_revisions.py"]]
+    monkeypatch.setattr(releases.subprocess, "check_output", lambda *a, **k: b'HEAD = "x"\nHEAD = "y"')
+    with pytest.raises(releases.CheckoutError, match="unknown_previous_schema"):
+        releases._previous_schema(probe.ADJACENT)

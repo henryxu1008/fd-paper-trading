@@ -19,6 +19,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from . import supervision, vault_runtime as vault
 from .work_store import LEADER as _LEADER
 from .deployment import verify_workspace
+from .writer_epoch import job_epoch
 
 log = logging.getLogger(__name__)
 
@@ -143,7 +144,15 @@ class Runtime:
                 # holding the election lock before starting any work.
                 verify_workspace(await conn.fetchval("SELECT workspace_id FROM exchange_venue WHERE id=1"))
                 lease = uuid4()
-                await supervision.elect(conn, lease, self.state.accounting_worker)
+                # Publishing the lease and fencing the old writer are one
+                # transaction. An outgoing commit either finishes first or
+                # sees a different epoch and rolls back all staged changes.
+                async with conn.transaction():
+                    await conn.execute("""
+                        INSERT INTO exchange_work.writer(singleton, lease) VALUES(TRUE, $1)
+                        ON CONFLICT(singleton) DO UPDATE SET lease=EXCLUDED.lease
+                    """, lease)
+                    await supervision.elect(conn, lease, self.state.accounting_worker)
                 if self.scheduler and self.state.public_quotes:
                     await self.state.exchange_tape.restore(self.app)
                 conn.add_termination_listener(self._lost)
@@ -287,7 +296,8 @@ class Runtime:
             with self.metrics.operation("job." + name) as span:
                 await self._claim()
                 self._leased.add(task)
-                count, failures = await self._invoke(name, now)
+                with job_epoch(self):
+                    count, failures = await self._invoke(name, now)
                 if failures:
                     span.set_attribute("result", "error")
         except asyncio.CancelledError:

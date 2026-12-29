@@ -28,7 +28,8 @@ async def test_observer_and_soak_never_credit_a_different_workspace(database, mo
     async with database.engine.connect() as conn:
         actual = str(await conn.scalar(text("SELECT workspace_id FROM exchange_venue")))
     monkeypatch.setenv(PIN, actual)
-    assert "database" not in (await observer.poll(database, SOURCE))["alerts"]
+    view = await observer.poll(database, SOURCE, include_leader=True)
+    assert "database" not in view["alerts"] and "worker" in view["alerts"] and view["workers"] == 0
     other = str(uuid4())
     monkeypatch.setenv(PIN, other)
     assert await observer.poll(database, SOURCE) == {"alerts": ["database"]}
@@ -67,7 +68,8 @@ async def test_restore_audit_and_status_require_identity_even_after_rollback(
     monkeypatch.delenv(PIN)
     assert (await backup.audit_restored(exchange_database_url, SOURCE))["wallets"] == 0
     assert await ops_cli.run(database, SOURCE, status) == 0
-    assert "database" not in (await observer.poll(database, SOURCE))["alerts"]
+    view = await observer.poll(database, SOURCE, include_leader=True)
+    assert "database" not in view["alerts"] and "worker" in view["alerts"] and view["workers"] == 0
 
 
 def test_offline_activation_checks_target_and_stage_before_swap(monkeypatch):

@@ -39,8 +39,8 @@ ALTER ROLE venue_observer PASSWORD :'observer_password';
 ALTER ROLE venue_observer SET default_transaction_read_only = on;
 GRANT USAGE ON SCHEMA exchange_work TO venue_worker, venue_observer;
 GRANT SELECT ON exchange_venue TO venue_worker, venue_observer;
-GRANT SELECT ON exchange_work.health, exchange_work.service_health TO venue_observer;
-GRANT SELECT, INSERT, UPDATE ON exchange_work.audit_totals TO venue_worker;
+GRANT SELECT ON exchange_work.health, exchange_work.service_health, exchange_work.worker_health TO venue_observer;
+GRANT SELECT, INSERT, UPDATE ON exchange_work.audit_totals, exchange_work.worker_instances TO venue_worker;
 GRANT SELECT ON exchange_schema_version, exchange_entries, exchange_wallets, exchange_trades,
     exchange_balances, exchange_holdings, exchange_copy_plans TO venue_worker;
 GRANT SELECT, INSERT, UPDATE ON exchange_reconciliations, exchange_statements, exchange_work.pulse TO venue_worker;

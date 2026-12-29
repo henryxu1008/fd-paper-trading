@@ -43,14 +43,18 @@ class Budget(Record):
     metrics: dict[str, Limit]
 
 
-class Peak(Record):
+class Burst(Record):
     concurrency: PositiveInt
     requests: PositiveInt
     errors: NonNegativeInt
-    ledger_effects: PositiveInt
+    replays: NonNegativeInt
     p50_ms: PositiveInt
     p95_ms: PositiveInt
     p99_ms: PositiveInt
+
+
+class Peak(Burst):
+    ledger_effects: PositiveInt
 
 
 class Failover(Record):
@@ -58,6 +62,11 @@ class Failover(Record):
     duration_ms: PositiveInt
     duplicates: NonNegativeInt
     previous_http: PositiveInt
+    inflight_http: PositiveInt
+    fresh_order_ms: PositiveInt
+    first_write_ms: PositiveInt
+    fresh_effects: PositiveInt
+    replay: Burst
     disposition: Literal["taken_over"]
     process_restart_ms: PositiveInt
 
@@ -106,6 +115,7 @@ class Drill(Record):
     restore: Restore
     rollback: Rollback
     adjacent: Adjacent
+    pre_appeals: Adjacent
     pre_workspace: Adjacent
     pre_matching: Adjacent
     pre_replicas: Adjacent
@@ -118,12 +128,14 @@ class Drill(Record):
         require(self.release == release and self.source == VENUE, "release_or_source_mismatch")
         require(0 <= now - self.at < MAX_AGE, "drill_time_invalid")
         peak, failover, restore = self.peak, self.failover, self.restore
-        require((peak.concurrency, peak.requests, peak.errors, peak.ledger_effects) == (48, 96, 0, 12)
-                and peak.p50_ms <= peak.p95_ms <= peak.p99_ms, "peak_ledger")
-        require((failover.nodes, failover.duplicates, failover.previous_http) == (2, 0, 503), "writer_failover")
-        # The drill deliberately leaves four wallet grants, twelve ledger
-        # effects and one unresolved external order after the checkpoint.
-        require(restore.missing_entries == peak.ledger_effects + 4
+        for stage, repeats in ((peak, 36), (failover.replay, 48)):
+            require((stage.concurrency, stage.requests, stage.errors, stage.replays) == (48, 48, 0, repeats)
+                    and stage.p50_ms <= stage.p95_ms <= stage.p99_ms, "peak_ledger")
+        require(peak.ledger_effects == 12 and failover.fresh_effects == 1, "fresh_order")
+        require((failover.nodes, failover.duplicates, failover.previous_http, failover.inflight_http) == (2, 0, 503, 503)
+                and failover.first_write_ms >= max(failover.duration_ms, failover.fresh_order_ms), "writer_failover")
+        # Four grants, twelve initial writes and one fresh write after takeover.
+        require(restore.missing_entries == peak.ledger_effects + failover.fresh_effects + 4
                 and restore.retained_entries == 3 + restore.missing_entries
                 and (restore.missing_orders, restore.unassigned_orders, restore.held_accounts,
                      restore.pending_orders) == (1, 0, 1, 3)
@@ -154,7 +166,8 @@ def evaluate(drill, trials, release, now):
     drill.verify(release, now)
     budget = Budget.model_validate(tomllib.loads(BUDGETS.read_text(encoding="utf-8")))
     require(len(trials) == SAMPLES and all(len(t) == len(CASES) for t in trials), "incomplete_samples")
-    values = dict(order_p95=drill.peak.p95_ms, lease_failover=drill.failover.duration_ms,
+    values = dict(order_p95=max(drill.peak.p95_ms, drill.failover.replay.p95_ms),
+                  lease_failover=drill.failover.first_write_ms,
                   process_restart=drill.failover.process_restart_ms, restore=drill.restore.rto_ms,
                   historical_round_trip=drill.rollback.total_ms)
     failures, fractions = [], {}

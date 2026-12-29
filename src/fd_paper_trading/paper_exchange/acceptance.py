@@ -36,7 +36,8 @@ CHECKS = {
     "soak": ("observed", ()),
     "peak": ("passed", ("concurrency", "required_concurrency", "requests", "errors", "duration_ms",
                         "required_rps", "p95_ms", "limit_ms")),
-    "failover": ("taken_over", ("nodes", "duplicates", "duration_ms", "limit_ms")),
+    "failover": ("taken_over", ("nodes", "duplicates", "duration_ms", "limit_ms",
+                                 "inflight_rejected", "fresh_effects", "unexpected_writes")),
     "restore": ("reconciled", ("rto_ms", "rto_limit_ms", "gap_seconds", "gap_limit_seconds",
                                 "missing_entries", "recovered_entries", "unresolved")),
     "rollback": ("rolled_back", ("duration_ms", "limit_ms", "errors")),
@@ -98,7 +99,8 @@ def _within_budget(key, m):
                 and m["notification_tests"] == m["delivered"] + m["suppressed"]
                 and not any(m[field] for field in ("duplicates", "unverified", "missed", "failures")))
     if key == "failover":
-        return m["nodes"] >= 2 and m["duplicates"] == 0
+        return (m["nodes"] >= 2 and m["duplicates"] == m["unexpected_writes"] == 0
+                and m["inflight_rejected"] >= 1 and m["fresh_effects"] == 1)
     if key == "restore":
         return (0 < m["rto_ms"] <= m["rto_limit_ms"]
                 and m["missing_entries"] == m["recovered_entries"]

@@ -114,6 +114,8 @@ services:
   worker:
     <<: *service
     environment:
+      FD_EXCHANGE_TARGET: "${FD_EXCHANGE_TARGET:-}"
+      FD_EXCHANGE_RELEASE: "${FD_EXCHANGE_RELEASE:-}"
       EXCHANGE_SERVICE: worker
       EXCHANGE_QUOTE_SOURCE: "${EXCHANGE_QUOTE_SOURCE:-synthetic}"
       FD_EXCHANGE_WORKSPACE_ID: "${FD_EXCHANGE_WORKSPACE_ID:-}"

@@ -37,6 +37,7 @@ final class VenueBrowser extends WebViewClient {
     private boolean online;
     private boolean initial = true;
     private boolean failed;
+    private int navigation;
 
     @SuppressLint("SetJavaScriptEnabled") // The first-party React terminal needs JavaScript.
     VenueBrowser(Context context, Venue venue, Owner owner) {
@@ -110,7 +111,7 @@ final class VenueBrowser extends WebViewClient {
 
     @Override public void onPageStarted(WebView sender, String url, Bitmap favicon) {
         online = false;
-        if (!(venue.origin + "/").equals(url)) initial = false;
+        if (++navigation > 1 || !(venue.origin + "/").equals(url)) initial = false;
         if (!destroyed && !venue.allows(url)) {
             sender.stopLoading();
             fail(false);
@@ -118,7 +119,24 @@ final class VenueBrowser extends WebViewClient {
     }
 
     @Override public void onPageCommitVisible(WebView sender, String url) {
+        if (destroyed || failed || sender != view) return;
+        boolean startup = StartupRetry.eligible(venue, initial, "GET", url, 0);
         initial = false;
+        if (!startup) {
+            loaded(url);
+            return;
+        }
+        // A controlled WebView may receive the Workbox fallback as a successful
+        // root navigation. Read one static marker, never the page's contents.
+        int page = navigation;
+        sender.evaluateJavascript("!!document.querySelector('meta[name=fd-paper-offline]')", offline -> {
+            if (destroyed || failed || navigation != page) return;
+            if ("true".equals(offline)) fail(true);
+            else loaded(url);
+        });
+    }
+
+    private void loaded(String url) {
         online = !destroyed && !failed && venue.allows(url);
         if (online) owner.loaded();
     }

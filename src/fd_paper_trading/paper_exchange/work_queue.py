@@ -256,5 +256,7 @@ async def drain(state, worker=None, *, limit=BATCH, seconds=None, defer_busy=Fal
         count += result.get("processed", 1)
         failures += int(result["failed"])
         last = result
-    await supervision.worker_pulse(state, worker, count, failures, last)
+    # Each lane retains separate receipt counters but shares its process identity
+    # with the idle guard. A four-lane process must never attest four builds.
+    await supervision.worker_pulse(state, state.exchange_accounting.worker_id, count, failures, last)
     return count, failures

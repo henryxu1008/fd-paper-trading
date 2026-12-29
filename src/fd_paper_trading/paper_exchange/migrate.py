@@ -22,6 +22,12 @@ HEALTHY_SCHEMA = """
     EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_venue')
             AND attname='workspace_id' AND atttypid='uuid'::regtype AND attnotnull AND NOT attisdropped)
     AND to_regclass('exchange_inbox_state') IS NOT NULL
+    AND to_regclass('exchange_work.writer') IS NOT NULL
+    AND to_regclass('exchange_work.worker_instances') IS NOT NULL
+    AND to_regclass('exchange_work.worker_health') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('exchange_work.pulse')
+                AND tgname='capture_worker' AND tgenabled IN ('O', 'A'))
+    AND to_regclass('exchange_closed_commands') IS NOT NULL
     AND to_regclass('ix_exchange_trader_archive') IS NOT NULL
     AND 8 = (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('exchange_social_appeals')
              AND attname IN ('id','item_id','hide_id','policy','status','reason','appealed_at','review_id')

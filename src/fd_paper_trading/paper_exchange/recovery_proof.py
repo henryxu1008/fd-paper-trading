@@ -27,6 +27,8 @@ class Inventory(Record):
     controls_digest: Digest
     sealed_controls_digest: Digest
     strategies_digest: Digest
+    days_digest: Digest
+    blocked_days: Count
 
 
 class Snapshot(Record):
@@ -68,19 +70,20 @@ class Observation(Record):
         counts = last.inventory
         measured = dict(started_at=first.started_ms // 1000, wallets=counts.wallets, entries=counts.entries,
                         orders=counts.orders, unresolved=max(row.unresolved for row in rows),
+                        blocked_days=max(row.inventory.blocked_days for row in rows),
                         failures=max(row.failures for row in rows))
         inventories = [row.inventory for row in rows]
         if self.operation == "restore":
             # The destination must actually have revoked grants and paused active
             # plans. Never normalize its raw state or a missed seal would pass.
             inventories[0] = first.inventory.model_copy(update={"controls_digest": first.inventory.sealed_controls_digest})
-        for name in ("ledger", "funds", "orders", "controls", "strategies"):
+        for name in ("ledger", "funds", "orders", "controls", "strategies", "days"):
             digests = {getattr(row, name + "_digest") for row in inventories}
             measured[name + "_changed"] = int(len(digests) > 1)
         if any(row.sealed_controls_digest != counts.sealed_controls_digest for row in inventories):
             measured["controls_changed"] = 1
         clean = (min(counts.wallets, counts.orders, counts.entries) > 0
-                 and not measured["failures"] and not measured["unresolved"]
+                 and not measured["failures"] and not measured["unresolved"] and not measured["blocked_days"]
                  and all(row == counts for row in inventories))
         if self.operation == "restore":
             if (len(rows) != 2 or first.release != last.release or first.revision != last.revision

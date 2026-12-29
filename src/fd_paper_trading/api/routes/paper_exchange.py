@@ -378,6 +378,27 @@ async def command_status(request: Request, request_id: UUID) -> dict:
         return command_receipts.status(owner.id, request_id, entry)
 
 
+class ResolveCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    owner: UUID
+
+
+@router.post("/commands/{request_id}/resolve", dependencies=[Depends(private)])
+async def resolve_command(request: Request, request_id: UUID, payload: ResolveCommand) -> dict:
+    """Explicitly retire a missing request, or return the winning immutable receipt."""
+    state = request.app.state
+    try:
+        async with asyncio.timeout(3), state.workspace_limits.trading(), state.db.session_factory() as db:
+            require_primary(state)
+            owner = await access.interactive(db, await resolve_user(request, db), request)
+            if payload.owner != owner.id:
+                raise APIError("forbidden", "Account changed", 403)
+            access.check_order_quota(state, owner.id)
+            return await command_receipts.resolve(db, owner.id, request_id)
+    except TimeoutError as exc:
+        raise APIError("command_pending", "Original command still pending. Check again.", 409) from exc
+
+
 @trading.get("/portfolio", response_model=dict)
 async def wallet(request: Request) -> Response:
     async with trading_session(request, "portfolio") as (exchange, user, locked):

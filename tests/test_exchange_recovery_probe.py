@@ -16,7 +16,7 @@ def attach_proofs(site, at):
     metadata = {k: site[k] for k in ("version", "target", "source", "release", "workspace_id")}
     summary = dict(wallets=2, entries=12, orders=5, ledger_digest="1" * 64, funds_digest="2" * 64,
                    orders_digest="3" * 64, controls_digest="a" * 64, sealed_controls_digest="a" * 64,
-                   strategies_digest="b" * 64)
+                   strategies_digest="b" * 64, days_digest="c" * 64, blocked_days=0)
     end = at * 1000
 
     def snapshot(offset, *, old=False, other=False):
@@ -76,10 +76,10 @@ def test_wrong_site_stale_and_incomplete_observations_cannot_pass(site, key, fie
 
 @pytest.mark.parametrize("key", ["restore", "rollback"])
 @pytest.mark.parametrize("field", ["ledger_digest", "orders_digest", "funds_digest", "controls_digest",
-                                   "strategies_digest", "sealed_controls_digest"])
+                                   "strategies_digest", "sealed_controls_digest", "days_digest"])
 def test_unmodified_counts_are_not_enough(site, key, field):
     item = site["checks"][key]
-    item["observation"]["snapshots"][1]["inventory"][field] = "c" * 64
+    item["observation"]["snapshots"][1]["inventory"][field] = "9" * 64
     ok, measured, _ = recovery_proof.check_proof(item, site, key)
     assert not ok and "missing_entries" not in measured
     assert measured[field.removeprefix("sealed_").replace("_digest", "_changed")] == 1
@@ -305,3 +305,47 @@ def test_compare_cli_is_offline_exclusive_and_never_logs_private_evidence(site, 
     path.write_text('{"version":"7.5","version":"7.5"}', encoding="utf-8")
     args[2] = str(tmp_path / "missing.json")
     assert recovery_probe.main(args) == 2 and not (tmp_path / "missing.json").exists()
+
+
+@pytest.mark.parametrize("key", ["restore", "rollback"])
+def test_identical_blocked_days_prevent_release_and_old_inventory_requires_recapture(site, key):
+    item = site["checks"][key]
+    for row in item["observation"]["snapshots"]:
+        row["inventory"]["blocked_days"] = 1
+    ok, metrics, _ = recovery_proof.check_proof(item, site, key)
+    assert not ok and metrics["blocked_days"] == 1 and metrics["unresolved"] == metrics["days_changed"] == 0
+    del row["inventory"]["days_digest"]
+    assert recovery_proof.check_proof(item, site, key) is None
+
+
+async def test_day_gate_and_command_withdrawal_drift_are_visible_in_frozen_snapshot(
+    venue, exchange_database_url, monkeypatch, tmp_path,
+):
+    from fd_paper_trading.paper_exchange.command_receipts import ClosedCommand
+    from fd_paper_trading.paper_exchange.venue_models import VenueDay
+
+    db = await _pin(venue, exchange_database_url, monkeypatch)
+    original = (await recovery_probe.snapshot()).inventory
+    async with db.session_factory.begin() as session:
+        owner = await session.scalar(text("SELECT user_id FROM exchange_wallets"))
+        session.add(VenueDay(owner=owner, binding="synthetic", day=10, opened_at=100, through=120,
+                             opening={}, closing={}, lines=[], points=[], gaps=[{"asset": "BTC"}],
+                             count=0, blocked=True, issues=["gap"]))
+    blocked = (await recovery_probe.snapshot()).inventory
+    assert blocked.days_digest != original.days_digest and blocked.blocked_days == 1
+    assert await asyncio.to_thread(recovery_probe.main, ["snapshot", "--report", str(tmp_path / "blocked")]) == 2
+    async with db.session_factory.begin() as session:
+        day = await session.get(VenueDay, (owner, "synthetic", 10))
+        day.issues = ["another_gap"]
+    changed = (await recovery_probe.snapshot()).inventory
+    assert changed.days_digest != blocked.days_digest and changed.blocked_days == 1
+    async with db.session_factory.begin() as session:
+        day = await session.get(VenueDay, (owner, "synthetic", 10))
+        day.blocked, day.issues, day.gaps = False, [], []
+    released = (await recovery_probe.snapshot()).inventory
+    assert released.days_digest != changed.days_digest and released.blocked_days == 0
+    async with db.session_factory.begin() as session:
+        session.add(ClosedCommand(user_id=owner, request_id=uuid4()))
+    withdrawn = (await recovery_probe.snapshot()).inventory
+    assert withdrawn.controls_digest != released.controls_digest
+    assert withdrawn.sealed_controls_digest != released.sealed_controls_digest

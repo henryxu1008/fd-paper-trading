@@ -83,6 +83,8 @@ async def test_inbox_projection_bulk_reads_quiet_changes_and_cold_rollback(venue
         """), {"uid": uid, "ts": NOW})
     original = (await feed.account(uid, NOW))["inbox"]
     assert original["unread"] == 10000 and original["arrival"]
+    assert original["generation"] > 0
+    assert (await wallet(v))["inbox"]["generation"] == original["generation"]
     statements = []
 
     def trace(conn, cursor, statement, *args):
@@ -108,9 +110,14 @@ async def test_inbox_projection_bulk_reads_quiet_changes_and_cold_rollback(venue
         assert await db.scalar(text("SELECT unread FROM exchange_inbox_state")) == 0
         await db.rollback()
     last = original["latest_id"]
+    generation = original["generation"]
     for i, params in enumerate(({"id": last}, {"through": last})):
-        (await v.client.post(BASE + "/messages/read", json=params, headers=v.auth)).raise_for_status()
+        marked = await v.client.post(BASE + "/messages/read", json=params, headers=v.auth)
+        marked.raise_for_status()
         result = (await feed.account(uid, NOW + 121 + i))["inbox"]
+        assert result["generation"] == marked.json()["generation"] > generation
+        generation = result["generation"]
+        assert (await wallet(v))["inbox"]["generation"] == generation
         assert result["unread"] == (9999 if not i else 0)
         assert result["latest_id"] == last
 

@@ -71,7 +71,7 @@ async def test_soak_reads_only_the_current_venue_in_read_only_snapshots(
 
 def test_sampling_distinguishes_failed_work_leadership_and_lost_counter_history():
     series = soak.Samples("practice-a", "a" * 40)
-    view = dict(leader=130001, depth=7, oldest=3, processed=980, failed=25, alerts=[],
+    view = dict(workers=1, unverified_workers=0, leader=130001, depth=7, oldest=3, processed=980, failed=25, alerts=[],
                 target="practice-a", release="a" * 40, due=20, unqueued=13, overdue=15)
     series.record(view, 0, 100)
     series.record(dict(view, depth=4, processed=989, failed=26), 5.1, 105.1)
@@ -82,7 +82,7 @@ def test_sampling_distinguishes_failed_work_leadership_and_lost_counter_history(
     assert series.summary == dict(duration_seconds=28, samples=6, max_gap_seconds=7, errors=4,
                                   processed_checks=18, failed_checks=1, leader_changes=1,
                                   peak_depth=7, oldest_seconds=3, peak_due=20, peak_unqueued=13,
-                                  max_overdue_seconds=15, verified_samples=5, identity_changes=0)
+                                  max_overdue_seconds=15, verified_samples=5, identity_changes=0, min_workers=1, max_workers=1)
     assert series.counts["database"] == series.counts["recovery"] == series.counts["queue"] == 1
     assert series.counts["check_failed"] == series.counts["counter_reset"] == 1
     assert series.changes[-1] == dict(elapsed_seconds=28, alerts=())
@@ -94,7 +94,7 @@ def test_sampling_distinguishes_failed_work_leadership_and_lost_counter_history(
 
 def test_soak_checks_every_identity_including_same_leader_build_switch():
     series = soak.Samples("practice-a", "a" * 40)
-    view = dict(leader=1, target="practice-a", release="a" * 40, depth=0, oldest=0, processed=1,
+    view = dict(workers=1, unverified_workers=0, leader=1, target="practice-a", release="a" * 40, depth=0, oldest=0, processed=1,
                 failed=0, alerts=[], due=0, unqueued=0, overdue=0)
     series.record(view, 0, 100)
     series.record(dict(view, target="private-b"), 5, 105)
@@ -158,3 +158,51 @@ def test_soak_requires_a_bound_target_and_valid_sampling_options(monkeypatch, tm
     with pytest.raises(SystemExit, match="2"):
         ops_cli.main(["observe", "--report", str(path)])
     assert not path.exists()
+
+
+async def test_interleaved_builds_legacy_worker_expiry_and_return(venue, monkeypatch):
+    from uuid import uuid4
+
+    from fd_paper_trading.paper_exchange import supervision
+
+    bind(monkeypatch)
+    state = venue.app.state
+    runtime = state.exchange_runtime
+    state.accounting_worker = True
+    await runtime.wait_for_leadership()
+    old, current = uuid4(), uuid4()
+
+    async def report():
+        async with state.db.session_factory() as db:
+            return await supervision.summary(db, include_leader=True)
+
+    try:
+        monkeypatch.setenv("FD_EXCHANGE_RELEASE", "b" * 40)
+        await supervision.worker_pulse(state, old, 0, 0, None)
+        bind(monkeypatch)
+        await supervision.worker_pulse(state, current, 0, 0, None)
+        mixed = await report()
+        assert mixed["workers"] == 2 and mixed["unverified_workers"] == 1 and "worker" in mixed["alerts"]
+        series = soak.Samples("practice-a", "a" * 40)
+        series.record(mixed, 0, 100)
+        assert series.summary["verified_samples"] == 0 and series.counts["identity_mismatch"] == 1
+        async with state.db.session_factory.begin() as db:
+            await db.execute(text("UPDATE exchange_work.worker_instances SET seen=now()-interval '32 seconds' "
+                                  "WHERE instance=:worker"), {"worker": old})
+        live = await report()
+        assert live["workers"] == 1 and live["unverified_workers"] == 0 and "worker" not in live["alerts"]
+        series.record(live, 5, 105)
+        assert series.summary["min_workers"] == 1 and series.summary["max_workers"] == 2
+        # This is the pre-upgrade heartbeat. It carries no build at all.
+        async with state.db.session_factory.begin() as db:
+            await db.execute(text("""
+                INSERT INTO exchange_work.pulse(service,lease,seen,healthy,external)
+                VALUES ('worker',:worker,clock_timestamp(),true,true)
+                ON CONFLICT (service) DO UPDATE SET lease=EXCLUDED.lease, seen=EXCLUDED.seen
+            """), {"worker": old})
+        await supervision.worker_pulse(state, current, 0, 0, None)
+        returned = await report()
+        assert returned["workers"] == 2 and returned["unverified_workers"] == 1
+        assert str(old) not in str(returned) and str(current) not in str(returned)
+    finally:
+        await runtime.stop()

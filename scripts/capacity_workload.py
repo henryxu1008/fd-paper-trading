@@ -92,6 +92,10 @@ async def warmup(client, people):
     await asyncio.gather(*(warm(p) for p in people))
 
 
+class Rejected(RuntimeError):
+    """A non-success HTTP response, distinct from timeouts and invalid receipts."""
+
+
 class Workload:
     def __init__(self, client, state, readers=()):
         self.readers = readers
@@ -116,7 +120,7 @@ class Workload:
                 if response.status != 200:
                     code = data.get("error", {}).get("code", "unknown")
                     elapsed = (perf_counter() - start) * 1000
-                    raise RuntimeError(f"{name} HTTP {response.status} ({code}) after {elapsed:.0f} ms")
+                    raise Rejected(f"{name} HTTP {response.status} ({code}) after {elapsed:.0f} ms")
                 self.samples[name].append((perf_counter() - start) * 1000)
                 return data
         finally:

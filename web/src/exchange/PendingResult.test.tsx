@@ -6,6 +6,7 @@ import { useAuth } from "../store/auth";
 import { latestAccount, ExchangeProvider, useExchange } from "./data";
 import { quotes, wallet } from "./fixtures.testdata";
 import { exclusive, reserve, release } from "./pendingCommand";
+import { CommandLookup } from "./CommandLookup";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../api/client", () => ({ api }));
@@ -14,6 +15,7 @@ const original = { owner, request_id: crypto.randomUUID(), kind: "place" as cons
 const verified = { event: "BUY", replayed: true, id: crypto.randomUUID() };
 const key = "fd-exchange-pending-v2:" + owner;
 const path = "/exchange/commands/" + original.request_id;
+const withdrawn = { owner_id: owner, request_id: original.request_id, result: null, closed: true };
 let client: QueryClient;
 let lookup: ReturnType<typeof vi.fn>;
 function Example() {
@@ -41,7 +43,7 @@ afterEach(() => {
   useAuth.getState().logout();
 });
 
-it("redacts legacy bodies, retains an inconclusive lookup and rechecks on explicit release", async () => {
+it("redacts legacy bodies and only unlocks after a durable withdrawal", async () => {
   const old = "fd-exchange-pending-v1" + owner;
   sessionStorage.setItem(old, JSON.stringify({ ...original, kind: undefined, action: { action: "place", order: { quantity: "1" } } }));
   page();
@@ -51,9 +53,58 @@ it("redacts legacy bodies, retains an inconclusive lookup and rechecks on explic
   expect(lookup).toHaveBeenCalledWith(path);
   expect(screen.getByText("cancel")).toBeDisabled();
   expect(screen.getByText(/请勿重复操作/)).toBeVisible();
+  api.post.mockResolvedValueOnce({ data: withdrawn });
   fireEvent.click(screen.getByText("确认解除"));
   await waitFor(() => expect(screen.getByText("cancel")).toBeEnabled());
-  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(path + "/resolve", { owner }, { timeout: 9000 });
+  expect(localStorage.getItem(key)).toBeNull();
+});
+
+it.each(["timeout", "busy", "missing", "owner", "request", "truncated", "unverified"])(
+  "keeps the selector across a %s resolution until the original commit is found", async failure => {
+    reserve(original);
+    page();
+    // In-flight transactions may be invisible across arbitrarily many GETs.
+    for (let i = 1; i < 4; i++) {
+      await waitFor(() => expect(screen.getByText("核对原请求")).toBeEnabled());
+      fireEvent.click(screen.getByText("核对原请求"));
+      await waitFor(() => expect(lookup).toHaveBeenCalledTimes(i + 1));
+    }
+    const invalid = failure === "owner" ? { owner_id: "other" } :
+      failure === "request" ? { request_id: crypto.randomUUID() } :
+      failure === "truncated" ? { result: undefined } :
+      failure === "unverified" ? { result: { ...verified, replayed: false } } : { closed: undefined };
+    if (failure === "timeout" || failure === "busy")
+      api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: failure === "busy" ? 409 : 408 } });
+    else api.post.mockResolvedValueOnce({ data: { ...withdrawn, ...invalid } });
+    fireEvent.click(await screen.findByText("已核对流水"));
+    fireEvent.click(screen.getByText("确认解除"));
+    await screen.findByText(/仍待核对/);
+    expect(screen.getByText("cancel")).toBeDisabled();
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(original);
+    api.post.mockResolvedValueOnce({ data: { ...withdrawn, result: verified } });
+    fireEvent.click(screen.getByText("已核对流水"));
+    fireEvent.click(screen.getByText("确认解除"));
+    await screen.findByText("已核实原记录");
+    expect(api.post.mock.calls.map(([url]) => url)).toEqual([path + "/resolve", path + "/resolve"]);
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+it("verifies a pasted request from a second device without a POST or a local selector", async () => {
+  render(<QueryClientProvider client={client}><MemoryRouter><CommandLookup owner={owner} /></MemoryRouter></QueryClientProvider>);
+  fireEvent.click(screen.getByText("跨设备核对"));
+  const id = screen.getByLabelText("原请求编号");
+  fireEvent.change(id, { target: { value: original.request_id.toUpperCase() } });
+  fireEvent.click(screen.getByText("核对原请求"));
+  await screen.findByText(/请勿重复操作/);
+  expect(lookup).toHaveBeenCalledWith(path);
+  lookup.mockResolvedValueOnce({ ...withdrawn, result: verified });
+  fireEvent.click(screen.getByText("核对原请求"));
+  await screen.findByText(verified.id);
+  fireEvent.change(id, { target: { value: crypto.randomUUID() } });
+  expect(screen.queryByText(verified.id)).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
   expect(localStorage.getItem(key)).toBeNull();
 });
@@ -156,23 +207,40 @@ it("merges ledger and inbox revisions independently without crossing accounts", 
   expect(latestAccount(earlier, other)).toEqual(other);
 });
 
-it("does not clear a selector from a final negative lookup interrupted by a page suspension", async () => {
+it("merges message generation, independent preferences and new balances across equal-clock responses", () => {
+  const prefs = { revision: 4, categories: [], quiet_start: null, quiet_end: null };
+  const read = { ...wallet, sequence: 10, time: 100,
+    inbox: { generation: 8, unread: 0, latest_id: 4, alerts: 0, preferences: prefs, arrival: null } };
+  const stale = { ...read, inbox: { ...read.inbox, generation: 7, unread: 3, arrival: { id: 4, kind: "BUY" as const } } };
+  expect(latestAccount(read, stale)).toEqual(read);
+  expect(latestAccount(stale, read)).toEqual(read);
+  const updated = { ...stale, sequence: 11, available: "3",
+    inbox: { ...stale.inbox, preferences: { ...prefs, revision: 5 } } };
+  for (const merged of [latestAccount(read, updated), latestAccount(updated, read)]) {
+    expect(merged.available).toEqual("3");
+    expect(merged.inbox).toEqual({ ...read.inbox, preferences: updated.inbox.preferences });
+  }
+  const newFill = { ...updated, inbox: { ...updated.inbox, generation: 9, unread: 1, latest_id: 5 } };
+  expect(latestAccount(read, newFill)).toEqual(newFill);
+});
+
+it("does not clear a selector from a resolution interrupted by a page suspension", async () => {
   reserve(original);
   page();
   fireEvent.click(await screen.findByText("已核对流水"));
   let respond!: (record: unknown) => void;
-  lookup.mockImplementationOnce(() => new Promise(resolve => { respond = resolve; }));
+  api.post.mockImplementationOnce(() => new Promise(resolve => { respond = resolve; }));
   fireEvent.click(screen.getByText("确认解除"));
-  await waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   fireEvent(window, new Event("pagehide"));
-  respond({ owner_id: owner, request_id: original.request_id, result: null });
+  respond({ data: withdrawn });
   await waitFor(() => expect(client.isFetching()).toBe(0));
   expect(JSON.parse(localStorage.getItem(key)!)).toEqual(original);
   lookup.mockResolvedValue({ owner_id: owner, request_id: original.request_id, result: verified });
   fireEvent(window, Object.assign(new Event("pageshow"), { persisted: true }));
   await screen.findByText("已核实原记录");
   expect(localStorage.getItem(key)).toBeNull();
-  expect(api.post).not.toHaveBeenCalled();
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
 
 it("invalidates a manual release confirmation across a reconnect even with a frozen clock", async () => {

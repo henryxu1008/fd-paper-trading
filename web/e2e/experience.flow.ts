@@ -63,7 +63,10 @@ test("guide, limit, replace, cancel and follow the linked orders", async ({ page
   }
   await capture("editor");
   await dialog.getByRole("button", { name: "预览改单" }).click();
-  await expect(dialog).toContainText("44 USDT");
+  await expect(dialog.getByRole("heading", { name: "核对改单" })).toBeFocused();
+  for (const value of ["44", "20.02", "0.044", "44.044", "24.024"]) {
+    await expect(dialog.getByText(value + " USDT", { exact: true })).toBeVisible();
+  }
   await fits();
   await capture("preview");
   expect(posts).toEqual([path]);

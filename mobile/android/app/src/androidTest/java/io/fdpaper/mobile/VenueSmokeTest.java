@@ -91,6 +91,35 @@ public class VenueSmokeTest {
         }
     }
 
+    @Test public void offlineFallbackWithHttpSuccessStillRetriesOnlyTheStartupGet() throws Exception {
+        AtomicInteger roots = new AtomicInteger();
+        AtomicInteger writes = new AtomicInteger();
+        try (MockWebServer server = new MockWebServer()) {
+            server.start(InetAddress.getByName("127.0.0.1"), Venue.SYNTHETIC.port);
+            server.setDispatcher(new okhttp3.mockwebserver.Dispatcher() {
+                @Override public MockResponse dispatch(okhttp3.mockwebserver.RecordedRequest request) {
+                    if (!"GET".equals(request.getMethod())) writes.incrementAndGet();
+                    if (!"/".equals(request.getPath())) return new MockResponse().setResponseCode(404);
+                    // A controlling service worker can supply an offline navigation
+                    // document with status 200 and without a WebView network error.
+                    return new MockResponse().setHeader("Content-Type", "text/html")
+                            .setBody(roots.incrementAndGet() == 1
+                                    ? "<meta name='fd-paper-offline' content='1'><title>Offline</title><p>Retry</p>"
+                                    : "<title>Ready</title><p>Connected</p>");
+                }
+            });
+            try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(VenueActivity.class)) {
+                await(scenario, activity -> activity.findViewById(R.id.retry).isShown());
+                scenario.onActivity(activity -> assertTrue(((TextView) activity.findViewById(R.id.help))
+                        .getText().toString().contains(context.getString(R.string.reconnecting, 4))));
+                await(scenario, activity -> page(activity) != null && "Ready".equals(page(activity).getTitle())
+                        && !activity.findViewById(R.id.connecting).isShown());
+                assertEquals(2, roots.get());
+                assertEquals(0, writes.get());
+            }
+        }
+    }
+
     @Test public void retriesOnlyTheRootAndRequiresConsentBeforeSendingGenericAlerts() throws Exception {
         NotificationManager notifications = context.getSystemService(NotificationManager.class);
         try (MockWebServer server = new MockWebServer()) {

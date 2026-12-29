@@ -12,7 +12,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from exchange_resilience import (
-    ADJACENT, ADJACENT_SCHEMA, PRE_FEED_SCHEMA, TICK, VENUE, application, elapsed, login, run_probe, unpack_previous,
+    ADJACENT, ADJACENT_SCHEMA, HISTORICAL_SCHEMA, TICK, VENUE, application, elapsed, login, run_probe, unpack_previous,
 )
 
 # (phase, number of ledger entries, outstanding orders). A prior-version
@@ -142,7 +142,7 @@ async def _worker(phase, url, key, account, requests, schema, entries, pending):
             (await client.post("/api/v1/auth/register", json=account)).raise_for_status()
         client.headers.update(await login(client, account))
         await _orders(client, phase, requests)
-        if not prior or (phase == "rollback" and schema in (PRE_FEED_SCHEMA, ADJACENT_SCHEMA)):
+        if not prior or (phase == "rollback" and schema != HISTORICAL_SCHEMA):
             await _check_mobile(client, phase, requests)
         params = dict(symbol="BTCUSDT", timeframe="1d", start="2025-01-02", end="2025-01-02",
                       cached_only=phase != "seed")

@@ -4,10 +4,11 @@ Build values from the domain's staged rows, without reimplementing fills,
 fees, ledger facts or notification rules. Complex postings retain the
 ordinary unit of work.
 """
-from sqlalchemy import bindparam, inspect, select, true
+from sqlalchemy import bindparam, inspect, select, text, true
 from sqlalchemy.orm.attributes import set_committed_value
 
 from .models import Entry, Holding, Message, Trade, Wallet
+from .writer_epoch import LOCK_SQL, WriterSession, unavailable
 
 
 def _fields(table, prefix, *, omit=()):
@@ -24,7 +25,7 @@ _inventory = _fields(_holding, "h_", omit={"user_id", "symbol"})
 _liquidity = bindparam("w_liquidity", type_=_wallet.c.liquidity.type)
 
 
-def _statement(*, cancel=False, fill=False, first=False):
+def _statement(*, cancel=False, fill=False, first=False, fenced=False):
     if cancel:
         change = (_trade.update().where(_trade.c.user_id == _receipt["user_id"],
                                         _trade.c.id == _created["id"], _trade.c.status == "PENDING")
@@ -53,6 +54,10 @@ def _statement(*, cancel=False, fill=False, first=False):
         changed = changed.join(position.returning(_holding.c.user_id).cte("posted_position"), true())
     # A missing RETURNING row anywhere blocks the receipt and aborts the transaction.
     values = select(*_receipt.values(), posted.c.id).select_from(changed)
+    if fenced:
+        # A stale epoch suppresses RETURNING. The caller must roll back the
+        # whole transaction including the data-changing CTEs in that case.
+        values = values.where(text(f"EXISTS ({LOCK_SQL})"))
     stmt = _entry.insert().from_select([*_receipt, "trade_id"], values).returning(_entry.c.sequence)
     if fill:
         stmt = stmt.add_cte(_message.insert().values(_event).cte("notification"))
@@ -63,6 +68,12 @@ _HOLD = _statement()
 _FILL = _statement(fill=True)
 _OPEN = _statement(fill=True, first=True)
 _CANCEL = _statement(cancel=True)
+_FENCED = {
+    _HOLD: _statement(fenced=True),
+    _FILL: _statement(fill=True, fenced=True),
+    _OPEN: _statement(fill=True, first=True, fenced=True),
+    _CANCEL: _statement(cancel=True, fenced=True),
+}
 
 
 def _values(row, fields):
@@ -128,9 +139,18 @@ async def post_single_spot(session, wallet: Wallet, entry: Entry, holding: Holdi
         params.update(_values(holding, _inventory))
         params.update(_values(notification, _event))
         params[_liquidity.key] = wallet.liquidity
+    writer = session.sync_session
+    fenced = isinstance(writer, WriterSession) and writer.guarded
+    if fenced:
+        params["writer_lease"] = writer.check_writer()
+        statement = _FENCED[statement]
     with session.no_autoflush:
         if await session.scalar(statement, params) != entry.sequence:
+            if fenced:
+                raise unavailable()
             raise RuntimeError("Spot posting did not record the expected receipt")
+    if fenced:
+        writer.locked_transaction = writer.get_transaction()
     if (stage := session.info["stage_spot_owner"]) is not None:
         stage(session.sync_session, wallet.user_id)
     if all(

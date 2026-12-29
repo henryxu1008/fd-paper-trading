@@ -4,6 +4,7 @@ import { IconAdjustmentsHorizontal, IconArrowRight, IconChevronDown, IconRestore
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { CsvButton } from "./CsvButton";
+import { CommandLookup } from "./CommandLookup";
 import { useExchange } from "./data";
 import { OrderViews } from "./OrderViews";
 import { orderText } from "./locales/orderCenter";
@@ -110,6 +111,7 @@ export function TradeReport({ report, wallet, children }: {
       </div>
     </header>
     {orders && <OrderViews local symbol={common.get("symbol") ?? undefined} />}
+    {orders && <CommandLookup key={wallet.user.id} owner={wallet.user.id} />}
     {compact && <button type="button" className="outline report-expand" aria-expanded={expanded} aria-controls="report-controls"
       onClick={() => setExpanded(open => !open)}>
       <IconAdjustmentsHorizontal size={16} />{orderText(t)("filters")}

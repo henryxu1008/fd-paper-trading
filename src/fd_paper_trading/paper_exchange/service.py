@@ -2,7 +2,7 @@
 
 import heapq
 from collections.abc import Callable
-from contextlib import AbstractContextManager, aclosing, nullcontext
+from contextlib import AbstractContextManager, aclosing, asynccontextmanager, nullcontext
 from decimal import Decimal
 from enum import IntEnum
 from itertools import count
@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..errors import APIError
 from ..persistence.models import User
 from . import advanced, assets, command_receipts, command_state, inbox, order_book, risk
-from .copying import Copier
+from .copying import Copier, Opening
 from .cross_replay import CrossReplay
 from .catalogue import GRANT, LEVERAGES, PAIRS, Pair
 from .events import PROTECTION, check, synthetic_event
@@ -48,6 +48,13 @@ class ReplayEvent(NamedTuple):
     trade: Trade
     frame: Frame
     reason: str
+
+
+class CommandDecision(NamedTuple):
+    at: int
+    target: Trade | None
+    placement: dict
+    opening: Opening | None
 
 
 def resolve_pair(symbol: str) -> Pair:
@@ -85,6 +92,24 @@ def _protection(trade: Trade, intent: dict, mark: Decimal) -> dict:
 
 def _next_funding(ts: int) -> int:
     return (ts // FUNDING_INTERVAL + 1) * FUNDING_INTERVAL
+
+
+def _require_pending(trade: Trade) -> None:
+    if trade.status != "PENDING":
+        raise APIError("not_pending", "This order is no longer pending", 409)
+
+
+@asynccontextmanager
+async def _after_settlement(session: AsyncSession):
+    """Keep replayed ledger effects if a subsequent command fails partway through."""
+    try:
+        async with session.begin_nested():
+            yield
+    except APIError:
+        # The savepoint has already rolled back the command, including any
+        # flushed cancellation leg. Only the outer replay can now commit.
+        await session.commit()
+        raise
 
 
 class Exchange:
@@ -214,8 +239,7 @@ class Exchange:
                           reserved=number(trade.collateral), **arrival(frame, trade.side))
 
     async def _cancel(self, wallet, trade, now, reason=None):
-        if trade.status != "PENDING":
-            raise APIError("not_pending", "This order is no longer pending", 409)
+        _require_pending(trade)
         if trade.side == "SELL":
             holding = await self._holding(trade.symbol)
             holding.locked -= trade.quantity
@@ -624,18 +648,23 @@ class Exchange:
                 schedule(child)
             self.children.clear()
 
-    async def _manage(self, wallet, intent, now):
+    async def _management_target(self, intent) -> Trade:
         target = UUID(intent["id"])
         trade = next((t for t in self.trades if t.id == target), None)
         if trade is None:
             trade = await self.session.scalar(select(Trade).where(Trade.id == target, Trade.user_id == self.user_id))
         if trade is None:
             raise APIError("not_found", "Order not found", 404)
+        if intent["action"] == "cancel":
+            _require_pending(trade)
+        elif trade.product != "futures" or trade.status != "ACTIVE":
+            raise APIError("not_active", "No active perpetual position", 409)
+        return trade
+
+    async def _manage(self, wallet, trade, intent, now):
         action = intent["action"]
         if action == "cancel":
             return await self._cancel(wallet, trade, now)
-        if trade.product != "futures" or trade.status != "ACTIVE":
-            raise APIError("not_active", "No active perpetual position", 409)
         frame = self.frame(trade.symbol, now).require(now)
         if action == "close":
             size = Decimal(intent["quantity"]) if intent.get("quantity") else trade.quantity
@@ -659,11 +688,21 @@ class Exchange:
             return self._book(wallet, trade, "PROTECT", ZERO, now, price=number(frame.mark))
         raise APIError("invalid_action", "Unknown command")
 
-    async def _dispatch(self, wallet, intent, now) -> Entry:
-        if intent["action"] == "place":
+    async def _dispatch(self, wallet, intent, decision: CommandDecision) -> Entry:
+        now, target = decision.at, decision.target
+        if intent["action"] == "replace":
+            # Only a successful replacement may reuse the old reservation.
+            cancelled = await self._cancel(wallet, target, now, reason="replaced")
+            entry = await self._place(wallet, decision.placement, now)
+            replacement_id = entry.detail.get("parent_id") or str(entry.trade_id)
+            cancelled.detail = {**cancelled.detail, "replaced_by_order_id": replacement_id}
+            entry.detail = {**entry.detail, "replaces_order_id": str(target.id)}
+        elif target is not None:
+            entry = await self._manage(wallet, target, intent, now)
+        elif decision.opening is not None:
+            entry = await Copier(self, wallet, now).start(intent, decision.opening)
+        elif intent["action"] == "place":
             entry = await self._place(wallet, intent, now)
-        elif intent["action"] in ("copy_start", "strategy_start", "trader_copy", "bot_start"):
-            entry = await Copier(self, wallet, now).start(intent)
         elif intent["action"] == "copy_control":
             entry = await Copier(self, wallet, now).control(intent)
         elif intent["action"] == "strategy_portfolio":
@@ -675,66 +714,106 @@ class Exchange:
         elif intent["action"] == "asset":
             entry = await assets.move(self, wallet, intent, now)
         else:
-            entry = await self._manage(wallet, intent, now)
+            raise APIError("invalid_action", "Unknown command")
+        return entry
+
+    def _decision_tick(self, quoted_at: int, now: int, allow_refresh: bool) -> int:
+        # The execution tick is rounded. The 16-second age limit is not.
+        observed = self.clock()
+        tick = observed - observed % self.tape.tick
+        if (quoted_at > tick or observed - quoted_at > 16
+                or tick < now or (not allow_refresh and tick != now)):
+            raise APIError("stale_price", "Refresh the price before trading", 409)
+        return tick
+
+    async def _preflight(self, wallet, intent, now, policy, allow_refresh) -> CommandDecision:
+        """Read-only checks after replay. No part of the new command has been staged."""
+        from .discipline import refusal
+
+        target, placement = None, intent
+        if intent["action"] == "replace":
+            target, placement = advanced.replacement(self.trades, intent)
+            # A sell edit may have to load the old reservation. Finish that
+            # read before the final clock check, never between the two legs.
+            if target.symbol not in self._inventory:
+                self._inventory[target.symbol] = await self.session.get(Holding, (self.user_id, target.symbol))
+        elif intent["action"] in ("cancel", "close", "margin", "protect"):
+            target = await self._management_target(intent)
+        blocked = await refusal(self, placement, now, policy)
+        if blocked:
+            raise blocked
+        tick = self._decision_tick(intent["quoted_at"], now, allow_refresh) if "quoted_at" in intent else now
+        opening = None
+        if tick == now and intent["action"] in ("copy_start", "strategy_start", "trader_copy", "bot_start"):
+            # Do not fund a plan until the completed analysis has passed the
+            # same clock and settlement checks as a manual trade.
+            opening = await Copier(self, wallet, now).prepare_start(intent)
+            tick = self._decision_tick(intent["quoted_at"], now, allow_refresh)
+        return CommandDecision(tick, target, placement, opening)
+
+    async def _apply(self, wallet, request_id, intent, decision, guard) -> Entry:
+        available = wallet.available
+        entry = await self._dispatch(wallet, intent, decision)
+        if guard and intent["action"] != "close" and available - wallet.available > guard.free:
+            code = "risk_stale" if guard.stale else "cross_margin"
+            raise APIError(code, "Trading cash is backing open cross positions", 409)
+        if intent["action"] == "place" and intent.get("margin_mode") == "cross":
+            after = risk.cross_pool(self, wallet, self.trades, decision.at)
+            if after and after.buffer <= 0:
+                raise APIError("cross_margin", "The new position would exhaust cross margin", 409)
+            if after and entry.kind == "OPEN":
+                self._warn(entry.trade, decision.at, after.edges)
+        entry.request_id, entry.intent = request_id, intent
         return entry
 
     async def execute(self, request_id: UUID, intent: dict) -> dict:
-        from .discipline import refusal
-
         symbol = intent.get("symbol") if intent.get("product") == "spot" else None
+        if intent["action"] == "asset" and intent.get("operation") == "convert":
+            pair = assets.CRYPTO.get(intent["from_asset"]) or assets.CRYPTO.get(intent["to_asset"])
+            if pair:
+                symbol = pair.symbol
         admitted = self._admitted
         with self.phase("order.wallet"):
-            wallet, now = await self._lock()
+            wallet, _ = await self._lock()
+            before_replay = wallet.sequence
         with self.phase("order.prepare"):
             active, previous, policy, holding = await command_state.load(self.session, self.user_id, request_id, symbol)
             if symbol:
                 self._inventory[symbol] = holding
-            _, guard = await self._settle(wallet, now, active)
+            # Waiting for state must not freeze the command's execution tick.
+            observed = self.clock()
+            now = observed - observed % self.tape.tick
+            current, guard = await self._settle(wallet, now, active)
         if previous:
             command_receipts.verify_intent(previous, intent)
             entry = previous
         else:
             with self.phase("order.risk"):
-                if "quoted_at" in intent and not 0 <= now - intent["quoted_at"] <= 16:
-                    raise APIError("stale_price", "Refresh the price before trading", 409)
-                prior, placement = None, intent
-                if intent["action"] == "replace":
+                # If settlement or policy reads crossed a tick, refresh the
+                # entire snapshot once. Never trade on mixed mark/risk times
+                # or keep a wallet locked retrying an overloaded service.
+                for allow_refresh in (True, False):
                     try:
-                        prior, placement = advanced.replacement(active, intent)
+                        decision = await self._preflight(wallet, intent, now, policy, allow_refresh)
                     except APIError:
-                        # Keep fills that changed the remainder before the edit.
-                        # No cancellation has been staged at this point.
+                        # Persist replayed fills on a read-only refusal. Keep
+                        # settlement and command mutation outside this handler.
                         await self.session.commit()
                         raise
-                blocked = await refusal(self, placement, now, policy)
-                if blocked:
-                    # Keep due settlements that explain the refusal. No new command
-                    # has been staged, so a denied request never consumes a slot.
-                    await self.session.commit()
-                    raise blocked
-                available = wallet.available
+                    if decision.at == now:
+                        break
+                    now = decision.at
+                    self.frames.clear()
+                    current, guard = await self._settle(wallet, now, current)
             with self.phase("order.match"):
-                if prior is not None:
-                    # Old funds and inventory may be reused only inside this
-                    # transaction. An invalid new order rolls back both legs.
-                    cancelled = await self._cancel(wallet, prior, now, reason="replaced")
-                    entry = await self._place(wallet, placement, now)
-                    replacement_id = entry.detail.get("parent_id") or str(entry.trade_id)
-                    cancelled.detail = {**cancelled.detail, "replaced_by_order_id": replacement_id}
-                    entry.detail = {**entry.detail, "replaces_order_id": str(prior.id)}
+                # No extra SQL on the common path without an earlier posting.
+                if wallet.sequence == before_replay:
+                    entry = await self._apply(wallet, request_id, intent, decision, guard)
                 else:
-                    entry = await self._dispatch(wallet, intent, now)
-                if (guard and intent["action"] != "close"
-                        and available - wallet.available > guard.free):
-                    code = "risk_stale" if guard.stale else "cross_margin"
-                    raise APIError(code, "Trading cash is backing open cross positions", 409)
-                if intent["action"] == "place" and intent.get("margin_mode") == "cross":
-                    after = risk.cross_pool(self, wallet, self.trades, now)
-                    if after and after.buffer <= 0:
-                        raise APIError("cross_margin", "The new position would exhaust cross margin", 409)
-                    if after and entry.kind == "OPEN":
-                        self._warn(entry.trade, now, after.edges)
-                entry.request_id, entry.intent = request_id, intent
+                    async with _after_settlement(self.session):
+                        if "quoted_at" in intent:
+                            self._decision_tick(intent["quoted_at"], now, allow_refresh=False)
+                        entry = await self._apply(wallet, request_id, intent, decision, guard)
         with self.phase("order.commit"):
             if (admitted and admitted[0] is self.session.get_transaction() and admitted[1] is wallet
                     and not previous and intent["action"] in ("place", "cancel")):

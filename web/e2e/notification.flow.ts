@@ -5,6 +5,50 @@ function panel(page: Page) {
   return page.getByRole("region", { name: "账户通知偏好" });
 }
 
+test("a second device can look up a receipt and acknowledge a message without resubmission", async ({ page, browser, baseURL }) => {
+  const password = crypto.randomUUID();
+  const events = await registerForExchange(page, "/register", password);
+  const email = events.get("/api/v1/auth/register")!.request().postDataJSON().email;
+  const ticket = page.locator("#order");
+  const sent = page.waitForResponse(response => response.url().endsWith("/exchange/orders") &&
+    response.request().method() === "POST");
+  await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.001");
+  await ticket.getByRole("button", { name: "模拟买入 BTC" }).click();
+  const posted = await sent;
+  const { id } = await posted.json();
+  const { request_id } = posted.request().postDataJSON();
+  await page.goto("/messages");
+  await expect(page.locator(".inbox-row.unread")).toHaveCount(1);
+  const secondary = await browser.newContext({ baseURL, viewport: { width: 375, height: 812 } });
+  try {
+    const other = await secondary.newPage();
+    const posts: string[] = [];
+    other.on("request", request => {
+      if (request.method() === "POST" && request.url().includes("/exchange/")) posts.push(new URL(request.url()).pathname);
+    });
+    await other.goto("/login");
+    await other.getByLabel("邮箱", { exact: true }).fill(email);
+    await other.getByLabel("密码", { exact: true }).fill(password);
+    await other.locator(".auth-form").getByRole("button", { name: "登录", exact: true }).click();
+    await expect(other.locator("#order")).toBeVisible();
+    await other.goto("/orders");
+    await other.getByText("跨设备核对").click();
+    await other.getByLabel("原请求编号").fill(request_id);
+    await other.getByRole("button", { name: "核对原请求" }).click();
+    await expect(other.locator(".command-lookup [role=status]")).toContainText(id);
+    expect(posts).toEqual([]);
+    await other.goto("/messages");
+    await other.getByRole("button", { name: "全部已读" }).click();
+    await expect(other.locator(".inbox-row.unread")).toHaveCount(0);
+    await page.bringToFront();
+    await expect(page.locator(".inbox-row")).toHaveCount(1);
+    await expect(page.locator(".inbox-row.unread")).toHaveCount(0, { timeout: 15000 });
+    expect(posts).toEqual(["/api/v1/exchange/messages/read"]);
+  } finally {
+    await secondary.close();
+  }
+});
+
 test("sync account alerts without copying local consent or overwriting a concurrent draft", async ({ page, context }) => {
   const password = crypto.randomUUID();
   const events = await registerForExchange(page, "/register", password);

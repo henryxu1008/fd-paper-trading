@@ -14,7 +14,18 @@ const key = (owner: string) => "fd-exchange-pending-v2:" + owner;
 const legacy = (owner: string) => "fd-exchange-pending-v1" + owner;
 const changed = "fd-exchange-command";
 const notify = () => window.dispatchEvent(new Event(changed));
-const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+export const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+export type Lookup = { owner_id: string; request_id: string; result: Result | null; closed?: boolean };
+
+// An empty GET says nothing about commands still in flight. Only the
+// authenticated resolver can attest that the server has closed the ID.
+export function checkedResult(data: Lookup, owner: string, id: string, requireClosed = false) {
+  if (data?.request_id !== id || data.owner_id !== owner || (requireClosed && data.closed !== true) ||
+      (data.result !== null && (!validResult(data.result) || !data.result.replayed)))
+    throw new Error("Receipt mismatch");
+  return data.result;
+}
 const kinds: Action["action"][] = ["place", "replace", "close", "cancel", "protect", "margin", "asset", "copy_start",
   "copy_control", "strategy_start", "strategy_publish", "strategy_unpublish", "strategy_portfolio", "trader_copy", "bot_start"];
 

@@ -252,11 +252,12 @@ async def test_liquidation_without_depth_is_announced_once_then_reports_fills(ve
     assert Decimal(done["remaining"]) == 0
 
 
-async def test_exit_after_friday_partial_fill_skips_frozen_weekend_book(venue, monkeypatch):
+@pytest.mark.parametrize("margin", ["isolated", "cross"])
+async def test_exit_after_friday_partial_fill_skips_frozen_weekend_book(venue, monkeypatch, margin):
     v = venue
     saturday = MONDAY + 5 * DAY
     v.clock.now = saturday - 10
-    opened = await submit(v, future(symbol="AAPLUSD", quantity="150", margin_mode="isolated", quoted_at=v.clock.now))
+    opened = await submit(v, future(symbol="AAPLUSD", quantity="150", margin_mode=margin, quoted_at=v.clock.now))
     v.clock.advance(6)
     await submit(v, manage(take_profit="326.81", quoted_at=v.clock.now), f"/{opened['id']}/protect")
     v.clock.advance(2)
@@ -279,6 +280,10 @@ async def test_exit_after_friday_partial_fill_skips_frozen_weekend_book(venue, m
     await v.app.state.exchange_sweeper.sweep()
     final = await wallet(v)
     assert calls == [saturday + 2 * DAY] and not final["active"]
+    funded = [e for e in final["history"]["entries"] if e["kind"] == "FUNDING"]
+    # No charges during closure. Monday's first tradable tick is also a funding boundary.
+    assert [e["time"] for e in funded] == [saturday + 2 * DAY]
+    assert Decimal(funded[0]["quantity"]) == Decimal(row["quantity"])
     exits = [e for e in final["history"]["entries"] if e.get("reason") == "TAKE_PROFIT"]
     assert len(exits) == 2 and sum(Decimal(e["quantity"]) for e in exits) == 150
 

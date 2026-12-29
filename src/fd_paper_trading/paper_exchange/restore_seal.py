@@ -28,6 +28,12 @@ BEGIN
     IF to_regclass('exchange_work.pulse') IS NOT NULL THEN
         DELETE FROM exchange_work.pulse;
     END IF;
+    IF to_regclass('exchange_work.writer') IS NOT NULL THEN
+        DELETE FROM exchange_work.writer;
+    END IF;
+    IF to_regclass('exchange_work.worker_instances') IS NOT NULL THEN
+        DELETE FROM exchange_work.worker_instances;
+    END IF;
     IF to_regclass('exchange_work.audit_totals') IS NOT NULL THEN
         DELETE FROM exchange_work.audit_totals;
     END IF;

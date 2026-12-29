@@ -43,6 +43,7 @@ def evidence(monkeypatch, tmp_path, frozen_clock):
                               clock_gap=False))
     attach_proofs(records, NOW - 2)
     checks["restore"].update(rto_ms=180)
+    checks["failover"].update(inflight_rejected=1, fresh_effects=1)
     checks["device"].update(reconnects=1, repeat_taps=3, notification_tests=2, delivered=1, suppressed=1,
                             background_cycles=1, talkback_runs=1, weak_network_runs=1, checked_orders=1,
                             model="private-model", android="private-os", webview="private-engine")
@@ -51,7 +52,7 @@ def evidence(monkeypatch, tmp_path, frozen_clock):
         started_at=NOW - 86402, at=NOW - 2, ended="duration", interval_seconds=5, requested_seconds=86400,
         summary=dict(duration_seconds=86400, samples=17281, max_gap_seconds=6, errors=0, peak_depth=1,
                      oldest_seconds=1, processed_checks=2000, failed_checks=0, leader_changes=0,
-                     verified_samples=17281, identity_changes=0, peak_due=2, peak_unqueued=1, max_overdue_seconds=1),
+                     verified_samples=17281, min_workers=1, max_workers=1, identity_changes=0, peak_due=2, peak_unqueued=1, max_overdue_seconds=1),
         alert_samples=dict.fromkeys(ALERTS, 0), transitions=[], omitted=0,
     )
     for key, item in records["checks"].items():
@@ -101,6 +102,8 @@ def test_other_deployments_and_ci_cannot_count_as_field_acceptance(evidence, key
 
 @pytest.mark.parametrize(("key", "field", "value", "status"), [
     ("peak", "p95_ms", 201, "failed"), ("peak", "concurrency", 1, "failed"),
+    ("failover", "inflight_rejected", 0, "failed"), ("failover", "fresh_effects", 0, "failed"),
+    ("failover", "fresh_effects", 2, "failed"), ("failover", "unexpected_writes", 1, "failed"),
     ("failover", "duplicates", 1, "failed"), ("restore", "gap_seconds", 1, "failed"),
     ("restore", "rto_ms", 201, "failed"), ("restore", "unresolved", 1, "failed"),
     ("orders", "unverified", 2, "failed"), ("funds", "differences", False, "invalid"),
@@ -370,3 +373,20 @@ def test_paper_soak_does_not_certify_another_venue_or_a_newer_device_review(evid
     assert "retest" in acceptance.matrix(evidence, "public")["blockers"]
     proof["deployment"] = "another"
     assert "peak" in acceptance.matrix(evidence, "public")["blockers"]
+
+
+def test_observation_requires_continuous_planned_worker_count(evidence):
+    site = evidence["acceptance"]
+    check = site["checks"]["soak"]
+    summary = check["observation"]["summary"]
+    assert site_review.soak(check, site)[0]
+    pin = site_plan.plan_digest(site)
+    site["plan"]["workers"] = 2
+    assert site_plan.plan_digest(site) != pin
+    assert not site_review.soak(check, site)[0]
+    summary.update(min_workers=2, max_workers=2)
+    assert site_review.soak(check, site)[0]
+    summary["min_workers"] = 1
+    assert not site_review.soak(check, site)[0]
+    del summary["min_workers"]
+    assert site_review.soak(check, site) is None

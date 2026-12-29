@@ -59,6 +59,26 @@ it("does not replay an older arrival across tabs or leak its account to the nati
   expect(postMessage.mock.calls).toEqual([["notify"], ["notify"]]);
 });
 
+it("deduplicates per installation and suppresses delivery after another device read the message", async () => {
+  const postMessage = vi.fn();
+  vi.stubGlobal("fdPaperDevice", { postMessage });
+  const first = new Map<string, string>(), second = new Map<string, string>();
+  let device = first;
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => device.get(key) ?? null,
+    setItem: (key: string, value: string) => device.set(key, value),
+  });
+  const send = (valid = true) => notifyDevice("owner", translate.zh, { id: 28, valid: () => valid });
+  expect(await send()).toBe("legacy");
+  expect(await send()).toBe("muted");
+  device = second;
+  expect(await send(false)).toBe("muted");
+  expect(second.size).toBe(0);
+  expect(await send()).toBe("legacy");
+  expect(await send()).toBe("muted");
+  expect(postMessage).toHaveBeenCalledTimes(2);
+});
+
 it("rechecks a pending arrival after a delayed permission lookup", async () => {
   const show = vi.fn();
   vi.stubGlobal("Notification", { permission: "granted" });

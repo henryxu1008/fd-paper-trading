@@ -79,7 +79,10 @@ function Feed({ wallet }: { wallet: Portfolio }) {
   const [pages, setPages] = useState<number[]>([]);
   const filters = { category, unread, before: pages[pages.length - 1] };
   const page = useQuery({
-    queryKey: [...messagesKey, wallet.user.id, filters],
+    // A late first page may still be in flight when another device reads
+    // the message. Keep it out of a newer generation's cache entirely.
+    queryKey: [...messagesKey, wallet.user.id, wallet.inbox?.generation, filters],
+    gcTime: 0,
     queryFn: async ({ signal }) => (await api.get<Inbox>("/exchange/messages", { params: filters, signal, timeout: 10000 })).data,
   });
   const read = useSessionMutation({
@@ -237,7 +240,7 @@ function Workspace({ wallet }: { wallet: Portfolio }) {
   useEffect(() => {
     const next = wallet.inbox, old = previous.current;
     previous.current = next;
-    if (next?.latest_id !== old?.latest_id || next?.unread !== old?.unread)
+    if (next?.generation === undefined && (next?.latest_id !== old?.latest_id || next?.unread !== old?.unread))
       void client.invalidateQueries({ queryKey: messagesKey });
     const triggered = next?.latest_id !== old?.latest_id && next?.kind?.startsWith("PRICE_");
     if (next?.alerts !== old?.alerts || triggered)

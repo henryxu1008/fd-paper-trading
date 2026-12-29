@@ -27,12 +27,17 @@ PRUNE_BATCHES = 8
 PRUNE_SECONDS = 2
 
 
-async def elect(connection, lease, external):
+def _deployment():
     from .acceptance import valid_identity
 
     target, build = os.getenv("FD_EXCHANGE_TARGET"), os.getenv("FD_EXCHANGE_RELEASE")
     if not valid_identity(target, build):
         target = build = None
+    return target, build
+
+
+async def elect(connection, lease, external):
+    target, build = _deployment()
     # This statement must run on the session actually holding the advisory lock.
     if not await connection.fetchval(f"""
         INSERT INTO exchange_work.pulse(service, lease, seen, healthy, external, deployment, build, scheduler_pid)
@@ -67,6 +72,7 @@ async def record_attempt(db, worker, failed, *, processed=1):
 async def worker_pulse(state, worker, processed, failed, sample):
     # A clean idle poll does not erase the last failure or replace the last
     # completed trace. Fixed-size fields only, irrespective of wallet count.
+    target, build = _deployment()
     fields = {"trace": None, "span": None, "parent": None, "duration_ms": None}
     if sample:
         fields.update({k: sample[k] for k in fields})
@@ -74,9 +80,9 @@ async def worker_pulse(state, worker, processed, failed, sample):
         await db.execute(text("""
             INSERT INTO exchange_work.pulse AS p
                 (service, lease, seen, healthy, external, trace, span, parent, duration_ms,
-                 completed_at, trace_ok)
+                 completed_at, trace_ok, deployment, build)
             VALUES ('worker', :worker, clock_timestamp(), :ok, :external,
-                    :trace, :span, :parent, :duration_ms, clock_timestamp(), :trace_ok)
+                    :trace, :span, :parent, :duration_ms, clock_timestamp(), :trace_ok, :target, :build)
             ON CONFLICT (service) DO UPDATE SET seen=EXCLUDED.seen, lease=EXCLUDED.lease,
                 healthy=CASE WHEN :idle THEN p.healthy ELSE EXCLUDED.healthy END,
                 external=EXCLUDED.external, trace=coalesce(EXCLUDED.trace,p.trace),
@@ -85,11 +91,17 @@ async def worker_pulse(state, worker, processed, failed, sample):
                 completed_at=CASE WHEN EXCLUDED.trace IS NULL THEN p.completed_at ELSE EXCLUDED.completed_at END,
                 trace_ok=coalesce(EXCLUDED.trace_ok,p.trace_ok)
         """), dict(fields, worker=worker, ok=not failed, idle=not processed,
-                   external=state.accounting_worker,
+                   external=state.accounting_worker, target=target, build=build,
                    trace_ok=None if not sample else not sample["failed"]))
 
 
 async def prune(db):
+    await db.execute(text("""
+        DELETE FROM exchange_work.worker_instances WHERE instance IN (
+            SELECT instance FROM exchange_work.worker_instances
+            WHERE seen < now() - interval '1 day' ORDER BY seen LIMIT 2000 FOR UPDATE SKIP LOCKED
+        )
+    """))
     # Compact retired workers into the legacy base counters atomically.
     await db.execute(text("""
         WITH retired AS (
@@ -143,11 +155,20 @@ async def prepare_schedule_scan(db):
 
 async def summary(db, *, include_leader=False):
     await prepare_schedule_scan(db)
-    row = (await db.execute(text("SELECT * FROM exchange_work.service_health"))).mappings().one()
+    # Operators also inspect older stores during rollback. Keep queue signals
+    # visible there, but never credit a worker with no per-instance evidence.
+    if await db.scalar(text("SELECT to_regclass('exchange_work.worker_health') IS NOT NULL")):
+        query = "SELECT * FROM exchange_work.service_health CROSS JOIN exchange_work.worker_health"
+    else:
+        query = "SELECT *, 0 AS live_workers, 0 AS unverified_workers FROM exchange_work.service_health"
+    row = (await db.execute(text(query))).mappings().one()
     alerts = []
     if not row.elected or not row.api_ok or row.api_age is None or not 0 <= row.api_age <= TIMEOUT:
         alerts.append("scheduler")
-    if (not row.worker_ok or row.worker_age is None or not 0 <= row.worker_age <= TIMEOUT
+    # Every instance must match the elected build. Job failures stay on the
+    # queue-level pulse since another consumer may complete the retry.
+    if (not row.live_workers or (row.build and row.unverified_workers)
+            or not row.worker_ok or row.worker_age is None or not 0 <= row.worker_age <= TIMEOUT
             or (row.elected and row.external is not None and row.external != row.separate)):
         alerts.append("worker")
     if row.age > LAG or row.age < 0 or row.overdue > LAG:
@@ -160,7 +181,8 @@ async def summary(db, *, include_leader=False):
                   depth=row.depth, oldest=row.age, due=row.due, unqueued=row.unqueued, overdue=row.overdue,
                   processed=(row.processed or 0) + row.attempts, failed=(row.failed or 0) + row.errors, alerts=alerts)
     if include_leader:
-        result.update(leader=row.scheduler_pid, target=row.deployment, release=row.build)
+        result.update(leader=row.scheduler_pid, target=row.deployment, release=row.build,
+                      workers=row.live_workers, unverified_workers=row.unverified_workers)
     return result
 
 

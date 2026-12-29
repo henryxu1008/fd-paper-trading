@@ -19,7 +19,9 @@ def require_primary(state):
 
 async def _principal(request, session, reading):
     state = request.app.state
-    if state.workspace_limits.placements.borrowed_tokens > 1:
+    # Paced traffic often has only one active writer. Reuse the same
+    # authorization + wallet lock projection as bursts on an elected API.
+    if state.exchange_runtime.leader or state.workspace_limits.placements.borrowed_tokens > 1:
         proof = RequestIdentity(request)
         identity = proof.identity
         if identity:
