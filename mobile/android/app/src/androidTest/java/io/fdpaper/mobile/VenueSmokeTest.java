@@ -7,9 +7,12 @@ import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.junit.Assert.*;
 
 import android.Manifest;
+import android.app.Activity;
+import android.app.Instrumentation;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
 import android.view.View;
@@ -23,7 +26,10 @@ import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
+import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
+import androidx.test.runner.lifecycle.Stage;
 
 import org.junit.After;
 import org.junit.Before;
@@ -36,6 +42,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import okhttp3.mockwebserver.MockResponse;
@@ -67,8 +74,7 @@ public class VenueSmokeTest {
     }
 
     private static void assertLockedWindow(ActivityScenario<VenueActivity> scenario) {
-        // RESUMED can precede the first focused frame. Before AndroidX opens
-        // its covering activity, verify the cold-start window is in front.
+        // RESUMED can precede the first focused frame.
         await(scenario, VenueActivity::hasWindowFocus);
         scenario.onActivity(activity -> {
             assertTrue((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
@@ -86,8 +92,40 @@ public class VenueSmokeTest {
         settings.edit().putBoolean("locked", true).commit();
         try (ActivityScenario<VenueActivity> scenario = ActivityScenario.launch(VenueActivity.class)) {
             assertLockedWindow(scenario);
-            scenario.moveToState(Lifecycle.State.CREATED).moveToState(Lifecycle.State.RESUMED);
+            // AndroidX's shared EmptyActivity can be finishing from the previous
+            // scenario. Keep our own opaque window open until the original
+            // activity has actually stopped, then return to that same instance.
+            Instrumentation test = InstrumentationRegistry.getInstrumentation();
+            AtomicReference<VenueActivity> original = new AtomicReference<>();
+            Instrumentation.ActivityMonitor monitor = test.addMonitor(Activity.class.getName(), null, false);
+            Activity cover;
+            try {
+                scenario.onActivity(activity -> {
+                    original.set(activity);
+                    activity.startActivity(new Intent(activity, Activity.class));
+                });
+                cover = monitor.waitForActivityWithTimeout(20000);
+            } finally {
+                test.removeMonitor(monitor);
+            }
+            assertNotNull("Missing debug lifecycle cover", cover);
+            try {
+                await(scenario, activity -> cover.hasWindowFocus()
+                        && ActivityLifecycleMonitorRegistry.getInstance().getLifecycleStageOf(activity) == Stage.STOPPED);
+                scenario.onActivity(activity -> {
+                    assertSame(original.get(), activity);
+                    assertFalse(activity.active());
+                    assertEquals(View.INVISIBLE, activity.findViewById(R.id.content).getVisibility());
+                    assertEquals(0, ((ViewGroup) activity.findViewById(R.id.web_host)).getChildCount());
+                });
+            } finally {
+                test.runOnMainSync(cover::finish);
+            }
             assertLockedWindow(scenario);
+            scenario.onActivity(activity -> {
+                assertSame(original.get(), activity);
+                assertEquals(Stage.RESUMED, ActivityLifecycleMonitorRegistry.getInstance().getLifecycleStageOf(activity));
+            });
         }
     }
 
