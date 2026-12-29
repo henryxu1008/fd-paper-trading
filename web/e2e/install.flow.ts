@@ -5,6 +5,7 @@ test("install guidance and a reconnect-only offline page keep private routes out
   await expect(page.locator('link[rel="manifest"]')).toHaveAttribute("href", "/manifest.webmanifest");
   const manifest = await (await page.request.get("/manifest.webmanifest")).json();
   expect(manifest).toMatchObject({ name: "FD Paper", scope: "/", start_url: "/", display: "standalone" });
+  expect(manifest.shortcuts).toEqual([{ name: "快捷交易", url: "/quick" }, { name: "消息中心", url: "/messages" }]);
   expect(manifest.icons.map((icon: { sizes: string }) => icon.sizes)).toEqual(["192x192", "512x512"]);
   await page.waitForFunction(() => !!navigator.serviceWorker?.controller);
   const browser = await context.newCDPSession(page);

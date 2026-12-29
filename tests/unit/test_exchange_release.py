@@ -178,8 +178,12 @@ async def test_inconsistent_hit_count_is_rejected(gate, monkeypatch):
 def test_same_schema_cannot_substitute_another_binary(gate, drill):
     from exchange_resilience import release_pins
 
-    assert tuple(pin[:7] for pin in release_pins()) == ("940205e", "effd0cd", "8154060", "c16d0d9", "275778f", "787a090", "40d478b", "3e1e401", "10a474d")
-    assert drill["adjacent"]["previous_schema"] == "venue_83_appeals"
+    assert tuple(pin[:7] for pin in release_pins()) == (
+        "940205e", "1a8dada", "effd0cd", "8154060", "c16d0d9",
+        "275778f", "787a090", "40d478b", "3e1e401", "10a474d",
+    )
+    assert drill["adjacent"]["previous_schema"] == "venue_833_integrity"
+    assert drill["pre_integrity"]["previous_schema"] == "venue_83_appeals"
     assert drill["pre_appeals"]["previous_schema"] == "venue_751_feed"
     assert drill["pre_feed"]["previous_schema"] == drill["review_base"]["previous_schema"] == "venue_70_spaces"
     drill["pre_feed"] = drill["review_base"]
@@ -187,7 +191,10 @@ def test_same_schema_cannot_substitute_another_binary(gate, drill):
         gate.Drill.model_validate(drill).verify(SHA, NOW)
 
 
-@pytest.mark.parametrize("pin", ["BASELINE", "ADJACENT", "PRE_APPEALS", "PRE_WORKSPACE", "PRE_MATCHING", "PRE_REPLICAS", "PRE_FEED", "REVIEW_BASE", "HISTORICAL"])
+@pytest.mark.parametrize("pin", [
+    "BASELINE", "ADJACENT", "PRE_INTEGRITY", "PRE_APPEALS", "PRE_WORKSPACE",
+    "PRE_MATCHING", "PRE_REPLICAS", "PRE_FEED", "REVIEW_BASE", "HISTORICAL",
+])
 def test_release_must_differ_from_all_old_releases(gate, drill, pin):
     import exchange_resilience
 
@@ -313,8 +320,12 @@ def test_predecessor_from_event_runs_even_on_same_schema(gate, drill, tmp_path, 
     monkeypatch.setenv("GITHUB_EVENT_NAME", event)
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(path))
+    # A shallow checkout must determine all fetch pins before attempting
+    # to read a predecessor source tree it does not have yet.
+    monkeypatch.setattr(probes, "_previous_schema", lambda _: pytest.fail("read before fetch"))
+    assert probes.release_pins()[1:3] == (prev, probes.PRE_INTEGRITY)
     monkeypatch.setattr(probes, "_previous_schema", lambda _: HEAD)
-    assert probes.release_pins()[1] == prev and probes.roundtrips()["adjacent"] == (prev, HEAD)
+    assert probes.roundtrips()["adjacent"] == (prev, HEAD)
     with pytest.raises(gate.GateError, match="adjacent_ledger"):
         gate.Drill.model_validate(drill).verify(SHA, NOW)
     drill["adjacent"].update(previous=prev, previous_schema=HEAD)

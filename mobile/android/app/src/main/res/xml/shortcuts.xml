@@ -1,0 +1,21 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick"
+        android:icon="@drawable/ic_paper"
+        android:shortcutShortLabel="@string/quick"
+        android:shortcutLongLabel="@string/quick_spot">
+        <intent
+            android:action="io.fdpaper.mobile.QUICK"
+            android:targetPackage="io.fdpaper.mobile"
+            android:targetClass="io.fdpaper.mobile.ShortcutActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="messages"
+        android:icon="@drawable/ic_messages"
+        android:shortcutShortLabel="@string/messages">
+        <intent
+            android:action="io.fdpaper.mobile.MESSAGES"
+            android:targetPackage="io.fdpaper.mobile"
+            android:targetClass="io.fdpaper.mobile.ShortcutActivity" />
+    </shortcut>
+</shortcuts>

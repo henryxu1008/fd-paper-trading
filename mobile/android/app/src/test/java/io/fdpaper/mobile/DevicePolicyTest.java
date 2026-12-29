@@ -5,6 +5,42 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class DevicePolicyTest {
+    @Test public void acceptsOnlyFixedScreensAndNeverRedirectsAStaleNoticeAcrossVenues() {
+        for (Venue venue : Venue.values()) {
+            assertEquals("quick", LaunchRoute.resolve(LaunchRoute.QUICK, venue).name);
+            assertEquals("messages", LaunchRoute.resolve(LaunchRoute.MESSAGES, venue).name);
+            assertEquals("messages", LaunchRoute.resolve(LaunchRoute.notice(venue), venue).name);
+            assertFalse(LaunchRoute.shortcut(LaunchRoute.notice(venue)));
+            for (String action : new String[] {null, "", "quick", "javascript:void(0)", "/messages",
+                    "https://example.org", LaunchRoute.QUICK + "?side=buy", LaunchRoute.MESSAGES + "#order"}) {
+                assertFalse(LaunchRoute.shortcut(action));
+                assertNull(LaunchRoute.resolve(action, venue));
+            }
+        }
+        assertNull(LaunchRoute.resolve(LaunchRoute.notice(Venue.PUBLIC), Venue.SYNTHETIC));
+        assertNull(LaunchRoute.resolve(LaunchRoute.notice(Venue.SYNTHETIC), Venue.PUBLIC));
+    }
+
+    @Test public void deliveryNeedsTheOriginalTabAnUnlockedForegroundAndAReadyRouter() {
+        Venue venue = Venue.SYNTHETIC;
+        String url = venue.origin + "/orders";
+        LaunchRoute request = LaunchRoute.resolve(LaunchRoute.QUICK, venue);
+        assertFalse(request.available(venue, url, true, true, false));
+        assertFalse(request.available(venue, url, true, false, true));
+        assertFalse(request.available(Venue.PUBLIC, Venue.PUBLIC.origin, true, true, true));
+        assertFalse(request.available(venue, Venue.PUBLIC.origin, true, true, true));
+        assertFalse(request.available(venue, null, true, true, true));
+        AppLock lock = new AppLock(true);
+        lock.resume();
+        assertFalse(request.available(venue, url, lock.visible(), true, true));
+        assertEquals(AppLock.Request.UNLOCK, lock.begin());
+        lock.authenticated();
+        assertTrue(request.available(venue, url, lock.visible(), true, true));
+        lock.pause();
+        lock.resume();
+        assertFalse(request.available(venue, url, lock.visible(), true, true));
+    }
+
     @Test public void bindsEachTabToAnExactLoopbackAuthority() {
         assertTrue(Venue.SYNTHETIC.allows("http://127.0.0.1:38981/trade/BTCUSDT?side=buy"));
         assertTrue(Venue.PUBLIC.allows("http://127.0.0.1:39081"));

@@ -31,6 +31,13 @@ async def test_adjacent_commands_replay_in_both_directions(venue, probe):
         open_orders = (await v.client.get(BASE + "/order-center", params={"view": "open"})).raise_for_status().json()
         assert len(open_orders["items"]) == pending
     assert [row["status"] for row in open_orders["items"]] == ["PENDING"]
+    # A successful ledger replay alone cannot establish that user settings
+    # survived a downgrade. Exercise the comparison on an altered revision.
+    url = BASE + "/mobile/quick"
+    settings = (await v.client.get(url)).raise_for_status().json()
+    (await v.client.put(url, json=settings)).raise_for_status()
+    with pytest.raises(RuntimeError, match="spot shortcuts"):
+        await probe._check_mobile(v.client, "reupgrade", requests)
 
 
 def test_adjacent_rejects_changed_evidence_with_unchanged_counts(probe):
@@ -83,10 +90,10 @@ def test_adjacent_archived_schema_requires_one_head(probe, monkeypatch):
 
     def read(command, **kwargs):
         seen.append(command)
-        return b'BASE = "venue_51"\nHEAD = "venue_83_appeals"\n'
+        return b'BASE = "venue_51"\nHEAD = "venue_833_integrity"\n'
 
     monkeypatch.setattr(releases.subprocess, "check_output", read)
-    assert releases._previous_schema(probe.ADJACENT) == "venue_83_appeals"
+    assert releases._previous_schema(probe.ADJACENT) == "venue_833_integrity"
     assert seen == [["git", "show", probe.ADJACENT + ":src/fd_paper_trading/paper_exchange/venue_revisions.py"]]
     monkeypatch.setattr(releases.subprocess, "check_output", lambda *a, **k: b'HEAD = "x"\nHEAD = "y"')
     with pytest.raises(releases.CheckoutError, match="unknown_previous_schema"):

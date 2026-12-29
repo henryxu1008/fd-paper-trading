@@ -3,26 +3,23 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSessionMutation } from "./sessionMutation";
 import {
-  IconArrowDownRight, IconArrowUpRight, IconBell, IconCheck, IconChecks, IconChevronLeft, IconChevronRight,
-  IconClock, IconInbox, IconShieldExclamation, IconSwitchHorizontal, IconTrash,
+  IconArrowUpRight, IconBell, IconCheck, IconChecks, IconChevronLeft, IconChevronRight,
+  IconClock, IconInbox, IconShieldExclamation, IconSwitchHorizontal,
 } from "@tabler/icons-react";
-import Decimal from "decimal.js";
 import { api } from "../api/client";
 import { useExchange } from "./data";
-import { validAmount } from "./estimate";
-import { amount, fmt, pairName, routeFor, utc } from "./format";
+import { amount, pairName, routeFor, utc } from "./format";
 import { localError, productLabel, sideLabel, useT } from "./language";
 import { messageTitle, showPriceAlerts, type Message } from "./messageFormat";
 import { templateName } from "./strategyLabels";
-import { AssetIcon, Change, Closed, Loading, Quote } from "./ui";
+import { Loading } from "./ui";
+import { PriceAlerts } from "./QuickPriceAlert";
 import { Protected } from "./Wallet";
 import type { Market, Portfolio } from "./types";
 import "./messages.css";
 
 const icons = { trade: IconSwitchHorizontal, price: IconBell, risk: IconShieldExclamation, option: IconClock };
 interface Inbox { items: Message[]; before: number | null; unread: number; latest_id: number }
-interface AlertInput { symbol: string; direction: "above" | "below"; target: string }
-interface PriceAlert extends AlertInput { id: string; created_at: number }
 
 function MessageRow({ item: m, market, read, pending }: {
   item: Message; market?: Market; read: () => void; pending: boolean;
@@ -64,7 +61,6 @@ function MessageRow({ item: m, market, read, pending }: {
 
 const walletKey = ["exchange", "portfolio"];
 const messagesKey = [...walletKey, "messages"];
-const alertsKey = [...walletKey, "alerts"];
 
 function Feed({ wallet }: { wallet: Portfolio }) {
   const t = useT();
@@ -129,103 +125,14 @@ function Feed({ wallet }: { wallet: Portfolio }) {
   </section>;
 }
 
-function AlertForm({ market, markets, choose, count }: {
-  market: Market; markets: Market[]; choose: (symbol: string) => void; count: number;
-}) {
-  const t = useT();
-  const client = useQueryClient();
-  const { stale } = useExchange();
-  const [direction, setDirection] = useState<AlertInput["direction"]>("above");
-  const [target, setTarget] = useState("");
-  const above = direction === "above";
-  const add = useSessionMutation({
-    mutationFn: (body: AlertInput) => api.post("/exchange/alerts", body, { timeout: 10000 }),
-    onSuccess: () => setTarget(""),
-    onSettled: () => client.invalidateQueries({ queryKey: walletKey }),
-  });
-  const error = stale || !market.open || !market.observed_at ? t("等待可用报价", "Waiting for a live quote") :
-    count >= 30 ? t("最多设置 30 条提醒", "Limit of 30 active alerts") :
-    target && !validAmount(target, market.precision) ? t("请检查价格和小数位数。", "Check the price and decimal places.") :
-    target && above && new Decimal(target).lte(market.price) ? t("目标价需高于现价。", "Target must be above the current price.") :
-    target && !above && new Decimal(target).gte(market.price) ? t("目标价需低于现价。", "Target must be below the current price.") : "";
-  const change = (value: string) => { setTarget(value); add.reset(); };
-  return <form className="alert-form" onSubmit={e => {
-    e.preventDefault();
-    if (target && !error && !add.isPending) add.mutate({ direction, target, symbol: market.symbol });
-  }}>
-    <fieldset disabled={add.isPending}>
-      <div className="alert-pair">
-        <AssetIcon market={market} size={28} />
-        <select aria-label={t("交易对", "Pair")} value={market.symbol} onChange={e => choose(e.target.value)}>
-          {markets.map(m => <option key={m.symbol} value={m.symbol}>{pairName(m)}</option>)}
-        </select>
-        <Closed market={market} />
-      </div>
-      <div className="alert-quote">
-        <b><Quote market={market} /> <small>{market.quote}</small></b><Change market={market} />
-      </div>
-      <div className="money-switch">
-        <button type="button" aria-pressed={above} onClick={() => { setDirection("above"); add.reset(); }}>
-          <IconArrowUpRight size={17} />{t("涨至", "Rises to")}</button>
-        <button type="button" aria-pressed={!above} onClick={() => { setDirection("below"); add.reset(); }}>
-          <IconArrowDownRight size={17} />{t("跌至", "Falls to")}</button>
-      </div>
-      <label className="input-row"><span>{t("目标价", "Target price")}</span>
-        <input inputMode="decimal" autoComplete="off" maxLength={16} value={target} aria-label={t("目标价", "Target price")}
-          placeholder={fmt("0", market.precision)} onChange={e => change(e.target.value.trim())} />
-        <span>{market.quote}</span>
-      </label>
-      <div className="percentages">{[1, 3, 5].map(percentage =>
-        <button type="button" key={percentage} disabled={!market.open || stale} onClick={() => {
-          change(new Decimal(market.price).mul(100 + (above ? percentage : -percentage)).div(100)
-            .toFixed(market.precision, above ? Decimal.ROUND_UP : Decimal.ROUND_DOWN));
-        }}>{above ? "+" : "−"}{percentage}%</button>)}</div>
-      {(error || add.error) && <p role="alert" className="down">{error || localError(add.error, t)}</p>}
-      <button className="primary" disabled={!target || !!error}>{t("创建提醒", "Create alert")}</button>
-      {add.isSuccess && <span className="up" role="status">{t("提醒已创建", "Alert created")}</span>}
-      <p>{t("本机服务运行时监测行情。达到目标后发送一次站内消息，不会下单。",
-        "The local service checks prices while running. Each alert sends one inbox message and never places an order.")}</p>
-    </fieldset>
-  </form>;
-}
-
 function Alerts({ wallet, symbol, choose }: { wallet: Portfolio; symbol: string | null; choose: (symbol: string) => void }) {
   const t = useT();
-  const { snapshot, refresh, marketFailed } = useExchange();
-  const client = useQueryClient();
-  const alerts = useQuery({
-    queryKey: [...alertsKey, wallet.user.id],
-    queryFn: async ({ signal }) => (await api.get<PriceAlert[]>("/exchange/alerts", { signal, timeout: 10000 })).data,
-    // A simultaneous create/delete in another tab can leave the active count unchanged.
-    refetchInterval: 30_000,
-  });
-  const remove = useSessionMutation({
-    mutationFn: (id: string) => api.delete("/exchange/alerts/" + encodeURIComponent(id), { timeout: 10000 }),
-    onSettled: () => client.invalidateQueries({ queryKey: walletKey }),
-  });
+  const { snapshot } = useExchange();
   const markets = snapshot?.markets ?? [];
   const current = markets.find(m => m.symbol === (symbol ?? "BTCUSDT")) ?? markets.find(m => m.open) ?? markets[0];
-  const count = alerts.data?.length ?? wallet.inbox?.alerts ?? 0;
   return <aside className="panel inbox-alerts">
     <h2><IconBell size={19} />{t("价格提醒", "Price alerts")}</h2>
-    {current ? <AlertForm key={current.symbol} market={current} markets={markets} choose={choose} count={count} /> :
-      <Loading retry={marketFailed ? refresh : undefined} />}
-    <h3>{t("监测中", "Watching")} <span>{count} / 30</span></h3>
-    {remove.error && <p role="alert" className="down">{localError(remove.error, t)}</p>}
-    {alerts.isError || !alerts.data ? <Loading retry={alerts.isError ? () => void alerts.refetch() : undefined} /> :
-      !count ? <p>{t("暂无价格提醒", "No active alerts")}</p> : alerts.data.map(a => {
-        const market = markets.find(m => m.symbol === a.symbol);
-        const pair = market ? pairName(market) : a.symbol;
-        const price = (a.direction === "above" ? "≥ " : "≤ ") + fmt(a.target, market?.precision ?? 6);
-        return <div key={a.id} className="active-alert">
-          <button onClick={() => choose(a.symbol)}>
-            {market && <AssetIcon market={market} size={20} />}{pair}
-          </button>
-          <b className={a.direction === "above" ? "up" : "down"}>{price}</b>
-          <button className="icon-button" disabled={remove.isPending} onClick={() => remove.mutate(a.id)}
-            aria-label={t("删除提醒", "Delete alert") + " " + pair + " " + price}><IconTrash size={17} /></button>
-        </div>;
-      })}
+    <PriceAlerts owner={wallet.user.id} market={current} selector={{ markets, choose }} />
   </aside>;
 }
 
@@ -242,9 +149,6 @@ function Workspace({ wallet }: { wallet: Portfolio }) {
     previous.current = next;
     if (next?.generation === undefined && (next?.latest_id !== old?.latest_id || next?.unread !== old?.unread))
       void client.invalidateQueries({ queryKey: messagesKey });
-    const triggered = next?.latest_id !== old?.latest_id && next?.kind?.startsWith("PRICE_");
-    if (next?.alerts !== old?.alerts || triggered)
-      void client.invalidateQueries({ queryKey: alertsKey });
   }, [wallet.inbox, client]);
   return <div className={"message-center" + (showAlerts ? " show-alerts" : "")}>
     <div className="page-top">

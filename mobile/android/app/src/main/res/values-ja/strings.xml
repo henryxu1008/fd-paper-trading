@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">FD Paper</string>
+    <string name="quick">クイック取引</string>
+    <string name="quick_spot">現物クイック取引</string>
+    <string name="messages">メッセージ</string>
     <string name="synthetic">合成相場 ▾</string>
     <string name="quotes">公開相場 ▾</string>
     <string name="switch_title">模擬取引先を切り替えますか？</string>
@@ -19,7 +22,7 @@
     <string name="allow">許可</string>
     <string name="settings">端末設定</string>
     <string name="alert_blocked">端末が通知をブロックしています。設定で許可し、FD Paper でもう一度通知を有効にしてください。</string>
-    <string name="legacy">端末通知を使うには Android System WebView を更新してください。</string>
+    <string name="legacy">ショートカットと端末通知を使うには Android System WebView を更新してください。</string>
     <string name="channel">模擬取引の通知</string>
     <string name="notice">新着があります。アプリを開いてください。</string>
     <string name="offline">ポート %1$d の模擬取引に接続できません。PC のサービスと USB 転送を確認してください。再接続で注文は送信されません。</string>

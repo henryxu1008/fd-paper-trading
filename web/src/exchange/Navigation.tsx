@@ -103,7 +103,7 @@ export function Bell() {
 export function MobileDock() {
   const t = useT();
   const { pathname, search, hash } = useLocation();
-  const trading = activeProduct(pathname);
+  const trading = activeProduct(pathname) || pathname === pages.quick || pathname.startsWith(pages.quick + "/");
   if (["/login", "/register", "/recover"].includes(pathname)) return null;
   return <nav className="mobile-dock" aria-label={t("快捷导航", "Quick navigation")}>
     <NavLink to="/"><IconHome />{t("首页", "Home")}</NavLink>

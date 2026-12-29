@@ -1,0 +1,28 @@
+.inbox-alerts { min-width: 0; overflow-wrap: anywhere; }
+.inbox-alerts .alert-form fieldset { gap: 9px; }
+.inbox-alerts .alert-bounds button {
+  flex-direction: column;
+  gap: 2px;
+  padding-block: 7px;
+  min-height: 52px;
+  font-size: 13px;
+}
+.alert-bounds b { font-size: 15px; }
+.alert-offset { display: flex; flex-wrap: wrap; gap: 6px; }
+.alert-offset .input-row { min-width: 0; flex: 1 1 137px; padding-inline: 8px; }
+.alert-offset .percentages { flex: 1 1 125px; gap: 4px; }
+.alert-offset .percentages button { font-size: 13px; padding-inline: 3px; }
+.alert-form .input-row input { min-width: 0; font-size: 16px; min-height: 42px; }
+.inbox-alerts h3 { margin: 10px 0 0; padding-top: 5px; flex-wrap: wrap; gap: 3px 6px; }
+.inbox-alerts h3 span { margin-left: auto; }
+.inbox-alerts .icon-button { width: 44px; height: 44px; }
+.inbox-alerts .ex-loading { min-height: 58px; }
+.quick-price-alert { padding: 0 14px; }
+.quick-price-alert > button { width: 100%; min-height: 46px; font-size: 15px; font-weight: 600; }
+.quick-price-alert > button svg:first-child { color: var(--gold); }
+.quick-price-alert > button svg:last-child { margin-left: auto; color: var(--sub); }
+.quick-price-alert > button[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.quick-price-alert .alert-form fieldset { margin: 0; }
+.quick-price-alert .alert-pair { font-size: 14px; }
+.quick-price-alert .alert-quote b { font-size: 19px; }
+.quick-price-alert a { min-height: 44px; display: inline-flex; align-items: center; }

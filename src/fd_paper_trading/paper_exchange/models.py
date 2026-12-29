@@ -252,6 +252,21 @@ class EquityPoint(ExchangeBase):
     pnl: Mapped[Decimal] = mapped_column(_CASH)
 
 
+class MobileQuickPreference(ExchangeBase):
+    """Ordered spot shortcuts. Amounts are canonical USDT strings, never order instructions."""
+
+    __tablename__ = "exchange_mobile_quick"
+    __table_args__ = (
+        CheckConstraint("revision > 0"),
+        CheckConstraint("cardinality(symbols) BETWEEN 1 AND 6"),
+        CheckConstraint("cardinality(amounts) BETWEEN 1 AND 4"),
+    )
+    user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
+    revision: Mapped[int] = mapped_column(BigInteger)
+    symbols: Mapped[list[str]] = mapped_column(ARRAY(String(12)))
+    amounts: Mapped[list[str]] = mapped_column(ARRAY(String(12)))
+
+
 class NotificationPreference(ExchangeBase):
     """Per-account filters. Permission and device opt-in stay on each device."""
 

@@ -43,7 +43,7 @@ npx playwright test --config playwright.exchange.config.ts navigation first-trad
 
 ## 运行发布验收
 
-在仓库根目录运行。先准备锁定的开发依赖、Docker、`postgres:17.2-alpine` 镜像及下表六个 Git 提交对象。浅克隆可按 [CI 工作流](../../.github/workflows/ci.yml)的方式从项目仓库补齐。使用已提交的候选版本，保持 Python 源码、资源、演练脚本、预算与依赖清单干净。报告路径必须尚不存在。
+在仓库根目录运行。先准备锁定的开发依赖、Docker、`postgres:17.2-alpine` 镜像及下表所列的全部 Git 提交对象。浅克隆可按 [CI 工作流](../../.github/workflows/ci.yml)的方式从项目仓库补齐。使用已提交的候选版本，保持 Python 源码、资源、演练脚本、预算与依赖清单干净。报告路径必须尚不存在。
 
 ```sh
 uv run --locked lint-imports --no-cache importlinter.toml
@@ -61,11 +61,12 @@ uv run --locked python scripts/check-exchange-load.py --drill exchange-drill.jso
 | V7.7 | `275778f5a98a3bafe4ac418cac856145d269f62f` | 撮合和组合保证金升级前，保留同结构往返 |
 | V7.9 | `c16d0d96f99003d8f05dd7a2b207c2d9ad2fa777` | 交易工作区升级前的兼容基线 |
 | V8.1 | `8154060c5801c2b789823b7d7b14672cf01d4c1b` | 社区申诉迁移前的历史兼容版本 |
-| 直接前版 | PR 基线或主线推送前提交 | V8.3.3 这轮为 V8.3.1 `effd0cd8b68768c16fa7818976f84f1947afab63`，核验原始回执、通知偏好和账本 |
+| V8.3.1 | `effd0cd8b68768c16fa7818976f84f1947afab63` | 回到引入写入任期前的版本，核验原始回执、通知偏好和账本 |
+| 直接前版 | PR 基线或主线推送前提交 | V8.4 这轮为 V8.3.3 `1a8dada8fae1fdb17fc9194b2e3c94677ab304c2`，再升级核验[现货快捷档位](./mobile-quick.md)及修订号 |
 
-CI 的 `pull_request` 取目标分支提交号，`main` 的 `push` 取事件里的 `before`。取回源码后独立读取其数据库版本，在隔离进程内再次核对实际加载的源码路径和版本。离线本地默认使用上表的 V8.3.1。现场回退仍需按预审计划使用实际旧版。
+CI 的 `pull_request` 取目标分支提交号，`main` 的 `push` 取事件里的 `before`。取回源码后独立读取其数据库版本，在隔离进程内再次核对实际加载的源码路径和版本。离线本地默认使用上表的 V8.3.3。现场回退仍需按预审计划使用实际旧版。
 
-九个版本的源码通过 Git 导出到临时目录，使用当前 Python 依赖在隔离进程运行。保留 V6.3 的 `venue_58_history` 兼容测试，V7.3、V7.5 分别从 `venue_70_spaces` 独立往返。V7.5.2、V7.7、V7.9 与 V8.1 均使用 `venue_751_feed`，V8.3.1 使用 `venue_83_appeals`，候选版升级到 `venue_833_integrity`，回退时由旧程序撤销候选版挂单。八份往返结果都必须匹配对应的提交和数据库版本，不能用相同数据库结构的另一版本替代。各自按旧版建单、升级、回退、再升级运行，核对账本条数 3、4、5、5 和在途单数 1、2、1、1。该流程不验证旧版本的完整部署镜像。
+十个版本的源码通过 Git 导出到临时目录，使用当前 Python 依赖在隔离进程运行。保留 V6.3 的 `venue_58_history` 兼容测试，V7.3、V7.5 分别从 `venue_70_spaces` 独立往返。V7.5.2、V7.7、V7.9 与 V8.1 均使用 `venue_751_feed`，V8.3.1 使用 `venue_83_appeals`，V8.3.3 使用 `venue_833_integrity`，候选版升级到 `venue_84_mobile`，回退时由旧程序撤销候选版挂单。九份往返结果都必须匹配对应的提交和数据库版本，不能用相同数据库结构的另一版本替代。各自按旧版建单、升级、回退、再升级运行，核对账本条数 3、4、5、5 和在途单数 1、2、1、1。该流程不验证旧版本的完整部署镜像。
 
 CI 的 Git 拉取、演练和验收共用[演练脚本](../../scripts/exchange_resilience.py)中的版本清单。后续发布应更新相邻提交、目标数据库版本、回归样本和上表。旧报告缺少任一版本的独立证据时需要重新运行。
 

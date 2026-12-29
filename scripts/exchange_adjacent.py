@@ -109,7 +109,7 @@ async def _orders(client, phase, requests):
             await send(3, "CANCEL", "rollback", trade=trade)
 
 
-async def _check_mobile(client, phase, requests):
+async def _check_mobile(client, phase, requests, *, quick_available=True):
     # Verify the original command after the upgrade without sending a POST.
     response = await client.get(API + "/commands/" + requests[0])
     receipt = response.raise_for_status().json()
@@ -123,6 +123,16 @@ async def _check_mobile(client, phase, requests):
     wallet = (await client.get(API + "/portfolio")).raise_for_status().json()
     if wallet["user"]["id"] != receipt["owner_id"] or wallet["inbox"]["preferences"] != expected:
         raise RuntimeError("An upgrade lost notification preferences")
+    if phase == "rollback" and not quick_available:
+        # Legacy binaries ignore the additive table. Re-upgrade must still
+        # recover the same ordered shortcuts and compare-and-swap revision.
+        return
+    url = API + "/mobile/quick"
+    quick = dict(owner=receipt["owner_id"], revision=1, symbols=["ETHUSDT", "BTCUSDT"], amounts=["50", "2.5"])
+    if phase == "upgrade":
+        (await client.put(url, json=dict(quick, revision=0))).raise_for_status()
+    if (await client.get(url)).raise_for_status().json() != quick:
+        raise RuntimeError("An upgrade lost spot shortcuts")
 
 
 async def _worker(phase, url, key, account, requests, schema, entries, pending):
@@ -143,7 +153,8 @@ async def _worker(phase, url, key, account, requests, schema, entries, pending):
         client.headers.update(await login(client, account))
         await _orders(client, phase, requests)
         if not prior or (phase == "rollback" and schema != HISTORICAL_SCHEMA):
-            await _check_mobile(client, phase, requests)
+            await _check_mobile(client, phase, requests,
+                                quick_available="venue_84_mobile" in getattr(migrate, "REVISIONS", ()))
         params = dict(symbol="BTCUSDT", timeframe="1d", start="2025-01-02", end="2025-01-02",
                       cached_only=phase != "seed")
         history = (await client.get(API + "/archive", params=params)).raise_for_status().json()

@@ -27,8 +27,11 @@ import androidx.fragment.app.FragmentActivity;
 /** Native controls live outside the page and cannot be driven by the message bridge. */
 public final class VenueActivity extends FragmentActivity implements VenueBrowser.Owner {
     private static final int STRONG = BiometricManager.Authenticators.BIOMETRIC_STRONG;
+    private static final String SCREEN = "pending_screen";
+    private static final String SITE = "pending_site";
     private AppLock lock;
     private Venue venue;
+    private LaunchRoute pending;
     private BiometricPrompt prompt;
     private VenueBrowser browser;
     private FrameLayout host;
@@ -62,6 +65,11 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
 
         lock = new AppLock(getPreferences(MODE_PRIVATE).getBoolean("locked", false));
         venue = getPreferences(MODE_PRIVATE).getBoolean("public", false) ? Venue.PUBLIC : Venue.SYNTHETIC;
+        if (savedInstanceState == null) {
+            receive(getIntent());
+        } else if (venue.name().equals(savedInstanceState.getString(SITE))) {
+            pending = LaunchRoute.resolve(savedInstanceState.getString(SCREEN), venue);
+        }
         host = findViewById(R.id.web_host);
         alerts = findViewById(R.id.alerts);
         toggle = findViewById(R.id.lock);
@@ -92,6 +100,34 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
         });
     }
 
+    private void receive(Intent input) {
+        if (input.getData() != null || input.getType() != null
+                || (input.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        LaunchRoute next = LaunchRoute.resolve(input.getAction(), venue);
+        if (next != null) pending = next;
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        receive(intent);
+        if (browser != null) browser.dispatch();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        // A consumed opening action must not run again on rotation.
+        if (pending != null) {
+            state.putString(SCREEN, pending.action);
+            state.putString(SITE, pending.venue.name());
+        }
+    }
+
+    @Override public LaunchRoute pendingRoute() { return pending; }
+
+    @Override public void consumed(LaunchRoute delivered) {
+        if (delivered == pending) pending = null;
+    }
+
     private void authenticate() {
         if (BiometricManager.from(this).canAuthenticate(STRONG) != BiometricManager.BIOMETRIC_SUCCESS) {
             Toast.makeText(this, R.string.unavailable, Toast.LENGTH_LONG).show();
@@ -119,6 +155,7 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
                 .setPositiveButton(R.string.switch_venue, (d, which) -> {
                     if (!active()) return;
                     Alerts.dismiss(this);
+                    pending = null;
                     venue = venue == Venue.PUBLIC ? Venue.SYNTHETIC : Venue.PUBLIC;
                     getPreferences(MODE_PRIVATE).edit().putBoolean("public", venue == Venue.PUBLIC).apply();
                     syncButtons();
@@ -179,10 +216,15 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
         findViewById(R.id.content).setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
         if (!visible) return;
         syncButtons();
+        if (pending != null && !VenueBrowser.hasBridge()) {
+            pending = null;
+            Toast.makeText(this, R.string.legacy, Toast.LENGTH_LONG).show();
+        }
         if (browser == null) start();
         else {
             browser.view.onResume();
             scheduleReconnect();
+            browser.dispatch();
         }
     }
 
@@ -235,6 +277,11 @@ public final class VenueActivity extends FragmentActivity implements VenueBrowse
         super.onResume();
         lock.resume();
         render();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && browser != null) browser.dispatch();
     }
 
     @Override protected void onPause() {

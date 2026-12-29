@@ -23,21 +23,21 @@ import { disciplineText } from "./locales/discipline";
 import type { Block } from "./disciplineState";
 import type { MarginMode, Market, Portfolio, PositionMode, Product, Protection, Snapshot } from "./types";
 
-interface TicketProps {
+type TicketProps = {
   accountSwitch?: ReactNode;
   draftRevision?: number;
   blocked?: Block;
   verifying?: boolean;
   retryRules?: () => void;
   chartDraft?: ChartDraft;
-  product: Product;
   market: Market;
   snapshot: Snapshot;
-  limit: string | undefined;
-  setLimit: (v?: string) => void;
-}
+} & (
+  | { product: Product; limit: string | undefined; setLimit: (v?: string) => void; quickAmounts?: never }
+  | { product: "spot"; quickAmounts: readonly string[]; limit?: never; setLimit?: never }
+);
 
-function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, wallet, points, positive, blocked, verifying, retryRules }: TicketProps & {
+function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts, chartDraft, wallet, points, positive, blocked, verifying, retryRules }: TicketProps & {
   wallet: Portfolio;
   points: boolean;
   positive: boolean;
@@ -47,7 +47,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
   const navigate = useNavigate();
   const { search, hash } = useLocation();
   const [input, setQty] = useState("");
-  const [byCash, setByCash] = useState(false);
+  const compact = product === "spot" && !!quickAmounts;
+  const [byCash, setByCash] = useState(compact && positive);
   const [trigger, setTrigger] = useState(chartDraft?.mode === "stop" ? chartDraft.price : undefined);
   const [quick, setQuick] = useState(!!chartDraft);
   const [rejected, setRejected] = useState(false);
@@ -88,7 +89,10 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
     stop: conditional ? trigger : undefined, duration, rules, offset: ticks, execution: policy, protectiveSell: spotExit,
     levels: options ? undefined : positive ? snapshot.detail?.book.asks : snapshot.detail?.book.bids };
   const cashMode = byCash && !options && (!spot || positive);
-  const qty = !cashMode ? input : validAmount(input) ? estimate(settings, "").sizeFor(input, 100, true) : "";
+  // A quick budget includes fees. The preview holds its exact base quantity
+  // across quote ticks, even when the same budget would now buy a different size.
+  const qty = !cashMode ? input : compact && preview ? preview.command.order.quantity :
+    validAmount(input) ? estimate(settings, "").sizeFor(input, 100, !compact) : "";
   const calc = estimate(settings, qty);
   const capped = cashMode && validAmount(input) && calc.depthLimit != null &&
     calc.filled.eq(calc.depthLimit) && (spot ? calc.notional : calc.margin).lt(input);
@@ -164,7 +168,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
 
   // Quotes may advance during the review. Keep the original timestamp for
   // expiry, but discard the review if any term or computed size changed.
-  const needsPreview = swipe || quick || rejected;
+  const needsPreview = compact || swipe || quick || rejected;
   const reviewing = !!preview && needsPreview && !disabled && !checking && !invalid && preview.owner === wallet.user.id &&
     JSON.stringify(prepare(preview.command.order.quoted_at)) === JSON.stringify(preview.command);
   useEffect(() => {
@@ -193,11 +197,11 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
     } else await dispatch(command);
   }
 
-  const canQuote = !options && !conditional && !spotExit && m.open;
+  const canQuote = !compact && !options && !conditional && !spotExit && m.open;
   function quote(price: string) {
     if (!canQuote || disabled || preview || !validAmount(price, m.precision)) return;
     setQuick(true);
-    setLimit(price);
+    setLimit?.(price);
     document.getElementById("order")?.scrollIntoView({ block: "nearest" });
   }
 
@@ -220,21 +224,21 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
         <button type="button" aria-pressed={positive} onClick={() => choose(true)}>{labelUp}</button>
         <button type="button" aria-pressed={!positive} onClick={() => choose(false)}>{labelDown}</button>
       </div>
-      {!options && <div className="order-kinds order-modes">
+      {!options && !compact && <div className="order-kinds order-modes">
         <button type="button" aria-pressed={!spotExit && !conditional && limit === undefined} onClick={() => {
-          setQuick(false); setLimit(); setTrigger(undefined); setDraft(standard); if (spot) setProtect(false);
+          setQuick(false); setLimit?.(); setTrigger(undefined); setDraft(standard); if (spot) setProtect(false);
         }}>{t("市价单", "Market")}</button>
         <button type="button" aria-pressed={!spotExit && !conditional && limit !== undefined} onClick={() => {
-          setLimit(limit ?? m.price); setTrigger(undefined); setDraft(standard); if (spot) setProtect(false);
+          setLimit?.(limit ?? m.price); setTrigger(undefined); setDraft(standard); if (spot) setProtect(false);
         }}>{t("限价单", "Limit")}</button>
         <button type="button" aria-pressed={conditional && !oco} onClick={() => {
-          setLimit(); setTrigger(""); setBracket(false); setDraft(standard); if (spot) setProtect(false);
+          setLimit?.(); setTrigger(""); setBracket(false); setDraft(standard); if (spot) setProtect(false);
         }}>{t("条件单", "Stop")}</button>
         {spot && <button type="button" aria-pressed={oco} onClick={() => {
-          setProtect(false); setBracket(true); setTrigger(""); setLimit(limit ?? ""); setDraft(standard);
+          setProtect(false); setBracket(true); setTrigger(""); setLimit?.(limit ?? ""); setDraft(standard);
         }}>OCO</button>}
         {spot && !positive && <button type="button" aria-pressed={spotExit} onClick={() => {
-          setLimit(); setTrigger(undefined); setProtect(true); setDraft(standard);
+          setLimit?.(); setTrigger(undefined); setProtect(true); setDraft(standard);
         }}>{t("止盈止损", "TP / SL")}</button>}
       </div>}
       {canQuote && <div className="best-prices">
@@ -243,13 +247,13 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
         <button type="button" aria-keyshortcuts="Shift+A" disabled={disabled || !validAmount(m.ask, m.precision)}
           onClick={() => quote(m.ask)}>{t("卖一", "Ask")} <b className="down">{fmt(m.ask, m.precision)}</b></button>
       </div>}
-      {policy && <SpotControls draft={draft} change={setDraft} limit={limit !== undefined} base={m.base} />}
+      {!compact && policy && <SpotControls draft={draft} change={setDraft} limit={limit !== undefined} base={m.base} />}
       {conditional && <>
         <label className="input-row"><span>{t("触发价格", "Stop price")}</span>
           <input inputMode="decimal" maxLength={16} {...fieldError(badStop)} value={trigger} onChange={e => setTrigger(e.target.value.trim())} />
           <span>{m.quote}</span></label>
         {!oco && <label className="form-row">{t("触发后执行", "On trigger")}
-          <select value={limit === undefined ? "market" : "limit"} onChange={e => setLimit(e.target.value === "market" ? undefined : trigger || m.price)}>
+          <select value={limit === undefined ? "market" : "limit"} onChange={e => setLimit?.(e.target.value === "market" ? undefined : trigger || m.price)}>
             <option value="market">{t("市价单", "Market")}</option><option value="limit">{t("限价单", "Limit")}</option>
           </select>
         </label>}
@@ -276,12 +280,12 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
         <span>{calc.selling ? t("可卖", "Available to sell") : t("可用练习金", "Available")}</span>
         <Link to="/wallet">{amount(available)} {calc.selling ? m.base : "USDT"}</Link>
       </div>
-      {!spotExit && (limit === undefined ? <div className="form-row">
+      {!compact && !spotExit && (limit === undefined ? <div className="form-row">
         <span>{options ? t("预计行权价", "Est. strike") : t("预计成交价", "Est. fill")}</span>
         <b>{validTicks && !calc.rejected ? fmt((options ? calc.strike : calc.price).toFixed(), m.precision) : "—"} {m.quote}</b>
       </div> : <label className="input-row">
         <span>{t("委托价格", "Limit price")}</span>
-        <input inputMode="decimal" {...fieldError(!badStop && (badLimit || badOco))} value={limit} onChange={e => setLimit(e.target.value.trim())} maxLength={16} />
+        <input inputMode="decimal" {...fieldError(!badStop && (badLimit || badOco))} value={limit} onChange={e => setLimit?.(e.target.value.trim())} maxLength={16} />
         <span>{m.quote}</span>
       </label>)}
       {oco && <small className="ticket-hint">{positive ?
@@ -289,24 +293,29 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
           "The first limit fill or stop-market trigger cancels the other buy leg. Cash is reserved at the stop. A gap beyond available funds cancels the order.") :
         t("限价卖出与触发市价卖出共用一份持仓，限价首次成交或触发市价单后，另一侧失效。下方按限价估算。",
           "A limit sell and stop-market sell share one reservation. The first limit fill or stop trigger cancels the other leg. Estimates use the limit.")}</small>}
-      {!options && (positive || !spot) && <div className="input-unit">
+      {!compact && !options && (positive || !spot) && <div className="input-unit">
         <button type="button" aria-pressed={!cashMode} onClick={() => { setByCash(false); setQty(""); }}>{t("按数量", "Quantity")}</button>
         <button type="button" aria-pressed={cashMode} onClick={() => { setByCash(true); setQty(""); }}>
           {spot ? t("按金额", "Amount") : t("按保证金", "Margin")}</button>
       </div>}
       <label className="input-row">
-        <span>{!cashMode ? t("数量", "Quantity") : spot ? t("金额", "Amount") : t("保证金", "Margin")}</span>
+        <span>{!cashMode ? t("数量", "Quantity") : compact ? t("含费预算", "Budget incl. fee") : spot ? t("金额", "Amount") : t("保证金", "Margin")}</span>
         <input inputMode="decimal" maxLength={16} value={input} placeholder="0.00"
           onChange={e => setQty(e.target.value.trim())} {...fieldError(!badStop && !badLimit && !badOco && validTicks && !validAmount(qty))} />
         <span>{cashMode ? "USDT" : m.base}</span>
       </label>
+      {compact && positive ? <div className="percentages quick-amounts">{quickAmounts.map(value =>
+        <button key={value} type="button" aria-pressed={value === input} onClick={() => {
+          setQty(value);
+          setAttempt(true);
+        }}>{value}</button>)}</div> :
       <div className="percentages">{[25, 50, 75, 100].map(percent =>
         <button type="button" key={percent} onClick={() => {
           const size = calc.sizeFor(available, percent);
           const value = estimate(settings, size);
           setQty(cashMode ? (spot ? value.notional : value.margin).toDecimalPlaces(6, Decimal.ROUND_DOWN).toFixed() : size);
           setAttempt(true);
-        }}>{percent}%</button>)}</div>
+        }}>{percent}%</button>)}</div>}
       {product === "futures" && <label className="risk-check">
         <input type="checkbox" checked={protect} onChange={e => setProtect(e.target.checked)} />
         {t("止盈止损", "Take profit / Stop loss")}
@@ -322,7 +331,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
           <dd>{amount(calc.left.toFixed())} {m.base}</dd></div>}
         {calc.crossing && calc.filled.gt(0) && <div><dt>{t("预计成交价", "Est. fill")}</dt>
           <dd>{fmt(calc.price.toFixed(), m.precision)} {m.quote}</dd></div>}
-        <div><dt>{t("名义价值", "Notional")}</dt><dd>{amount(calc.notional.toFixed())} USDT</dd></div>
+        {!compact && <div><dt>{t("名义价值", "Notional")}</dt><dd>{amount(calc.notional.toFixed())} USDT</dd></div>}
         {futures && !calc.riskNotional.eq(calc.notional) && <div><dt>{t("风险计档金额", "Risk tier basis")}</dt>
           <dd>{amount(calc.riskNotional.toFixed())} USDT</dd></div>}
         {product === "futures" && <div><dt>{t("初始保证金", "Initial margin")}</dt><dd>{amount(calc.margin.toFixed())} USDT</dd></div>}
@@ -364,7 +373,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, chartDraft, 
           void dispatch(preview.command);
         }} />}
       <p className="ticket-hint"><IconInfoCircle size={15} />
-        {spotExit ? mobileText(t)("protective") : policy ? <SpotHint draft={draft} limit={limit !== undefined} /> : spot ? t("逐档撮合。市价余量取消，挂单冻结资金或持仓。", "Depth fills. Market remainders cancel. Resting orders reserve funds or holdings.")
+        {compact ? t("按预览数量提交市价单，实际金额随成交价变化。", "Market orders use the reviewed quantity. The actual amount depends on fills.") :
+          spotExit ? mobileText(t)("protective") : policy ? <SpotHint draft={draft} limit={limit !== undefined} /> : spot ? t("逐档撮合。市价余量取消，挂单冻结资金或持仓。", "Depth fills. Market remainders cancel. Resting orders reserve funds or holdings.")
           : options ? t("模拟欧式期权，到期自动结算，最多损失权利金。练习费率不代表市场定价。",
             "European practice options settle at expiry. The preset premium is the maximum loss.")
           : t("模拟资金费率动态变化，正值多付空收，负值空付多收。限价单预留保证金和手续费。",
@@ -395,10 +405,10 @@ export default function OrderTicket(props: TicketProps) {
     {options ? <div className="category-tabs option-tabs">
       <button aria-pressed={!points} onClick={() => setPoints(false)}>{t("选项", "At the money")}</button>
       <button aria-pressed={points} onClick={() => setPoints(true)}>{t("点", "Points")}</button>
-    </div> : signedIn && !props.accountSwitch && <h3>{t(...productLabel[product])}<span>{t("模拟交易", "Paper trading")}</span></h3>}
+    </div> : signedIn && !props.accountSwitch && !props.quickAmounts && <h3>{t(...productLabel[product])}<span>{t("模拟交易", "Paper trading")}</span></h3>}
     {options && points && <p className="points-help">{t("向看涨或看跌方向偏移行权价，每点为一个最小价格单位。",
       "Move the strike up for calls or down for puts. One point equals one tick.")}</p>}
-    {signedIn && product === "spot" && <FirstTrade market={market} />}
+    {signedIn && product === "spot" && !props.quickAmounts && <FirstTrade market={market} />}
     {!signedIn ? <div className="login-prompt">
       <p>{t("登录后即可进行模拟交易", "Log in to practice trading")}</p>
       <Link className="primary" state={state} to="/login">{t("登录", "Log in")}</Link>

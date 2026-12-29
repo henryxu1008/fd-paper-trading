@@ -4,7 +4,6 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import Integer, any_, bindparam, column, func, or_, select, table, true, update
-from sqlalchemy.dialects.postgresql import insert
 
 from ..errors import APIError
 from ..persistence.models import User
@@ -13,6 +12,7 @@ from .catalogue import PAIRS, Pair
 from .market import first_crossing
 from .ledger_facts import FILLS
 from .models import Entry, Message, NotificationPreference, PriceAlert, Trade, Wallet
+from .preferences import save_revision
 from .rules import number, threshold
 from .tape import SYNTHETIC, Frame, session_open
 
@@ -159,23 +159,12 @@ def preferences(row: NotificationPreference | None) -> dict:
 
 async def save_preferences(exchange: AccountContext, *, owner: UUID, revision: int, categories: list[str],
                            quiet_start: int | None, quiet_end: int | None) -> dict:
-    if owner != exchange.user_id:
-        raise APIError("account_changed", "Reload the active account", 409)
     if (len(categories) != len(set(categories)) or (quiet_start is None) != (quiet_end is None)
             or quiet_start is not None and quiet_start == quiet_end):
         raise APIError("invalid_preferences", "Use unique categories and a valid UTC time range")
-    # Both the first write and all subsequent updates compare a version in SQL.
-    # Editing preferences must never create a wallet or acquire its trading lock.
-    values = dict(revision=revision + 1, categories=categories, quiet_start=quiet_start, quiet_end=quiet_end)
-    table = NotificationPreference
-    if revision == 0:
-        stmt = insert(table).values(user_id=owner, **values).on_conflict_do_nothing()
-    else:
-        stmt = update(table).where(table.user_id == owner, table.revision == revision).values(**values)
-    if (await exchange.session.scalar(stmt.returning(table.revision))) is None:
-        raise APIError("preferences_changed", "Reload the latest notification preferences", 409)
-    await exchange.session.commit()
-    return values
+    return await save_revision(exchange.session, NotificationPreference, exchange.user_id,
+                               owner=owner, revision=revision, categories=categories,
+                               quiet_start=quiet_start, quiet_end=quiet_end)
 
 
 def _outside_quiet(minutes):

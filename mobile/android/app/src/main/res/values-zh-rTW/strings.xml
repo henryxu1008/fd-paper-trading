@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">FD Paper</string>
+    <string name="quick">快捷交易</string>
+    <string name="quick_spot">現貨快捷交易</string>
+    <string name="messages">訊息中心</string>
     <string name="synthetic">合成行情 ▾</string>
     <string name="quotes">公開行情 ▾</string>
     <string name="switch_title">切換模擬盤？</string>
@@ -19,7 +22,7 @@
     <string name="allow">允許</string>
     <string name="settings">系統設定</string>
     <string name="alert_blocked">通知已被系統阻擋。請在系統設定允許後，再回到 FD Paper 開啟通知。</string>
-    <string name="legacy">請更新 Android System WebView 以啟用裝置通知。</string>
+    <string name="legacy">請更新 Android System WebView 以使用快捷入口和裝置通知。</string>
     <string name="channel">模擬盤訊息</string>
     <string name="notice">有新訊息，請開啟應用程式查看。</string>
     <string name="offline">無法連線至本機模擬盤連接埠 %1$d。請檢查電腦服務和 USB 連接埠轉送。重新連線不會送出訂單。</string>

@@ -42,6 +42,7 @@ function renderMessages() {
 }
 
 beforeEach(() => {
+  vi.stubGlobal("WebSocket", undefined);
   useAuth.getState().setToken("local-fixture");
   cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   account = { ...wallet, inbox: { latest_id: 20, unread: 1, alerts: 0 } };
@@ -56,6 +57,7 @@ afterEach(() => {
   cleanup();
   cache.clear();
   useAuth.getState().logout();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
@@ -119,6 +121,7 @@ it("uses cursor pagination and clears the previous cursor on an unread filter ch
 it("rejects a wrong-side or off-tick price and submits a correctly rounded one-shot alert", async () => {
   renderMessages();
   const field = await screen.findByRole("textbox", { name: "目标价" });
+  await screen.findByText("暂无价格提醒");
   for (const value of ["55000.001", "50000", "49999", "Infinity"]) {
     fireEvent.change(field, { target: { value } });
     expect(button("创建提醒")).toBeDisabled();
@@ -131,4 +134,45 @@ it("rejects a wrong-side or off-tick price and submits a correctly rounded one-s
     symbol: btc.symbol, target: "48500.00", direction: "below",
   }, expect.anything()));
   await waitFor(() => expect(field).toHaveValue(""));
+});
+
+it("links both price previews but requires a separate confirmation for each direction", async () => {
+  renderMessages();
+  const field = await screen.findByRole("textbox", { name: "目标价" });
+  await screen.findByText("暂无价格提醒");
+  fireEvent.change(field, { target: { value: "51250" } });
+  expect(screen.getByRole("textbox", { name: "涨跌幅" })).toHaveValue("2.5");
+  expect(button("涨至")).toHaveTextContent("51,250.00");
+  expect(button("跌至")).toHaveTextContent("48,750.00");
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(button("创建提醒"));
+  await screen.findByText("提醒已创建");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenLastCalledWith("/exchange/alerts",
+    { symbol: btc.symbol, target: "51250", direction: "above" }, expect.anything());
+  fireEvent.click(button("跌至"));
+  expect(field).toHaveValue("48750.00");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(button("创建提醒"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post).toHaveBeenLastCalledWith("/exchange/alerts",
+    { symbol: btc.symbol, target: "48750.00", direction: "below" }, expect.anything());
+});
+
+it("keeps active alerts removable if quotes cannot load", async () => {
+  const normal = api.get.getMockImplementation()!;
+  let removed = false;
+  api.get.mockImplementation(async (path: string) => {
+    if (path === "/exchange/markets") throw new Error("Quote unavailable");
+    if (path === "/exchange/alerts") return { data: removed ? [] : [
+      { id: "active", symbol: btc.symbol, target: "52000", direction: "above" },
+    ] };
+    return normal(path);
+  });
+  api.delete.mockImplementation(async () => { removed = true; });
+  renderMessages();
+  fireEvent.click(await screen.findByRole("button", { name: /删除提醒 BTCUSDT/ }));
+  await screen.findByText("暂无价格提醒");
+  expect(api.delete).toHaveBeenCalledWith("/exchange/alerts/active", expect.anything());
+  expect(api.post).not.toHaveBeenCalled();
 });
