@@ -327,3 +327,100 @@ def test_external_transport_uses_verified_tls_and_a_file_secret(configured, mode
     smtp.login.assert_called_once_with("service", "mock-mail-password")
     message = smtp.send_message.call_args.args[0]
     assert message["To"] == CUSTOMER and "a"*32 in message.get_content().splitlines()
+
+
+PROGRESS = "/exchange/trial/progress"
+
+
+async def test_batch_funnel_counts_people_and_progress_is_read_only(staff):
+    from fd_paper_trading.paper_exchange.models import Entry, Wallet
+
+    client = staff.client
+
+    async def directory(batch=None):
+        result = await client.get(INVITES, headers=staff.admin, params={"batch": batch} if batch else {})
+        assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+        return result.json()
+
+    assert (await directory())["batches"] == []  # operator initialization is not a trial conversion
+    assert (await client.get(PROGRESS)).status_code == 401
+    body = {**VERIFY, "email": CUSTOMER}
+    for invalid in ["a/b", "-no", "x"*41, ""]:
+        assert (await client.post(INVITES, headers=staff.admin, json={**body, "batch": invalid})).status_code == 422
+    sent = await client.post(INVITES, headers=staff.admin, json={**body, "batch": " 首批_A-1 "})
+    assert sent.status_code == 201 and sent.json()["batch"] == "首批_a-1"
+    first_code = staff.mail[-1][1]
+    response = await client.post(INVITES, headers=staff.admin, json={**body, "batch": "b"})
+    assert response.status_code == 409 and response.json()["error"]["code"] == "trial_batch_conflict"
+    assert (await invite(staff, CUSTOMER)).json()["batch"] == "首批_a-1"
+    assert (await register(staff, CUSTOMER, first_code)).status_code == 400
+    funnel = dict(batch="首批_a-1", invited=1, pending=1, verified=0, logged_in=0, funded=0, first_order=0)
+    listed = await directory("unrelated")
+    assert listed["items"] == [] and listed["pending"] == 1 and listed["batches"] == [funnel]
+    assert (await register(staff, CUSTOMER, staff.mail[-1][1])).status_code == 201
+    assert (await directory())["batches"] == [dict(funnel, pending=0, verified=1)]
+    headers = await login(staff, CUSTOMER)
+
+    async def progress():
+        res = await client.get(PROGRESS, headers=headers)
+        assert res.status_code == 200 and res.headers["cache-control"] == "no-store"
+        assert CUSTOMER not in res.text and "batch" not in res.text
+        return res.json()
+
+    before = await progress()
+    assert before["verified_at"] and before["login_at"]
+    assert before["grant"] == "10000" and before["currency"] == "USDT"
+    assert before["funded_at"] is None and before["first_order_at"] is None
+    assert await progress() == before
+    async with staff.factory() as db:
+        assert not await db.scalar(select(Wallet.user_id))
+    # Use the booking timestamp instead of a potentially earlier market tick.
+    tick = staff.app.state.exchange_tape.tick
+    at = (before["login_at"] // tick + 1) * tick + 1
+    staff.app.state.exchange_clock = lambda: at
+    results = await asyncio.gather(*(client.get("/exchange/portfolio", headers=headers) for _ in range(6)))
+    assert all(r.status_code == 200 for r in results)
+    async with staff.factory() as db:
+        assert len((await db.scalars(select(Entry).where(Entry.kind == "GRANT"))).all()) == 1
+    funded = await progress()
+    assert funded["funded_at"] == at and not funded["first_order_at"]
+    assert (await directory())["batches"] == [dict(funnel, pending=0, verified=1, logged_in=1, funded=1)]
+    order = dict(symbol="BTCUSDT", product="spot", side="BUY", quantity="0.02", limit_price="100",
+                 post_only=True, request_id=str(uuid4()), quoted_at=staff.app.state.exchange_clock())
+    orders = "/exchange/orders"
+    # Wall-clock time is later than the current quote. This failed command
+    # must neither advance the funnel nor mask a successful later placement.
+    rejected = await client.post(orders, headers=headers, json=order)
+    assert rejected.status_code == 409 and rejected.json()["error"]["code"] == "stale_price"
+    assert await progress() == funded
+    order["quoted_at"] = at - at % tick
+    order["request_id"] = str(uuid4())
+    results = await asyncio.gather(*(client.post(orders, headers=headers, json=order) for _ in range(2)))
+    assert all(r.status_code == 200 for r in results), [r.text for r in results if r.status_code != 200]
+    assert sorted(r.json()["replayed"] for r in results) == [False, True]
+    after = await progress()
+    assert after["first_order_at"] == at and after["funded_at"] == funded["funded_at"]
+    cancel = orders + "/" + results[0].json()["id"] + "/cancel"
+    assert (await client.post(cancel, headers=headers, json={"request_id": str(uuid4())})).status_code == 200
+    headers = await login(staff, CUSTOMER)
+    assert await progress() == after
+    listed = await directory("首批_A-1")
+    assert listed["batches"] == [dict(funnel, pending=0, verified=1, logged_in=1, funded=1, first_order=1)]
+    assert len(listed["items"]) == 1 and listed["items"][0]["first_order_at"] == after["first_order_at"]
+    assert (await client.get(PROGRESS, headers=staff.admin)).json()["first_order_at"] is None
+    assert (await client.get(INVITES, headers=headers, params={"batch": "首批_a-1"})).status_code == 403
+
+
+async def test_trial_batch_reserves_capacity_globally_and_revoke_preserves_attribution(staff):
+    client = staff.client
+    invited = await client.post(INVITES, headers=staff.admin, json={**VERIFY, "email": CUSTOMER, "batch": "week1"})
+    assert invited.status_code == 201
+    revoke = INVITES + "/" + invited.json()["id"] + "/revoke"
+    assert (await client.post(revoke, headers=staff.admin, json=VERIFY)).status_code == 204
+    assert (await invite(staff, "next@example.com")).status_code == 201
+    page = (await client.get(INVITES, headers=staff.admin, params={"batch": "week1"})).json()
+    assert [row["email"] for row in page["items"]] == [CUSTOMER]
+    assert page["items"][0]["status"] == "revoked"
+    assert [(b["batch"], b["pending"]) for b in page["batches"]] == [("default", 1), ("week1", 0)]
+    assert page["pending"] == 1 and page["registered"] == 1
+    assert (await invite(staff, CUSTOMER)).status_code == 409

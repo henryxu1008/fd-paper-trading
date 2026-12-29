@@ -1,11 +1,14 @@
 import { usePortal } from "./portal";
-import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { IconChevronLeft, IconHeadset, IconMessageCircle, IconPlus, IconSend } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { utc } from "./format";
-import { localError, useT } from "./language";
+import { errorCode, localError, useT } from "./language";
+import { feedbackText } from "./locales/feedback";
+import { ModeRoute, useTrial } from "./TrialProvider";
+import { AssignmentControls, FeedbackTimeline, Survey, type Agent, type Assignment, type Feedback } from "./SupportFeedback";
 import { Loading } from "./ui";
 import { Protected } from "./Wallet";
 import "./support.css";
@@ -17,15 +20,23 @@ const queues = {
 const states = {
   open: ["处理中", "Open"], resolved: ["已解决", "Resolved"], closed: ["已关闭", "Closed"],
 } satisfies Record<string, [string, string]>;
-type Ticket = {
-  id: number; title: string; category: keyof typeof queues; state: keyof typeof states;
+type Category = keyof typeof queues | "onboarding" | "bug" | "suggestion";
+type Ticket = Partial<Feedback> & {
+  id: number; title: string; category: Category; state: keyof typeof states;
   updated: number; assigned: boolean; mine: boolean;
 };
 type Thread = Ticket & {
-  messages: { id: number; text: string; time: number; staff: boolean }[];
+  messages: { id: number; text: string; time: number; staff: boolean;
+    kind?: "message" | "followup" | "rating" | "resolve" | "close" | "reopen"; rating?: number | null }[];
   more: boolean; catchingUp?: boolean;
 };
-type List = { items: Ticket[]; more: boolean };
+type List = { items: Ticket[]; more: boolean; agents?: Agent[]; batches?: string[] };
+type Command = Assignment | { action: "close" | "reopen" } | { action: "reply" | "resolve" | "followup"; text: string }
+  | { action: "rate"; rating: number; text?: string } | { title: string; category: string; text: string };
+const unavailable = (err: unknown) => {
+  const status = (err as { response?: { status?: number } })?.response?.status;
+  return status === 403 || status === 404 || ["forbidden", "not_found"].includes(errorCode(err) ?? "");
+};
 const base = "/exchange/support";
 
 function latest(thread?: Thread) {
@@ -41,13 +52,23 @@ function append(current: Thread | undefined, page: Thread): Thread {
     messages: incoming.length ? [...current.messages, ...incoming] : current.messages };
 }
 
-function Desk({ uid, staff, admin }: { uid: string; staff: boolean; admin: boolean }) {
-  const t = useT();
+function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; admin: boolean; allowed: boolean }) {
+  const t = useT(), w = feedbackText(t), trial = useTrial();
+  const [batch, setBatch] = useState("");
+  const [category, setCategory] = useState("");
+  const [score, setScore] = useState(0);
+  const labels = {
+    onboarding: w("onboarding"), bug: w("bug"), suggestion: w("suggestion"),
+    trading: t(...queues.trading), account: t(...queues.account), assets: t(...queues.assets), other: t(...queues.other),
+  };
+  const options = (Object.keys(labels) as Category[]).filter(id => trial || id in queues)
+    .map(id => <option key={id} value={id}>{labels[id]}</option>);
   const cache = useQueryClient();
   const [view, setView] = useState(staff ? "open" : "all");
   const [offset, setOffset] = useState(0);
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const [selected, setSelected] = useState<number | "new" | undefined>(() => {
+    if (trial && !staff && params.get("feedback") === "1") return "new";
     const id = params.get("ticket") ?? "";
     return !staff && /^[1-9]\d{0,9}$/.test(id) && Number(id) <= 2147483647 ? Number(id) : undefined;
   });
@@ -58,15 +79,20 @@ function Desk({ uid, staff, admin }: { uid: string; staff: boolean; admin: boole
   const follow = useRef(true);
   const anchor = useRef<number>();
   const retry = useRef<{ key: string; id: string }>();
-  const key = ["exchange", "portfolio", "support", uid, staff];
+  const key = ["exchange", "portfolio", "support", uid, staff, ...(trial ? ["trial", admin] : [])];
   const list = useQuery({
-    queryKey: [...key, view, offset], refetchInterval: 8000, gcTime: 0, retry: 1,
-    queryFn: async ({ signal }) => (await api.get<List>(base, { signal, params: { staff, view, offset } })).data,
+    queryKey: [...key, view, offset, category, batch], refetchInterval: 8000, gcTime: 0,
+    retry: (count, err) => !unavailable(err) && count < 1,
+    queryFn: async ({ signal }) => (await api.get<List>(base, { signal, params: {
+      staff, view, offset, ...(category && { category }), ...(batch && { batch }),
+    } })).data,
   });
   const threadKey = [...key, selected];
   const thread = useQuery<Thread>({
     queryKey: threadKey, enabled: typeof selected === "number", gcTime: 0,
-    refetchInterval: query => !query.state.error && query.state.data?.catchingUp ? 50 : 3000,
+    retry: (count, err) => !unavailable(err) && count < 1,
+    refetchInterval: query => unavailable(query.state.error) ? false :
+      !query.state.error && query.state.data?.catchingUp ? 50 : 3000,
     queryFn: async ({ signal }) => {
       const current = cache.getQueryData<Thread>(threadKey);
       const params = { staff, after: latest(current) };
@@ -74,7 +100,23 @@ function Desk({ uid, staff, admin }: { uid: string; staff: boolean; admin: boole
       return append(current, data);
     },
   });
-  const ticket = thread.data;
+  // A poll can lose access when another agent takes over. Never continue
+  // showing a cached conversation or agent roster after a denied refresh.
+  const directory = unavailable(list.error) ? undefined : list.data;
+  const denied = unavailable(thread.error) || (staff && unavailable(list.error));
+  const ticket = denied ? undefined : thread.data;
+  const { refetch: refreshList } = list;
+  useEffect(() => {
+    if (denied) {
+      setDraft("");
+      void refreshList();
+    }
+  }, [denied, refreshList]);
+  const items = directory?.items.filter(item => !denied || item.id !== selected);
+  const survey = !!trial && !staff && ticket?.state === "resolved";
+  const followup = !!trial && staff && ticket?.state === "resolved";
+  const rating = survey ? score : 0;
+  useEffect(() => { if (!survey) setScore(0); }, [survey]);
   useLayoutEffect(() => {
     const log = last.current;
     if (!log) return;
@@ -89,6 +131,7 @@ function Desk({ uid, staff, admin }: { uid: string; staff: boolean; admin: boole
     setError("");
     setDraft("");
     setSelected(value);
+    setScore(0);
     follow.current = true;
     anchor.current = undefined;
     retry.current = undefined;
@@ -109,53 +152,65 @@ function Desk({ uid, staff, admin }: { uid: string; staff: boolean; admin: boole
       });
     } catch (err) {
       setError(localError(err, t));
+      if (unavailable(err)) void thread.refetch();
     } finally { setBusy(false); }
   }
 
-  async function send(action: string, form?: HTMLFormElement) {
-    if (busy) return;
-    const create = selected === "new";
-    const fields = form && new FormData(form);
-    const body = create
-      ? { title: String(fields?.get("title")).trim(), category: fields?.get("category"), text: draft.trim() }
-      : { action, text: ["reply", "resolve"].includes(action) ? draft.trim() : undefined };
-    const fingerprint = JSON.stringify([selected, body]);
+  async function send(body: Command, target = selected) {
+    if (busy || !target) return;
+    const create = target === "new";
+    const fingerprint = JSON.stringify([target, body]);
     if (retry.current?.key !== fingerprint) retry.current = { key: fingerprint, id: crypto.randomUUID() };
     setBusy(true);
     setError("");
     try {
-      const params = { staff, after: latest(ticket) };
-      const { data } = await api.post<Thread>(create ? base : base + "/" + selected,
+      const params = { staff, after: target === selected ? latest(ticket) : undefined };
+      const { data } = await api.post<Thread>(create ? base : base + "/" + target,
         { ...body, request_id: retry.current.id }, { params, timeout: 20000 });
       retry.current = undefined;
       await cache.cancelQueries({ queryKey: [...key, data.id] });
       follow.current = true;
-      cache.setQueryData<Thread>([...key, data.id], current => create ? data : append(current, data));
+      cache.setQueryData<Thread>([...key, data.id], current => create || target !== selected ? data : append(current, data));
       setSelected(data.id);
-      if (create || action === "reply" || action === "resolve") setDraft("");
+      if (target !== selected || "text" in body || body.action === "rate") setDraft("");
+      setScore(0);
       setOffset(0);
-      if (create) setView("all");
+      if (create) {
+        setView("all");
+        setCategory("");
+        // Refreshing a submitted trial form should show its ticket.
+        if (trial) setParams({ ticket: String(data.id) }, { replace: true });
+      }
       void list.refetch();
     } catch (err) {
       setError(localError(err, t));
-      if (!create) void thread.refetch();
+      if (!create && selected === target) void thread.refetch();
+      if (staff) void list.refetch();
     } finally { setBusy(false); }
   }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (draft.trim()) void send("reply", event.currentTarget);
+    const text = draft.trim();
+    if (selected === "new") {
+      const fields = new FormData(event.currentTarget);
+      if (text) void send({ title: String(fields.get("title")).trim(), category: String(fields.get("category")), text });
+    } else if (rating) {
+      void send({ action: "rate", rating, ...(text && { text }) });
+    } else if (text) void send({ action: followup ? "followup" : "reply", text });
   }
 
+  const compose = trial ? w("feedback") : t("新建工单", "New ticket");
   const newTicket = <button className="primary" disabled={busy} onClick={() => choose("new")}>
-    <IconPlus size={17} />{t("新建工单", "New ticket")}
+    <IconPlus size={17} />{compose}
   </button>;
   return <div className="wallet support-page">
     <div className="page-top"><h1><IconHeadset />{staff ? t("客服工作台", "Support desk") : t("在线客服", "Support")}</h1>
-      {admin && <Link className="outline" to={staff ? "/support" : "/support?staff=1"}>
+      {allowed && <Link className="outline" to={staff ? "/support" : "/support?staff=1"}>
         {staff ? t("我的工单", "My tickets") : t("客服工作台", "Support desk")}</Link>}
     </div>
-    <p>{t("站内会话由本机管理员回复。请勿发送密码、验证码或恢复码。",
+    <p>{trial ? w(staff && !admin ? "scope" : "security") : t("站内会话由本机管理员回复。请勿发送密码、验证码或恢复码。",
       "Local operators reply here. Never send passwords, verification codes or recovery codes.")}</p>
+    {error && <p className="down" role="alert">{error}</p>}
     <div className={"panel support-layout" + (selected ? " selected" : "")}>
       <aside>
         <div className="desk-tools">
@@ -167,39 +222,60 @@ function Desk({ uid, staff, admin }: { uid: string; staff: boolean; admin: boole
             {staff && <option value="mine">{t("我接手的", "Assigned to me")}</option>}
           </select>
           {!staff && newTicket}
+          {trial && <select aria-label={w("filter")} disabled={busy} value={category}
+            onChange={event => { setCategory(event.target.value); setOffset(0); choose(); }}>
+            <option value="">{w("categories")}</option>{options}
+          </select>}
+          {trial && staff && <select aria-label={w("batch")} value={batch} disabled={busy}
+            onChange={event => { setBatch(event.target.value); setOffset(0); choose(); }}>
+            <option value="">{w("batches")}</option>
+            {Array.from(new Set([...(directory?.batches ?? []), batch])).filter(Boolean).map(value =>
+              <option key={value} value={value}>{value}</option>)}
+          </select>}
         </div>
-        {!list.data ? <Loading retry={list.isError ? () => void list.refetch() : undefined} /> :
-          !list.data.items.length ? <p className="empty">{t("暂无工单", "No tickets")}</p> :
-          list.data.items.map(item => <button className="ticket-row" key={item.id}
-            aria-pressed={selected === item.id} disabled={busy} onClick={() => choose(item.id)}>
-            <small>#{item.id} · {t(...queues[item.category])}<span>{t(...states[item.state])}</span></small>
-            <b>{item.title}</b><small>{utc(item.updated, true)} UTC</small>
-          </button>)}
-        {(offset > 0 || list.data?.more) && <div className="desk-tools">
+        {!items ? <Loading retry={list.isError ? () => void list.refetch() : undefined} /> :
+          !items.length ? <p className="empty">{t("暂无工单", "No tickets")}</p> :
+          items.map(item => {
+            const claim = trial && staff && !admin && !item.assigned;
+            return <button className="ticket-row" key={item.id} aria-pressed={selected === item.id}
+              disabled={busy || (claim && item.state === "closed")} onClick={() =>
+                claim ? void send({ action: "assign" }, item.id) : choose(item.id)}>
+              <small>#{item.id} · {labels[item.category]}<span>{t(...states[item.state])}</span></small>
+              <b>{claim ? item.state === "closed" ? t("待接单", "Unassigned") : w("claim") : item.title}</b>
+              {trial && item.batch && <small>{w("batch")} · {item.batch}</small>}
+              <small>{utc(item.updated, true)} UTC{item.overdue && <strong className="down">{w("late")}</strong>}</small>
+            </button>;
+          })}
+        {(offset > 0 || directory?.more) && <div className="desk-tools">
           <button disabled={!offset || busy} onClick={() => setOffset(offset - 20)}>{t("上一页", "Previous")}</button>
-          <button disabled={!list.data?.more || busy} onClick={() => setOffset(offset + 20)}>{t("下一页", "Next")}</button>
+          <button disabled={!directory?.more || busy} onClick={() => setOffset(offset + 20)}>{t("下一页", "Next")}</button>
         </div>}
       </aside>
       <section className="desk-thread">
         <button className="desk-back" disabled={busy} onClick={() => choose()}>
           <IconChevronLeft size={16}/>{t("工单列表", "Tickets")}</button>
         {selected === "new" ? <form className="new-ticket" onSubmit={submit}>
-          <h2>{t("新建工单", "New ticket")}</h2>
+          <h2>{compose}</h2>
           <label>{t("问题分类", "Category")}<select name="category" disabled={busy}>
-            {Object.entries(queues).map(([id, label]) => <option key={id} value={id}>{t(...label)}</option>)}
+            {options}
           </select></label>
           <label>{t("工单标题", "Subject")}<input maxLength={100} disabled={busy} name="title" required pattern=".*\S.*" /></label>
           <label>{t("问题描述", "Description")}<textarea rows={6} required maxLength={2000} disabled={busy}
-            value={draft} onChange={e => setDraft(e.target.value)} /></label>
+            placeholder={trial ? w("description") : undefined} value={draft} onChange={e => setDraft(e.target.value)} /></label>
           <button disabled={busy || !draft.trim()} className="primary">{t("提交工单", "Submit ticket")}</button>
         </form> : !selected ? <div className="desk-placeholder"><IconMessageCircle size={40} />
           <b>{t("选择工单查看会话", "Select a conversation")}</b>
           <small>{t("新回复将在对话中自动显示。", "Replies appear automatically.")}</small>
-        </div> : !ticket ? <Loading retry={thread.isError ? () => void thread.refetch() : undefined} /> : <>
+        </div> : denied ? <p role="alert">{w("inaccessible")}</p> : !ticket ? <Loading retry={thread.isError ? () => void thread.refetch() : undefined} /> : <>
           <div className="desk-subject"><h2>#{ticket.id} · {ticket.title}</h2>
-            <small>{t(...queues[ticket.category])} · {t(...states[ticket.state])} · {ticket.mine
+            <small>{labels[ticket.category]} · {t(...states[ticket.state])} · {ticket.mine
               ? t("我接手的", "Assigned to me") : ticket.assigned ? t("已接单", "Assigned") : t("待接单", "Unassigned")}</small>
+            {ticket.overdue && <strong className="down">{w("late")}</strong>}
+            {trial && <FeedbackTimeline data={ticket} />}
           </div>
+          {trial && staff && admin && ticket.state !== "closed" && <AssignmentControls
+            key={ticket.id + "/" + ticket.assignee_id} agents={directory?.agents ?? []} owner={ticket.assignee_id}
+            assigned={ticket.assigned} busy={busy} send={send} />}
           <div className="desk-log" role="log" ref={last} onScroll={({ currentTarget: log }) => {
             follow.current = log.scrollHeight - log.scrollTop - log.clientHeight < 32;
           }}>
@@ -207,30 +283,35 @@ function Desk({ uid, staff, admin }: { uid: string; staff: boolean; admin: boole
               {t("加载更早的消息", "Load earlier messages")}</button>}
             {ticket.messages.map(post => <div key={post.id} className={post.staff === staff ? "outgoing" : ""}>
               <small>{post.staff ? t("客服", "Support") : t("用户", "User")} · {utc(post.time, true)} UTC</small>
-              <div>{post.text || (post.staff ? t("客服更新了状态", "Support changed status") : t("用户更新了状态", "User changed status"))}</div>
+              <div>{post.kind === "followup" && <strong>{w("followup")} · </strong>}
+                {post.kind === "rating" && <strong>{w("rated")} · {post.rating} / 5 </strong>}
+                {post.text || (post.kind === "rating" ? null : post.staff
+                  ? t("客服更新了状态", "Support changed status") : t("用户更新了状态", "User changed status"))}
+              </div>
             </div>)}
           </div>
           {thread.isError && <p className="down">{t("正在重新连接…", "Reconnecting…")}</p>}
           <form onSubmit={submit}>
-            {ticket.state !== "closed" && <textarea aria-label={t("回复内容", "Reply")} rows={3}
-              placeholder={t("输入回复…", "Write a reply…")} maxLength={2000} disabled={busy}
+            {survey && <Survey busy={busy} score={score} setScore={setScore} />}
+            {ticket.state !== "closed" && <textarea aria-label={rating ? w("comment") : t("回复内容", "Reply")} rows={3}
+              placeholder={rating ? w("comment") : followup ? w("resolvedNote") : t("输入回复…", "Write a reply…")} maxLength={2000} disabled={busy}
               value={draft} onChange={e => setDraft(e.target.value)} />}
             <div className="desk-actions">
               {staff && !ticket.mine && ticket.state !== "closed" && <button className="outline" type="button"
-                disabled={busy} onClick={() => void send("assign")}>{t("接单", "Assign to me")}</button>}
-              {ticket.state !== "open" && <button className="outline" type="button"
-                disabled={busy} onClick={() => void send("reopen")}>{t("重开工单", "Reopen")}</button>}
+                disabled={busy} onClick={() => void send({ action: "assign" })}>{t("接单", "Assign to me")}</button>}
+              {ticket.state !== "open" && !rating && <button className="outline" type="button"
+                disabled={busy} onClick={() => void send({ action: "reopen" })}>{t("重开工单", "Reopen")}</button>}
               {ticket.state !== "closed" && <>
-                <button className="outline" type="button" disabled={busy || !!draft.trim()}
-                  onClick={() => void send("close")}>{t("关闭工单", "Close ticket")}</button>
+                {!rating && <button className="outline" type="button" disabled={busy || !!draft.trim()}
+                  onClick={() => void send({ action: "close" })}>{t("关闭工单", "Close ticket")}</button>}
                 {staff && ticket.state === "open" && <button className="outline" type="button" disabled={busy || !draft.trim()}
-                  onClick={() => void send("resolve")}>{t("回复并解决", "Reply & resolve")}</button>}
-                <button className="primary" disabled={busy || !draft.trim()}><IconSend size={16}/>{t("发送", "Send")}</button>
+                  onClick={() => void send({ action: "resolve", text: draft.trim() })}>{t("回复并解决", "Reply & resolve")}</button>}
+                <button className="primary" disabled={busy || (!rating && !draft.trim())}><IconSend size={16}/>
+                  {rating ? w("rate") : followup ? w("followupSend") : t("发送", "Send")}</button>
               </>}
             </div>
           </form>
         </>}
-        {error && <p className="down" role="alert">{error}</p>}
       </section>
     </div>
     <small>django-helpdesk · <a href="https://github.com/django-helpdesk/django-helpdesk" target="_blank" rel="noreferrer">BSD-3-Clause</a></small>
@@ -243,9 +324,10 @@ function SupportDesk({ uid, admin }: { uid: string; admin: boolean }) {
   const [params] = useSearchParams();
   const staff = params.get("staff") === "1";
   if (staff && !admin && !portal.data) return <Loading retry={portal.retry} />;
-  return <Desk key={uid + String(staff && allowed)} uid={uid} admin={allowed} staff={staff && allowed} />;
+  return <Desk key={uid + params.toString() + String(staff && allowed)} uid={uid} admin={admin} allowed={allowed}
+    staff={staff && allowed} />;
 }
 
 export default function Support() {
-  return <Protected>{({ user }) => <SupportDesk uid={user.id} admin={!!user.is_admin} />}</Protected>;
+  return <ModeRoute><Protected>{({ user }) => <SupportDesk uid={user.id} admin={!!user.is_admin} />}</Protected></ModeRoute>;
 }

@@ -5,8 +5,9 @@ import "react-circular-progressbar/dist/styles.css";
 import { IconChartCandle, IconCoins, IconShieldCheck } from "@tabler/icons-react";
 import { useExchange } from "./data";
 import { useT } from "./language";
-import { useTrial } from "./TrialProvider";
-import { trialText } from "./locales/trial";
+import { ModeRoute, useTrial } from "./TrialProvider";
+import { TrialHome } from "./TrialHome";
+import { trialHomeText } from "./locales/trialHome";
 import { fmt } from "./format";
 import { Ticker } from "./Shell";
 import { InstallButton } from "./Install";
@@ -43,15 +44,12 @@ function Distribution() {
   </section>;
 }
 
-export default function Home() {
+function PracticeHero() {
   const t = useT();
-  const trial = useTrial();
   const { signedIn, portfolio } = useExchange();
   const [email, setEmail] = useState("");
   const navigate = useNavigate();
-  return <div className="homepage">
-    <Ticker />
-    <section className="hero">
+  return <section className="hero">
       <div>
         <h1>{t("一个账户，模拟全球交易", "One account, explore global markets")}</h1>
         <p>{t("大宗商品、加密货币、股票、外汇共 27 个交易对，支持现货、永续合约和期权。",
@@ -65,13 +63,21 @@ export default function Home() {
           <form className="signup" onSubmit={e => { e.preventDefault(); navigate("/register", { state: { email } }); }}>
             <input aria-label={t("邮箱", "Email")} type="email" maxLength={320} value={email} onChange={e => setEmail(e.target.value)}
               placeholder={t("输入邮箱，开始练习", "Enter your email to get started")} />
-            <button className="primary" type="submit">{trial ? trialText(t)("signup") : t("注册", "Sign up")}</button>
+            <button className="primary" type="submit">{t("注册", "Sign up")}</button>
           </form>
-          <small>{trial ? trialText(t)("activation") : t("注册即获 10,000 模拟 USDT，不涉及真实资金", "Get 10,000 virtual USDT on sign-up. No real money.")}</small>
+          <small>{t("注册即获 10,000 模拟 USDT，不涉及真实资金", "Get 10,000 virtual USDT on sign-up. No real money.")}</small>
         </>}
       </div>
       <img src={hero} width="1774" height="887" alt={t("全球市场与交易走势", "Global markets and a candlestick chart")} />
-    </section>
+    </section>;
+}
+
+export default function Home() {
+  const t = useT();
+  const trial = useTrial();
+  return <div className="homepage">
+    <Ticker />
+    <ModeRoute>{trial ? <TrialHome /> : <PracticeHero />}</ModeRoute>
     <Trending />
     <Markets home />
     <section className="why">
@@ -99,7 +105,7 @@ export default function Home() {
         <p>{t("在窄屏上，交易、图表、盘口和市场分开显示。点击交易对名称即可快速切换品种。",
           "On smaller screens, switch between the order ticket, chart, order book and markets. Tap a pair to change instruments.")}</p>
         <InstallButton className="primary" />
-        <p>{t("安装后仍需连接本机服务才能查看行情和交易。", "After installation, connect to the local service for quotes and trading.")}</p>
+        <p>{trial ? trialHomeText(t)("network") : t("安装后仍需连接本机服务才能查看行情和交易。", "After installation, connect to the local service for quotes and trading.")}</p>
       </div>
       <img loading="lazy" src={mobile} width="1024" height="1536" alt={t("手机上的行情图表", "Market charts on a phone")} />
     </section>

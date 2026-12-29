@@ -57,8 +57,8 @@ export function ticketSide(product: Product, search: string) {
 
 // The login return allowlist comes from the same route map as the router. Never redirect
 // to another origin or the sign-in form, even if the stored router state is malformed.
-export function afterLogin(from: unknown) {
-  const home = products.spot + "/BTCUSDT";
+export function afterLogin(from: unknown, trial = false) {
+  const home = trial ? "/" : products.spot + "/BTCUSDT";
   if (typeof from !== "string" || !from.startsWith("/") || from.startsWith("//") || from.includes("\\")) return home;
   const path = from.split(/[?#]/, 1)[0];
   if (Object.values(pages).some(page => matchPath(page, path))) return from;

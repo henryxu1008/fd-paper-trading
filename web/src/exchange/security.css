@@ -85,3 +85,20 @@
   .credential-form :is(input, select), .operator-tools input { font-size: 16px; }
   .operator-reason { text-align: right; }
 }
+
+.trial-funnel { display: grid; gap: 12px; margin-top: 14px; }
+.trial-funnel > div, .trial-funnel label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.trial-funnel > div { justify-content: space-between; font-size: 14px; }
+.trial-funnel select { max-width: min(230px, 54vw); padding: 8px; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.trial-funnel ol { margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
+.trial-funnel li { display: grid; grid-template-rows: 1fr auto auto; gap: 6px; font-size: 13px; color: var(--sub); }
+.trial-funnel b { font-variant-numeric: tabular-nums; font-size: 18px; color: var(--text); }
+.trial-funnel li span[aria-hidden] { display: block; height: 5px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.trial-funnel li i { background: var(--teal); display: block; height: 100%; }
+.trial-funnel small { color: var(--sub); }
+@media (max-width: 700px) {
+  .trial-funnel ol { grid-template-columns: 1fr; gap: 8px; }
+  .trial-funnel li { grid-template: auto / 36% minmax(0, 1fr) 14%; align-items: center; }
+  .trial-funnel li b { order: 1; text-align: right; font-size: 15px; }
+  .trial-funnel select { font-size: 16px; }
+}

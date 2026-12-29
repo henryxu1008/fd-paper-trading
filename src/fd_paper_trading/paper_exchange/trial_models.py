@@ -23,6 +23,7 @@ class TrialChallenge(ExchangeBase):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     email: Mapped[str] = mapped_column(String(254))
     purpose: Mapped[str] = mapped_column(String(8))
+    batch: Mapped[str] = mapped_column(String(40), server_default="default")
     digest: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[int] = mapped_column(BigInteger)
     expires_at: Mapped[int] = mapped_column(BigInteger)

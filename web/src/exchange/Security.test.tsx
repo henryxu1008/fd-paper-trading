@@ -31,14 +31,17 @@ function Login() {
 }
 
 const invitePath = "/exchange/admin/trial/invitations";
-const pending = { id: "invitation-1", email: "invite@example.com", created_at: 1, expires_at: 3, status: "pending" };
+const pending = { id: "invitation-1", batch: "pilot-a", email: "invite@example.com", created_at: 1, expires_at: 3, status: "pending" };
 
 function openPage(route: string, admin = false, trial = false) {
   const account = { ...wallet, user: { ...wallet.user, is_admin: admin } };
   api.get.mockImplementation(async (path: string) => {
     switch (path) {
       case "/auth/trial": return { data: { enabled: trial } };
-      case invitePath: return { data: { limit: 5, registered: 3, pending: 1, items: [
+      case invitePath: return { data: { limit: 5, registered: 3, pending: 1, batches: [
+        { batch: "pilot-a", invited: 2, verified: 1, logged_in: 1, funded: 1, first_order: 1 },
+        { batch: "pilot-b", invited: 2, verified: 1, logged_in: 0, funded: 0, first_order: 0 },
+      ], items: [
         pending, { ...pending, id: "invitation-2", status: "used", email: target.email },
       ] } };
       case "/exchange/markets": return { data: quotes };
@@ -223,6 +226,25 @@ it("lets trial administrators issue and revoke invitations without exposing cred
     { current_password: pwd }, expect.anything());
   expect(JSON.stringify([sessionStorage, localStorage, cache.getQueriesData({})])).not.toContain(pwd);
   expect(cache.getMutationCache().getAll()).toHaveLength(0);
+});
+
+it("filters conversion using whole cohorts and preselects the batch on the invite form", async () => {
+  openPage("/admin", true, true);
+  const funnel = await screen.findByRole("group", { name: "客户试用进度" });
+  expect(funnel).toHaveTextContent("25.0%");
+  fireEvent.change(within(funnel).getByRole("combobox"), { target: { value: "pilot-a" } });
+  expect(await screen.findByRole("group", { name: "客户试用进度" })).toHaveTextContent("50.0%");
+  expect(api.get).toHaveBeenCalledWith(invitePath, expect.objectContaining({ params: { batch: "pilot-a" } }));
+  click("邀请客户");
+  const form = within(screen.getByRole("dialog"));
+  expect(form.getByLabelText("试用批次")).toHaveValue("pilot-a");
+  fireEvent.change(form.getByLabelText("试用批次"), { target: { value: "第二批_B" } });
+  fill("邮箱", "join@example.com");
+  fill("管理员密码", pwd);
+  click("发送邀请");
+  await screen.findByText(/邀请已提交/);
+  expect(api.post).toHaveBeenCalledWith(invitePath,
+    { email: "join@example.com", current_password: pwd, batch: "第二批_b" }, expect.anything());
 });
 
 it("never automatically reissues an invitation whose delivery was not confirmed", async () => {

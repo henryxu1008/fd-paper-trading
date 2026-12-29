@@ -84,6 +84,7 @@ def test_median_absorbs_one_pause_and_fails_consistent_slowdown(gate, drill, tri
     ("pre_feed.entries", 4), ("pre_feed.previous", SHA), ("pre_feed.previous_schema", "venue_751_feed"),
     ("adjacent.quick_revisions", [0, 1, 0, 1]), ("adjacent.quick_revisions", [1, 2, 2, 2]),
     ("adjacent.source_revisions", [SHA] * 4), ("pre_mobile.quick_revisions", [1, 2, 3, 3]),
+    ("pre_trial.previous", SHA), ("pre_trial.previous_schema", "venue_87_customer"),
     ("pre_qualification.previous", SHA), ("pre_qualification.quick_revisions", [0, 1, 0, 1]),
     ("pre_mobile.previous", SHA), ("pre_mobile.previous_schema", "venue_84_mobile"),
     ("adjacent.entries", 4), ("adjacent.ledger_checks", 2), ("adjacent.previous_schema", "unknown"),
@@ -197,11 +198,12 @@ def test_same_schema_cannot_substitute_another_binary(gate, drill):
     from exchange_resilience import release_pins
 
     assert tuple(pin[:7] for pin in release_pins()) == (
-        "940205e", "467b0f3", "2262ff0", "1a8dada", "effd0cd", "8154060", "c16d0d9",
+        "940205e", "4805ffd", "467b0f3", "2262ff0", "1a8dada", "effd0cd", "8154060", "c16d0d9",
         "275778f", "787a090", "40d478b", "3e1e401", "10a474d",
     )
-    assert drill["adjacent"]["previous_schema"] == drill["pre_qualification"]["previous_schema"] == "venue_84_mobile"
-    assert drill["adjacent"]["current_schema"] == "venue_87_customer"
+    assert drill["adjacent"]["previous_schema"] == "venue_87_customer"
+    assert drill["pre_trial"]["previous_schema"] == drill["pre_qualification"]["previous_schema"] == "venue_84_mobile"
+    assert drill["adjacent"]["current_schema"] == "venue_89_feedback"
     assert drill["adjacent"]["quick_revisions"] == drill["pre_qualification"]["quick_revisions"] == [1, 2, 3, 3]
     assert drill["pre_mobile"]["previous_schema"] == "venue_833_integrity"
     assert drill["pre_integrity"]["previous_schema"] == "venue_83_appeals"
@@ -213,7 +215,7 @@ def test_same_schema_cannot_substitute_another_binary(gate, drill):
 
 
 @pytest.mark.parametrize("pin", [
-    "BASELINE", "ADJACENT", "PRE_QUALIFICATION", "PRE_MOBILE", "PRE_INTEGRITY", "PRE_APPEALS", "PRE_WORKSPACE",
+    "BASELINE", "ADJACENT", "PRE_TRIAL", "PRE_QUALIFICATION", "PRE_MOBILE", "PRE_INTEGRITY", "PRE_APPEALS", "PRE_WORKSPACE",
     "PRE_MATCHING", "PRE_REPLICAS", "PRE_FEED", "REVIEW_BASE", "HISTORICAL",
 ])
 def test_release_must_differ_from_all_old_releases(gate, drill, pin):
@@ -348,7 +350,7 @@ def test_predecessor_from_event_runs_even_on_same_schema(gate, drill, tmp_path, 
     # A shallow checkout must determine all fetch pins before attempting
     # to read a predecessor source tree it does not have yet.
     monkeypatch.setattr(probes, "_previous_schema", lambda _: pytest.fail("read before fetch"))
-    assert probes.release_pins()[1:4] == (prev, probes.PRE_QUALIFICATION, probes.PRE_MOBILE)
+    assert probes.release_pins()[1:5] == (prev, probes.PRE_TRIAL, probes.PRE_QUALIFICATION, probes.PRE_MOBILE)
     monkeypatch.setattr(probes, "_previous_schema", lambda _: HEAD)
     assert probes.roundtrips()["adjacent"] == (prev, HEAD)
     with pytest.raises(gate.GateError, match="adjacent_ledger"):

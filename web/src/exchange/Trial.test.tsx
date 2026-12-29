@@ -91,6 +91,7 @@ it("requires a trial invitation independent of the referral URL and posts it onl
   fill("密码", password);
   click("注册");
   await waitFor(() => expect(useAuth.getState().token).toBe("trial-user"));
+  expect(await screen.findByRole("status")).toHaveTextContent('"pathname":"/"');
   expect(api.post.mock.calls.map(([url, body]) => [url, body])).toEqual([
     ["/auth/register", { email, password, trial_code: code }], ["/auth/login", { email, password }],
   ]);

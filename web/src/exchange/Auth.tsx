@@ -28,7 +28,7 @@ export function Auth({ register = false }: { register?: boolean }) {
   const request = useRef<AbortController>();
   useEffect(() => () => request.current?.abort(), []);
   const factor = useLoginFactor();
-  const next = afterLogin(location.state?.from);
+  const next = afterLogin(location.state?.from, trial);
   if (credentials.token) return <Navigate to={next} replace />;
 
   async function submit(e: FormEvent<HTMLFormElement>) {
