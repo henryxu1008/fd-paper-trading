@@ -10,6 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
+from .trial_models import TrialChallenge as TrialChallenge
 
 _CASH = Numeric(30, 8)
 _PRICE = Numeric(28, 12)
@@ -166,6 +167,7 @@ class VenueConfig(ExchangeBase):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     source: Mapped[str] = mapped_column(String(32))
     workspace_id: Mapped[UUID] = mapped_column(server_default=text("gen_random_uuid()"))
+    trial_mode: Mapped[bool] = mapped_column(server_default=text("false"))
 
 
 class Publication(ExchangeBase):

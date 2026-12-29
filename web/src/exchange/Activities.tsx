@@ -6,6 +6,7 @@ import { IconAward, IconCopy, IconFlag, IconGift, IconTrophy, IconUsers } from "
 import { api } from "../api/client";
 import { amount, signed, tone, utc } from "./format";
 import { localError, useT } from "./language";
+import { useTrial } from "./TrialProvider";
 import { portalKey, usePortal, type Publication } from "./portal";
 import { Loading } from "./ui";
 import { Protected, Table } from "./Wallet";
@@ -214,11 +215,12 @@ function Program({ uid, invites }: { uid: string; invites: boolean }) {
 
 export default function Activities({ invites = false }: { invites?: boolean }) {
   const t = useT();
+  const local = useTrial() === false;
   const title = t("活动中心", "Activities");
   const invite = t("邀请返佣", "Invitations");
   return <Protected>{({ user }) => <div className="wallet activities">
     <div className="page-top"><h1>{invites ? invite : title}</h1>
-      <Link className="outline" to={invites ? "/activities" : "/invitations"}>{invites ? title : invite} →</Link>
+      {local && <Link className="outline" to={invites ? "/activities" : "/invitations"}>{invites ? title : invite} →</Link>}
     </div>
     <Program key={user.id + String(invites)} uid={user.id} invites={invites} />
   </div>}</Protected>;

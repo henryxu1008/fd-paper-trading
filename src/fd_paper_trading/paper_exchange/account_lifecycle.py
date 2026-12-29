@@ -2,12 +2,14 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import lazyload
 
 from ..persistence.models import ApiToken, User
-from .access import AdminAudit, Login, Recovery
+from .access import AdminAudit, Login, Recovery, now
+from .ops_identity import VENUE_IDENTITY
+from .trial_models import TrialChallenge
 
 
 async def revoke_all(db: AsyncSession, uid: UUID, *, clear_recovery=False, keep_session: UUID | None = None) -> None:
@@ -24,6 +26,14 @@ async def revoke_all(db: AsyncSession, uid: UUID, *, clear_recovery=False, keep_
     await revoke_developer_keys(db, uid)
     await revoke_authorizations(db, uid)
     await revoke_webhooks(db, uid)
+    # The offline operator may not have the API's environment. Use the
+    # durable binding, including on a regular venue after a schema rollback.
+    venue = await db.scalar(text(VENUE_IDENTITY))
+    if venue and venue.get("trial_mode"):
+        await db.execute(update(TrialChallenge).where(
+            (TrialChallenge.user_id == uid) | (TrialChallenge.issued_by == uid),
+            TrialChallenge.consumed_at.is_(None), TrialChallenge.revoked_at.is_(None),
+        ).values(revoked_at=now()))
     if clear_recovery:
         await db.execute(delete(Recovery).where(Recovery.user_id == uid))
 

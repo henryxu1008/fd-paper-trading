@@ -63,6 +63,13 @@
 .operator-console .records th { white-space: normal; }
 .operator-user span { min-width: 0; }
 .operator-user :is(button, small) { flex: none; }
+.trial-invites { margin: 18px; border-bottom: 1px solid var(--line); }
+.trial-invites .page-top { margin: 0; flex-wrap: wrap; }
+.trial-invites h2 { font-size: 18px; }
+.trial-invites summary { cursor: pointer; padding: 14px 0; font-size: 14px; color: var(--sub); }
+.trial-invites summary b { color: var(--text); }
+.trial-invites .records { max-height: 45vh; overflow: auto; }
+.trial-invites [role="alert"] { padding-bottom: 14px; font-size: 14px; }
 
 @media (max-width: 700px) {
   .security-center, .credential-settings { gap: 12px; }
@@ -72,7 +79,7 @@
   :is(.security-center, .operator-console) .records td::before { flex: none; max-width: 42%; }
   .operator-user { flex-wrap: wrap; justify-content: flex-end; gap: 6px 12px; }
   .operator-user .text-action { padding: 10px 14px; }
-  .operator-tools { margin: 14px; }
+  .operator-tools, .trial-invites { margin: 14px; }
   .operator-tools form { width: 100%; }
   .operator-tools input { flex: 1; }
   .credential-form :is(input, select), .operator-tools input { font-size: 16px; }

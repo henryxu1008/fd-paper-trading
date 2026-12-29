@@ -33,6 +33,13 @@ from ...persistence.repositories import (
 from ..errors import APIError
 
 router = APIRouter(tags=["auth"])
+tokens = APIRouter(tags=["auth"])
+
+
+@router.get("/auth/trial")
+async def trial_mode(request: Request, response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return {"enabled": getattr(request.app.state, "trial", None) is not None}
 
 
 def _admin_emails() -> set[str]:
@@ -47,17 +54,30 @@ async def register(
     session: AsyncSession = Depends(get_session),
 ) -> User:
     repo = UserRepository(session)
-    if await repo.get_by_email(payload.email) is not None:
-        raise APIError("email_exists", "A user with this email already exists", 409)
     exchange = hasattr(request.app.state, "exchange_instance")
+    settings = getattr(request.app.state, "trial", None)
+    email = payload.email
+    if settings:
+        from ...paper_exchange import access, trial
+
+        access.limit(request, uuid.uuid5(uuid.NAMESPACE_URL, "trial-register:" + email.lower()))
+        email = await trial.check_invite(session, email, payload.trial_code, payload.password, payload.referral_code)
+    elif payload.trial_code is not None:
+        raise APIError("trial_unavailable", "Trial registration is unavailable", 403)
+    elif await repo.get_by_email(email) is not None:
+        raise APIError("email_exists", "A user with this email already exists", 409)
     hashed = await asyncio.to_thread(hash_exchange_password if exchange else hash_password, payload.password)
+    invitation = await trial.claim(session, settings, email, payload.trial_code) if settings else None
     try:
-        user = await repo.create(payload.email, hashed)
+        user = await repo.create(email, hashed)
     except IntegrityError:
         await session.rollback()
-        if await repo.get_by_email(payload.email) is not None:
+        if await repo.get_by_email(email) is not None:
             raise APIError("email_exists", "A user with this email already exists", 409) from None
         raise
+    if invitation:
+        invitation.user_id = user.id
+        access.record(session, user, request, "trial_verified")
     # Promote to admin if the email is in FD_ADMIN_EMAILS (design D7).
     if not exchange and payload.email.lower() in _admin_emails():
         user.is_admin = True
@@ -83,12 +103,17 @@ async def login(
     payload: UserLogin,
     session: AsyncSession = Depends(get_session),
 ) -> TokenResponse:
-    user = await UserRepository(session).get_by_email(payload.email)
+    email = payload.email
+    if getattr(request.app.state, "trial", None):
+        from ...paper_exchange.trial_mail import address
+
+        email = address(email)
+    user = await UserRepository(session).get_by_email(email)
     exchange = hasattr(request.app.state, "exchange_instance")
     if exchange:
         from ...paper_exchange import access
 
-        access.limit(request, uuid.uuid5(uuid.NAMESPACE_URL, "login:" + payload.email))
+        access.limit(request, uuid.uuid5(uuid.NAMESPACE_URL, "login:" + email))
         if user:
             user = await access.locked_user(session, user.id)
     if user is None or not await asyncio.to_thread(verify_password, payload.password, user.password_hash):
@@ -110,7 +135,7 @@ async def login(
     )
 
 
-@router.post("/tokens", response_model=ApiTokenOut, status_code=201)
+@tokens.post("/tokens", response_model=ApiTokenOut, status_code=201)
 async def create_token(
     request: Request,
     response: Response,
@@ -135,7 +160,7 @@ async def create_token(
     )
 
 
-@router.get("/tokens", response_model=list[ApiTokenOut])
+@tokens.get("/tokens", response_model=list[ApiTokenOut])
 async def list_tokens(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
@@ -153,7 +178,7 @@ async def list_tokens(
     ]
 
 
-@router.delete("/tokens/{token_id}", status_code=204)
+@tokens.delete("/tokens/{token_id}", status_code=204)
 async def revoke_token(
     token_id: uuid.UUID,
     user: User = Depends(get_current_user),

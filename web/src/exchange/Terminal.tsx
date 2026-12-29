@@ -4,6 +4,7 @@ import { IconChevronDown, IconArrowRight, IconArrowsExchange } from "@tabler/ico
 import { useExchange } from "./data";
 import { IconBellPlus } from "@tabler/icons-react";
 import { useT, productLabel } from "./language";
+import { useTrial } from "./TrialProvider";
 import { fmt, pairName, routeFor, tone, utc } from "./format";
 import { AssetIcon, Change, Closed, Loading, Quote, Star } from "./ui";
 import TradeJourney from "./TradeJourney";
@@ -119,7 +120,8 @@ function Workspace(props: Props & { directory: Directory }) {
     { id: "order", text: t("交易", "Trade") }, { id: "chart", text: t("图表", "Chart") },
     { id: "book", text: t("盘口", "Book") }, { id: "markets", text: t("市场", "Markets") },
   ];
-  const selector = signedIn && portfolio && <AccountSwitch directory={directory} wallet={portfolio} busy={busy || checking} />;
+  const local = useTrial() === false;
+  const selector = local && signedIn && portfolio && <AccountSwitch directory={directory} wallet={portfolio} busy={busy || checking} />;
   const ticket = paper ? <OrderTicket accountSwitch={selector} key={revision} chartDraft={chartDraft} product={product}
     snapshot={executable === detail ? snapshot : { ...snapshot, detail: executable }}
     market={market} limit={limit} setLimit={setLimit} blocked={discipline.data?.blocked?.[0]}

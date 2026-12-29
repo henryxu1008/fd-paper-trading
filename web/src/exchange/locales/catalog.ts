@@ -37,9 +37,10 @@ import { tradingAccountsJa } from "./tradingAccounts";
 
 import { quickJa } from "./quick";
 import { alertsJa } from "./alerts";
+import { trialJa } from "./trial";
 
 export default { ...core, ...quickJa, ...alertsJa, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...evidenceJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
   ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa,
   ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa, ...experienceJa, ...firstTradeJa, ...navigationJa, ...terminalJa,
-  ...strategyPlatformJa, ...resourcesJa, ...insightsJa, ...serviceDeskJa };
+  ...strategyPlatformJa, ...resourcesJa, ...insightsJa, ...serviceDeskJa, ...trialJa };

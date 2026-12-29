@@ -40,7 +40,7 @@ def _allow_clone(url):
     guard = base.is_local_paper_database
     dsn = url.render_as_string(hide_password=False)
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(base, "is_local_paper_database", lambda value: value == dsn or guard(value))
+        patch.setattr(base, "is_local_paper_database", lambda value: value in (dsn, str(url)) or guard(value))
         patch.setattr(migrate, "is_local_paper_database", lambda value: value == str(url) or guard(value))
         yield dsn
 
@@ -59,7 +59,8 @@ async def exchange_template():
     with psycopg.connect(host=url.host, port=url.port, user=url.username, password=url.password,
                          dbname="postgres", autocommit=True, connect_timeout=5) as admin:
         with _clone(admin, url, seed, "template0") as template:
-            with _allow_clone(template) as dsn:
+            with _allow_clone(template) as dsn, pytest.MonkeyPatch.context() as defaults:
+                defaults.delenv("FD_TRIAL_ENABLED", raising=False)
                 app = create_app(database_url=dsn, paper_exchange=True, paper_only=True)
                 try:
                     await base.init_db(app.state.db)
@@ -70,11 +71,20 @@ async def exchange_template():
             # Expose only a factory for this worker's disposable database.
             # Setup failures must leave the next case free to reuse the name.
             @contextmanager
-            def fresh():
-                with _clone(admin, url, worker_db, seed) as target, _allow_clone(target) as test_url:
+            def fresh(*, empty=False):
+                source = "template0" if empty else seed
+                with _clone(admin, url, worker_db, source) as target, _allow_clone(target) as test_url:
                     yield test_url
 
             yield fresh
+
+
+@pytest.fixture
+def empty_exchange_database_url(exchange_template, monkeypatch):
+    """An unbound database for first boot, including trial-only provisioning."""
+    with exchange_template(empty=True) as dsn:
+        monkeypatch.setattr(helpdesk, "_migrated", False)
+        yield dsn
 
 
 @pytest.fixture

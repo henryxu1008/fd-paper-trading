@@ -12,6 +12,7 @@ _EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 class UserRegister(BaseModel):
     email: str = Field(pattern=_EMAIL_PATTERN, max_length=320)
     password: str = Field(min_length=8, max_length=128)
+    trial_code: str | None = Field(default=None, max_length=128, repr=False)
     referral_code: str | None = Field(default=None, pattern=r"^[A-Za-z0-9]{12}$")
 
 

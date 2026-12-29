@@ -22,7 +22,7 @@ export type LinkGroup = { title: Label; links: Destination[]; icon?: "orders" | 
 
 const page = (id: keyof typeof pages): Destination => ({ to: pages[id], label: labels[id] });
 
-export function directory(symbol: string | undefined, signedIn: boolean, canManage: boolean) {
+export function directory(symbol: string | undefined, signedIn: boolean, canManage: boolean, local = true) {
   const primary: Destination[] = [
     page("markets"),
     { to: routeFor("spot", symbol ?? "BTCUSDT"), label: ["现货交易", "Spot"] },
@@ -46,11 +46,11 @@ export function directory(symbol: string | undefined, signedIn: boolean, canMana
     ] },
     { title: ["社区与活动", "Community & events"], icon: "community", links: [
       page("social"), { to: pages.leaders + "?tab=traders", label: ["社区交易员", "Community traders"] },
-      page("activities"), page("invites"),
+      page("activities"), ...(local ? [page("invites")] : []),
     ] },
     { title: ["工具与跟单", "Tools & copy trading"], icon: "tools", links: [
       { ...page("assistant"), to: pages.assistant + (symbol ? "?symbol=" + symbol : "") },
-      page("leaders"), page("developer"), page("mobile"),
+      page("leaders"), ...(local ? [page("developer")] : []), page("mobile"),
     ] },
     { title: ["服务", "Services"], icon: "help", links: [
       page("support"), page("messages"), { to: "/#faq", label: ["常见问题", "FAQ"] },
@@ -65,8 +65,8 @@ export function directory(symbol: string | undefined, signedIn: boolean, canMana
     { title: ["账户与安全", "Account & security"], links: [
       page("account"), page("security"), page("mobile"), ...(signedIn && canManage ? [page("admin")] : []),
     ] },
-    { title: ["账户服务", "Account services"], links: [page("connections"), page("venues")] },
   ];
+  if (local) profile.push({ title: ["账户服务", "Account services"], links: [page("connections"), page("venues")] });
   const buy: Destination = { to: routeFor("spot", "BTCUSDT") + "?side=buy", label: ["买币", "Buy crypto"] };
   const quick = [page("orders"), page("review"), page("wallet")];
   const all = [...primary, ...more.flatMap(group => group.links), buy,

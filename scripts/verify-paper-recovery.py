@@ -34,6 +34,7 @@ from fd_paper_trading.paper_exchange.venue_amend import Amendment
 from fd_paper_trading.paper_exchange.database_backup import (
     DATABASE, BackupError, _docker, audit_restored, isolated, pin_local_docker, read, save, verify,
 )
+from fd_paper_trading.paper_exchange.trial_models import TrialChallenge
 from fd_paper_trading.persistence.base import create_database, init_db
 from fd_paper_trading.persistence.models import ApiToken
 
@@ -238,6 +239,12 @@ async def seed(url, factor_key):
             async with app.state.db.session_factory.begin() as session:
                 session.add(ApiToken(user_id=uid, token_hash=secrets.token_hex(32)))
                 session.add(Recovery(user_id=uid, digest=secrets.token_hex(32)))
+                # Simulate outstanding links without enabling trial delivery.
+                for purpose in ("invite", "reset"):
+                    session.add(TrialChallenge(
+                        email=account["email"], purpose=purpose, digest=secrets.token_hex(32),
+                        user_id=uid if purpose == "reset" else None, created_at=now, expires_at=now + 900,
+                    ))
                 sealed = Fernet(factor_key).encrypt(uid.bytes + secrets.token_bytes(20))
                 session.add(Authenticator(user_id=uid, sealed_seed=sealed, last_counter=1,
                                           backup_digests=[secrets.token_hex(32)]))
@@ -339,6 +346,8 @@ def drill(directory, previous_release=False, adjacent_release=False):
                       "SELECT count(*) FROM exchange_webhooks WHERE sealed IS NOT NULL"):
             assert sandbox.sql(query, saved) == "1"
             assert sandbox.sql(query) == "0"
+        assert sandbox.sql("SELECT count(*) FROM exchange_trial_challenges WHERE revoked_at IS NULL", saved) == "2"
+        assert sandbox.sql("SELECT count(*) FROM exchange_trial_challenges WHERE revoked_at IS NOT NULL") == "2"
         assert sandbox.sql("SELECT count(*) FROM exchange_sessions") == "0"
         assert sandbox.sql("SELECT count(*) FROM exchange_recovery") == "0"
         assert sandbox.sql("SELECT cardinality(backup_digests) FROM exchange_authenticators") == "0"

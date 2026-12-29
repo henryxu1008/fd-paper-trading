@@ -30,8 +30,15 @@ from .routes import (
 )
 
 
-def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
+def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False) -> None:
     state = app.state
+    if trial:
+        from ..paper_exchange.trial_mail import TrialSettings
+        from .routes import exchange_trial
+
+        state.trial = TrialSettings.read()
+        state.trial_mail_limiter = RateLimiter(rate=1 / 60, burst=1)
+        app.include_router(exchange_trial.router, prefix="/api/v1")
     state.db.local_schemas += (ExchangeBase.metadata,)
     state.exchange_clock = lambda: int(state.paper_market_clock().timestamp())
     state.public_quotes = public_quotes
@@ -67,11 +74,12 @@ def attach_venue(app: FastAPI, *, public_quotes: bool) -> None:
     state.exchange_runtime = Runtime(app)
     state.db.session_factory.configure(sync_session_class=WriterSession, runtime=state.exchange_runtime)
     app.add_middleware(TraceRequests, telemetry=state.telemetry)
+    external = () if trial else (exchange_developer, exchange_webhooks, exchange_connections, exchange_venues)
     for module in (
         paper_exchange, exchange_workspace, exchange_social, exchange_accounting, exchange_review, exchange_security,
         exchange_admin, exchange_support, exchange_strategies, exchange_research, exchange_bots,
-        exchange_community, exchange_assistant, exchange_developer, exchange_webhooks,
-        exchange_journal, exchange_discipline, exchange_connections, exchange_venues, exchange_order_center,
+        exchange_community, exchange_assistant, *external,
+        exchange_journal, exchange_discipline, exchange_order_center,
     ):
         app.include_router(module.router, prefix="/api/v1")
 

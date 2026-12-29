@@ -14,6 +14,7 @@ from ..config import get_settings
 from ..execution import PaperExecutionService
 from ..execution.stop_sweeper import StopSweeper
 from ..marketdata import MarketDataProvider, build_market_data_provider
+from ..persistence import base
 from ..persistence.base import Database, LocalExerciseBase, create_database
 from ..realtime import ConnectionManager
 from ..strategy.runner import PaperRunSupervisor
@@ -50,6 +51,13 @@ async def _null_async():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     state = app.state
+    # Generic ASGI entry points may not run the local launcher's init_db.
+    # Refuse a mismatched workspace before accepting users or starting workers.
+    if not state.exchange_sweeper and base.is_local_paper_database(str(state.db.engine.url)):
+        from ..paper_exchange.migrate import guard_classic
+
+        async with state.db.engine.begin() as conn:
+            await guard_classic(conn)
     async with AsyncExitStack() as cleanup:
         await state.realtime.start()
         cleanup.push_async_callback(state.realtime.stop)
@@ -93,6 +101,14 @@ def create_app(
     unmatched non-API GET paths fall back to ``index.html`` for client-side
     routing. Defaults to ``<repo>/web/dist``.
     """
+    from ..paper_exchange.deployment import trial_enabled
+
+    trial = trial_enabled()
+    if trial and (not paper_exchange or not paper_only or public_quotes or any(
+        value and key.startswith(("FD_VENUE_", "FD_SANDBOX_", "FD_EXCHANGE_VAULT"))
+        for key, value in os.environ.items()
+    )):
+        raise ValueError("Trials require an isolated synthetic paper exchange without external connections")
     if public_quotes and not paper_exchange:
         raise ValueError("Public quotes require the isolated paper exchange")
     if paper_exchange and not paper_only:
@@ -178,33 +194,35 @@ def create_app(
 
         app.include_router(exchange_routes.trading, prefix="/api/v1")
     app.include_router(auth.router, prefix="/api/v1")
-    app.include_router(accounts.router, prefix="/api/v1")
-    app.include_router(orders.router, prefix="/api/v1")
+    if not trial:
+        app.include_router(auth.tokens, prefix="/api/v1")
+        app.include_router(accounts.router, prefix="/api/v1")
+        app.include_router(orders.router, prefix="/api/v1")
     if not paper_only:
         app.include_router(accounts.live_router, prefix="/api/v1")
         app.include_router(strategies.router, prefix="/api/v1")
     else:
         # Never attach this exercise to a non-local or non-PostgreSQL store.
-        from ..persistence.base import is_local_paper_database
-
-        if is_local_paper_database(url):
+        if base.is_local_paper_database(url):
             from ..paper_markets.domain import utcnow
             from .routes import paper_markets, paper_perpetual
 
             app.state.db.local_schemas = (LocalExerciseBase.metadata,)
             app.state.paper_market_clock = utcnow
-            app.include_router(paper_perpetual.router, prefix="/api/v1")
-            app.include_router(paper_markets.router, prefix="/api/v1")
+            if not trial:
+                app.include_router(paper_perpetual.router, prefix="/api/v1")
+                app.include_router(paper_markets.router, prefix="/api/v1")
             if paper_exchange:
                 from .venue import attach_venue
 
-                attach_venue(app, public_quotes=public_quotes)
+                attach_venue(app, public_quotes=public_quotes, trial=trial)
         elif paper_exchange:
             raise ValueError("The practice exchange requires a dedicated loopback PostgreSQL database")
     if not paper_exchange:
         app.include_router(groups.router, prefix="/api/v1")
-    app.include_router(instruments.router, prefix="/api/v1")
-    app.include_router(ws_route.router)  # mounts /ws at root
+    if not trial:
+        app.include_router(instruments.router, prefix="/api/v1")
+        app.include_router(ws_route.router)  # mounts /ws at root
 
     @app.get("/health", tags=["meta"])
     async def health() -> dict:

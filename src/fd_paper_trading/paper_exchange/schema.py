@@ -3,10 +3,13 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from .deployment import trial_enabled
+
 
 async def upgrade(connection: AsyncConnection, source: str) -> None:
     # The V1 tables have no source column. They always used the synthetic tape.
     for sql in (
+        "ALTER TABLE exchange_venue ADD COLUMN IF NOT EXISTS trial_mode BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE exchange_audit ADD COLUMN IF NOT EXISTS intent JSONB",
         "ALTER TABLE exchange_venue_controls ADD COLUMN IF NOT EXISTS keys_version VARCHAR(64)",
         "ALTER TABLE exchange_venue_controls ADD COLUMN IF NOT EXISTS keys_checked_at BIGINT",
@@ -31,11 +34,11 @@ async def upgrade(connection: AsyncConnection, source: str) -> None:
     ):
         await connection.execute(text(sql))
     await connection.execute(text("""
-        INSERT INTO exchange_venue (id, source)
+        INSERT INTO exchange_venue (id, source, trial_mode)
         SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM exchange_wallets)
-            THEN 'local_synthetic' ELSE :source END
+            THEN 'local_synthetic' ELSE :source END, :trial
         ON CONFLICT DO NOTHING
-    """), {"source": source})
+    """), {"source": source, "trial": trial_enabled()})
     if await connection.scalar(text("SELECT source FROM exchange_venue WHERE id=1")) != source:
         raise ValueError("This venue already uses another quote source. Use a separate paper database.")
     # V1 read these amounts from the trade. Partial executions and top-ups can

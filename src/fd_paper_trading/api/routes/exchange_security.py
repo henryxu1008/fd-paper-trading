@@ -37,7 +37,7 @@ NewPassword = Annotated[str, Field(min_length=12, max_length=128)]
 
 class Verify(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    current_password: str = Field(min_length=1, max_length=128)
+    current_password: str = Field(min_length=1, max_length=128, repr=False)
 
 
 class PasswordChange(Verify):
@@ -56,8 +56,8 @@ class FactorChange(Verify):
 class Recover(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: str = Field(min_length=1, max_length=320)
-    code: str = Field(min_length=1, max_length=128)
-    new_password: NewPassword
+    code: str = Field(min_length=1, max_length=128, repr=False)
+    new_password: NewPassword = Field(repr=False)
 
 
 @router.get("")

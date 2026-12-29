@@ -1,4 +1,6 @@
 import { usePortal } from "./portal";
+import { useTrial } from "./TrialProvider";
+import { trialText } from "./locales/trial";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -291,13 +293,14 @@ export function Wallet() {
 
 export function ProfilePage() {
   const { permissions } = usePortal(useExchange().portfolio?.user.id);
+  const trial = useTrial();
   const t = useT();
   const navigate = useNavigate();
   return <Protected>{wallet => <div className="profile panel">
     <h1>{t("账户中心", "Account")}</h1>
     <dl><div><dt>{t("邮箱", "Email")}</dt><dd>{wallet.user.email}</dd></div>
       <div><dt>{t("注册日期", "Registered")}</dt><dd>{wallet.user.created_at.slice(0, 10)}</dd></div>
-      <div><dt>{t("模式", "Mode")}</dt><dd>{t("本机模拟交易", "Local simulation")}</dd></div>
+      <div><dt>{t("模式", "Mode")}</dt><dd>{trial ? trialText(t)("mode") : t("本机模拟交易", "Local simulation")}</dd></div>
       <div><dt>{t("显示语言", "Language")}</dt><dd><LanguageSelect label={t("显示语言", "Display language")} /></dd></div>
     </dl>
     <PersonalSpace owner={wallet.user.id} />
@@ -309,9 +312,11 @@ export function ProfilePage() {
       <Link className="outline" to="/discipline">{t("交易纪律", "Trading discipline")}</Link>
       <Link className="outline" to="/security">{t("安全中心", "Security")}</Link>
       <Link className="outline" to="/mobile">{t("移动设置", "Mobile settings")}</Link>
-      <Link className="outline" to="/developer">{t("开放平台", "Developer platform")}</Link>
-      <Link className="outline" to="/connections">{t("交易所模拟盘", "Exchange test trading")}</Link>
-      <Link className="outline down" to="/venues">{t("交易所实盘", "Live accounts")}</Link>
+      {trial === false && <>
+        <Link className="outline" to="/developer">{t("开放平台", "Developer platform")}</Link>
+        <Link className="outline" to="/connections">{t("交易所模拟盘", "Exchange test trading")}</Link>
+        <Link className="outline down" to="/venues">{t("交易所实盘", "Live accounts")}</Link>
+      </>}
       {(wallet.user.is_admin || permissions.length > 0) && <Link className="outline" to="/admin">{t("管理后台", "Administration")}</Link>}
       <Link className="outline" to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
       <Link className="outline" to="/messages">{t("消息中心", "Messages")}</Link>
@@ -323,12 +328,12 @@ export function ProfilePage() {
       <Link className="outline" to="/accounting">{t("资金对账", "Reconciliation")}</Link>
       <Link className="outline" to="/assistant">{t("AI 交易助手", "AI assistant")}</Link>
       <Link className="outline" to="/activities">{t("活动中心", "Activities")}</Link>
-      <Link className="outline" to="/invitations">{t("邀请返佣", "Invitations")}</Link>
+      {trial === false && <Link className="outline" to="/invitations">{t("邀请返佣", "Invitations")}</Link>}
       <Link className="outline" to="/support">{t("在线客服", "Support")}</Link>
       {(wallet.user.is_admin || permissions.includes("support")) && <Link className="outline" to="/support?staff=1">{t("客服工作台", "Support desk")}</Link>}
     </div>
     <InstallButton />
-    <a href="/classic/" className="outline">{t("经典工作台 · 独立资金账户", "Classic workspace · Separate balances")}</a>
+    {trial === false && <a href="/classic/" className="outline">{t("经典工作台 · 独立资金账户", "Classic workspace · Separate balances")}</a>}
     <button className="outline" onClick={() => { signOut(); navigate("/"); }}><IconLogout size={16} />{t("退出登录", "Log out")}</button>
   </div>}</Protected>;
 }

@@ -18,7 +18,7 @@ from starlette.exceptions import WebSocketException
 from ..errors import APIError
 from ..persistence.models import User
 from . import access
-from .deployment import verify_workspace
+from .deployment import trial_enabled, verify_workspace
 from .migrate import HEAD, HEALTHY_SCHEMA
 from .models import Entry, EquityPoint, Message, Wallet
 from .portfolio import observed_portfolio
@@ -238,8 +238,9 @@ class Replication:
         try:
             workspace = await conn.fetchval(f"""
                 SELECT workspace_id FROM exchange_venue, exchange_schema_version
-                WHERE id=1 AND source='local_synthetic' AND version_num=$1 AND {HEALTHY_SCHEMA}
-            """, HEAD)
+                WHERE id=1 AND source='local_synthetic' AND version_num=$1 AND trial_mode=$2
+                  AND {HEALTHY_SCHEMA}
+            """, HEAD, trial_enabled())
             verify_workspace(workspace)
             if not await conn.fetchval(CURRENT_LEASE, self.lease):
                 raise RuntimeError("Inactive practice lease")

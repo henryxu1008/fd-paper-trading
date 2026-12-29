@@ -1,0 +1,82 @@
+name: fd-customer-rehearsal
+
+# Always layer on compose.exchange.yaml. Only Caddy publishes a port. API,
+# mail, database and service roles share the gateway's isolated loopback.
+x-trial: &trial
+  EXCHANGE_QUOTE_SOURCE: synthetic
+  FD_TRIAL_ENABLED: "1"
+
+x-restricted: &restricted
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  restart: unless-stopped
+
+services:
+  gateway:
+    ports: !reset []
+    networks: [backend]
+
+  api:
+    environment:
+      <<: *trial
+      FD_TRIAL_LIMIT: "${FD_TRIAL_LIMIT:-30}"
+      FD_TRIAL_SMTP_HOST: 127.0.0.1
+      FD_TRIAL_SMTP_PORT: "1025"
+      FD_TRIAL_SMTP_MODE: local
+      FD_TRIAL_FROM: noreply@example.com
+
+  worker:
+    environment: *trial
+
+  observer:
+    environment: *trial
+
+  mailpit:
+    <<: *restricted
+    image: axllent/mailpit:v1.31.1
+    user: "65534:65534"
+    network_mode: service:gateway
+    tmpfs: [/tmp]
+    environment:
+      MP_UI_BIND_ADDR: 127.0.0.1:8025
+      MP_SMTP_BIND_ADDR: 127.0.0.1:1025
+      MP_DISABLE_VERSION_CHECK: "true"
+      MP_SMTP_DISABLE_RDNS: "true"
+      MP_QUIET: "true"
+
+  edge:
+    <<: *restricted
+    image: caddy:2.11.9-alpine
+    user: "1001:1001"
+    networks: [backend, frontend]
+    tmpfs: [/tmp, /config]
+    volumes:
+      - edge-data:/data
+    configs:
+      - source: trial-edge
+        target: /etc/caddy/Caddyfile
+      - source: trial-routes
+        target: /etc/caddy/trial.caddy
+    ports:
+      - target: 8443
+        published: "${FD_TRIAL_HTTPS_PORT:-39443}"
+        host_ip: 127.0.0.1
+        protocol: tcp
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  backend:
+    internal: true
+  frontend:
+
+volumes:
+  edge-data:
+
+configs:
+  trial-edge:
+    file: ./docker/exchange/Caddyfile.local
+  trial-routes:
+    file: ./docker/exchange/trial.caddy

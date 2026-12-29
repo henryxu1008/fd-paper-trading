@@ -17,7 +17,8 @@ from zipfile import ZipFile
 import httpx
 
 BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
-ADJACENT = "2262ff032f98b034b7bc2aa9c719b44bc90da73c"  # V8.4 for an offline branch build
+ADJACENT = "467b0f36d0d78f0d6adb666f2a5de8b33019fe7f"  # V8.5 for an offline branch build
+PRE_QUALIFICATION = "2262ff032f98b034b7bc2aa9c719b44bc90da73c"  # V8.4
 ADJACENT_SCHEMA = "venue_84_mobile"
 PRE_MOBILE = "1a8dada8fae1fdb17fc9194b2e3c94677ab304c2"  # V8.3.3
 PRE_INTEGRITY = "effd0cd8b68768c16fa7818976f84f1947afab63"  # V8.3.1
@@ -75,6 +76,7 @@ def _previous_schema(revision):
 
 def historical():
     return {
+        "pre_qualification": (PRE_QUALIFICATION, "venue_84_mobile"),
         "pre_mobile": (PRE_MOBILE, "venue_833_integrity"),
         "pre_integrity": (PRE_INTEGRITY, "venue_83_appeals"),
         "pre_appeals": (PRE_APPEALS, "venue_751_feed"),
@@ -292,7 +294,8 @@ def drill_env():
     env = {k: v for k, v in os.environ.items() if k.upper() in {
         "SYSTEMROOT", "PATH", "TEMP", "TMP", "WINDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "VIRTUAL_ENV",
     }}
-    env.update(FD_VENUE_EXECUTION="0", LIVE_PRODUCTION_ENABLED="0", LIVE_KILL_SWITCH="1",
+    # Older applications know nothing about invitations. Never pass trial or SMTP settings.
+    env.update(FD_TRIAL_ENABLED="0", FD_VENUE_EXECUTION="0", LIVE_PRODUCTION_ENABLED="0", LIVE_KILL_SWITCH="1",
                FD_EXCHANGE_VAULT="", FD_VENUE_ACCOUNTS_FILE="")
     return env
 

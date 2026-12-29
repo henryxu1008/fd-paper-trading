@@ -1,6 +1,8 @@
 # FD Paper 本机模拟交易
 
-[V2.5 至 V7.5 路线图与验收条件](./docs/paper-exchange/roadmap.md) · 专业行情与数据中心、量化回测、交易和账务、平台架构及应用扩展
+[路线图与验收条件（至 V9.5）](./docs/paper-exchange/roadmap.md) · [V8.6 客户试用部署与离线演练](./docs/paper-exchange/customer-trial.md) · [V8.7 客户账户与运维边界](./docs/paper-exchange/trial-accounts.md)
+
+客户试用采用独立数据库、定向邀请与合成行情。普通本机实例保留开放注册，仅供个人练习。请勿把普通实例转发给外部客户。
 
 在 Windows 上运行一个本地练习站。注册后首次打开钱包会自动记入 **10,000 模拟 USDT**。本机终端可使用模拟行情或公开行情，均在本机撮合。另有独立的[交易所模拟盘](./docs/paper-exchange/connections.md)，仅在单独配置并确认时向第三方模拟账户发单。练习金无现金价值。请使用专用测试邮箱和密码。
 

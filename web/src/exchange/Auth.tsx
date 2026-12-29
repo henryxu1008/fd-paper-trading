@@ -8,9 +8,14 @@ import { useAuth } from "../store/auth";
 import { FactorInput, useLoginFactor } from "../components/FactorInput";
 import { localError, useT } from "./language";
 import { afterLogin } from "./routes";
+import { useTrial } from "./TrialProvider";
+import { trialText } from "./locales/trial";
+import { TrialCode } from "./TrialCode";
 
 export function Auth({ register = false }: { register?: boolean }) {
   const t = useT();
+  const trial = useTrial();
+  const w = trialText(t);
   const location = useLocation();
   const navigate = useNavigate();
   const credentials = useAuth();
@@ -26,19 +31,25 @@ export function Auth({ register = false }: { register?: boolean }) {
   const next = afterLogin(location.state?.from);
   if (credentials.token) return <Navigate to={next} replace />;
 
-  async function submit(e: FormEvent) {
+  async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (request.current) return;
+    if (register && trial && (Array.from(password).length < 12 || Array.from(password).length > 128)) {
+      return setError(w("trial_password"));
+    }
     const controller = new AbortController();
     request.current = controller;
     const config = { timeout: 12000, signal: controller.signal };
-    const body = { email: email.trim(), password };
+    const body = { email: trial ? email.trim().toLowerCase() : email.trim(), password };
     let created = false;
     setBusy(true);
     setError("");
     try {
       if (register) {
-        await api.post("/auth/register", { ...body, referral_code: invite.trim() || undefined }, config);
+        const invitation = trial
+          ? { trial_code: String(new FormData(e.currentTarget).get("code")).trim() }
+          : { referral_code: invite.trim() || undefined };
+        await api.post("/auth/register", { ...body, ...invitation }, config);
         if (controller.signal.aborted || useAuth.getState().token) return;
         created = true;
       }
@@ -64,24 +75,28 @@ export function Auth({ register = false }: { register?: boolean }) {
 
   return <div className="auth-page">
     <form className="panel auth-form" onSubmit={submit}>
-      <h1>{register ? t("注册账户", "Create account") : t("登录", "Log in")}</h1>
-      <p>{register ? t("注册即获 10,000 模拟 USDT，无现金价值。", "Receive 10,000 practice USDT with no cash value.")
+      <h1>{register ? trial ? w("signup") : t("注册账户", "Create account") : t("登录", "Log in")}</h1>
+      {trial && <p><strong>{w("mode")}</strong> · {w("scope")}</p>}
+      <p>{register ? trial ? w("activation") : t("注册即获 10,000 模拟 USDT，无现金价值。", "Receive 10,000 practice USDT with no cash value.")
         : location.state?.registered === true ?
           t("账户已创建，自动登录未完成。请重新输入密码登录。",
             "Account created. Automatic sign-in failed. Enter your password to log in.") :
-          t("使用本机模拟账户登录", "Sign in with your local practice account")}</p>
+          trial ? location.state?.reset ? w("resetDone") : null :
+            t("使用本机模拟账户登录", "Sign in with your local practice account")}</p>
       <label>{t("邮箱", "Email")}
         <input type="email" required disabled={busy} maxLength={320} autoComplete="email" placeholder="name@example.com"
           value={email} onChange={e => { factor.reset(); setEmail(e.target.value); }} />
       </label>
-      {register && <label>{t("邀请码（选填）", "Invitation code (optional)")}
+      {register && trial && <TrialCode invite disabled={busy} />}
+      {register && !trial && <label>{t("邀请码（选填）", "Invitation code (optional)")}
         <input autoComplete="off" disabled={busy} maxLength={12} value={invite}
           onChange={event => setInvite(event.target.value.toUpperCase().trim())} />
       </label>}
       <label>{t("密码", "Password")}
-        <input type="password" required disabled={busy} minLength={register ? 8 : 1} maxLength={256}
+        <input type="password" required disabled={busy} minLength={register ? trial ? 12 : 8 : 1} maxLength={256}
           autoComplete={register ? "new-password" : "current-password"}
-          placeholder={register ? t("至少 8 位，请勿复用真实账户密码", "Use at least 8 unique characters") : undefined}
+          placeholder={register ? trial ? t("12 至 128 个字符", "12 to 128 characters")
+            : t("至少 8 位，请勿复用真实账户密码", "Use at least 8 unique characters") : undefined}
           value={password} onChange={e => setPassword(e.target.value)} />
       </label>
       <FactorInput factor={factor} label={t("动态验证码或备用码", "Authenticator or backup code")} />
@@ -92,7 +107,7 @@ export function Auth({ register = false }: { register?: boolean }) {
       {!register && <Link className="text-action" to="/recover" state={{ email }}>{t("找回密码", "Recover account")}</Link>}
       <div className="switch-auth">{register ? t("已有账户？", "Already registered? ") : t("还没有账户？", "New here? ")}
         <Link to={register ? "/login" : "/register"} state={{ from: next, email }}>
-          {register ? t("去登录", "Log in") : t("去注册", "Sign up")}
+          {register ? t("去登录", "Log in") : trial ? w("signup") : t("去注册", "Sign up")}
         </Link>
       </div>
     </form>

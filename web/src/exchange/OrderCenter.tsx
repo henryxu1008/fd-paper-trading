@@ -7,6 +7,8 @@ import { Protected } from "./Wallet";
 import { useExchange } from "./data";
 import { useMedia } from "./useMedia";
 import { useT, sideLabel } from "./language";
+import { ModeRoute, useTrial } from "./TrialProvider";
+import { trialText } from "./locales/trial";
 import { orderText } from "./locales/orderCenter";
 import { connectionText } from "./locales/connections";
 import { labels } from "./venueModel";
@@ -47,9 +49,10 @@ function OrderRow({ row, current, select }: {
 
 function Center({ owner }: { owner: string }) {
   const t = useT(), w = orderText(t);
+  const trial = useTrial();
   const [params] = useSearchParams();
   const [filters, setFilters] = useState<Filters>(() => {
-    const environment = environments.find(v => params.get("environment") === v);
+    const environment = trial ? "paper" : environments.find(v => params.get("environment") === v);
     const account = params.get("account") ?? "", symbol = params.get("symbol") ?? "", q = params.get("q") ?? "";
     return {
       environment,
@@ -85,7 +88,7 @@ function Center({ owner }: { owner: string }) {
     if (focus) setSelected(rowKey(row));
   }, []);
   const resetPage = (next: string[]) => { setPages(next); setSelected(""); setPinned(undefined); };
-  const change = (next: Filters) => { setFilters(next); resetPage([]); };
+  const change = (next: Filters) => { setFilters(trial ? { ...next, environment: "paper" } : next); resetPage([]); };
   function choose(key: keyof Filters, value: string) {
     const next = { ...filters, [key]: value || undefined };
     if (key === "environment" && value !== "live") next.account = undefined;
@@ -124,7 +127,7 @@ function Center({ owner }: { owner: string }) {
       </div>
     </header>
     <OrderViews local={false} symbol={filters.symbol} />
-    <p className="oc-hint">{w("hint")}</p>
+    <p className="oc-hint">{trial ? trialText(t)("mode") : w("hint")}</p>
     <button className="outline oc-expand" aria-controls="oc-filters" aria-expanded={expanded}
       onClick={() => setExpanded(value => !value)}>
       <IconAdjustmentsHorizontal size={16} />{w("filters")}
@@ -137,7 +140,7 @@ function Center({ owner }: { owner: string }) {
       setExpanded(false);
     }}>
       <div className="oc-options">
-        <label>{w("environment")}
+        {!trial && <><label>{w("environment")}
           <select value={filters.environment ?? ""} onChange={e => choose("environment", e.target.value)}>
             <option value="">{t("全部", "All")}</option>
             {environments.map(env => <option key={env} value={env}>{w(env)}</option>)}
@@ -155,11 +158,11 @@ function Center({ owner }: { owner: string }) {
             <option value="">{w("accounts")}</option>
             {Array.from(new Set([...(data?.accounts ?? []), filters.account])).map(a => a && <option key={a}>{a}</option>)}
           </select>
-        </label>
+        </label></>}
         <label>{t("订单来源", "Order source")}
           <select value={filters.source ?? ""} onChange={e => choose("source", e.target.value)}>
             <option value="">{w("allSources")}</option>
-            {sources.map(s => <option key={s} value={s}>{w(s)}</option>)}
+            {sources.filter(s => !trial || (s !== "rehearsal" && s !== "imported")).map(s => <option key={s} value={s}>{w(s)}</option>)}
           </select>
         </label>
       </div>
@@ -199,5 +202,5 @@ function Center({ owner }: { owner: string }) {
 
 export default function OrderCenter() {
   const [params] = useSearchParams();
-  return <Protected>{wallet => <Center key={wallet.user.id + params.toString()} owner={wallet.user.id} />}</Protected>;
+  return <Protected>{wallet => <ModeRoute><Center key={wallet.user.id + params.toString()} owner={wallet.user.id} /></ModeRoute>}</Protected>;
 }

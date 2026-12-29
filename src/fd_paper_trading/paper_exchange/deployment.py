@@ -3,6 +3,13 @@ import os
 from uuid import UUID
 
 
+def trial_enabled() -> bool:
+    value = os.environ.get("FD_TRIAL_ENABLED", "0")
+    if value not in ("0", "1"):
+        raise ValueError("FD_TRIAL_ENABLED must be 0 or 1")
+    return value == "1"
+
+
 def verify_workspace(actual: UUID | None, *, legacy=False) -> None:
     """Pin a launcher to a previously provisioned database, never rename it on startup."""
     expected = os.environ.get("FD_EXCHANGE_WORKSPACE_ID")

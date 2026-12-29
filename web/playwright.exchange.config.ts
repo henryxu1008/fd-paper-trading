@@ -19,6 +19,7 @@ export default defineConfig({
     command: python + " -m fd_paper_trading.local_paper --port 39091 --exchange",
     cwd: "..",
     env: {
+      FD_TRIAL_ENABLED: "0",
       PAPER_DATABASE_URL: database, PAPER_TOTP_KEY: randomBytes(32).toString("base64").replaceAll("+", "-").replaceAll("/", "_"),
       FD_EXCHANGE_PEAK_SECONDS: "", FD_EXCHANGE_TARGET: "", FD_EXCHANGE_RELEASE: "",
       FD_EXCHANGE_WORKSPACE_ID: "", FD_EXCHANGE_VAULT: "", FD_VENUE_ACCOUNTS_FILE: "", FD_VENUE_EXECUTION: "0", FD_VENUE_EVIDENCE_FILE: "",
