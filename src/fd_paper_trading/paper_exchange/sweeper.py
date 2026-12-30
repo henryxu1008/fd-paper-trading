@@ -9,7 +9,7 @@ from ..persistence.models import User
 from . import inbox
 from .copying import Copier, CopyQuoteChanged, active
 from .leaders import STEP
-from .models import CopyPlan, FillChannel, PriceAlert, Publication, Trade, Wallet
+from .models import CopyPlan, Entry, FillChannel, PriceAlert, Publication, Trade
 from .rules import ACTIVE
 from .service import Exchange
 from .settlement_due import needs_tick
@@ -100,11 +100,14 @@ class ExchangeSweeper:
         channel = func.coalesce(CopyPlan.spec["mode"].astext == "fills", False)
         trader = CopyPlan.spec["origin"].astext == "trader"
         follower = trader | channel
-        # A flat channel with a current cursor needs no per-owner transaction.
-        # Withdrawal, new receipts and position protection must still wake it.
-        current = select(FillChannel.id).join(Wallet, Wallet.user_id == FillChannel.user_id).where(
+        # Discovery stays off the wallet table. A backward probe of the
+        # journal's (user_id, sequence) primary key sees only committed events.
+        # Settlement rechecks the grant and authoritative cursor under lock.
+        latest = (select(Entry.sequence).where(Entry.user_id == FillChannel.user_id)
+                  .order_by(Entry.sequence.desc()).limit(1).correlate(FillChannel).scalar_subquery())
+        current = select(FillChannel.id).where(
             FillChannel.id == CopyPlan.leader, FillChannel.ended_at.is_(None),
-            CopyPlan.spec["cursor"] == func.to_jsonb(Wallet.sequence),
+            CopyPlan.spec["cursor"] == func.to_jsonb(latest),
         ).exists()
         withdrawn = ~select(Publication.id).where(Publication.id == CopyPlan.leader).exists()
         due = select(CopyPlan.user_id, follower).join(User, User.id == CopyPlan.user_id).where(

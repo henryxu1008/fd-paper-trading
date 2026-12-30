@@ -4,7 +4,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
 from fd_paper_trading.paper_exchange import fill_channels, migrate, privacy_export
 from fd_paper_trading.paper_exchange.models import CopyPlan
@@ -31,6 +31,42 @@ async def sweep(v):
     count, failed = await ExchangeSweeper(v.app).sweep()
     assert failed == 0
     return count
+
+
+async def test_idle_fill_discovery_uses_committed_journal_and_detects_withdrawal(venue):
+    v, follower = venue, await user(venue.client)
+    grant = await share(v)
+    await subscribe(v, grant, follower)
+    engine = v.app.state.db.engine.sync_engine
+
+    async def discover():
+        calls = []
+
+        def record(_conn, _cursor, sql, *args):
+            calls.append(sql)
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            followers = (await ExchangeSweeper(v.app)._pending())[3]
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert len(calls) == 3
+        assert not any("exchange_wallets" in sql or "FOR UPDATE" in sql or "FOR SHARE" in sql for sql in calls)
+        return followers
+
+    assert not await discover()
+    # An unrelated receipt advances the journal without opening a position.
+    await submit(v, order(symbol="ETHUSDT"))
+    assert len(await discover()) == 1
+    assert await sweep(v) == 1
+    assert not await discover()
+    assert not (await wallet(v, follower))["copies"][0]["fills"]
+    # No new receipt accompanies a withdrawal. A flat plan still needs a refund.
+    assert (await v.client.delete(BASE + PATH + "/" + grant["id"], headers=v.auth)).status_code == 200
+    assert len(await discover()) == 1
+    assert await sweep(v) == 1
+    state = await wallet(v, follower)
+    assert not state["copies"] and Decimal(state["available"]) == 10000
 
 
 async def test_opt_in_scope_revoke_replay_and_wallet_isolation(venue):
