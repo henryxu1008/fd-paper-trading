@@ -17,11 +17,11 @@ from zipfile import ZipFile
 import httpx
 
 BASELINE = "940205e2d1093bad5a8b625e175f2dd61c5d3e65"
-ADJACENT = "d65ce45b8ffb54969fee7491057f72d86ab2199f"  # V9.1 for an offline branch build
+ADJACENT = "b937b1369fb43fefa52bff1ab57a808f695d3eb6"  # V9.2 for an offline branch build
 PRE_FEEDBACK = "4805ffd3c541643f176dd31ebd888c2245c097b1"  # V8.7 for an offline branch build
 PRE_TRIAL = "467b0f36d0d78f0d6adb666f2a5de8b33019fe7f"  # V8.5
 PRE_QUALIFICATION = "2262ff032f98b034b7bc2aa9c719b44bc90da73c"  # V8.4
-ADJACENT_SCHEMA = "venue_90_privacy"
+ADJACENT_SCHEMA = "venue_92_manual"
 PRE_MOBILE = "1a8dada8fae1fdb17fc9194b2e3c94677ab304c2"  # V8.3.3
 PRE_INTEGRITY = "effd0cd8b68768c16fa7818976f84f1947afab63"  # V8.3.1
 PRE_APPEALS = "8154060c5801c2b789823b7d7b14672cf01d4c1b"  # V8.1

@@ -33,9 +33,13 @@ class TrialSettings:
     mode: str
     username: str = field(repr=False)
     password: str = field(repr=False)
+    public_signup: bool = False
 
     @classmethod
     def read(cls):
+        public = os.getenv("FD_TRIAL_PUBLIC_SIGNUP", "0")
+        if public not in {"0", "1"}:
+            raise ValueError("FD_TRIAL_PUBLIC_SIGNUP must be 0 or 1")
         host = os.getenv("FD_TRIAL_SMTP_HOST", "")
         mode = os.getenv("FD_TRIAL_SMTP_MODE", "")
         username = os.getenv("FD_TRIAL_SMTP_USER", "")
@@ -47,11 +51,11 @@ class TrialSettings:
             if not (1 <= limit <= MAX_SEATS and 1 <= port <= 65535 and host):
                 raise ValueError
             if mode == "local" and host in {"127.0.0.1", "::1"} and not (username or path):
-                return cls(limit, sender, host, port, mode, "", "")
+                return cls(limit, sender, host, port, mode, "", "", public_signup=public == "1")
             if mode in {"starttls", "tls"} and username and path:
                 password = Path(path).read_text(encoding="utf8").rstrip("\r\n")
                 if password:
-                    return cls(limit, sender, host, port, mode, username, password)
+                    return cls(limit, sender, host, port, mode, username, password, public_signup=public == "1")
         except (APIError, KeyError, ValueError, OSError):
             pass
         raise ValueError("Check the trial limit, sender and SMTP transport configuration")

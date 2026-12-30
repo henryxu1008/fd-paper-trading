@@ -3,14 +3,15 @@ import { Link, Navigate, useLocation } from "react-router-dom";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { PasswordForm } from "./PasswordForm";
-import { useTrial } from "./TrialProvider";
+import { usePublicSignup, useTrial } from "./TrialProvider";
 import { localError, useT } from "./language";
 import { trialText } from "./locales/trial";
 
 function TrialRecovery({ initialEmail }: { initialEmail?: string }) {
   const t = useT(), w = trialText(t);
   const [email, setEmail] = useState(initialEmail ?? "");
-  const [step, setStep] = useState<"request" | "sent" | "code" | "saved">("request");
+  const publicSignup = usePublicSignup();
+  const [step, setStep] = useState<"request" | "sent" | "code" | "saved">(publicSignup ? "saved" : "request");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController>();

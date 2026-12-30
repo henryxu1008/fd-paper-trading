@@ -188,10 +188,12 @@ def test_old_release_processes_never_inherit_trial_mail(gate, monkeypatch):
     from exchange_resilience import drill_env
 
     monkeypatch.setenv("FD_TRIAL_ENABLED", "1")
+    monkeypatch.setenv("FD_TRIAL_PUBLIC_SIGNUP", "1")
     monkeypatch.setenv("FD_TRIAL_SMTP_HOST", "offline.invalid")
     monkeypatch.setenv("SMTP_PASSWORD", "disabled")
     env = drill_env()
     assert env["FD_TRIAL_ENABLED"] == "0"
+    assert env.get("FD_TRIAL_PUBLIC_SIGNUP", "0") == "0"
     assert not any("SMTP" in name for name in env)
 
 
@@ -199,13 +201,13 @@ def test_same_schema_cannot_substitute_another_binary(gate, drill):
     from exchange_resilience import release_pins
 
     assert tuple(pin[:7] for pin in release_pins()) == (
-        "940205e", "d65ce45", "4805ffd", "467b0f3", "2262ff0", "1a8dada", "effd0cd", "8154060", "c16d0d9",
+        "940205e", "b937b13", "4805ffd", "467b0f3", "2262ff0", "1a8dada", "effd0cd", "8154060", "c16d0d9",
         "275778f", "787a090", "40d478b", "3e1e401", "10a474d",
     )
-    assert drill["adjacent"]["previous_schema"] == "venue_90_privacy"
+    assert drill["adjacent"]["previous_schema"] == "venue_92_manual"
     assert drill["pre_feedback"]["previous_schema"] == "venue_87_customer"
     assert drill["pre_trial"]["previous_schema"] == drill["pre_qualification"]["previous_schema"] == "venue_84_mobile"
-    assert drill["adjacent"]["current_schema"] == "venue_92_manual"
+    assert drill["adjacent"]["current_schema"] == "venue_93_public"
     assert drill["adjacent"]["quick_revisions"] == drill["pre_qualification"]["quick_revisions"] == [1, 2, 3, 3]
     assert drill["pre_mobile"]["previous_schema"] == "venue_833_integrity"
     assert drill["pre_integrity"]["previous_schema"] == "venue_83_appeals"

@@ -98,7 +98,8 @@ async def test_alternate_asgi_launcher_cannot_serve_the_trial_as_open_registrati
 async def test_only_the_last_bootstrap_recipient_can_register_once(site):
     client = site.client
     mode = await client.get("/auth/trial")
-    assert mode.json() == {"enabled": True} and mode.headers["cache-control"] == "no-store"
+    assert mode.json() == {"enabled": True, "public_signup": False}
+    assert mode.headers["cache-control"] == "no-store"
     for path in ("/tokens", "/accounts", "/exchange/venues", "/exchange/connections", "/exchange/developer"):
         assert (await client.get(path)).status_code == 404
     assert (await register(site, ADMIN, None)).status_code == 403
@@ -271,7 +272,7 @@ async def test_smtp_failure_closes_only_the_failed_challenge(staff, monkeypatch,
 
 
 async def test_regular_local_registration_keeps_its_existing_contract(app, client):
-    assert (await client.get("/api/v1/auth/trial")).json() == {"enabled": False}
+    assert (await client.get("/api/v1/auth/trial")).json() == {"enabled": False, "public_signup": False}
     payload = {"email": CUSTOMER, "password": "eight888"}
     assert (await client.post("/api/v1" + REGISTER, json={**payload, "trial_code": "a"*32})).status_code == 403
     assert (await client.post("/api/v1" + REGISTER, json=payload)).status_code == 201

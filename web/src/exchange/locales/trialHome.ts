@@ -2,6 +2,8 @@ import type { Translate } from "../language";
 
 const messages = {
   brand: ["FD Paper · 邀请体验", "FD Paper · Private trial", "FD Paper · 招待制トライアル"],
+  publicBrand: ["FD Paper · 模拟交易", "FD Paper · Paper trading", "FD Paper · 模擬取引"],
+  recovery: ["前往安全中心保存恢复码", "Save a recovery code in Security", "セキュリティ画面で復旧コードを保存"],
   welcome: ["从第一笔模拟交易开始", "Place your first practice order", "初めての模擬取引を体験"],
   description: ["用合成行情练习下单、查单和撤单。练习金没有现金价值，无需充值。", "Learn to place, check and cancel orders with synthetic prices. Practice funds have no cash value. No deposit needed.", "合成相場で発注、注文照会、取消を練習できます。練習資金は換金できず、入金も不要です。"],
   start: ["核对钱包里的练习金", "Check your practice funds", "ウォレットで練習資金を確認"],

@@ -6,9 +6,9 @@ import { api } from "../api/client";
 import type { TokenResponse } from "../api/types";
 import { useAuth } from "../store/auth";
 import { FactorInput, useLoginFactor } from "../components/FactorInput";
-import { localError, useT } from "./language";
+import { errorCode, localError, useT } from "./language";
 import { afterLogin } from "./routes";
-import { ModeRoute, useTrial } from "./TrialProvider";
+import { ModeRoute, usePublicSignup, useTrial } from "./TrialProvider";
 import { trialText } from "./locales/trial";
 import { privacyText } from "./locales/privacy";
 import { TrialCode } from "./TrialCode";
@@ -18,7 +18,8 @@ import { TrialCode } from "./TrialCode";
 export function Registration() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [prefill, setPrefill] = useState("");
+  // Even a malformed invite link must not silently open an ordinary account.
+  const [prefill, setPrefill] = useState<string>();
   const linked = location.hash.startsWith("#invite=");
   useEffect(() => {
     if (!linked) return;
@@ -31,6 +32,9 @@ export function Registration() {
 export function Auth({ register = false, prefill }: { register?: boolean; prefill?: string }) {
   const t = useT();
   const trial = useTrial();
+  const publicSignup = usePublicSignup();
+  const [useCode, setUseCode] = useState(prefill !== undefined);
+  const withCode = trial && (!publicSignup || useCode);
   const w = trialText(t);
   const location = useLocation();
   const navigate = useNavigate();
@@ -62,9 +66,8 @@ export function Auth({ register = false, prefill }: { register?: boolean; prefil
     setError("");
     try {
       if (register) {
-        const invitation = trial
-          ? { trial_code: String(new FormData(e.currentTarget).get("code")).trim() }
-          : { referral_code: invite.trim() || undefined };
+        const invitation = !trial ? { referral_code: invite.trim() || undefined }
+          : withCode ? { trial_code: String(new FormData(e.currentTarget).get("code")).trim() } : {};
         await api.post("/auth/register", { ...body, ...invitation }, config);
         if (controller.signal.aborted || useAuth.getState().token) return;
         created = true;
@@ -82,6 +85,8 @@ export function Auth({ register = false, prefill }: { register?: boolean; prefil
       } else if (register && isAxiosError(err) && (!err.response || err.response.status >= 500 || err.response.status === 408)) {
         setError(t("注册结果暂时无法确认。请先尝试登录，避免重复注册。",
           "Registration is unconfirmed. Try signing in before registering again."));
+      } else if (register && publicSignup && errorCode(err) === "trial_invite_conflict") {
+        setError(w("reservedEmail"));
       } else if (register || !factor.requested(err)) setError(localError(err, t));
     } finally {
       request.current = undefined;
@@ -91,11 +96,11 @@ export function Auth({ register = false, prefill }: { register?: boolean; prefil
 
   return <div className="auth-page">
     <form className="panel auth-form" onSubmit={submit}>
-      <h1>{register ? trial ? w("signup") : t("注册账户", "Create account") : t("登录", "Log in")}</h1>
+      <h1>{register ? trial && !publicSignup ? w("signup") : t("注册账户", "Create account") : t("登录", "Log in")}</h1>
       {trial && <p><strong>{w("mode")}</strong> · {w("scope")}</p>}
       {trial && !register && credentials.closed && /^\/security\/?(?:\?|$)/.test(location.state?.from) &&
         <p role="status" className="up">{privacyText(t)("done")}</p>}
-      <p>{register ? trial ? w("activation") : t("注册即获 10,000 模拟 USDT，无现金价值。", "Receive 10,000 practice USDT with no cash value.")
+      <p>{register ? trial ? w(withCode ? "activation" : "publicAccount") : t("注册即获 10,000 模拟 USDT，无现金价值。", "Receive 10,000 practice USDT with no cash value.")
         : location.state?.registered === true ?
           t("账户已创建，自动登录未完成。请重新输入密码登录。",
             "Account created. Automatic sign-in failed. Enter your password to log in.") :
@@ -105,7 +110,11 @@ export function Auth({ register = false, prefill }: { register?: boolean; prefil
         <input type="email" required disabled={busy} maxLength={320} autoComplete="email" placeholder="name@example.com"
           value={email} onChange={e => { factor.reset(); setEmail(e.target.value); }} />
       </label>
-      {register && trial && <TrialCode invite disabled={busy} prefill={prefill} />}
+      {register && publicSignup && <button type="button" className="text-action" disabled={busy}
+        aria-expanded={useCode} onClick={() => { setUseCode(!useCode); setError(""); }}>
+        {w(useCode ? "withoutCode" : "withCode")}
+      </button>}
+      {register && withCode && <TrialCode invite disabled={busy} prefill={prefill} />}
       {register && !trial && <label>{t("邀请码（选填）", "Invitation code (optional)")}
         <input autoComplete="off" disabled={busy} maxLength={12} value={invite}
           onChange={event => setInvite(event.target.value.toUpperCase().trim())} />
@@ -125,7 +134,7 @@ export function Auth({ register = false, prefill }: { register?: boolean; prefil
       {!register && <Link className="text-action" to="/recover" state={{ email }}>{t("找回密码", "Recover account")}</Link>}
       <div className="switch-auth">{register ? t("已有账户？", "Already registered? ") : t("还没有账户？", "New here? ")}
         <Link to={register ? "/login" : "/register"} state={{ from: next, email }}>
-          {register ? t("去登录", "Log in") : trial ? w("signup") : t("去注册", "Sign up")}
+          {register ? t("去登录", "Log in") : trial && !publicSignup ? w("signup") : t("去注册", "Sign up")}
         </Link>
       </div>
     </form>

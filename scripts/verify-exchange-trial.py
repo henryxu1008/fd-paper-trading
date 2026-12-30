@@ -42,6 +42,7 @@ def check_config(env, compose):
         ports = services["edge"]["ports"]
         assert all(p["host_ip"] == "127.0.0.1" for p in ports)
         api = services["api"]
+        assert api["environment"]["FD_TRIAL_PUBLIC_SIGNUP"] == "0"
         if render is cloud:
             assert {p["target"] for p in ports} == {80, 443}
             assert "mailpit" not in services and api["environment"]["FD_TRIAL_SMTP_MODE"] == "starttls"
@@ -190,6 +191,7 @@ def feedback(compose, request, admin, manager, customer):
 
 def rehearse(compose):
     request, root = start(compose)
+    assert request(AUTH + "/trial")["public_signup"] is False
     admin = dict(email="admin@example.com", password=secrets.token_hex(18))
     customer = dict(email="trader@example.com", password=secrets.token_hex(18))
     register, login = AUTH + "/register", AUTH + "/login"
@@ -307,6 +309,20 @@ def rehearse(compose):
     print("Private export, closure, account retirement and log minimization verified.")
 
 
+def public_signup(compose):
+    request, _ = start(compose)
+    assert request(AUTH + "/trial")["public_signup"] is True
+    visitor = dict(email="open@example.com", password=secrets.token_hex(18))
+    account = request(AUTH + "/register", visitor, expected=201)
+    assert account["is_admin"] is False
+    token = request(AUTH + "/login", visitor)["access_token"]
+    request(USERS, token=token, expected=403)
+    assert request(EXCHANGE + "/trial/progress", token=token)["email_verified"] is False
+    assert request(PORTFOLIO, token=token)["grant"] == "10000"
+    assert request(EXCHANGE + "/accounting", token=token)["ok"]
+    print("Public signup, unverified address, ordinary permissions and opening grant verified.")
+
+
 def main():
     if not __debug__:
         raise SystemExit("Run the rehearsal without Python optimization")
@@ -335,6 +351,8 @@ def main():
         try:
             compose("build")
             rehearse(compose)
+            env["FD_TRIAL_PUBLIC_SIGNUP"] = "1"
+            public_signup(compose)
         finally:
             compose("down", "--volumes", "--rmi", "local")
 

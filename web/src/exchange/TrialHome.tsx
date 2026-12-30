@@ -9,6 +9,7 @@ import { useT } from "./language";
 import { trialText } from "./locales/trial";
 import { trialHomeText } from "./locales/trialHome";
 import { pages } from "./routes";
+import { usePublicSignup } from "./TrialProvider";
 import { Loading } from "./ui";
 import "./trial-home.css";
 
@@ -66,6 +67,7 @@ function Steps({ progress }: { progress: Progress }) {
 
 function CustomerGuide() {
   const t = useT(), w = trialHomeText(t);
+  const publicSignup = usePublicSignup();
   const { portfolio, offline, walletFailed, refresh } = useExchange();
   const owner = portfolio?.user.id;
   // A wallet may have been reset or its first ledger page archived. Refresh
@@ -97,7 +99,7 @@ function CustomerGuide() {
   const funded = progress.funded_at !== null;
   return <>
     <div>
-      <strong className="trial-brand">{w("brand")}</strong>
+      <strong className="trial-brand">{w(publicSignup ? "publicBrand" : "brand")}</strong>
       <h1>{w(placed ? "first" : funded ? "funded" : "start")}</h1>
       <p>{w(placed ? "receipt" : funded ? "orderGuide" : "beforeFunding")}</p>
       {funded && <Link className="trial-balance" to={pages.wallet}>
@@ -111,6 +113,8 @@ function CustomerGuide() {
         {feedback}
       </div>
       <CreditInfo grant={progress.grant} />
+      {publicSignup && progress.email_verified === false && !placed &&
+        <Link to={pages.security} className="trial-feedback">{w("recovery")}</Link>}
     </div>
     <Steps progress={progress} />
   </>;
@@ -118,19 +122,20 @@ function CustomerGuide() {
 
 export function TrialHome() {
   const t = useT(), w = trialHomeText(t);
-  const { signedIn } = useExchange();
+  const { signedIn, snapshot } = useExchange();
+  const publicSignup = usePublicSignup();
   return <section className="hero trial-home">
     {signedIn ? <CustomerGuide /> : <>
       <div>
-        <strong className="trial-brand">{w("brand")}</strong>
+        <strong className="trial-brand">{w(publicSignup ? "publicBrand" : "brand")}</strong>
         <h1>{w("welcome")}</h1>
         <p>{w("description")}</p>
         <div className="hero-actions">
-          <Link className="primary" to="/register">{trialText(t)("signup")}<IconArrowRight size={18} /></Link>
+          <Link className="primary" to="/register">{publicSignup ? t("注册", "Sign up") : trialText(t)("signup")}<IconArrowRight size={18} /></Link>
           <Link className="outline" to="/login">{t("登录", "Log in")}</Link>
         </div>
-        <small>{trialText(t)("activation")}</small>
-        <CreditInfo />
+        <small>{trialText(t)(publicSignup ? "publicStart" : "activation")}</small>
+        <CreditInfo grant={publicSignup ? snapshot?.rules.grant ?? "10000" : undefined} />
       </div>
       <img src={hero} width="1774" height="887" alt="" />
     </>}

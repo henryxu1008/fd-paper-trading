@@ -1,13 +1,14 @@
 import { useT } from "./language";
-import { useTrial } from "./TrialProvider";
+import { usePublicSignup, useTrial } from "./TrialProvider";
 import { trialText } from "./locales/trial";
 
 export function FAQ({ compact = false }: { compact?: boolean }) {
   const t = useT();
   const trial = useTrial(), w = trialText(t);
+  const publicSignup = usePublicSignup();
   const questions = [
     [t("如何开始模拟交易？", "How do I get started?"),
-      trial ? w("activation") + " " + w("scope") : t("注册本机账户后，你会获得 10,000 USDT 练习金。可买卖现货、开立永续合约或买入期权。三种交易共用一个模拟钱包。", "Register locally for 10,000 practice USDT. Spot, perpetuals and long options all draw on the same balance.")],
+      trial ? w(publicSignup ? "publicStart" : "activation") + " " + w("scope") : t("注册本机账户后，你会获得 10,000 USDT 练习金。可买卖现货、开立永续合约或买入期权。三种交易共用一个模拟钱包。", "Register locally for 10,000 practice USDT. Spot, perpetuals and long options all draw on the same balance.")],
     [t("哪些市场可以交易？", "Which markets are available?"),
       t("离线模式有 27 个交易对，公开行情模式暂缺 XGUSD。加密货币全天开放，其余按 UTC 工作日更新。公开报价过期时仅可撤单。离线模式周末仍可卖出或平仓。", "27 pairs offline. Public mode excludes XGUSD. Crypto trades every day and other assets update on UTC weekdays. Stale public data allows cancellation only. Offline weekend sales and closes are allowed.")],
     [t("行情和盘口来自哪里？", "Where do prices and depth come from?"),

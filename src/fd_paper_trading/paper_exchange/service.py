@@ -37,8 +37,8 @@ _LOCK = (select(Wallet).where(Wallet.user_id == bindparam("owner")).with_for_upd
 _ACTIVE_OWNER = select(User.is_active).where(User.id == bindparam("owner"))
 _TRIAL_GRANT = (select(TrialChallenge.initial_usdt)
                 .join(User, User.id == TrialChallenge.user_id)
-                .where(User.id == bindparam("owner"), User.is_active, TrialChallenge.purpose == "invite",
-                       TrialChallenge.consumed_at.is_not(None), TrialChallenge.revoked_at.is_(None),
+                .where(User.id == bindparam("owner"), User.is_active, TrialChallenge.admission(),
+                       TrialChallenge.revoked_at.is_(None),
                        TrialChallenge.retired_at.is_(None))
                 .with_for_update(of=User, read=True, key_share=True))
 
@@ -151,7 +151,7 @@ class Exchange:
             # Acquire the FK lock before competing for the new wallet's unique
             # key, or a concurrent first visit can hold that key and wait on them.
             if self.session.info.get("trial"):
-                # The consumed invitation is bound to this user ID, never to
+                # The admission receipt is bound to this user ID, never to
                 # a recycled address. Snapshot its grant under the same FK lock.
                 result = await self.session.execute(_TRIAL_GRANT, {"owner": self.user_id})
                 initial = result.scalar_one_or_none()

@@ -1,4 +1,4 @@
-# V8.6–V9.0 客户试用部署与账户操作
+# 客户试用部署与账户操作
 
 试用账户的数据导出、永久注销、工单清理、日志和恢复边界见[数据与隐私](./trial-privacy.md)。
 
@@ -56,6 +56,7 @@ rehearsal down
 | `FD_TRIAL_DOMAIN` | 单个完整域名，如 `trial.example.com`。仅主机名，无协议、端口、路径或通配符 |
 | `FD_TRIAL_BIND_IP` | 该主机专用 IPv4 地址 |
 | `FD_TRIAL_LIMIT` | 1–500，默认 30。管理员和已注册账户占用名额，有效待注册邀请预留名额 |
+| `FD_TRIAL_PUBLIC_SIGNUP` | 默认 `0` 仅邀请。设为 `1` 后允许在试用站用邮箱和密码直接注册，无需发送邮件。见[公开注册](./trial-accounts.md#v93-公开注册) |
 | `FD_TRIAL_SMTP_MODE` | `starttls` 或 `tls`，按中继服务要求选择 |
 | `FD_TRIAL_SMTP_HOST`、`FD_TRIAL_SMTP_PORT` | 与证书匹配的中继主机名和端口 |
 | `FD_TRIAL_SMTP_USER`、`FD_TRIAL_FROM` | 发信账号及已获授权的发件邮箱 |

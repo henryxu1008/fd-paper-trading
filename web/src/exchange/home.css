@@ -1,3 +1,12 @@
+/* Keep the header and footer backgrounds full bleed, and leave the trading desk fluid. */
+@media (min-width: 1440px) {
+  #root:has(> main > :is(.homepage, .all-markets)) > :is(.site-header, main, .site-footer) {
+    padding-inline: max(16px, (100% - 1408px) / 2);
+  }
+  #root:has(> main > :is(.homepage, .all-markets)) .site-header .more .tool-directory {
+    left: calc(50% - 354px);
+  }
+}
 .hero {
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
@@ -64,6 +73,7 @@
 .category-tabs button[aria-pressed="true"] { color: var(--text); border-color: var(--teal); }
 .category-tabs button:hover { color: var(--text); }
 .market-row {
+  position: relative;
   display: flex;
   align-items: center;
   border-bottom: 1px solid var(--line);

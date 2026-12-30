@@ -26,10 +26,9 @@ RETENTION_DAYS = 30
 REMOVED = "[removed]"
 
 
-def invitation(uid):
+def admission(uid):
     return select(Challenge).where(
-        Challenge.purpose == "invite", Challenge.user_id == uid,
-        Challenge.consumed_at.is_not(None), Challenge.retired_at.is_(None),
+        Challenge.admission(), Challenge.user_id == uid, Challenge.retired_at.is_(None),
     )
 
 
@@ -37,7 +36,7 @@ async def blockers(db, user):
     result = []
     if await permissions.current(db, user) != "member":
         result.append("staff_role")
-    if not await db.scalar(select(invitation(user.id).exists())):
+    if not await db.scalar(select(admission(user.id).exists())):
         result.append("not_invited")
     orders, plans = (await db.execute(select(
         select(Trade.id).where(Trade.user_id == user.id, Trade.status.in_(rules.ACTIVE)).exists(),
@@ -61,9 +60,9 @@ async def retire(db, user):
     await db.scalar(select(Wallet.user_id).where(Wallet.user_id == uid).with_for_update())
     if await blockers(db, user):
         raise APIError("privacy_blocked", "Resolve open orders, plans or staff roles first", 409)
-    invite = (await db.scalars(invitation(uid).with_for_update())).one_or_none()
-    if not invite:
-        raise APIError("privacy_blocked", "A verified trial invitation is required", 409)
+    receipt = (await db.scalars(admission(uid).with_for_update())).one_or_none()
+    if not receipt:
+        raise APIError("privacy_blocked", "A registered trial account is required", 409)
 
     await account_lifecycle.revoke_all(db, uid, clear_recovery=True)
     await strategies.withdraw_all(db, uid)
@@ -86,7 +85,7 @@ async def retire(db, user):
     await db.execute(update(SecurityEvent).where(SecurityEvent.user_id == uid).values(device=REMOVED))
     await privacy_support.erase(db, owner=uid)
     user.email, user.password_hash, user.is_active = replacement, "!", False
-    invite.email, invite.digest, invite.retired_at = replacement, secrets.token_hex(32), access.now()
+    receipt.email, receipt.digest, receipt.retired_at = replacement, secrets.token_hex(32), access.now()
     db.add(SecurityEvent(user_id=uid, action="account_closed", device=REMOVED))
 
 
