@@ -13,6 +13,7 @@ import { Brand, Change, Closed, Quote } from "./ui";
 import { PublicFeedInfo, QuoteFeed } from "./QuoteFeed";
 import { FAQ } from "./help";
 import { usePortal } from "./portal";
+import { useKeyboardViewport } from "./useKeyboardViewport";
 import { useNativeNavigation } from "./nativeNavigation";
 import { pages, tradeSymbol } from "./routes";
 import { usePublicSignup, useTrial } from "./TrialProvider";
@@ -30,7 +31,7 @@ function Header({ onHelp }: { onHelp: () => void }) {
   const publicSignup = usePublicSignup();
   const nav = useMemo(() => directory(symbol, signedIn, canManage, trial === false), [symbol, signedIn, canManage, trial]);
   const from = ["/login", "/register", "/recover"].includes(pathname) ? "/" : pathname + search + hash;
-  return <header className={"site-header" + (signedIn ? " authenticated" : "")}>
+  return <header className={"site-header" + (signedIn ? " authenticated" : publicSignup ? " public-entry" : "")}>
     <Brand />
     <MainNavigation nav={nav} notices={portal.data?.announcements.length ?? 0} />
     <SiteSearch nav={nav} />
@@ -139,6 +140,7 @@ function FloatingHelp({ open }: { open: () => void }) {
 
 export default function Shell() {
   useNativeNavigation();
+  useKeyboardViewport();
   const t = useT();
   const trial = useTrial();
   const { lang } = useLanguage();

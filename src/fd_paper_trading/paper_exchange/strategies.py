@@ -12,6 +12,7 @@ from ..errors import APIError
 from ..strategy.ctx import StrategyContext
 from ..strategy.spec import TemplateSpec
 from ..strategy.templates import make_evaluator
+from . import fill_channels
 from .catalogue import DAY, SPOT_FEE
 from .leaders import STEP, WINDOW, completed_bars, replay_score, required_bars
 from .models import CopyPlan, Publication
@@ -158,6 +159,7 @@ async def publish(db: AsyncSession, plan: CopyPlan, alias: str, now: int, *, sha
 
 async def withdraw_all(db: AsyncSession, user_id: UUID) -> None:
     # Disable permanently revokes this opt-in, even on a rapid disable / enable.
+    await fill_channels.revoke(db, user_id)
     await db.execute(update(Item).where(Item.user_id == user_id, ~Item.withdrawn).values(withdrawn=True))
     await db.execute(delete(Publication).where(Publication.plan_id.in_(
         select(CopyPlan.id).where(CopyPlan.user_id == user_id)

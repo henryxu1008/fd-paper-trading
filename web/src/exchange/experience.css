@@ -93,7 +93,10 @@
 @media (max-width: 820px) {
   .workspace[data-tab="markets"] .trade-journey { display: none; }
   .trade-journey { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 0; margin: -6px 0; }
-  .trade-journey > :is(button,a) { padding: 3px 2px; margin: 0; font-size: 12px; min-width: 0; text-align: center; }
+  .trade-journey > :is(button,a) {
+    padding: 3px 2px; margin: 0; font-size: 12px; min-width: 0; text-align: center;
+    flex-wrap: wrap; gap: 0 2px; overflow-wrap: anywhere; line-height: 1.25; min-height: 44px;
+  }
   .trade-journey svg { display: none; }
   .trade-journey button:last-child { margin-inline: 0; }
 }

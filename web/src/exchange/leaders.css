@@ -1,6 +1,14 @@
 .demo-leaders { max-width: 1270px; margin: 18px auto 24px; }
 .demo-leaders > p { margin-top: 10px; font-size: 14px; }
 .demo-leaders .category-tabs { margin: 22px 0; padding: 0; }
+.demo-leaders .category-tabs { display: flex; gap: 2px 20px; flex-wrap: wrap; }
+.demo-leaders .category-tabs button { white-space: normal; min-height: 44px; }
+.channel-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-block: 18px; }
+.channel-bar > :is(button, select) { min-height: 44px; }
+.channel-bar select { padding-inline: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.channel-feed { font-size: 13px; }
+.channel-feed summary { min-height: 40px; color: var(--gold); cursor: pointer; }
+.money-form input[aria-invalid=true] { outline: 1px solid var(--down); }
 .demo-leaders .empty button { margin-top: 18px; }
 .demo-grid { display: grid; gap: 18px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .demo-grid article { padding: 22px; min-width: 0; }
@@ -33,6 +41,11 @@
   .demo-grid article { padding: 13px; }
 }
 
+.copy-counts { margin-bottom: 12px; }
+.copy-performance { grid-column: 1 / -1; min-width: 0; font-size: 13px; }
+.copy-performance summary { cursor: pointer; padding: 12px 0; color: var(--gold); }
+.copy-performance p { margin: 0 0 10px; overflow-wrap: anywhere; }
+.copy-performance dl { margin-bottom: 12px; }
 .copy-buttons { display: flex; align-items: stretch; gap: 8px; }
 .copy-buttons button { flex: 1; font-size: 13px; padding: 8px 6px; }
 .demo-leaders .leader-pos { margin: 0 0 12px; font-size: 13px; }

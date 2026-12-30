@@ -1,15 +1,12 @@
 import { expect, test } from "@playwright/test";
+import { registerForExchange } from "./exchangeRegistration";
 
 // Neither the one-time secret view nor its response belongs in failure artifacts.
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
 test("create a read key, enforce its scope, revoke it and manage a local webhook", async ({ page }, info) => {
   const password = crypto.randomUUID();
-  await page.goto("/register");
-  await page.getByLabel("邮箱", { exact: true }).fill("dev-" + crypto.randomUUID() + "@example.invalid");
-  await page.getByLabel("密码", { exact: true }).fill(password);
-  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await registerForExchange(page, "/register", password);
   await page.goto("/developer");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const dialog = page.getByRole("dialog");

@@ -3,11 +3,20 @@ import { useQuery } from "@tanstack/react-query";
 import { Navigate } from "react-router-dom";
 import { Loading } from "./ui";
 import { readTrialMode } from "./trialMode";
+import { useT } from "./language";
+import { trialText } from "./locales/trial";
 
 type Mode = { trial: boolean | undefined; publicSignup: boolean; retry?: () => void };
 const ModeContext = createContext<Mode>({ trial: false, publicSignup: false });
 export const useTrial = () => useContext(ModeContext).trial;
 export const usePublicSignup = () => useContext(ModeContext).publicSignup;
+
+// As with local-only navigation, never suggest a local installation before
+// the server has identified itself. The quote source does not decide this.
+export function useSiteText() {
+  const t = useT();
+  return useTrial() === false ? undefined : trialText(t);
+}
 
 export function TrialProvider({ children }: { children: ReactNode }) {
   const mode = useQuery({

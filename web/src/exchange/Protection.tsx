@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import Decimal from "decimal.js";
 import { IconX } from "@tabler/icons-react";
 import { useExchange } from "./data";
-import { validAmount } from "./estimate";
+import { closePreview, validAmount } from "./estimate";
+import { remainingDetail } from "./OrderBook";
 import { amount } from "./format";
 import { useT, type Translate } from "./language";
 import type { Market, OpenTrade, Protection } from "./types";
@@ -59,6 +60,10 @@ export function PositionDialog({ id, initial, close, suggested }: {
   const [error, setError] = useState("");
   useEffect(() => { dialog.current?.showModal(); }, []);
   const validSize = validAmount(qty) && row && new Decimal(qty).lte(row.quantity);
+  const detail = m && snapshot?.detail?.symbol === m.symbol ?
+    remainingDetail(snapshot.detail, m, portfolio?.matching?.[m.symbol]) : undefined;
+  const preview = row && m && snapshot && !stale && !unavailable && validSize && action === "close" ?
+    closePreview(row, m, snapshot.rules, qty, row.side === "LONG" ? detail?.book.bids : detail?.book.asks) : undefined;
   const titles = { close: t("平仓", "Close position"), protect: t("止盈止损", "TP / SL"), margin: t("追加保证金", "Add margin") };
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -91,7 +96,14 @@ export function PositionDialog({ id, initial, close, suggested }: {
             <input value={qty} inputMode="decimal" onChange={e => setQty(e.target.value.trim())} /><span>{m.base}</span></label>
           <div className="percentages">{[25, 50, 75, 100].map(value =>
             <button type="button" key={value} onClick={() => setQty(new Decimal(row.quantity).times(value).div(100).toDecimalPlaces(6, Decimal.ROUND_DOWN).toFixed())}>{value}%</button>)}</div>
-          <div className="form-row"><span>{t("预计剩余", "Remaining")}</span><b>{validSize ? amount(new Decimal(row.quantity).minus(qty).toFixed()) : "—"} {m.base}</b></div>
+          <div className="form-row"><span>{t("预计剩余", "Remaining")}</span><b>{preview ? amount(preview.left.toFixed()) : "—"} {m.base}</b></div>
+          {preview && <section className="close-estimate">
+            <div className="form-row"><span>{t("预计平仓量", "Est. close size")}</span><b>{amount(preview.filled.toFixed())} {m.base}</b></div>
+            <div className="form-row"><span>{t("平仓手续费", "Close fee")}</span><b>{amount(preview.fee.toFixed())} USDT</b></div>
+            <div className="form-row"><span>{t("预计净损益", "Est. net P&L")}</span><b>{amount(preview.net.toFixed())} USDT</b></div>
+            <small>{preview.depth ? t("按当前盘口估算，实际成交可能变化。", "Based on current depth. Actual fills may vary.") :
+              t("按最优报价估算，未考虑深度限制。", "Based on the best quote, before depth limits.")}</small>
+          </section>}
         </>}
         {action === "margin" && <>
           <label className="input-row"><span>{t("追加金额", "Increase by")}</span>

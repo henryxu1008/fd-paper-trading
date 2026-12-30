@@ -25,7 +25,7 @@ from .models import Entry, Holding, Trade, TrialChallenge, Wallet
 from .order_posting import post_single_spot
 from .replay_window import windows
 from .rules import (
-    ACTIVE, FUNDING_INTERVAL, ZERO, cash, close_amounts, is_cross, margin_cost, number,
+    ACTIVE, funding_change, next_funding, ZERO, cash, close_amounts, is_cross, margin_cost, number,
     option_payout, option_terms, order_reserve, spot_amount,
 )
 from .settlement_due import CHECKPOINT_SECONDS
@@ -95,10 +95,6 @@ def _protection(trade: Trade, intent: dict, mark: Decimal) -> dict:
                 raise APIError("invalid_protection", "Check the direction of your protective prices")
         plan[field] = intent[field]
     return plan
-
-
-def _next_funding(ts: int) -> int:
-    return (ts // FUNDING_INTERVAL + 1) * FUNDING_INTERVAL
 
 
 def _require_pending(trade: Trade) -> None:
@@ -362,7 +358,7 @@ class Exchange:
             raise APIError("too_many_active", "Close or cancel a position first", 409)
         self.active_count += 1
         trade.status = "ACTIVE"
-        trade.plan = {**(trade.plan or {}), "next_funding": _next_funding(ts), "funding": "0"}
+        trade.plan = {**(trade.plan or {}), "next_funding": next_funding(ts), "funding": "0"}
         if is_cross(trade):
             trade.plan["risk_mark"] = number(frame.mark)
             if self.monitor:
@@ -444,6 +440,9 @@ class Exchange:
                 raise APIError("expiry_closed", "Expiry falls outside the practice session", 409)
             trade.status, trade.entry_price = "ACTIVE", basis
             trade.strike, trade.collateral = option_terms(pair, basis, qty, side, duration, intent["offset_ticks"])
+            # Recheck the actual settlement unit and rounding at execution.
+            if intent.get("max_premium") is not None and trade.collateral > Decimal(intent["max_premium"]):
+                raise APIError("premium_budget", "Premium exceeds your budget. Review the new quote.", 409)
             return self._book(wallet, trade, "PREMIUM", -trade.collateral, now, fee=ZERO, price=number(basis))
         if trade.plan.get("stop_price") or trade.plan.get("oco"):
             return await self._hold(wallet, trade, now, frame)
@@ -500,16 +499,13 @@ class Exchange:
                           reason=reason, remaining=number(rest), sample=frame.at)
 
     def _fund(self, wallet, trade, frame):
-        value = frame.mark * trade.quantity / PAIRS[trade.symbol].quote_per_usdt
         rate = risk.funding_rate(frame.book)
-        delta = cash(value * (-rate if trade.side == "LONG" else rate))
-        if not is_cross(trade):
-            delta = max(-trade.collateral, delta)
+        delta = funding_change(trade, frame.mark, rate)
         if trade.collateral + delta < 0:
             offset = Decimal(trade.plan.get("cross_offset", "0")) - trade.collateral - delta
             trade.plan = {**trade.plan, "cross_offset": number(offset)}
         trade.collateral = max(ZERO, trade.collateral + delta)
-        trade.plan = {**trade.plan, "adjusted": True, "next_funding": _next_funding(frame.at),
+        trade.plan = {**trade.plan, "adjusted": True, "next_funding": next_funding(frame.at),
                       "funding": number(Decimal(trade.plan.get("funding", "0")) + delta)}
         self._book(wallet, trade, "FUNDING", ZERO, frame.at, price=number(frame.mark), funding=number(delta),
                    funding_rate=number(rate))
@@ -766,7 +762,7 @@ class Exchange:
             raise blocked
         tick = self._decision_tick(intent["quoted_at"], now, allow_refresh) if "quoted_at" in intent else now
         opening = None
-        if tick == now and intent["action"] in ("copy_start", "strategy_start", "trader_copy", "bot_start"):
+        if tick == now and intent["action"] in ("copy_start", "strategy_start", "trader_copy", "fill_copy", "bot_start"):
             # Do not fund a plan until the completed analysis has passed the
             # same clock and settlement checks as a manual trade.
             opening = await Copier(self, wallet, now).prepare_start(intent)

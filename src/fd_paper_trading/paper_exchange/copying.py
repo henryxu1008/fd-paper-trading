@@ -7,7 +7,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from ..errors import APIError
-from . import bots, plan_diagnostics, strategies, strategy_decisions as decisions
+from . import bots, copy_contracts, fill_channels, fill_copy, plan_diagnostics, strategies, strategy_decisions as decisions
 from .account_context import AccountContext, LedgerWriter
 from .catalogue import GRANT, PAIRS, QUANTITY_STEP
 from .leaders import EXAMPLES, STEP, example
@@ -39,7 +39,9 @@ async def active(exchange: AccountContext) -> list[CopyPlan]:
 
 
 def value(plan: CopyPlan, frame: Frame) -> Decimal:
-    return plan.cash + cash(frame.mark * plan.quantity)
+    if fill_copy.enabled(plan) and plan.spec["product"] == "futures":
+        return copy_contracts.value(plan, frame.mark)
+    return plan.cash + cash(frame.mark * plan.quantity / PAIRS[plan.symbol].quote_per_usdt)
 
 
 def funding(intent: dict):
@@ -56,12 +58,16 @@ def funding(intent: dict):
 def summary(plan: CopyPlan, frame: Frame) -> dict:
     equity = value(plan, frame)
     settings = {}
-    if strategies.origin(plan) == "bot":
+    if fill_copy.enabled(plan):
+        settings = fill_copy.summary(plan, frame)
+    elif strategies.origin(plan) == "bot":
         settings = bots.summary(plan.spec, plan.last_bar, plan.status)
     elif plan.spec:
         settings = {"params": plan.spec["params"]}
         if strategies.origin(plan) == "strategy":
             settings.update(version=plan.spec.get("version", 1), release=str(decisions.release(plan)))
+    if not fill_copy.enabled(plan) and strategies.origin(plan) in ("copy", "trader") and plan.status == "RUNNING":
+        settings["next_signal_at"] = plan.last_bar + STEP
     return {
         **strategies.metadata(plan), **settings,
         "id": str(plan.id), "leader": plan.leader, "symbol": plan.symbol, "status": plan.status,
@@ -88,10 +94,15 @@ class Copier:
     def record(self, p: CopyPlan, kind: str, change=ZERO, *, evidence=None, **facts):
         if strategies.origin(p) == "strategy":
             facts.update(strategy_version=p.spec.get("version", 1), strategy_release=str(decisions.release(p)))
+        product = "spot"
+        if fill_copy.enabled(p):
+            product = p.spec["product"]
+            facts["mode"] = "fills"
         entry = self.exchange._book(
             self.wallet, None, kind, change, self.now, leader=p.leader, copy_id=str(p.id),
-            symbol=p.symbol, product="spot", source=source_for(self.exchange.tape, p.symbol),
-            copy_cash=number(p.cash), copy_quantity=number(p.quantity), signal_at=p.last_bar,
+            symbol=p.symbol, product=product, source=source_for(self.exchange.tape, p.symbol),
+            copy_cash=number(p.cash), copy_quantity=number(p.quantity),
+            signal_at=p.spec.get("last_signal") if fill_copy.enabled(p) else p.last_bar,
             budget=number(p.budget), reason=p.reason, **(strategies.metadata(p) | facts),
         )
         if kind in ("COPY_START", "COPY_RESUME", "COPY_PAUSE"):
@@ -108,14 +119,21 @@ class Copier:
         decisions.end_shadow(p)
         return self.record(p, "COPY_STOP", proceeds, plan_pnl=number(proceeds - p.budget))
 
+    def executable(self, symbol: str, frame: Frame) -> bool:
+        if not frame.usable(self.now):
+            return False
+        if self.exchange.tape.name != TRIAL_QUOTES:
+            return True
+        now = self.exchange.clock()
+        current = self.exchange.tape.frame(symbol, now)
+        return current.at == frame.at and current.usable(now)
+
     def fill(self, p: CopyPlan, frame: Frame, buy: bool, target=ZERO, *, limit=None, signal=None):
         if self.exchange.tape.name == TRIAL_QUOTES:
             # Signal computation may yield across a publication, disconnect or
             # timeout. Recheck the same book outside the wallet's frame cache
             # immediately before the synchronous liquidity and journal writes.
-            now = self.exchange.clock()
-            current = self.exchange.tape.frame(p.symbol, now)
-            if current.at != frame.at or not current.usable(now):
+            if not self.executable(p.symbol, frame):
                 if not buy and p.status == "EXITING":
                     # Keep an explicit stop or protection exit armed.
                     self.note(p, "waiting", "FEED_STALE", frame=frame)
@@ -197,6 +215,8 @@ class Copier:
         return source
 
     async def _setup(self, intent: dict):
+        if intent["action"] == "fill_copy":
+            return await fill_channels.subscribe(self.exchange, intent)
         if intent["action"] == "bot_start":
             return uuid4().hex, bots.setup(intent, self.exchange, self.now), intent["symbol"], ZERO
         if intent["action"] == "strategy_start":
@@ -241,12 +261,17 @@ class Copier:
             await self.exchange.session.flush()
             self.exchange.session.add(decisions.version(p, self.now))
         metadata = {}
+        if fill_copy.enabled(p):
+            p.last_bar = self.now
+            metadata.update(leverage=p.spec["leverage"], slippage_pct=p.spec["slippage_pct"])
         if p.spec and p.spec.get("bot") == "grid":
             p.last_bar = self.now
         if strategies.origin(p) == "bot":
             metadata["bot_settings"] = bots.summary(p.spec, p.last_bar)["bot_settings"]
         entry = self.record(p, "COPY_START", -p.budget, fixed=number(p.fixed), stop_pct=number(p.stop_pct),
                             take_pct=number(p.take_pct), mirror=intent["mirror"], **metadata)
+        if fill_copy.enabled(p):
+            self.note(p, "waiting", "WAIT_FILL")
         if intent["mirror"] and position > 0:
             p.reason = "MIRROR"
             self.fill(p, frame, True, position)
@@ -298,6 +323,8 @@ class Copier:
             plan.status, plan.reason = "PAUSED", None
             return self.record(plan, "COPY_PAUSE")
         if operation == "resume" and plan.status == "PAUSED":
+            if fill_copy.enabled(plan):
+                return await fill_copy.resume(self, plan)
             exit_due = False
             if strategies.origin(plan) == "trader":
                 source = await self._current_source(plan.leader)
@@ -318,6 +345,8 @@ class Copier:
             return self.record(plan, "COPY_RESUME")
         if operation != "stop" or plan.status == "EXITING":
             raise APIError("copy_state", "The plan has changed", 409)
+        if fill_copy.enabled(plan):
+            return fill_copy.Follower(self, plan).stop("MANUAL")
         if plan.publication:
             await self._withdraw(plan)
         plan.status, plan.reason = "EXITING", "MANUAL"
@@ -334,6 +363,8 @@ class Copier:
 
     async def advance(self, p: CopyPlan):
         """Run only on the worker. Never reconstruct missed trades at historical prices."""
+        if fill_copy.enabled(p):
+            return await fill_copy.Follower(self, p).advance()
         source = None
         if strategies.origin(p) == "trader" and p.status != "EXITING":
             source = await strategies.source(self.exchange.session, p.leader)

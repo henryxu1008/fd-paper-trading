@@ -37,11 +37,22 @@ test("reserve and cancel a limit, protect an isolated position and settle both h
   await dialog.getByLabel(/移动止损/).fill("3");
   await dialog.getByRole("button", { name: "保存设置" }).click();
   await expect(activity.locator(".risk-summary")).toContainText("3%");
+  if (info.project.use.isMobile) {
+    const tabs = page.locator(".mobile-trade-tabs");
+    await order.getByPlaceholder("0.00").fill("0.005");
+    await tabs.getByText("图表").click();
+    await tabs.getByRole("button", { name: /持仓/ }).click();
+    await expect(order).toBeHidden();
+    await expect(activity.getByRole("button", { name: "平仓", exact: true })).toBeVisible();
+    await tabs.getByText("交易", { exact: true }).click();
+    await expect(order.getByPlaceholder("0.00")).toHaveValue("0.005");
+  }
   await page.goto("/wallet?tab=futures");
   const close = activity.getByRole("button", { name: "平仓", exact: true });
   await close.click();
   await dialog.getByRole("button", { name: "50%", exact: true }).click();
   await expect(dialog.getByLabel(/平仓数量/)).toHaveValue("0.001");
+  await expect(dialog.getByText("预计净损益")).toBeVisible();
   await dialog.getByRole("button", { name: "确认平仓" }).click();
   await expect(dialog).toHaveCount(0);
   await close.click();
@@ -60,18 +71,32 @@ test("public playback is read-only and the account stream needs a valid token", 
   const publicFeed = await page.evaluate(async () => {
     const read = (token?: string) => new Promise<string>((resolve, reject) => {
       const socket = new WebSocket("ws://" + location.host + "/api/v1/exchange/stream?symbol=BTCUSDT");
+      const timer = window.setTimeout(() => {
+        reject(new Error("No stream frame or close code"));
+        socket.close();
+      }, 10_000);
       socket.onopen = () => socket.send(JSON.stringify({ type: "subscribe", token }));
       socket.onmessage = ({ data }) => {
-        const message = JSON.parse(data);
-        resolve(message.account ? "unexpected account" : message.market.detail.symbol);
-        socket.close();
+        window.clearTimeout(timer);
+        try {
+          const message = JSON.parse(data);
+          resolve(message.account ? "unexpected account" : "market:" + message.market.detail.symbol);
+        } catch (error) {
+          reject(error);
+        } finally {
+          socket.close();
+        }
       };
-      socket.onclose = event => resolve(String(event.code));
-      socket.onerror = () => reject(new Error("Connection failed"));
+      // WebKit can signal error before a valid 4401 close. Like useStream,
+      // wait for the close code. An abnormal close (1006) must still fail.
+      socket.onclose = event => {
+        window.clearTimeout(timer);
+        resolve("closed:" + event.code);
+      };
     });
     return await Promise.all([read(), read("invalid")]);
   });
-  expect(publicFeed).toEqual(["BTCUSDT", "4401"]);
+  expect(publicFeed).toEqual(["market:BTCUSDT", "closed:4401"]);
   if (info.project.use.isMobile) await page.locator(".mobile-trade-tabs").getByText("图表").click();
   await page.getByRole("button", { name: "行情回放" }).click();
   const replay = page.getByRole("dialog", { name: "行情回放" });
@@ -102,6 +127,11 @@ test("copy a funded demo position, pause, resume, settle and trace the fills", a
   await expect(modal).toHaveCount(0);
   await expect(page.locator(".copy-row")).toContainText("跟单中");
   await expect(page.locator(".copy-row")).toContainText("1 / ");
+  await button("我的跟单 (1)").click();
+  await expect(button("我的跟单 (1)")).toHaveAttribute("aria-pressed", "true");
+  await expect(button("我的关注 (0)")).toBeVisible();
+  await page.locator(".copy-row .copy-performance summary").click();
+  await expect(page.locator(".copy-row .copy-performance")).toContainText("下次信号检查");
   await button("暂停").click();
   await expect(page.locator(".copy-row")).toContainText("已暂停");
   await page.reload();
@@ -133,7 +163,13 @@ test("funding, internal transfers, conversion, export and confirmed reset", asyn
   };
   await movement("模拟充值", "300");
   await expect(balance).toHaveText("10,300.0000");
-  await movement("划转", "150");
+  await button("划入交易账户").click();
+  await expect(dialog.getByLabel(/金额/)).toHaveValue("300");
+  await expect(dialog.getByText("操作后交易账户")).toBeVisible();
+  await dialog.getByLabel(/金额/).fill("150");
+  await dialog.getByRole("button", { name: "确认划转" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "选择交易品种" })).toBeVisible();
   await expect(page.locator(".balance-grid")).toContainText("10,150");
   await movement("模拟提现", "50");
   await expect(balance).toHaveText("10,250.0000");

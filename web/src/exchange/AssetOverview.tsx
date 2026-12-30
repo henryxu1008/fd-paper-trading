@@ -1,3 +1,4 @@
+import { fundedCopies } from "./CopyPerformance";
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -39,7 +40,7 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
         <strong>{fmt(w.equity, 4)}</strong>
         {w.risk?.cross_ratio != null && <p>{t("可动用资金", "Spendable")} · {amount(w.risk.spendable)} USDT</p>}
       </div>
-      <AssetActions wallet={w} />
+      <AssetActions key={w.user.id} wallet={w} />
     </div>
     <div className="asset-body">
       <div>
@@ -51,7 +52,7 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
       <div className="account-returns">
         <div className="return-metrics">
           <div><p>{t("累计净损益", "Net P&L")}</p><b className={tone(pnl)}>{signed(pnl, 4)}</b></div>
-          <div><p>{t("累计净充值", "Net deposits")}</p><b>{amount(w.net_flow ?? "0")}</b></div>
+          <div><p>{t("练习金净流入", "Net practice funding")}</p><b>{amount(w.net_flow ?? "0")}</b></div>
         </div>
         {curve.times.length > 1 ? <>
           <EquityCurve {...curve} start={0} interval={3600} />
@@ -69,7 +70,7 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
       <Link to="/options/BTCUSDT">{t("期权交易", "Options")}</Link>
       <Link to="/strategies?tab=mine">{t("我的策略", "My strategies")} ({w.copies?.filter(p => p.origin === "strategy").length ?? 0})</Link>
       <Link to="/bots?tab=mine">{t("我的机器人", "My bots")} ({w.copies?.filter(p => p.origin === "bot").length ?? 0})</Link>
-      <Link to="/copy-trading?tab=mine">{t("我的跟单", "Following")} ({w.copies?.filter(p => p.origin !== "strategy" && p.origin !== "bot").length ?? 0})</Link>
+      <Link to="/copy-trading?tab=mine">{t("我的跟单", "Following")} ({fundedCopies(w.copies).length})</Link>
     </div>
   </section>;
 }

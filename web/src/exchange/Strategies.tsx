@@ -1,3 +1,4 @@
+import { useSiteText } from "./TrialProvider";
 import { strategyFeed } from "./historyData";
 import { useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
@@ -214,6 +215,7 @@ function Builder({ catalog, markets, wallet, started, candidate }: {
 }
 
 function Center({ wallet }: { wallet: Portfolio }) {
+  const site = useSiteText();
   const t = useT();
   const [params, setParams] = useSearchParams();
   const { snapshot, refresh, marketFailed } = useExchange();
@@ -244,7 +246,7 @@ function Center({ wallet }: { wallet: Portfolio }) {
         <Builder catalog={catalog.data} markets={snapshot.markets} wallet={wallet} candidate={options} /> :
         <Loading retry={catalog.isError || marketFailed ? () => { void catalog.refetch(); refresh(); } : undefined} />} />
     : mine ? <>
-      <p className="strategy-hint">{t("启动后，策略随本机服务运行。运行中的策略可用公开别名入驻社区，供其他用户跟单。",
+      <p className="strategy-hint">{site?.("strategy") ?? t("启动后，策略随本机服务运行。运行中的策略可用公开别名入驻社区，供其他用户跟单。",
         "Strategies run with the local service. Publish a running strategy under an alias so other users can copy it.")}</p>
       {publicPlans.length > 0 && <div className="strategy-links strategy-hint">
         {publicPlans.map(p =>

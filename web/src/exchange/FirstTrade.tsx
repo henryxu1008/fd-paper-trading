@@ -22,7 +22,7 @@ function progress(wallet: Portfolio): Step | undefined {
   if (start < 0 || entries[0].sequence !== wallet.sequence ||
       entries[start].sequence + start !== wallet.sequence) return;
   const current = entries.slice(0, start);
-  const fills = current.filter(e => ["BUY", "SELL", "OPEN", "PREMIUM", "COPY_BUY", "COPY_SELL"].includes(e.kind));
+  const fills = current.filter(e => ["BUY", "SELL", "OPEN", "PREMIUM", "COPY_BUY", "COPY_SELL", "COPY_OPEN", "COPY_CLOSE"].includes(e.kind));
   if (fills.length) {
     const [fill] = fills;
     // Several partial executions can belong to one manual order.
@@ -59,13 +59,16 @@ function Guide({ step, preference, inTicket }: { step: Step; preference: string;
   const [hidden, setHidden] = useState(() => {
     try { return sessionStorage.getItem(preference) === "1"; } catch { return false; }
   });
-  if (hidden) return null;
+  if (hidden) return <button className="restore-tip" type="button" onClick={() => {
+    setHidden(false);
+    try { sessionStorage.removeItem(preference); } catch { /* Optional per-tab preference. */ }
+  }}><IconRoute size={16} aria-hidden />{t("继续练习引导", "Resume practice guide")}</button>;
   const Icon = step.kind === "ready" ? IconRoute : step.kind === "pending" ? IconClock : IconCircleCheck;
   const inline = inTicket && step.kind === "ready";
   return <section className="first-trade" aria-label={t("首笔模拟交易", "First paper trade")}>
     <div className="first-trade-title">
       <Icon size={16} aria-hidden />
-      <strong>{inline ? t("输入数量，核对费用后提交。", "Enter a size and check fees before submitting.") :
+      <strong aria-live="polite" aria-atomic="true">{inline ? t("输入数量，核对费用后提交。", "Enter a size and check fees before submitting.") :
         step.kind === "ready" ? t("首笔模拟交易", "First paper trade") :
         step.symbol + " · " + (step.kind === "pending" ? t("待成交", "Pending") : t("已有成交", "Fill recorded"))}</strong>
       <button type="button" aria-label={t("收起练习提示", "Dismiss practice tips")} onClick={() => {

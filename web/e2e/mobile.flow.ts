@@ -33,8 +33,14 @@ test("swipes require fresh confirmation and the dock preserves the chosen direct
   await skip.focus();
   await skip.press("Enter");
   await expect(page.getByRole("main")).toBeFocused();
+  const dock = page.locator(".mobile-dock");
+  if (info.project.use.isMobile) {
+    await expect(page.getByRole("button", { name: "安装 FD Paper" })).toBeVisible();
+    await expect(page.getByText("断网提示页已就绪", { exact: false })).toBeVisible();
+  }
   await setting.check();
   await expect(setting).toBeChecked();
+  if (info.project.use.isMobile) await expect(dock).toBeVisible();
   await page.locator(".device-page").getByRole("link", { name: "现货交易" }).click();
   await expect(page).toHaveURL(/\/trade\/BTCUSDT#order$/);
 
@@ -44,6 +50,13 @@ test("swipes require fresh confirmation and the dock preserves the chosen direct
   const preview = ticket.getByRole("button", { name: "预览模拟订单" });
   const dialog = page.getByRole("dialog", { name: "预览模拟订单" });
   await size.fill("0.01");
+  if (info.project.use.isMobile) {
+    await expect(dock).toBeHidden();
+    await expect(size).toHaveCSS("font-size", "16px");
+    await size.blur();
+    await expect(dock).toBeVisible();
+    await expect(size).toHaveValue("0.01");
+  }
   await expect(preview).toBeEnabled();
   await rail.scrollIntoViewIfNeeded();
   await swipe(rail, 30);

@@ -10,7 +10,7 @@ from .community import Contestant
 from .discipline import Discipline
 from .journal import Journal
 from .models import (
-    Balance, CopyPlan, Entry, EquityPoint, Following, Holding, Message, MobileQuickPreference,
+    Balance, CopyPlan, Entry, EquityPoint, FillChannel, Following, Holding, Message, MobileQuickPreference,
     NotificationPreference, PriceAlert, ResearchReport, Trade, Wallet,
 )
 from .social_models import Appeal, Bookmark, Item, Profile, Report
@@ -29,8 +29,11 @@ def projections(uid):
         "orders": own(Trade, "id symbol product side status quantity limit_price entry_price exit_price leverage "
                       "strike collateral fee realized_pnl created_at expires_at finished_at"),
         "ledger": own(Entry, "sequence trade_id kind amount balance fee occurred_at"),
+        "fill_channels": own(FillChannel, "id product symbol started_at ended_at"),
         "plans": own(CopyPlan, "id leader symbol status budget fixed stop_pct take_pct cash quantity avg_price "
-                     "cost_basis realized_pnl fees fills started_at reason spec"),
+                     "cost_basis realized_pnl fees fills started_at reason").add_columns(
+            CopyPlan.spec.op("-")("cursor").op("-")("skip_through").op("-")("links")
+            .op("-")("source_size").label("spec")),
         "discipline": own(Discipline, "max_orders max_loss cooldown_until"),
         "journal": own(Journal, "order_id notes tags emotion rating updated_at"),
         "research": own(ResearchReport, "id created_at source settings result"),

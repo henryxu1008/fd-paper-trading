@@ -6,6 +6,10 @@ export type Product = "spot" | "futures" | "options";
 export type Side = "BUY" | "SELL" | "LONG" | "SHORT" | "CALL" | "PUT";
 
 export interface Market {
+  statistics?: {
+    status: "waiting" | "gap" | "delayed" | "ready"; interval: Interval;
+    through?: number; count: number; expected: number;
+  };
   last_price?: string | null;
   mark_price?: string | null;
   index_price?: string | null;
@@ -144,7 +148,7 @@ export interface OpenTrade {
   unrealized_pnl: string | null;
 }
 export type EventKind = "GRANT" | "HOLD" | "CANCEL" | "BUY" | "SELL" | "OPEN" | "CLOSED" | "LIQUIDATED" | "PREMIUM" | "EXPIRED"
-  | "COPY_START" | "COPY_PAUSE" | "COPY_RESUME" | "COPY_EXIT" | "COPY_STOP" | "COPY_BUY" | "COPY_SELL" | "COPY_SKIP"
+  | "COPY_START" | "COPY_PAUSE" | "COPY_RESUME" | "COPY_EXIT" | "COPY_STOP" | "COPY_BUY" | "COPY_SELL" | "COPY_SKIP" | "COPY_OPEN" | "COPY_CLOSE" | "COPY_FUNDING"
   | "COPY_PUBLISH" | "COPY_UNPUBLISH"
   | "DEPOSIT" | "WITHDRAW" | "TRANSFER_IN" | "TRANSFER_OUT" | "CONVERT" | "RESET"
   | "PARTIAL_CLOSE" | "MARGIN" | "FUNDING" | "STOP_LOSS" | "TAKE_PROFIT" | "TRAILING" | "PROTECT";
@@ -165,6 +169,9 @@ export type TradePlan = Protection & SpotExecution & {
   margin_mode?: MarginMode; position_mode?: PositionMode; maintenance_rate?: string; cross_offset?: string;
 };
 export interface Execution {
+  mode?: "fills";
+  signal_price?: string;
+  slippage_pct?: string;
   replaces_order_id?: string;
   replaced_by_order_id?: string;
   product?: Product;
@@ -253,6 +260,12 @@ export interface PlanDiagnostic {
   side?: "BUY" | "SELL"; quantity?: string; cash_change?: string; fee?: string;
 }
 export interface CopyPlan {
+  next_signal_at?: number;
+  channel?: {
+    product: "spot" | "futures"; leverage: number; slippage_pct: string; last_signal: number | null;
+    closing: boolean; positions: { slot: string; side: "LONG" | "SHORT"; quantity: string; leverage: number;
+      margin: string; equity: string; entry_price: string; liquidation_price: string | null; funding: string }[];
+  };
   release?: string;
   version?: number;
   diagnostics?: PlanDiagnostic[];
@@ -322,7 +335,7 @@ type Order = { symbol: string; quantity: string; quoted_at: number } & (
   | (Protection & SpotExecution & { product: "spot"; side: "BUY" | "SELL"; limit_price?: string; stop_price?: string; oco?: boolean })
   | (Protection & { product: "futures"; side: "LONG" | "SHORT"; leverage: number; limit_price?: string; stop_price?: string;
     margin_mode?: MarginMode; position_mode?: PositionMode })
-  | { product: "options"; side: "CALL" | "PUT"; duration: number; offset_ticks: number }
+  | { product: "options"; side: "CALL" | "PUT"; duration: number; offset_ticks: number; max_premium?: string }
 );
 export type Action =
   | ({ action: "bot_start"; quoted_at: number } & BotRequest)
@@ -332,6 +345,7 @@ export type Action =
   | { action: "strategy_unpublish"; id: string }
   | { action: "strategy_portfolio"; operation: "pause" | "resume"; expected_sequence: number;
       plans: { id: string; release: string; last_bar: number }[] }
+  | { action: "fill_copy"; id: string; budget: string; fixed: string; stop_pct: string; slippage_pct: string; leverage: number; quoted_at: number }
   | { action: "trader_copy"; id: string; budget: string; fixed: string; stop_pct?: string; take_pct?: string; mirror: boolean; quoted_at: number }
   | { action: "copy_start"; leader: string; budget: string; fixed?: string; stop_pct?: string; take_pct?: string; mirror: boolean; quoted_at: number }
   | { action: "copy_control"; id: string; operation: "pause" | "resume" | "stop" }

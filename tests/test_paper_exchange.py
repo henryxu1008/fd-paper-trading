@@ -82,7 +82,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
             "exchange_notification_preferences", "exchange_mobile_quick", "exchange_trial_challenges",
             "exchange_sessions", "exchange_recovery", "exchange_security_events", "exchange_audit",
             "exchange_members", "exchange_contestants", "exchange_authenticators", "exchange_publications",
-            "exchange_copy_plans", "exchange_balances", "exchange_equity",
+            "exchange_copy_plans", "exchange_fill_channels", "exchange_balances", "exchange_equity",
             "exchange_quotes", "exchange_venue", "exchange_candles", "exchange_research_reports",
             "exchange_reconciliations", "exchange_statements",
             "exchange_social_profiles", "exchange_social_items", "exchange_social_saves",
@@ -369,6 +369,21 @@ async def test_isolated_long_short_close_and_liquidation(venue):
     assert not after["active"] and after["history"]["entries"][0]["kind"] == "LIQUIDATED"
     assert Decimal(after["available"]) >= Decimal(before["available"])
     assert Decimal(after["available"]) < 10_000
+
+
+async def test_option_premium_cap_is_checked_at_fill_and_bound_to_the_receipt(venue):
+    v = venue
+    intent = dict(product="options", side="CALL", duration=300, quantity="1")
+    before = await wallet(v)
+    denied = await submit(v, order(**intent, max_premium="0.00000001"), status=409)
+    assert denied["error"]["code"] == "premium_budget"
+    after = await wallet(v)
+    assert after["available"] == before["available"] and not after["active"]
+    accepted = order(**intent, max_premium="1000")
+    receipt = await submit(v, accepted)
+    assert (await submit(v, accepted))["id"] == receipt["id"]
+    await submit(v, dict(accepted, max_premium="999"), status=409)
+    assert len((await wallet(v))["active"]) == 1
 
 
 async def test_expiry_uses_exact_expiry_tick_and_shared_wallet(venue):
@@ -784,13 +799,15 @@ async def test_funded_copy_is_opt_in_isolated_idempotent_and_uses_shared_depth(v
     plan = state["copies"][0]
     assert Decimal(state["available"]) == Decimal(initial["available"]) - 1000
     assert state["holdings"] == initial["holdings"] and plan["fills"] == 1
+    assert plan["next_signal_at"] == plan["last_bar"] + 4 * 3600
     assert Decimal("800") <= Decimal(plan["cash"]) < Decimal("800.001")
     assert Decimal(plan["quantity"]) > 0
     await submit(v, order(symbol="LTCUSDT", side="SELL", quantity="2"), status=400)
     await command(v, "/copies", 409, **{**args, "request_id": str(uuid4())})
     await command(v, path, 404, auth=await user(v.client), operation="stop")
     await command(v, path, operation="pause")
-    assert (await wallet(v))["copies"][0]["status"] == "PAUSED"
+    paused = (await wallet(v))["copies"][0]
+    assert paused["status"] == "PAUSED" and "next_signal_at" not in paused
     await command(v, path, operation="resume")
     await command(v, path, operation="stop")
     state = await wallet(v)

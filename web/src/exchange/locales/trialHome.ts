@@ -1,6 +1,15 @@
 import type { Translate } from "../language";
 
 const messages = {
+  through: ["24 小时统计截至", "24h through", "24時間集計の終了時刻"],
+  closedBars: ["按已收盘 K 线计算", "Based on closed candles", "確定したローソク足から集計"],
+  waiting: ["正在获取 24 小时历史", "Loading 24h history", "24時間の履歴を取得中"],
+  gap: ["24 小时历史不完整", "Incomplete 24h history", "24時間の履歴が不完全です"],
+  delayed: ["24 小时统计待更新", "24h update delayed", "24時間集計の更新待ち"],
+  noVolume: ["外汇报价源未提供成交量", "FX feed has no volume", "為替の配信元は出来高を提供していません"],
+  noPrints: ["此合约仅提供盘口和 K 线，未接入逐笔成交。", "This contract provides a book and candles only. No trade feed.", "この契約は板とローソク足のみで、約定履歴は配信されません。"],
+  scope: ["可排名", "Eligible for ranking", "ランキング対象"],
+  scopeHint: ["仅计入报价有效且有完整 24 小时统计的开市品种。合约使用已收盘 K 线。", "Open markets with current quotes and complete 24h data only. Contracts use closed candles.", "取引時間内で最新価格と24時間集計が揃った銘柄のみ。契約は確定足を使います。"],
   brand: ["FD Paper · 邀请体验", "FD Paper · Private trial", "FD Paper · 招待制トライアル"],
   publicBrand: ["FD Paper · 模拟交易", "FD Paper · Paper trading", "FD Paper · 模擬取引"],
   recovery: ["前往安全中心保存恢复码", "Save a recovery code in Security", "セキュリティ画面で復旧コードを保存"],

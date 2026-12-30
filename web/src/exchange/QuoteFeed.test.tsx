@@ -5,8 +5,8 @@ import { btc, quotes } from "./fixtures.testdata";
 import { calculate } from "./indicators";
 import { useLanguage } from "./language";
 import { latestMarket, useQuoteClock } from "./marketSnapshot";
-import { initialFilters, screenMarkets } from "./MarketScanner";
-import { FeedNote, PublicFeedInfo, QuoteFeed } from "./QuoteFeed";
+import { initialFilters, rankedMove, screenMarkets } from "./MarketScanner";
+import { FeedNote, PublicFeedInfo, QuoteFeed, WindowNote } from "./QuoteFeed";
 import type { Market, Snapshot } from "./types";
 import { Change, Quote } from "./ui";
 
@@ -15,6 +15,22 @@ const gold: Market = { ...coin, source: "hyperliquid_xyz", reference: "xyz:GOLD"
   symbol: "XAUUSD", category: "commodities", change: null, change_pct: null, volume: null };
 const fx: Market = { ...gold, source: "gtrade_fx", symbol: "AUDUSD", reference: "AUD/USD", category: "forex" };
 const frame: Snapshot = { ...quotes, source: "trial_quotes", markets: [coin, gold, fx] };
+
+it("explains closed windows, omitted FX volume and excludes stale, missing or partial moves", () => {
+  const stats = { status: "ready", through: 1798640100, interval: "15m", count: 96, expected: 96 } as const;
+  const live = { ...fx, statistics: stats, change_pct: 0 };
+  const partial: Market = { ...live, statistics: { ...stats, status: "gap", count: 95 } };
+  const view = render(<WindowNote market={live} />);
+  expect(view.container).toHaveTextContent("15m");
+  expect(view.container).toHaveTextContent("已收盘");
+  expect(view.container).toHaveTextContent("外汇报价源未提供成交量");
+  view.rerender(<WindowNote market={partial} compact />);
+  expect(view.container).toHaveTextContent("95/96");
+  const rows = [live, partial, { ...live, open: false }, gold, { ...live, change_pct: Number.NaN }];
+  expect(rows.filter(row => rankedMove(row, false))).toEqual([live]);
+  expect(screenMarkets(rows, "", { ...initialFilters, view: "moves" }, false)).toEqual([live]);
+  expect(rankedMove(live, true)).toBe(false);
+});
 
 afterEach(() => {
   cleanup();

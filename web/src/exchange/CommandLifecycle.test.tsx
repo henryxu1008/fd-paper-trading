@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { useAuth } from "../store/auth";
 import { useSessionMutation } from "./sessionMutation";
@@ -115,6 +115,28 @@ it("continues polling after a private stream quota refusal without a reconnect l
     cleanup();
     vi.useRealTimers();
   }
+});
+
+it("suggests the latest confirmed credit and previews both balances without posting", () => {
+  mount(<AssetActions wallet={{ ...wallet, funding_account: "250", history: { before: null, entries: [
+    { kind: "DEPOSIT", sequence: 2, time: wallet.time, amount: "0", balance: "9200", funding_change: "125.50" },
+  ] } }} />);
+  fireEvent.click(screen.getByText("划入交易账户"));
+  expect(screen.getByDisplayValue("125.5")).toBeTruthy();
+  expect(screen.getByText("124.5 USDT")).toBeTruthy();
+  expect(screen.getByText("9,325.5 USDT")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("切换划转方向"));
+  expect(screen.getByDisplayValue("")).toBeTruthy();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("routes from the reset dialog to positions and blocks reset while invested", () => {
+  mount(<AssetActions wallet={wallet} />);
+  fireEvent.click(screen.getByText("重置练习金"));
+  expect(screen.getByRole("link", { name: /持仓/ }).getAttribute("href")).toBe("/wallet?tab=holdings");
+  fireEvent.change(screen.getByPlaceholderText("RESET"), { target: { value: "RESET" } });
+  expect((screen.getByText("确认重置") as HTMLButtonElement).disabled).toBe(true);
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 it("previews the account grant on reset even when the public market advertises the default", async () => {
@@ -329,6 +351,32 @@ it("does not queue USB-forwarded writes behind external connectivity", async () 
   onlineManager.setOnline(true);
   await client.resumePausedMutations();
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+it("cancels a suspended inbox read even when messages arrived without a new wallet sequence", async () => {
+  const queryKey = ["exchange", "portfolio", "messages", owner, 7];
+  let late!: (result: string) => void;
+  let cancelled = false;
+  const queryFn = vi.fn().mockResolvedValueOnce("before")
+    .mockImplementationOnce(({ signal }: { signal: AbortSignal }) => new Promise<string>(resolve => {
+      signal.addEventListener("abort", () => { cancelled = true; });
+      late = resolve;
+    })).mockResolvedValue("fresh");
+  function Inbox() {
+    const { awaiting } = useExchange();
+    const query = useQuery({ queryKey, queryFn, staleTime: Infinity });
+    return <output>{awaiting(queryKey) ? "waiting" : String(query.data)}</output>;
+  }
+  mount(<Inbox />);
+  await screen.findByText("before");
+  act(() => { void client.refetchQueries({ queryKey }); });
+  fireEvent(window, new Event("pagehide"));
+  fireEvent(window, Object.assign(new Event("pageshow"), { persisted: true }));
+  await screen.findByText("fresh");
+  expect(cancelled).toBe(true);
+  await act(async () => late("suspended"));
+  expect(client.getQueryData(queryKey)).toBe("fresh");
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 it("requires fresh account and market reads on resume even if the device clock moves backwards", async () => {

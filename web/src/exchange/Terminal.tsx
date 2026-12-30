@@ -25,12 +25,14 @@ import { useTicketDraft } from "./ticketDraft";
 import { AccountSwitch, ExternalAccount, useTradingAccount, type Directory } from "./TradingAccounts";
 import { useDiscipline } from "./disciplineState";
 import { Activity } from "./Wallet";
+import { panelCount, panelTabs, type ActivityRequest } from "./activityModel";
+import { useMedia } from "./useMedia";
 import type { Category, Detail, Market, Product, Snapshot } from "./types";
 import "./terminal.css";
 import "./terminal-responsive.css";
 import "./desk.css";
 
-type Tab = "order" | "chart" | "book" | "markets";
+type Tab = "order" | "chart" | "book" | "markets" | "activity";
 type Props = { product: Product; market: Market; snapshot: Snapshot; detail: Detail };
 
 function Sidebar({ product, market, snapshot, onChoose }: Props & { onChoose: () => void }) {
@@ -103,7 +105,13 @@ function Workspace(props: Props & { directory: Directory }) {
   const owner = signedIn ? portfolio?.user.id : undefined;
   const discipline = useDiscipline(paper ? owner : undefined);
   const [current, setCurrent] = useState<Tab>("order");
-  const [ordersRequest, requestOrders] = useState(0);
+  const [activityRequest, requestActivity] = useState<ActivityRequest>();
+  const mobile = useMedia("(max-width: 820px)");
+  const activity = paper && !!owner;
+  const dedicated = mobile && activity && current === "activity";
+  useLayoutEffect(() => {
+    if (current === "activity" && !dedicated) setCurrent("order");
+  }, [current, dedicated]);
   const { limit, setLimit, chartDraft, pickChart, resetDraft, revision } = useTicketDraft();
   const desk = useDesk(market, setCurrent, { owner, product, markets: snapshot.markets,
     timeframe: detail.timeframe, paper, onRestore: resetDraft });
@@ -124,11 +132,13 @@ function Workspace(props: Props & { directory: Directory }) {
   }, [side, hash, resetDraft, detail.timeframe]);
   const tabs: { id: Tab; text: string }[] = [
     { id: "order", text: t("交易", "Trade") }, { id: "chart", text: t("图表", "Chart") },
-    { id: "book", text: t("盘口", "Book") }, { id: "markets", text: t("市场", "Markets") },
+    { id: "book", text: t("盘口", "Book") },
+    { id: "activity", text: product === "futures" ? t("持仓", "Positions") : t("订单", "Orders") },
+    { id: "markets", text: t("市场", "Markets") },
   ];
   const local = useTrial() === false;
   const selector = local && signedIn && portfolio && <AccountSwitch directory={directory} wallet={portfolio} busy={busy || checking} />;
-  const ticket = paper ? <OrderTicket accountSwitch={selector} key={revision} chartDraft={chartDraft} product={product}
+  const ticket = paper ? <OrderTicket accountSwitch={selector} key={product === "futures" ? "contract" : revision} draftRevision={revision} chartDraft={chartDraft} product={product}
     snapshot={executable === detail ? snapshot : { ...snapshot, detail: executable }}
     market={market} limit={limit} setLimit={setLimit} blocked={discipline.data?.blocked?.[0]}
     verifying={discipline.isPending} retryRules={discipline.isError ? () => void discipline.refetch() : undefined} />
@@ -141,19 +151,26 @@ function Workspace(props: Props & { directory: Directory }) {
   return <div className={"workspace " + product + (signedIn ? " authenticated" : "")}
     data-tab={current} data-rail={desk.rail} data-tape={desk.tape} data-charts={desk.count}>
     {!options && <Ticker product={product === "spot" ? "trade" : "futures"} />}
-    <div className="mobile-trade-tabs">
-      {tabs.filter(tab => !options || tab.id !== "book").map(tab =>
-        <button key={tab.id} onClick={() => setCurrent(tab.id)} aria-pressed={tab.id === current}>
-          {tab.id === "markets" && <IconArrowsExchange size={15} />}{tab.text}</button>)}
-    </div>
+    <nav className="mobile-trade-tabs" aria-label={t("交易视图", "Trading views")}>
+      {tabs.filter(tab => (!options || tab.id !== "book") && (activity || tab.id !== "activity")).map(tab => {
+        const count = tab.id === "activity" && portfolio && !walletFailed && panelCount(portfolio, product, market.symbol);
+        return <button key={tab.id} onClick={() => {
+          if (tab.id === "activity" && current !== tab.id) requestActivity({ tab: panelTabs(product)[0] });
+          setCurrent(tab.id);
+        }} aria-pressed={tab.id === current}>
+          {tab.id === "markets" && <IconArrowsExchange size={15} />}{tab.text}
+          {!!count && <small className="tab-count">{count}</small>}
+        </button>;
+      })}
+    </nav>
     <div className="trade-layout" ref={desk.grid}>
       <Sidebar {...props} onChoose={() => setCurrent("order")} />
       <div className="desk-gutter market-divider" />
       <div className="trade-center">
         <PairHeader market={market} product={product} choose={() => setCurrent("markets")} />
         {paper && owner && <TradeJourney market={market} product={product} openOrders={() => {
-          setCurrent("order");
-          requestOrders(n => n + 1);
+          setCurrent(mobile ? "activity" : "order");
+          requestActivity({ tab: options ? "options" : "orders", focusOrders: !options });
         }} goToTicket={() => {
           focusTicket();
           requestAnimationFrame(() => document.getElementById("order")?.focus({ preventScroll: true }));
@@ -191,7 +208,8 @@ function Workspace(props: Props & { directory: Directory }) {
         } : undefined} />}
       </div>
     </div>
-    {signedIn && paper && <Activity key={hash} product={product} symbol={market.symbol} ordersRequest={ordersRequest} />}
+    {signedIn && paper && <Activity key={hash} product={product} symbol={market.symbol}
+      request={activityRequest} dedicated={dedicated} />}
   </div>;
 }
 

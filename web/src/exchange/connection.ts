@@ -31,8 +31,14 @@ export function useVenueConnection() {
       // order book. A timestamp alone is ambiguous after a clock correction
       // or a resume in the same millisecond as a cached write.
       const cache = client.getQueryCache();
-      const previous = new WeakMap(cache.findAll({ queryKey: ["exchange"], type: "active" })
-        .filter(q => q.queryKey[1] === "markets" || q.queryKey[1] === "portfolio")
+      // Use identical scopes for the barrier, cancellation and refetch.
+      // In particular, don't let a suspended inbox response win after resume.
+      const scope = {
+        queryKey: ["exchange"], type: "active" as const,
+        predicate: ({ queryKey }: { queryKey: QueryKey }) =>
+          queryKey[1] === "markets" || queryKey[1] === "portfolio",
+      };
+      const previous = new WeakMap(cache.findAll(scope)
         .map(q => [q, q.state.dataUpdateCount] as const));
       const awaiting = (key: QueryKey) => {
         const query = cache.get(hashKey(key));
@@ -42,10 +48,8 @@ export function useVenueConnection() {
       // Do not let an in-flight poll from before suspension bless stale data.
       // Reverting to the pre-fetch state would discard newer socket frames
       // written while the request was in flight.
-      void client.cancelQueries({ queryKey: ["exchange", "markets"], type: "active" }, { revert: false });
-      void client.cancelQueries({ queryKey: ["exchange", "portfolio"], exact: true, type: "active" }, { revert: false });
-      void client.refetchQueries({ queryKey: ["exchange", "markets"], type: "active" });
-      void client.refetchQueries({ queryKey: ["exchange", "portfolio"], exact: true, type: "active" });
+      void client.cancelQueries(scope, { revert: false });
+      void client.refetchQueries(scope);
     }
     function offline() {
       if (!window.fdPaperDevice)

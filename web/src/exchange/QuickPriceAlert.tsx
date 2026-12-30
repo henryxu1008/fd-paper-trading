@@ -1,3 +1,4 @@
+import { useSiteText } from "./TrialProvider";
 import { useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -77,6 +78,7 @@ function useAlerts(owner: string) {
 
 type AlertView = { selector?: Selector; state: ReturnType<typeof useAlerts> };
 function AlertForm({ market, selector, state }: AlertView & { market: Market }) {
+  const site = useSiteText();
   const t = useT();
   const id = useId();
   const { stale } = useExchange();
@@ -152,7 +154,7 @@ function AlertForm({ market, selector, state }: AlertView & { market: Market }) 
         {change.isSuccess && "target" in change.variables && change.variables.symbol === market.symbol &&
           <span className="up" role="status">{t("提醒已创建", "Alert created")}</span>}
         <p>{t("仅创建所选方向的提醒，另一方向需单独确认。", "Only the selected side is saved. Confirm the other side separately.")}
-          {" "}{t("本机服务运行时监测行情。达到目标后发送一次站内消息，不会下单。",
+          {" "}{site?.("monitor") ?? t("本机服务运行时监测行情。达到目标后发送一次站内消息，不会下单。",
             "The local service checks prices while running. Each alert sends one inbox message and never places an order.")}</p>
       </fieldset>
     </form>;

@@ -60,7 +60,9 @@ test("publish a strategy post, bookmark, comment and resolve a report", async ({
   await expect(submit).toBeDisabled();
   await modal.getByRole("checkbox").check();
   await submit.click();
-  await expect(page.locator(".social-post")).toContainText(post);
+  // The public feed can still contain other projects' posts while publication
+  // transitions to the current member's feed.
+  await expect(page.locator(".social-post").filter({ hasText: post })).toHaveCount(1);
   await expect(page.locator(".social-center")).not.toContainText(owner.email);
   await fit(page, "my-posts");
 

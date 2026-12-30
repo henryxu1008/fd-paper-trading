@@ -13,7 +13,7 @@ import { Ticker } from "./Shell";
 import { InstallButton } from "./Install";
 import { FirstTrade } from "./FirstTrade";
 import { Markets, Trending } from "./Markets";
-import { currentQuote } from "./marketSnapshot";
+import { rankedMove } from "./MarketScanner";
 import { FAQ } from "./help";
 import hero from "./art/hero.webp";
 import shield from "./art/shield.webp";
@@ -23,7 +23,7 @@ function Distribution() {
   const t = useT();
   const { snapshot, stale } = useExchange();
   const rows = snapshot?.markets.flatMap(m =>
-    !stale && m.observed_at && m.change_pct != null && (snapshot.source !== "trial_quotes" || currentQuote(m)) ? [m.change_pct] : []) ?? [];
+    !stale && m.observed_at && m.change_pct != null && (snapshot.source !== "trial_quotes" || rankedMove(m, stale)) ? [m.change_pct] : []) ?? [];
   const groups = [
     { name: t("跌幅超过 1%", "Down over 1%"), color: "#9f8afa", count: rows.filter(pct => pct < -1).length },
     { name: t("涨跌在 1% 以内", "Within ±1%"), color: "#16c98a", count: rows.filter(pct => Math.abs(pct) <= 1).length },
@@ -105,10 +105,10 @@ export default function Home() {
     </section>
     <section className="mobile-info panel" id="app">
       <div><h2>{t("把 FD Paper 放到主屏幕", "Add FD Paper to your home screen")}</h2>
-        <p>{t("在窄屏上，交易、图表、盘口和市场分开显示。点击交易对名称即可快速切换品种。",
-          "On smaller screens, switch between the order ticket, chart, order book and markets. Tap a pair to change instruments.")}</p>
+        <p>{t("在手机上切换交易、图表和盘口。登录后可直接查看持仓或订单，点击交易对名称即可切换品种。",
+          "Switch between the ticket, chart and order book on your phone. Sign in for positions or orders. Tap the pair name to change markets.")}</p>
         <InstallButton className="primary" />
-        <p>{trial ? trialHomeText(t)("network") : t("安装后仍需连接本机服务才能查看行情和交易。", "After installation, connect to the local service for quotes and trading.")}</p>
+        <p>{trial !== false ? trialHomeText(t)("network") : t("安装后仍需连接本机服务才能查看行情和交易。", "After installation, connect to the local service for quotes and trading.")}</p>
       </div>
       <img loading="lazy" src={mobile} width="1024" height="1536" alt={t("手机上的行情图表", "Market charts on a phone")} />
     </section>

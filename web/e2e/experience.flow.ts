@@ -90,7 +90,10 @@ test("guide, limit, replace, cancel and follow the linked orders", async ({ page
   await activity.getByRole("button", { name: "撤单", exact: true }).click();
   expect((await cancelled).ok()).toBe(true);
   await expect(activity).toContainText("没有未成交委托");
-  await nav.getByRole("link", { name: "委托记录" }).click();
+  // The compact activity panel owns the filtered links while the ticket is hidden.
+  const history = (mobile ? activity : nav).getByRole("link", { name: "委托记录" });
+  await expect(history).toBeVisible();
+  await history.click();
   await expect(page).toHaveURL(url => url.pathname === "/orders" && url.searchParams.get("symbol") === "BTCUSDT" &&
     url.searchParams.get("product") === "spot" && url.searchParams.get("source") === "manual");
   await page.goto("/orders?order_id=" + original.id);
@@ -104,6 +107,33 @@ test("guide, limit, replace, cancel and follow the linked orders", async ({ page
   expect(posts).toEqual([path, replacePath, cancelPath]);
 });
 
+test("a narrow contract or option ticket keeps its terms and activity filters visible", async ({ page }, info) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await registerForExchange(page, "/register", crypto.randomUUID());
+  for (const product of ["futures", "options"]) {
+    await page.goto("/" + product + "/BTCUSDT");
+    const panel = page.locator("#order");
+    await expect(panel.locator("fieldset")).toBeVisible();
+    for (const locale of ["en", "ja", "zh"]) {
+      await page.getByLabel("Language", { exact: true }).selectOption(locale);
+      await expect(page.locator("html")).toHaveAttribute("lang", locale === "zh" ? "zh-CN" : locale);
+      await expect.poll(() => panel.evaluate(el => el.scrollWidth <= el.clientWidth &&
+        Array.from(el.querySelectorAll("fieldset, .option-tabs, .input-row, .form-row")).every(row =>
+          row.scrollWidth <= row.clientWidth + 1))).toBe(true);
+    }
+    if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath(product + "-320.png") });
+    await page.getByRole("navigation", { name: "交易视图" }).getByRole("button", {
+      name: product === "options" ? "订单" : "持仓",
+    }).click();
+    const activity = page.locator(".activity");
+    const link = activity.getByRole("link", { name: product === "options" ? "已结算订单" : "委托记录" });
+    const suffix = product === "options" ? "&status=EXPIRED" : "";
+    await expect(link).toHaveAttribute("href", "/orders?symbol=BTCUSDT&product=" + product + "&source=manual" + suffix);
+    await activity.getByLabel(/仅看当前交易对/).uncheck();
+    await expect(link).toHaveAttribute("href", "/orders?product=" + product + "&source=manual" + suffix);
+  }
+});
+
 test("read field errors, review the fill day, and keep shortcuts usable across languages", async ({ page }, info) => {
   if (info.project.use.isMobile) await page.setViewportSize({ width: 320, height: 740 });
   await registerForExchange(page, "/register", crypto.randomUUID());
@@ -115,6 +145,9 @@ test("read field errors, review the fill day, and keep shortcuts usable across l
     await language.selectOption(locale);
     await expect(page.locator("html")).toHaveAttribute("lang", locale === "zh" ? "zh-CN" : locale);
     const nav = page.locator(".trade-journey");
+    await expect.poll(() => page.locator("#order fieldset").first().evaluate(el =>
+      el.scrollWidth <= el.clientWidth && Array.from(el.children).every(item =>
+        item.getBoundingClientRect().right <= el.getBoundingClientRect().right + 1))).toBe(true);
     await expect(nav).toBeVisible();
     expect(await nav.evaluate(el => el.scrollWidth <= el.clientWidth &&
       Array.from(el.children).every(item => item.scrollWidth <= item.clientWidth))).toBe(true);

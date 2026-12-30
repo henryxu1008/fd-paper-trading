@@ -118,7 +118,7 @@ function Calculator(props: Scenario) {
   </div>;
 }
 
-export function ContractControls(props: Scenario & ModeProps & { time: number; exposure: string; projected: Decimal }) {
+export function ContractControls(props: Scenario & ModeProps & { time: number; exposure: string; projected: Decimal; simple?: boolean }) {
   const { rules, time, margin, position, market, exposure, projected, locked } = props;
   const t = useT();
   const [panel, setPanel] = useState<"limits" | "calculate">();
@@ -132,11 +132,11 @@ export function ContractControls(props: Scenario & ModeProps & { time: number; e
     {margin === "cross" && <small>{t("全仓共用交易可用余额，亏损可能波及其他全仓仓位。",
       "Cross positions share trading cash. Losses can affect other cross positions.")}</small>}
     {position === "one_way" && <small>{t("单向开仓前请先平掉反向仓位并撤销反向委托。", "Close opposite positions and cancel opposite orders before switching sides.")}</small>}
-    {rules.risk_tiers?.length ? <div className="contract-tools">
+    {!props.simple && rules.risk_tiers?.length ? <div className="contract-tools">
       <button type="button" onClick={() => setPanel("limits")}><IconShieldCheck size={15}/>{limits}</button>
       <button type="button" onClick={() => setPanel("calculate")}><IconCalculator size={15}/>{calculate}</button>
     </div> : null}
-    {rate !== undefined && interval && <div className="contract-funding">
+    {!props.simple && rate !== undefined && interval && <div className="contract-funding">
       <span>{t("模拟资金费率", "Sim. funding")} · {interval / 3600}h</span>
       <b>{percent(rate)}</b>
       <span>{t("下次结算", "Next funding")}</span>

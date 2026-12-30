@@ -3,6 +3,8 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { IconClockPause, IconInfoCircle } from "@tabler/icons-react";
 import Decimal from "decimal.js";
 import { useHotkeys } from "react-hotkeys-hook";
+import { fitTier, highLeverage, projectedCross } from "./marginPreview";
+import { OptionPayoff } from "./OptionPayoff";
 import { ContractControls, percent } from "./ContractRisk";
 import { ProtectionFields, protectionError } from "./Protection";
 import { SpotControls, SpotHint } from "./SpotControls";
@@ -19,6 +21,7 @@ import { useDeviceSetting } from "./device";
 import { mobileText } from "./locales/mobile";
 import { workspaceText } from "./locales/workspace";
 import { shortcutBlocked, type ChartDraft } from "./ticketDraft";
+import { GuestTicket } from "./GuestTicket";
 import { FirstTrade } from "./FirstTrade";
 import { disciplineText } from "./locales/discipline";
 import type { Block } from "./disciplineState";
@@ -38,8 +41,10 @@ type TicketProps = {
   | { product: "spot"; quickAmounts: readonly string[]; limit?: never; setLimit?: never }
 );
 
-function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts, chartDraft, wallet, points, positive, blocked, verifying, retryRules }: TicketProps & {
+function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts, chartDraft, wallet, points, positive, blocked, verifying, retryRules, simple, setSimple }: TicketProps & {
   wallet: Portfolio;
+  simple: boolean;
+  setSimple: (simple: boolean) => void;
   points: boolean;
   positive: boolean;
 }) {
@@ -49,7 +54,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
   const { search, hash } = useLocation();
   const [input, setQty] = useState("");
   const compact = product === "spot" && !!quickAmounts;
-  const [byCash, setByCash] = useState(compact && positive);
+  const [byCash, setByCash] = useState(simple || (compact && positive));
   const [trigger, setTrigger] = useState(chartDraft?.mode === "stop" ? chartDraft.price : undefined);
   const [quick, setQuick] = useState(!!chartDraft);
   const [rejected, setRejected] = useState(false);
@@ -89,19 +94,25 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
   const settings = { product, market: m, positive, leverage, limit: spotExit || (oco && positive) ? undefined : limit,
     stop: conditional ? trigger : undefined, duration, rules, offset: ticks, execution: policy, protectiveSell: spotExit,
     levels: options ? undefined : positive ? snapshot.detail?.book.asks : snapshot.detail?.book.bids };
-  const cashMode = byCash && !options && (!spot || positive);
-  // A quick budget includes fees. The preview holds its exact base quantity
-  // across quote ticks, even when the same budget would now buy a different size.
-  const qty = !cashMode ? input : compact && preview ? preview.command.order.quantity :
-    validAmount(input) ? estimate(settings, "").sizeFor(input, 100, !compact) : "";
+  const cashMode = byCash && (!spot || positive);
+  const high = futures && leverage >= highLeverage;
+  const sizeInput = cashMode ? input : undefined;
+  // Keep an ordinary market preview open at its reviewed size between ticks.
+  // Premium caps and high leverage must instead reprice before confirmation.
+  const qty = !cashMode ? input : preview && !high && !options ? preview.command.order.quantity :
+    validAmount(input) ? estimate(settings, "").sizeFor(input, 100, !compact && !options) : "";
   const calc = estimate(settings, qty);
   const capped = cashMode && validAmount(input) && calc.depthLimit != null &&
     calc.filled.eq(calc.depthLimit) && (spot ? calc.notional : calc.margin).lt(input);
   const exposure = wallet.risk?.exposure[m.symbol] ?? "0";
   const projected = calc.riskNotional.plus(exposure);
   const tier = riskTier(rules, projected);
+  const highest = Math.max(leverage, ...contracts.map(r => r.leverage ?? 0));
+  const exceedsTier = futures && !!rules.risk_tiers && (!tier || highest > tier.max_leverage);
   const cross = futures && margin === "cross";
   const cash = wallet.risk?.spendable ?? wallet.available;
+  const ratio = cross && tier && wallet.risk && !exceedsTier ? projectedCross(wallet.risk, settings, calc, qty, tier) : undefined;
+  const maximum = exceedsTier ? fitTier(settings, qty, exposure, highest, cash) : "";
   const dynamic = cross && wallet.active.some(r => r.margin_mode === "cross" && r.status === "ACTIVE");
   const liquidation = !futures || dynamic ? undefined : tier ?
     liquidationLevel(calc.price, positive, leverage, tier.maintenance_rate, cross ? {
@@ -120,7 +131,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
     : !futures ? "" : position === "one_way" && contracts.some(r => (r.side === "LONG") !== positive)
     ? t("请先平掉反向仓位并撤销反向委托。", "Close opposite positions and cancel opposite orders first.")
     : rules.risk_tiers && !tier ? t("超出该品种的风险限额。", "Market risk limit exceeded.")
-    : tier && Math.max(leverage, ...contracts.map(r => r.leverage ?? 0)) > tier.max_leverage ?
+    : tier && highest > tier.max_leverage ?
       t("本次及已有委托和仓位的杠杆均不得超过 ", "All orders and positions must stay within ") + tier.max_leverage + "×" : "";
   const errorId = useId();
   const badStop = conditional && (!validAmount(trigger!, m.precision) ||
@@ -136,6 +147,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
       (positive ? t("OCO 买入限价须低于卖一价。", "OCO buy limit must be below the ask.") :
         t("OCO 卖出限价须高于买一价。", "OCO sell limit must exceed the bid."))
     : !validTicks ? t("请输入 1 至 100 的整数点数。", "Enter 1 to 100 whole ticks.")
+    : options && calc.strike.lte(0) ? t("请减少偏移点数，行权价须大于零。", "Reduce the offset. The strike must be positive.")
+    : options && cashMode && validAmount(input) && !qty ? t("预算不足以购买最小数量。", "Budget is below the minimum size.")
     : !validAmount(qty) ? t("请输入正数，最多 9 位整数、6 位小数。", "Use a positive quantity with up to 9 whole and 6 decimal digits.")
     : policyError ? policyError
     : !calc.selling && ((policy ? calc.orderValue : calc.notional).lt(1) || (oco && new Decimal(limit).times(qty).lt(m.quote_per_usdt))) ?
@@ -156,22 +169,26 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
     navigate({ search: next.toString(), hash }, { replace: true });
   };
 
-  function prepare(quoted_at: number): Prepared["command"] {
-    const common = { symbol: m.symbol, quantity: qty, quoted_at };
+  function prepare(quoted_at: number, quantity = qty): Prepared["command"] {
+    const common = { symbol: m.symbol, quantity, quoted_at };
     const execution = { ...(planned ? risk : {}), ...(conditional ? { stop_price: trigger } : {}),
       ...(limit !== undefined && !spotExit ? { limit_price: limit } : {}) };
     return { action: "place", order:
       product === "spot" ? { ...common, product, side: positive ? "BUY" : "SELL", ...(oco ? { oco: true } : {}), ...policy, ...execution } :
       product === "futures" ? { ...common, product, side: positive ? "LONG" : "SHORT", leverage,
         margin_mode: margin, position_mode: position, ...execution } :
-        { ...common, product, side: positive ? "CALL" : "PUT", duration, offset_ticks: ticks } };
+        { ...common, product, side: positive ? "CALL" : "PUT", duration, offset_ticks: ticks,
+          ...(cashMode ? { max_premium: input } : {}) } };
   }
 
-  // Quotes may advance during the review. Keep the original timestamp for
-  // expiry, but discard the review if any term or computed size changed.
-  const needsPreview = compact || swipe || quick || rejected;
+  // Keep the original expiry. A user edit or account change discards the
+  // review. A quote-driven recalculation offers an explicit refresh instead.
+  const needsPreview = compact || swipe || quick || rejected || high || simple;
+  const terms = high ? [m.mark_price ?? m.price, calc.price, calc.cash, calc.filled, calc.fee, dynamic, tier?.maintenance_rate,
+    ratio?.toFixed(4), liquidation].join("|") : undefined;
   const reviewing = !!preview && needsPreview && !disabled && !checking && !invalid && preview.owner === wallet.user.id &&
-    JSON.stringify(prepare(preview.command.order.quoted_at)) === JSON.stringify(preview.command);
+    preview.sizeInput === sizeInput &&
+    JSON.stringify(prepare(preview.command.order.quoted_at, cashMode ? preview.command.order.quantity : qty)) === JSON.stringify(preview.command);
   useEffect(() => {
     if (!reviewing) setPreview(undefined);
   }, [reviewing]);
@@ -187,18 +204,25 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
     }
   }
 
+  function openPreview(command: Prepared["command"]) {
+    setPreview({ command, sizeInput, owner: wallet.user.id, price: m.mark_price ?? m.price, cash: amount(calc.cash.toFixed()),
+      reservedAsset: spotExit ? m.base : undefined, terms, ratio: ratio?.toFixed(4),
+      fee: futures ? amount(calc.fee.toFixed()) : undefined, dynamic,
+      liquidation: liquidation == null ? liquidation : amount(liquidation) + " " + m.quote,
+      strike: options ? fmt(calc.strike.toFixed(), m.precision) + " " + m.quote : undefined });
+  }
+
   async function submit(event?: FormEvent) {
     event?.preventDefault();
     setAttempt(true);
     if (invalid || disabled || checking || preview) return;
     const command = prepare(snapshot.time);
     if (needsPreview || !event) {
-      setPreview({ command, owner: wallet.user.id, price: m.mark_price ?? m.price, cash: amount(calc.cash.toFixed()),
-        reservedAsset: spotExit ? m.base : undefined });
+      openPreview(command);
     } else await dispatch(command);
   }
 
-  const canQuote = !compact && !options && !conditional && !spotExit && m.open;
+  const canQuote = !simple && !compact && !options && !conditional && !spotExit && m.open;
   function quote(price: string) {
     if (!canQuote || disabled || preview || !validAmount(price, m.precision)) return;
     setQuick(true);
@@ -221,11 +245,19 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
 
   return <form onSubmit={submit}>
     <fieldset disabled={busy}>
+      {futures && <div className="input-unit">
+        <button type="button" aria-pressed={simple} onClick={() => {
+          if (simple) return;
+          setSimple(true); setLimit?.(); setTrigger(undefined); setQuick(false); setByCash(true); setQty(""); setAttempt(false);
+        }}>{t("简洁", "Simple")}</button>
+        <button type="button" aria-pressed={!simple} onClick={() => setSimple(false)}>{t("专业", "Advanced")}</button>
+      </div>}
+      {simple && <small>{t("按保证金开市价单，提交前核对风险。", "Market entry by margin. Review risk before placing.")}</small>}
       <div className="direction">
         <button type="button" aria-pressed={positive} onClick={() => choose(true)}>{labelUp}</button>
         <button type="button" aria-pressed={!positive} onClick={() => choose(false)}>{labelDown}</button>
       </div>
-      {!options && !compact && <div className="order-kinds order-modes">
+      {!simple && !options && !compact && <div className="order-kinds order-modes">
         <button type="button" aria-pressed={!spotExit && !conditional && limit === undefined} onClick={() => {
           setQuick(false); setLimit?.(); setTrigger(undefined); setDraft(standard); if (spot) setProtect(false);
         }}>{t("市价单", "Market")}</button>
@@ -259,7 +291,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
           </select>
         </label>}
       </>}
-      {futures && <ContractControls margin={margin} position={position} leverage={leverage}
+      {futures && <ContractControls simple={simple} margin={margin} position={position} leverage={leverage}
         locked={!!contracts.length} onLeverage={setLeverage} onMargin={setMargin} onPosition={setPosition}
         market={m} rules={rules} positive={positive} price={calc.price.toFixed(m.precision)} time={snapshot.time}
         quantity={qty} balance={wallet.available} projected={projected} exposure={exposure} />}
@@ -294,13 +326,13 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
           "The first limit fill or stop-market trigger cancels the other buy leg. Cash is reserved at the stop. A gap beyond available funds cancels the order.") :
         t("限价卖出与触发市价卖出共用一份持仓，限价首次成交或触发市价单后，另一侧失效。下方按限价估算。",
           "A limit sell and stop-market sell share one reservation. The first limit fill or stop trigger cancels the other leg. Estimates use the limit.")}</small>}
-      {!compact && !options && (positive || !spot) && <div className="input-unit">
+      {!simple && !compact && (positive || !spot) && <div className="input-unit">
         <button type="button" aria-pressed={!cashMode} onClick={() => { setByCash(false); setQty(""); }}>{t("按数量", "Quantity")}</button>
         <button type="button" aria-pressed={cashMode} onClick={() => { setByCash(true); setQty(""); }}>
-          {spot ? t("按金额", "Amount") : t("按保证金", "Margin")}</button>
+          {spot ? t("按金额", "Amount") : options ? t("按权利金", "Premium budget") : t("按保证金", "Margin")}</button>
       </div>}
       <label className="input-row">
-        <span>{!cashMode ? t("数量", "Quantity") : compact ? t("含费预算", "Budget incl. fee") : spot ? t("金额", "Amount") : t("保证金", "Margin")}</span>
+        <span>{!cashMode ? t("数量", "Quantity") : options ? t("权利金预算", "Max premium") : compact ? t("含费预算", "Budget incl. fee") : spot ? t("金额", "Amount") : t("保证金", "Margin")}</span>
         <input inputMode="decimal" maxLength={16} value={input} placeholder="0.00"
           onChange={e => setQty(e.target.value.trim())} {...fieldError(!badStop && !badLimit && !badOco && validTicks && !validAmount(qty))} />
         <span>{cashMode ? "USDT" : m.base}</span>
@@ -314,7 +346,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
         <button type="button" key={percent} onClick={() => {
           const size = calc.sizeFor(available, percent);
           const value = estimate(settings, size);
-          setQty(cashMode ? (spot ? value.notional : value.margin).toDecimalPlaces(6, Decimal.ROUND_DOWN).toFixed() : size);
+          setQty(cashMode ? (options ? new Decimal(available).times(percent).div(100) :
+            spot ? value.notional : value.margin).toDecimalPlaces(6, Decimal.ROUND_DOWN).toFixed() : size);
           setAttempt(true);
         }}>{percent}%</button>)}</div>}
       {product === "futures" && <label className="risk-check">
@@ -344,6 +377,17 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
         <div><dt>{options ? t("预计权利金", "Est. premium") : calc.selling ? t("预计到账", "Est. proceeds") : t("预计占用", "Est. required")}</dt>
           <dd>{amount(calc.cash.toFixed())} USDT</dd></div>
       </dl>}
+      {high && <p className="ticket-hint gold">{t("高杠杆会放大亏损，请核对强平风险。", "High leverage amplifies losses. Review liquidation risk.")}</p>}
+      {ratio && <div className="form-row">
+        <span>{t("全仓风险率 · 假设成交后", "Cross risk · if filled")}</span>
+        <b className={ratio.gte(80) ? "down" : ""}>{fmt(wallet.risk?.cross_ratio ?? "0", 4, true)}% → {fmt(ratio.toFixed(), 4, true)}%</b>
+      </div>}
+      {maximum && <button type="button" className="text-action" onClick={() => {
+        setSimple(false); setByCash(false); setQty(maximum); setQuick(true); setAttempt(true);
+      }}>{t("按限额调整至", "Resize to limit")} {maximum} {m.base}</button>}
+      {options && validTicks && calc.strike.gt(0) && <OptionPayoff market={m} call={positive}
+        strike={calc.strike} quantity={calc.filled} premium={calc.premium} expires={snapshot.time + duration}
+        budget={cashMode && validAmount(input) ? input : undefined} />}
       {capped && <p className="ticket-hint">{t("已按盘口可成交数量下调，实际占用以成交为准。", "Size capped at displayed depth. Actual cost depends on fills.")}</p>}
       {visibleError && <div className="down ticket-error" role="alert" id={errorId}>{visibleError}</div>}
       {restricted && retryRules && <p className="ticket-hint" role="alert">
@@ -368,7 +412,9 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
           Number(syncingOrder.execution?.remaining) > 0 ? t("部分成交", "Partially filled") : t("已成交", "Filled")}
         <Link className="gold" to={"/orders?order_id=" + encodeURIComponent(syncingOrder.id)}>{t("订单详情", "Order details")}</Link>
       </p>}
-      {reviewing && preview && <Preview value={preview} now={snapshot.time}
+      {reviewing && preview && <Preview key={preview.command.order.quoted_at} value={preview} now={snapshot.time}
+        refresh={terms !== preview.terms || qty !== preview.command.order.quantity
+          ? () => openPreview(prepare(snapshot.time)) : undefined}
         close={() => setPreview(undefined)} confirm={() => {
           setPreview(undefined);
           void dispatch(preview.command);
@@ -388,12 +434,13 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
 export default function OrderTicket(props: TicketProps) {
   const { product, market } = props;
   const t = useT();
-  const { pathname, search, hash } = useLocation();
+  const { search, hash } = useLocation();
   const side = ticketSide(product, search);
-  const { signedIn, portfolio, refresh, walletFailed } = useExchange();
+  const { signedIn, portfolio, refresh, walletFailed, stale } = useExchange();
   const [points, setPoints] = useState(false);
+  const [simple, setSimple] = useState(false);
+  useEffect(() => { if (props.chartDraft) setSimple(false); }, [props.chartDraft]);
   const options = product === "options";
-  const state = { from: pathname + search + hash };
   return <section className="order-ticket panel" id="order" tabIndex={-1}>
     {!currentQuote(market) && <div className="closed-banner"><IconClockPause size={17} />
       {market.source ? t("无有效报价，暂停撮合，可撤单。", "No current quote. Fills paused. Cancellation available.")
@@ -404,18 +451,14 @@ export default function OrderTicket(props: TicketProps) {
       {props.accountSwitch}
     </div>}
     {options ? <div className="category-tabs option-tabs">
-      <button aria-pressed={!points} onClick={() => setPoints(false)}>{t("选项", "At the money")}</button>
-      <button aria-pressed={points} onClick={() => setPoints(true)}>{t("点", "Points")}</button>
+      <button aria-pressed={!points} onClick={() => setPoints(false)}>{t("平值", "At the money")}</button>
+      <button aria-pressed={points} onClick={() => setPoints(true)}>{t("行权价偏移", "Strike offset")}</button>
     </div> : signedIn && !props.accountSwitch && !props.quickAmounts && <h3>{t(...productLabel[product])}<span>{t("模拟交易", "Paper trading")}</span></h3>}
     {options && points && <p className="points-help">{t("向看涨或看跌方向偏移行权价，每点为一个最小价格单位。",
       "Move the strike up for calls or down for puts. One point equals one tick.")}</p>}
     {signedIn && product === "spot" && !props.quickAmounts && <FirstTrade market={market} />}
-    {!signedIn ? <div className="login-prompt">
-      <p>{t("登录后即可进行模拟交易", "Log in to practice trading")}</p>
-      <Link className="primary" state={state} to="/login">{t("登录", "Log in")}</Link>
-      <Link className="gold" state={state} to="/register">{t("没有账户？立即注册", "New here? Sign up")}</Link>
-    </div> : !market.observed_at ? null : portfolio ? <OrderForm key={[portfolio.user.id, portfolio.reset_at, product, market.symbol, side, hash, props.draftRevision].join(":")}
-      {...props} wallet={portfolio} points={points} positive={side === directions[product][0]} />
+    {!signedIn ? <GuestTicket product={product} market={market} snapshot={props.snapshot} stale={stale} points={points} /> : !market.observed_at ? null : portfolio ? <OrderForm key={[portfolio.user.id, portfolio.reset_at, product, market.symbol, side, hash, props.draftRevision].join(":")}
+      {...props} wallet={portfolio} simple={simple && product === "futures"} setSimple={setSimple} points={points} positive={side === directions[product][0]} />
       : <Loading retry={walletFailed ? refresh : undefined} />}
   </section>;
 }

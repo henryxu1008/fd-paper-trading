@@ -139,7 +139,8 @@ export function OrderBook({ market, detail, choose, queue, adjusted }: {
         <span>{t("时间", "Time")} (UTC)</span>
       </div>
       <div className="prints">
-        {!trades.length && <p className="empty">{t("暂无逐笔成交", "No recent prints")}</p>}
+        {!trades.length && <p className="empty">{market.source === "hyperliquid_xyz" ?
+          trialHomeText(t)("noPrints") : t("暂无逐笔成交", "No recent prints")}</p>}
         {trades.map(r => <div className="depth-row" key={r.serial ?? r.time}>
           <span className={r.side === "BUY" ? "up" : "down"}>{fmt(r.price, market.precision)}</span>
           <span>{fmt(r.quantity, 4)}</span><span>{utc(r.time)}</span>

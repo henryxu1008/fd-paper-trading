@@ -6,6 +6,8 @@
 .device-grid p, .device-page > p, .swipe-preview { font-size: 14px; line-height: 1.65; }
 .device-grid label { cursor: pointer; font-size: 14px; }
 .device-grid input { width: 19px; height: 19px; accent-color: var(--gold); }
+.device-grid .panel > button.outline { display: inline-flex; gap: 8px; align-items: center; }
+.device-grid .panel > strong { font-size: 14px; }
 .device-grid small { color: var(--sub); line-height: 1.6; }
 .device-grid button, .device-grid label, .device-grid a { min-height: 44px; }
 .device-grid button { max-width: 100%; white-space: normal; }

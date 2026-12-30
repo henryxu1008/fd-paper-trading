@@ -133,6 +133,7 @@ export function TrialHome() {
         <div className="hero-actions">
           <Link className="primary" to="/register">{publicSignup ? t("注册", "Sign up") : trialText(t)("signup")}<IconArrowRight size={18} /></Link>
           <Link className="outline" to="/login">{t("登录", "Log in")}</Link>
+          <Link className="trial-feedback" to="/trade/BTCUSDT#order">{t("先看模拟订单示例", "Explore a paper order")}</Link>
         </div>
         <small>{trialText(t)(publicSignup ? "publicStart" : "activation")}</small>
         <CreditInfo grant={publicSignup ? snapshot?.rules.grant ?? "10000" : undefined} />

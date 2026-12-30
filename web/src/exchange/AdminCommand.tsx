@@ -14,7 +14,7 @@ export const roleLabels: Record<Role, [string, string]> = {
 
 export const rights: Record<Role, [string, string]> = {
   member: ["无后台权限", "No console access"],
-  admin: ["全部后台权限，仅可在本机命令行授予。", "Full access. Granted only via the local command line."],
+  admin: ["全部后台权限，仅可通过服务器管理命令授予。", "Full access. Granted only via a server administration command."],
   operator: ["管理活动、公告和运营配置，可查看经营分析。", "Manage events, announcements and settings. View analytics."],
   analyst: ["查看和导出经营分析汇总。", "View and export aggregate analytics."],
   auditor: ["查看和导出审计记录，查看运行监控与指标。", "View and export audit records. Inspect runtime and metrics."],

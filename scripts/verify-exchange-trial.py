@@ -132,13 +132,13 @@ def start(compose, *, quotes="local_synthetic"):
     assert health["status"] == "ok" and health["mode"] == "local_paper"
     assert health["exchange"] and health["quotes"] == quotes
 
-    def request(path, body=None, token=None, *, expected=200):
+    def request(path, body=None, token=None, *, expected=200, method=None):
         headers = {"Content-Type": "application/json", "Origin": base}
         if token:
             headers["Authorization"] = "Bearer " + token
         data = json.dumps(body).encode() if body is not None else None
         try:
-            response = http.open(Request(base + path, data=data, headers=headers), timeout=15)
+            response = http.open(Request(base + path, data=data, headers=headers, method=method), timeout=15)
         except HTTPError as error:
             if error.code != expected:
                 raise
@@ -434,9 +434,11 @@ async def read(source, url, *, body=None, params=None):
     px = price(symbol)
     if source == "spot":
         return [[at, px, px, px, px, "5"]]
+    end = int(time.time() * 1000) // step * step
+    stamps = range(end - (100 if interval == "15m" else 1) * step, end, step)
     if source == "fx":
-        return {"data": [dict(time=at, open=px, high=px, low=px, close=px)]}
-    return [dict(t=at, s=coin, i=interval, o=px, h=px, l=px, c=px, v="5")]
+        return {"data": [dict(time=t, open=px, high=px, low=px, close=px) for t in stamps]}
+    return [dict(t=t, s=coin, i=interval, o=px, h=px, l=px, c=px, v="5") for t in stamps]
 
 reader._read, reader._websocket = read, stream
 uvicorn.run(reader.app, host="0.0.0.0", port=8080, ws="none", access_log=False)
@@ -471,6 +473,74 @@ def observed(request, *, disconnected=False):
     raise RuntimeError("Expected trial feed state was not observed")
 
 
+def check_statistics(request):
+    # Exercise the actual reader budget, including a possible 15-minute rollover.
+    deadline = monotonic() + 110
+    while monotonic() < deadline:
+        data = request(EXCHANGE + "/markets")
+        rolling = [m for m in data["markets"] if m["category"] == "crypto"]
+        refs = [m for m in data["markets"] if m["category"] != "crypto"]
+        assert len(rolling) == 10 and len(refs) == 16
+        assert all(m.get("statistics") is None for m in rolling)
+        if not all(m.get("statistics", {}).get("status") == "ready" for m in refs):
+            sleep(2)
+            continue
+        for row in refs:
+            window = row["statistics"]
+            assert window["count"] == window["expected"] == 96
+            assert window["interval"] == "15m" and window["through"] % 900 == 0
+            assert 0 <= data["time"] - window["through"] < 990
+            assert row["change_pct"] == 0 and row["high"] == row["low"]
+            assert row["volume"] == (None if row["category"] == "forex" else 480)
+        print("All reference windows populated from 96 complete bars with source-specific volume.")
+        return
+    raise RuntimeError("Trial statistics never became ready")
+
+
+def start_copy(request, token):
+    path = EXCHANGE + "/fill-channels"
+    request(path, expected=401)
+    owner = request(PORTFOLIO, token=token)["user"]["id"]
+    channel = request(path, dict(owner=owner, request_id=str(uuid4()), product="spot",
+                                 symbol="BTCUSDT", consent=True), token)
+    visitor = dict(email="copy@example.com", password=secrets.token_hex(18))
+    request(AUTH + "/register", visitor, expected=201)
+    follower = request(AUTH + "/login", visitor)["access_token"]
+    url = path + "/" + channel["id"]
+    preview = request(url, token=follower)
+    assert not preview["mine"] and not preview["signals"] and owner not in str(preview)
+    terms = dict(request_id=str(uuid4()), budget="200", fixed="20", slippage_pct="1",
+                 stop_pct="15", leverage=1, quoted_at=observed(request))
+    receipt = request(url + "/copy", terms, follower)
+    assert not receipt["replayed"] and request(url + "/copy", terms, follower)["replayed"]
+    return url, follower
+
+
+def verify_copy(request, token, url, follower):
+    def wait_for(expected_active):
+        deadline = monotonic() + 30
+        while monotonic() < deadline:
+            wallet = request(PORTFOLIO, token=follower)
+            assert not wallet["holdings"] and not wallet["active"]
+            if expected_active and wallet["copies"] and wallet["copies"][0]["fills"] == 1:
+                assert Decimal(wallet["available"]) == 9800
+                return
+            if not expected_active and not wallet["copies"]:
+                return
+            sleep(1)
+        raise RuntimeError("Follower did not advance")
+
+    wait_for(True)
+    signals = request(url, token=follower)["signals"]
+    assert len(signals) == 1 and set(signals[0]) == {"kind", "side", "price", "occurred_at"}
+    request(url, token=follower, method="DELETE", expected=404)
+    request(url, token=token, method="DELETE")
+    request(url, token=follower, expected=404)
+    wait_for(False)
+    assert request(EXCHANGE + "/accounting", token=follower)["ok"]
+    print("Opt-in, deduplication, limited disclosure, copy settlement and withdrawal verified.")
+
+
 def live_quotes(compose, visitor):
     request, root = start(compose, quotes="trial_quotes")
     session = request(AUTH + "/login", visitor)
@@ -491,12 +561,15 @@ def live_quotes(compose, visitor):
             if monotonic() > deadline:
                 raise RuntimeError("Missing offline chart for " + symbol)
             sleep(.5)
+    url, follower = start_copy(request, token)
     orders = EXCHANGE + "/orders"
     buy = dict(symbol="BTCUSDT", product="spot", side="BUY", quantity="0.01", request_id=str(uuid4()),
                quoted_at=observed(request))
     filled = request(orders, buy, token)
     assert filled["event"] == "BUY" and not filled["replayed"]
     assert Decimal(filled["execution"]["price"]) == Decimal("45678.26")
+    verify_copy(request, token, url, follower)
+    check_statistics(request)
     resting = dict(buy, request_id=str(uuid4()), quoted_at=observed(request), limit_price="100", post_only=True)
     pending = request(orders, resting, token)
     assert pending["event"] == "HOLD"

@@ -13,7 +13,8 @@ from exchange_resilience import VENUE, checkout_revision
 from fd_paper_trading.paper_exchange.acceptance import read
 
 PROBES = {"capacity": "smoke", "mixed": "mixed", "cluster": "cluster", "arrival": "arrival"}
-KERNELS = ("matching_100", "book_projection_100", "risk_portfolio_100", "risk_stress_100")
+KERNELS = ("matching_100", "book_projection_100", "risk_portfolio_100", "risk_stress_100",
+           "reference_windows_16x96", "copy_contract_marks_8")
 # Recorded under Ubuntu, 4 visible CPUs, PostgreSQL 17.2. Descriptive, not a hardware-independent SLO.
 REFERENCE = {
     "revision": "2262ff032f98b034b7bc2aa9c719b44bc90da73c", "run": 52520270732,

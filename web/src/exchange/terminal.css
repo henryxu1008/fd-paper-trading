@@ -8,6 +8,18 @@
 .workspace.options .trade-layout { grid-template-columns: 320px minmax(0, 1fr) 380px; }
 .trade-layout > * { min-width: 0; }
 .mobile-trade-tabs, .choose-market { display: none; }
+.option-outcomes, .close-estimate {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--raised);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.option-outcomes summary { cursor: pointer; color: var(--gold); padding: 8px 0; }
+.option-outcomes .ticket-hint, .close-estimate small { display: block; margin: 4px 0 0; color: var(--sub); }
+.option-outcomes .form-row, .close-estimate .form-row { flex-wrap: wrap; gap: 5px; }
+.option-outcomes output { font-weight: 600; }
 .market-rail, .trade-right { position: sticky; top: 14px; }
 .market-rail { overflow: hidden; }
 .order-views a { display: inline-flex; min-height: 44px; align-items: center; padding-inline: 14px; color: var(--sub); }
@@ -166,6 +178,13 @@ button.depth-row:hover { background: #ffffff14; }
 .order-ticket form, .login-prompt { padding: 16px; }
 .login-prompt { display: grid; gap: 12px; }
 .login-prompt p { color: var(--text); font-size: 15px; }
+.guest-ticket { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.guest-ticket h3 { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.guest-ticket p { font-size: 13px; color: var(--sub); line-height: 1.5; }
+.guest-ticket .input-row { min-width: 0; }
+.example-details { display: grid; gap: 9px; font-size: 13px; }
+.example-details > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.example-details dd { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .login-prompt .gold { text-align: center; font-size: 13px; }
 .closed-banner {
   padding: 11px 14px;
@@ -179,10 +198,12 @@ button.depth-row:hover { background: #ffffff14; }
 .closed-banner svg { margin-top: 1px; }
 .options .closed-banner { border-radius: 6px; margin: 16px 16px 0; padding: 10px; }
 .option-tabs { gap: 8px; padding: 14px 16px 0; font-size: 15px; border: 0; }
-.option-tabs button { flex: 1; border-radius: 7px; border: 1px solid var(--line); background: var(--raised); padding: 12px 4px; }
-.option-tabs button[aria-pressed="true"] { color: #4ed2d0; border-color: #35babe; background: var(--panel); }
+.order-ticket .option-tabs button { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; border-radius: 7px; border: 1px solid var(--line); background: var(--raised); padding: 12px 4px; }
+.order-ticket .option-tabs button[aria-pressed="true"] { color: #4ed2d0; border-color: #35babe; background: var(--panel); }
 .points-help { font-size: 13px; padding: 15px 16px 0; }
-.order-ticket fieldset { display: grid; gap: 13px; }
+.order-ticket fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; }
+.order-ticket fieldset > * { min-width: 0; }
+.order-ticket .form-row:not(.spot-execution) { flex-wrap: wrap; }
 .direction { display: flex; padding: 3px; background: var(--bg); border-radius: 7px; }
 .direction button { padding: 7px 12px; flex: 1; font-weight: 600; color: var(--sub); border-radius: 5px; }
 .direction button[aria-pressed="true"] { background: #12352c; color: var(--green); }

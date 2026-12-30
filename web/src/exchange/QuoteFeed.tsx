@@ -45,10 +45,24 @@ export function FeedNote({ market, detail, stale }: { market: Market; detail: De
     {(stale || !currentQuote(market)) && <b className="down"> · {w("paused")}</b>}
     {detail.book_kind === "simulated" && <span className="contract-reference">{w("reference")}</span>}
     {market.source === "hyperliquid_xyz" && <span className="contract-reference">{w("contract")}</span>}
+    <WindowNote market={market} />
     {latest && <span className="candle-comparison">
       {markLabel} <b>{market.observed_at ? fmt(market.mark_price ?? market.price, market.precision) : "—"}</b>
       {" · "}{w("latestBar")} <b>{fmt(latest.close, market.precision)}</b>
       {market.category !== "crypto" && " · " + w("candleLag")}
     </span>}
   </p>;
+}
+
+export function WindowNote({ market, compact = false }: { market: Market; compact?: boolean }) {
+  const w = trialHomeText(useT());
+  const stats = market.statistics;
+  if (!stats || (compact && stats.status === "ready")) return null;
+  const count = stats.status === "gap" ? " · " + stats.count + "/" + stats.expected : "";
+  return <span className="contract-reference day-window">
+    {stats.status === "ready" && stats.through ?
+      [w("through") + " " + utc(stats.through, true) + " UTC", stats.interval, w("closedBars")].join(" · ") :
+      w(stats.status === "ready" ? "waiting" : stats.status) + count}
+    {!compact && market.source === "gtrade_fx" && " · " + w("noVolume")}
+  </span>;
 }

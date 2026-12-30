@@ -1,13 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { registerForExchange } from "./exchangeRegistration";
 
 test("revalue a BTC position from the wallet without changing the order ledger", async ({ page }, info) => {
   const errors: Error[] = [];
   page.on("pageerror", error => errors.push(error));
-  await page.goto("/register");
-  await page.getByLabel("邮箱").fill("stress-" + crypto.randomUUID() + "@example.invalid");
-  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
-  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await registerForExchange(page, "/register", crypto.randomUUID());
   await page.goto("/futures/BTCUSDT");
   await expect(page.locator(".stream-on")).toHaveCount(1);
   const ticket = page.locator("#order");

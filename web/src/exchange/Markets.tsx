@@ -1,14 +1,15 @@
 import { useWatchGroup, WatchGroups } from "./WatchGroups";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { IconArrowRight, IconChevronRight, IconSearch, IconStar } from "@tabler/icons-react";
 import { useExchange } from "./data";
-import { categoryLabel, useT } from "./language";
-import { categories, type Category, type Market } from "./types";
-import { pairName, signed, tone } from "./format";
-import { initialFilters, MarketMap, ScannerTools, screenMarkets } from "./MarketScanner";
+import { categoryLabel, productLabel, useT } from "./language";
+import { categories, type Category, type Market, type Product } from "./types";
+import { pairName, routeFor, signed, tone } from "./format";
+import { initialFilters, MarketMap, rankedMove, ScannerTools, screenMarkets } from "./MarketScanner";
+import { trialHomeText } from "./locales/trialHome";
 import { AssetIcon, Change, Closed, Loading, Quote, Star } from "./ui";
-import { QuoteFeed } from "./QuoteFeed";
+import { QuoteFeed, WindowNote } from "./QuoteFeed";
 
 export function CategoryTabs({ value, onChange, trading = false, favorites = false, showAll }: {
   value: Category | "favorites" | "all";
@@ -30,16 +31,17 @@ export function CategoryTabs({ value, onChange, trading = false, favorites = fal
   </div>;
 }
 
-function MarketRow({ market: m, home, sources, stale }: { market: Market; home: boolean; sources: boolean; stale: boolean }) {
+function MarketRow({ market: m, home, sources, stale, product }: { market: Market; product: Product; home: boolean; sources: boolean; stale: boolean }) {
   const t = useT();
   const units: Record<string, string> = { oz: t("盎司", "oz"), barrel: t("桶", "barrel"), lb: t("磅", "lb"), share: t("股", "share") };
   return <div className="market-row">
-    <Link to={"/futures/" + m.symbol}>
+    <Link to={routeFor(product, m.symbol)}>
       <AssetIcon market={m} size={44} />
       <div className="symbol-copy">
         <strong>{m.symbol === "USDJPY" ? "USDJPY" : m.base} <Closed market={m} /></strong>
         <small>{t(...categoryLabel[m.category])}{m.unit && " · " + (units[m.unit] ?? m.unit)}</small>
         {sources && <QuoteFeed market={m} stale={stale} />}
+        {sources && <WindowNote market={m} compact />}
       </div>
       {!home && <div className="asset-name">{t(m.name_zh, m.name)}</div>}
       <div className="market-price">
@@ -57,6 +59,16 @@ export function Markets({ home = false }: { home?: boolean }) {
   const { snapshot, refresh, marketFailed, stale } = useExchange();
   const watch = useWatchGroup();
   const [params, setParams] = useSearchParams();
+  const name = useId();
+  const product: Product = params.get("product") === "spot" ? "spot" : params.get("product") === "options" ? "options" : "futures";
+  function choose(next: Product, category = selected) {
+    const query = new URLSearchParams(params);
+    if (category === "all") query.delete("cat");
+    else query.set("cat", category);
+    if (next === "futures") query.delete("product");
+    else query.set("product", next);
+    setParams(query, { preventScrollReset: true });
+  }
   const [term, setTerm] = useState("");
   const [filters, setFilters] = useState(initialFilters);
   const cat = params.get("cat");
@@ -66,6 +78,7 @@ export function Markets({ home = false }: { home?: boolean }) {
   const scope = selected === "all" ? all :
     all.filter(m => selected === "favorites" ? watch.symbols.includes(m.symbol) : m.category === selected);
   const matches = screenMarkets(scope, term, filters, stale);
+  const coverage = !home && sources ? scope.filter(m => rankedMove(m, stale)).length + "/" + scope.length : undefined;
 
   return <section className={"panel market-overview " + (home ? "home-markets" : "all-markets")}>
     <div className="market-title">
@@ -78,20 +91,26 @@ export function Markets({ home = false }: { home?: boolean }) {
           </label>
         </>}
     </div>
+    <div className="market-product" role="radiogroup" aria-label={t("打开交易产品", "Open trading product")}>
+      {(["spot", "futures", "options"] as const).map(key => <label key={key}>
+        <input type="radio" name={name} checked={product === key} onChange={() => choose(key)} />
+        <span>{t(...productLabel[key])}</span>
+      </label>)}
+    </div>
     <CategoryTabs value={selected} favorites={!home} showAll={home ? undefined : () => {
       setTerm("");
-      setParams({}, { preventScrollReset: true });
+      choose(product, "all");
     }} onChange={value => {
       setTerm("");
-      setParams({ cat: value }, { preventScrollReset: true });
+      choose(product, value);
     }} />
     {selected === "favorites" && <WatchGroups markets={all} value={watch.name} select={watch.select} />}
-    {!home && snapshot && <ScannerTools filters={filters} set={setFilters} count={matches.length} stale={stale} />}
+    {!home && snapshot && <ScannerTools filters={filters} set={setFilters} count={matches.length} stale={stale} coverage={coverage} />}
     {!snapshot ? <Loading retry={marketFailed ? refresh : undefined} /> :
-      matches.length && filters.view !== "list" ? <MarketMap items={matches} movers={filters.view === "moves"} stale={stale} sources={sources} /> :
-      matches.length ? matches.map(m => <MarketRow key={m.symbol} market={m} home={home} sources={sources} stale={stale} />) :
+      matches.length && filters.view !== "list" ? <MarketMap product={product} items={matches} movers={filters.view === "moves"} stale={stale} sources={sources} /> :
+      matches.length ? matches.map(m => <MarketRow key={m.symbol} product={product} market={m} home={home} sources={sources} stale={stale} />) :
       <p className="empty">{selected === "favorites" && !scope.length ? t("点击交易对旁的星标加入自选。", "Star a pair to add it here.") : t("没有匹配的交易对", "No matches")}</p>}
-    {home ? <div className="view-all"><Link to={"/markets?cat=" + selected} className="outline">
+    {home ? <div className="view-all"><Link to={"/markets?cat=" + selected + (product === "futures" ? "" : "&product=" + product)} className="outline">
       {t("查看全部行情", "View all markets")} <IconArrowRight size={15} /></Link></div> :
       <div className="market-note">{sources || snapshot?.source === "public"
         ? t("开市时间依交易日历而定，报价异常或过期时暂停交易。", "Sessions follow market calendars. Stale or anomalous quotes pause trading.")
@@ -102,12 +121,13 @@ export function Markets({ home = false }: { home?: boolean }) {
 export function Trending() {
   const t = useT();
   const { snapshot, stale } = useExchange();
-  const sorted = screenMarkets(snapshot?.markets ?? [], "", { ...initialFilters, status: "open" }, stale)
-    .filter((m): m is Market & { change_pct: number } => m.change_pct != null)
+  const eligible = (snapshot?.markets ?? []).filter(m => rankedMove(m, stale));
+  const sorted = [...eligible]
     .sort((a, b) => b.change_pct - a.change_pct).slice(0, 5);
   if (!sorted.length && snapshot?.source === "trial_quotes") return null;
   return <section className="trending">
-    <div><h3>{t("热门交易对", "Trending pairs")}</h3><span>{t("24 小时涨幅领先", "Top 24h gainers")}</span></div>
+    <div><h3>{t("热门交易对", "Trending pairs")}</h3><span>{t("24 小时涨幅领先", "Top 24h gainers")}
+      {snapshot?.source === "trial_quotes" && " · " + trialHomeText(t)("scope") + " " + eligible.length + "/" + snapshot.markets.length}</span></div>
     <div className="trend-cards">
       {sorted.map(m => <Link className="panel trend-card" to={"/futures/" + m.symbol} key={m.symbol}>
         <AssetIcon market={m} size={30} />

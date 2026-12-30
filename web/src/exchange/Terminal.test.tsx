@@ -336,7 +336,7 @@ describe("local trading experience", () => {
     const quantity = () => screen.getByRole("textbox", { name: "数量 BTC" });
     enter("数量 BTC", "0.001");
     if (product === "options") {
-      click("点");
+      click("行权价偏移");
       enter("偏移点数 × 0.01", "42");
     }
     if (product === "futures") {
@@ -346,7 +346,7 @@ describe("local trading experience", () => {
     click("Back");
     await waitFor(() => expect(button(up)).toHaveAttribute("aria-pressed", "true"));
     expect(quantity()).toHaveValue("");
-    if (product === "options") expect(button("选项")).toHaveAttribute("aria-pressed", "true");
+    if (product === "options") expect(button("平值")).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByRole("textbox", { name: "触发价格 USDT" })).toBeNull();
     if (product !== "options") click("限价单");
     enter("数量 BTC", "0.002");
@@ -410,6 +410,18 @@ describe("local trading experience", () => {
     expect(mock.post).not.toHaveBeenCalled();
   });
 
+  it.each(["spot", "futures", "options"] as const)("keeps a %s guest example read-only and account-free", async product => {
+    useAuth.getState().logout();
+    app(product);
+    const example = within(await screen.findByRole("region", { name: "模拟订单示例" }));
+    expect(example.getByRole("textbox", { name: /示例数量/ })).toHaveAttribute("readonly");
+    expect(example.queryByRole("button")).toBeNull();
+    expect(example.getByRole("link", { name: "登录" })).toHaveAttribute("href", "/login");
+    fireEvent.click(example.getByRole("link", { name: product === "spot" ? "卖出" : product === "futures" ? "开空" : "看跌" }));
+    expect(mock.post).not.toHaveBeenCalled();
+    expect(mock.get.mock.calls.map(([path]) => path)).not.toContain("/exchange/portfolio");
+  });
+
   it("returns from guest login directly to the personal following list", async () => {
     useAuth.getState().logout();
     mock.get.mockImplementation(async (url: string) => ({
@@ -445,7 +457,10 @@ describe("local trading experience", () => {
     fireEvent.click(await screen.findByRole("button", { name: "关注 Atlas" }));
     await screen.findByRole("button", { name: "取消关注 Atlas" });
     expect(mock.put).toHaveBeenCalledWith("/exchange/following/atlas", { enabled: true }, expect.anything());
-    click("我的跟单 (1)");
+    click("我的跟单 (0)");
+    expect(screen.getByText(/还没有使用练习金/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "取消关注 Atlas" })).toBeNull();
+    click("我的关注 (1)");
     await waitFor(() => expect(button("取消关注 Atlas")).toBeEnabled());
     click("取消关注 Atlas");
     expect(await screen.findByText("你还没有关注演示交易员。")).toBeVisible();
@@ -680,6 +695,63 @@ describe("local trading experience", () => {
     click("卖出");
     await waitFor(() => expect(button("模拟卖出 BTC")).toBeEnabled());
   });
+  it("keeps simple entry on side change and requires a second action for high leverage", async () => {
+    const original = HTMLDialogElement.prototype.showModal;
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    try {
+      app("futures");
+      await screen.findByRole("button", { name: "简洁" });
+      click("简洁");
+      click("开空");
+      expect(button("简洁")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.queryByRole("button", { name: "限价单" })).toBeNull();
+      enter("保证金 USDT", "20");
+      click("专业");
+      click("按数量");
+      fireEvent.change(screen.getByRole("combobox", { name: "逐仓杠杆" }), { target: { value: "100" } });
+      enter("数量 BTC", "0.01");
+      click("预览模拟订单");
+      expect(screen.getByRole("dialog")).toHaveTextContent("高杠杆");
+      expect(screen.getByRole("dialog")).toHaveTextContent("100× · 逐仓 · 双向");
+      expect(screen.getByRole("dialog")).toHaveTextContent("预计手续费");
+      expect(mock.post).not.toHaveBeenCalled();
+      click("确认模拟下单");
+      await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+      expect(mock.post.mock.calls[0][1]).toMatchObject({ product: "futures", side: "SHORT", leverage: 100 });
+    } finally { HTMLDialogElement.prototype.showModal = original; }
+  });
+  it.each([5, 100])("keeps a margin preview visible on ticks and reprices high leverage (%i×)", async leverage => {
+    const original = HTMLDialogElement.prototype.showModal;
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    try {
+      app("futures");
+      fireEvent.click(await screen.findByRole("button", { name: "简洁" }));
+      fireEvent.change(screen.getByRole("combobox", { name: "逐仓杠杆" }), { target: { value: String(leverage) } });
+      enter("保证金 USDT", "20");
+      click("预览模拟订单");
+      const first = within(screen.getByRole("dialog")).getByText("数量").nextElementSibling!.textContent;
+      const key = cache.getQueryCache().find({ exact: false, queryKey: ["exchange", "markets", "BTCUSDT", "1m"] })!.queryKey;
+      market = { ...quotes, time: quotes.time + 2, revision: 12,
+        markets: [{ ...quotes.markets[0], price: "51000", ask: "51001.25", bid: "50998.75" }],
+        detail: { ...quotes.detail!, book: { ...quotes.detail!.book,
+          asks: [{ price: "51001.25", quantity: 1, total: 1 }] } },
+      };
+      act(() => { cache.setQueryData(key, market); });
+      await screen.findByText("51,001.25 USDT");
+      expect(screen.getByRole("dialog")).toHaveTextContent(first!);
+      if (leverage === 100) {
+        expect(screen.queryByRole("button", { name: "确认模拟下单" })).toBeNull();
+        click("行情已变动，重新预览");
+      }
+      const reviewed = within(screen.getByRole("dialog")).getByText("数量").nextElementSibling!.textContent;
+      expect(reviewed === first).toBe(leverage === 5);
+      expect(mock.post).not.toHaveBeenCalled();
+      click("确认模拟下单");
+      await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+      expect(mock.post.mock.calls[0][1]).toMatchObject({ quantity: reviewed, leverage,
+        quoted_at: leverage === 100 ? market.time : quotes.time });
+    } finally { HTMLDialogElement.prototype.showModal = original; }
+  });
   it("passes selected contract leverage and direction to the paper-only API", async () => {
     market = { ...quotes, detail: {
       ...quotes.detail!, liquidation: { LONG: { 5: "40201.25" }, SHORT: { 10: "54725.35" } },
@@ -696,11 +768,25 @@ describe("local trading experience", () => {
     expect(mock.post.mock.calls[0][0]).toBe("/exchange/orders");
     expect(mock.post.mock.calls[0][1]).toMatchObject({ product: "futures", side: "SHORT", quantity: "0.015", leverage: 10 });
   });
+  it("constrains premium spending and previews an expiry scenario without placing it", async () => {
+    app("options");
+    await screen.findByRole("button", { name: "模拟看涨 BTC" });
+    click("按权利金");
+    enter("权利金预算 USDT", "50");
+    expect(screen.getByText("50,050.00 USDT")).toBeVisible();
+    fireEvent.click(screen.getByText(/试算到期损益/));
+    enter("假设结算价 USDT", "50030");
+    expect(screen.getByText("-20 USDT")).toBeVisible();
+    expect(mock.post).not.toHaveBeenCalled();
+    click("模拟看涨 BTC");
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+    expect(mock.post.mock.calls[0][1]).toMatchObject({ product: "options", quantity: "1", max_premium: "50" });
+  });
   it("limits the strike offset to 100 ticks and sends the selected expiry", async () => {
     app("options");
     await screen.findByRole("button", { name: "模拟看涨 BTC" });
     click("看跌");
-    click("点");
+    click("行权价偏移");
     click("1m");
     const offset = screen.getByRole("textbox", { name: /偏移点数/ });
     fireEvent.change(offset, { target: { value: "101" } });

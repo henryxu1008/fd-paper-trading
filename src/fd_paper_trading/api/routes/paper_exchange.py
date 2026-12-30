@@ -172,6 +172,7 @@ class Options(Place):
     side: Literal["CALL", "PUT"]
     duration: StrictInt
     offset_ticks: StrictInt = Field(default=0, ge=0, le=100)
+    max_premium: _Money | None = None
 
 
 class FollowChoice(BaseModel):

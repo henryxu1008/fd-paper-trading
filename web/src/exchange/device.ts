@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { mobileText } from "./locales/mobile";
 import type { Translate } from "./language";
 import { devicePrefix } from "./ownerStorage";
+import { useAuth } from "../store/auth";
 
 declare global {
   interface Window {
@@ -37,6 +38,44 @@ export function useDeviceSetting(owner: string, kind: Preference) {
     } catch { return false; }
   }
   return [value, set] as const;
+}
+
+function observePermission(update: () => void) {
+  let active = true;
+  let permission: PermissionStatus | undefined;
+  // Safari may expose Notification without a queryable notifications permission.
+  window.addEventListener("focus", update);
+  document.addEventListener("visibilitychange", update);
+  void navigator.permissions?.query({ name: "notifications" }).then(status => {
+    if (!active) return;
+    permission = status;
+    permission.addEventListener("change", update);
+    update();
+  }).catch(() => undefined);
+  return () => {
+    active = false;
+    permission?.removeEventListener("change", update);
+    window.removeEventListener("focus", update);
+    document.removeEventListener("visibilitychange", update);
+  };
+}
+
+export function useNotificationPermission() {
+  return useSyncExternalStore(observePermission, () => window.Notification?.permission);
+}
+
+export async function clearDeviceNotifications() {
+  try {
+    const sw = await navigator.serviceWorker?.getRegistration();
+    const shown = await sw?.getNotifications?.({ tag: "fd-paper-inbox" });
+    shown?.forEach(n => n.close());
+  } catch { /* System notification access may have been revoked. */ }
+}
+
+export function observeNotificationSession() {
+  return useAuth.subscribe((next, prior) => {
+    if (prior.token && next.token !== prior.token) void clearDeviceNotifications();
+  });
 }
 
 type ReceiptBridge = {
@@ -75,6 +114,17 @@ function postNative(bridge: ReceiptBridge): Promise<DeliveryState> {
   });
 }
 
+// Older web views may have no Web Locks. Serialize within this document
+// and keep the persistent watermark and notification tag for other windows.
+const deliveries = new Map<string, Promise<DeliveryState>>();
+async function deliverLocally(key: string, send: () => Promise<DeliveryState>) {
+  const previous = deliveries.get(key);
+  const job = previous ? previous.then(send, send) : send();
+  deliveries.set(key, job);
+  try { return await job; }
+  finally { if (deliveries.get(key) === job) deliveries.delete(key); }
+}
+
 export async function notifyDevice(owner: string, t: Translate, delivery?: Delivery): Promise<DeliveryState> {
   try {
     const native = window.fdPaperDelivery;
@@ -100,6 +150,10 @@ export async function notifyDevice(owner: string, t: Translate, delivery?: Deliv
           body: mobileText(t)("notification"), icon: "/fd-paper-192.png",
           tag: "fd-paper-inbox", silent: true,
         });
+        if (!permitted() || (delivery && !delivery.valid())) {
+          await clearDeviceNotifications();
+          return "muted";
+        }
       }
       // Nothing is marked delivered on failure. A failed cursor write after
       // a successful post must not cause another notification in this tab.
@@ -111,6 +165,6 @@ export async function notifyDevice(owner: string, t: Translate, delivery?: Deliv
       return state;
     };
     if (id !== undefined && navigator.locks) return await navigator.locks.request(cursor, send);
-    return await send();
+    return id === undefined ? await send() : await deliverLocally(cursor, send);
   } catch { return "retry"; }
 }

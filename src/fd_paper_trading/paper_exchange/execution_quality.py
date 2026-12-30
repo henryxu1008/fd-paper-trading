@@ -75,10 +75,15 @@ def paper(order, close=None):
     canceled = any(e["kind"] == "CANCEL" and e["request_id"] and not e.get("reason") for e in entries)
     # Explicit paper cancellations settle in the requesting ledger transaction.
     signal = intent.get("sample") if intent.get("reason") == "SIGNAL" else None
+    if intent.get("mode") == "fills" and signal is not None:
+        signal = intent.get("signal_at")
     benchmark, reference = "arrival", intent.get("arrival_price")
     if close is not None:
         benchmark, reference = "signal_close", close
-    return _metrics(order["side"], order["price"], benchmark, reference, order["filled"], order["quantity"],
+    side = order["side"]
+    if intent["kind"] == "COPY_CLOSE":
+        side = "SELL" if side == "LONG" else "BUY"
+    return _metrics(side, order["price"], benchmark, reference, order["filled"], order["quantity"],
                     first=elapsed(created, first), cancel=0 if canceled else None,
                     outcome="canceled" if canceled else None, signal=elapsed(signal, created))
 

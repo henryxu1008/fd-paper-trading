@@ -1,12 +1,9 @@
 import { expect, test } from "@playwright/test";
+import { registerForExchange } from "./exchangeRegistration";
 
 test("enforce a daily limit in the ticket, allow selling, and keep an active break after reload", async ({ page }, info) => {
   const password = crypto.randomUUID();
-  await page.goto("/register");
-  await page.getByLabel("邮箱", { exact: true }).fill("limits-" + crypto.randomUUID() + "@example.invalid");
-  await page.getByLabel("密码", { exact: true }).fill(password);
-  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await registerForExchange(page, "/register", password);
   await expect(page.locator("#order .place")).toBeVisible();
   await page.goto("/account");
   await page.locator(".profile-links").getByRole("link", { name: "交易纪律" }).click();

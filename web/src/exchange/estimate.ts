@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import { currentQuote } from "./marketSnapshot";
-import type { Level, Market, Product, Rules, SpotExecution } from "./types";
+import type { Level, Market, OpenTrade, Product, Rules, SpotExecution } from "./types";
 
 const Money = Decimal.clone({ precision: 40 });
 const debit = (n: Decimal) => n.toDecimalPlaces(8, Decimal.ROUND_CEIL);
@@ -19,6 +19,28 @@ export function validAmount(input: string, digits = 6) {
 export function marketAllows(market: Market, selling: boolean) {
   return currentQuote(market) || (selling && !market.source && !market.open &&
     !!market.observed_at && (!market.quality || market.quality === "closed"));
+}
+
+// Use the existing executable ladder when present. The wallet can only
+// estimate at the best quote. Allocate fees like rules.close_amounts.
+export function closePreview(row: OpenTrade, market: Market, rules: Rules, text: string, levels?: Level[]) {
+  if (!validAmount(text) || row.product !== "futures" || !row.entry_price || row.symbol !== market.symbol ||
+      row.fresh === false || new Money(text).gt(row.quantity)) return;
+  const long = row.side === "LONG";
+  const quote = long ? market.bid : market.ask;
+  if (new Money(quote).lte(0)) return;
+  const fill = estimate({ product: "futures", positive: !long, market, rules, leverage: row.leverage ?? 1,
+    duration: 300, offset: 0, levels }, text);
+  const size = fill.filled;
+  const portion = (n: string) => size.eq(row.quantity) ? new Money(n) :
+    credit(new Money(n).times(size).div(row.quantity));
+  const margin = portion(row.collateral);
+  const movement = fill.price.minus(row.entry_price).times(long ? 1 : -1).times(size).div(market.quote_per_usdt);
+  const gross = credit(margin.plus(movement));
+  const available = row.margin_mode === "cross" ? gross : Money.max(0, gross);
+  const fee = row.margin_mode === "cross" ? fill.fee : Money.min(available, fill.fee);
+  const net = available.minus(fee).minus(margin).minus(portion(row.fee)).plus(portion(row.plan?.funding ?? "0"));
+  return { filled: size, fee, net, left: new Money(row.quantity).minus(size), depth: !!levels };
 }
 
 // Entry size is tested at the best eligible quote. A crossing limit is

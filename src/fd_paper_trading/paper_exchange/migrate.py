@@ -49,6 +49,11 @@ HEALTHY_SCHEMA = """
     AND 2 = (SELECT count(*) FROM pg_index WHERE indrelid=to_regclass('exchange_trial_challenges')
              AND indexrelid IN (to_regclass('uq_exchange_trial_recipient'), to_regclass('uq_exchange_trial_digest'))
              AND indisunique AND indisvalid)
+    AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('exchange_fill_channels')
+                AND conname='ck_fill_channel_scope' AND convalidated)
+    AND 2 = (SELECT count(*) FROM pg_index WHERE indrelid=to_regclass('exchange_fill_channels')
+             AND indexrelid IN (to_regclass('uq_fill_channel_request'), to_regclass('uq_fill_channel_owner'))
+             AND indisvalid AND indisunique)
     AND to_regclass('exchange_inbox_state') IS NOT NULL
     AND to_regclass('exchange_work.writer') IS NOT NULL
     AND to_regclass('exchange_work.worker_instances') IS NOT NULL

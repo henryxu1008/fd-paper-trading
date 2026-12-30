@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { IconBook2, IconChecklist, IconHistory, IconReportAnalytics } from "@tabler/icons-react";
 import { useHotkeys } from "react-hotkeys-hook";
+import { manualFilters } from "./activityModel";
 import { useExchange } from "./data";
 import { Dialog } from "./Dialog";
 import { pairName } from "./format";
@@ -18,8 +19,9 @@ export default function TradeJourney({ market, product, openOrders, goToTicket }
   const [guide, show] = useState(false);
   const spot = product === "spot";
   const count = walletFailed ? undefined : portfolio?.active.filter(row =>
-    row.status === "PENDING" && row.symbol === market.symbol).length;
-  const filters = "?" + new URLSearchParams({ symbol: market.symbol, product, source: "manual" });
+    row.symbol === market.symbol && row.product === product &&
+      row.status === (product === "options" ? "ACTIVE" : "PENDING")).length;
+  const filters = "?" + manualFilters(product, market.symbol);
   const review = pages.review + filters;
   const openGuide = () => show(true);
   useHotkeys("shift+j,shift+i", event => {
@@ -30,8 +32,8 @@ export default function TradeJourney({ market, product, openOrders, goToTicket }
   return <>
     <nav className="trade-journey" aria-label={t("交易快捷操作", "Trading shortcuts")}>
       <button type="button" onClick={openOrders} aria-keyshortcuts="Shift+J">
-        <IconChecklist size={16} aria-hidden />{t("当前挂单", "Pair orders")}
-        {count != null && <b className={count ? "gold" : undefined}>{count}</b>}
+        <IconChecklist size={16} aria-hidden />{product === "options" ? t("期权持仓", "Options") : t("当前挂单", "Pair orders")}
+        {!!count && <b className="gold">{count}</b>}
       </button>
       <Link to={pages.orders + filters}><IconHistory size={16} aria-hidden />{t("委托记录", "Order history")}</Link>
       <Link to={review}><IconReportAnalytics size={16} aria-hidden />{t("盈亏复盘", "Review P&L")}</Link>

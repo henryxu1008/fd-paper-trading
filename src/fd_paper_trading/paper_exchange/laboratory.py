@@ -16,7 +16,7 @@ from .archive import Archive, DAY, EPOCH, History, fingerprint, period
 from .catalogue import TIMEFRAMES
 from .data_quality import recording_quality
 from .jobs import BoundedJobs
-from .ledger_facts import COPY_FILLS
+from .ledger_facts import SPOT_COPIES
 from .models import Entry, ResearchReport, Trade
 from .review import ledger_events
 from .tape import SYNTHETIC
@@ -249,7 +249,7 @@ async def deviation(exchange, report_id, lab: Laboratory):
         func.count().over().label("fills"), func.count(cost).over().label("matched"), func.avg(cost).over().label("mean"),
         symbol=None, product=None, source=None,
     ).outerjoin(c, (c.c.symbol == symbol) & (c.c.ts == Entry.occurred_at - Entry.occurred_at % step)).where(
-        Entry.kind.in_(("BUY", "SELL", *COPY_FILLS)), symbol.in_(settings["symbols"]),
+        Entry.kind.in_(("BUY", "SELL", *SPOT_COPIES)), symbol.in_(settings["symbols"]),
         Entry.occurred_at >= start, Entry.occurred_at < stop, price.is_not(None),
     ).order_by(Entry.occurred_at.desc(), Entry.sequence.desc()).limit(200)
     rows = (await exchange.session.execute(q)).all()

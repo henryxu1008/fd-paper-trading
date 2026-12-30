@@ -59,6 +59,7 @@ async function send(request_id: string, action: Action) {
     action.action === "bot_start" ? "/bots" :
     action.action === "strategy_publish" ? "/strategies/" + encodeURIComponent(action.id) + "/publish" :
     action.action === "strategy_unpublish" ? "/strategies/" + encodeURIComponent(action.id) + "/unpublish" :
+    action.action === "fill_copy" ? "/fill-channels/" + encodeURIComponent(action.id) + "/copy" :
     action.action === "trader_copy" ? "/traders/" + encodeURIComponent(action.id) + "/copy" :
     action.action === "copy_start" ? "/copies" : action.action === "copy_control" ? "/copies/" + encodeURIComponent(action.id) :
     action.action === "place" ? "/orders" : "/orders/" + encodeURIComponent(action.id) + "/" + action.action;

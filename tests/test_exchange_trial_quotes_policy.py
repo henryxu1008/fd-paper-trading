@@ -94,7 +94,48 @@ async def test_upgrade_retains_paper_execution_and_requires_an_explicit_cutover(
             await migrate.rollback(db, database.exchange_source, "venue_93_public")
         with pytest.raises(RuntimeError, match="cannot roll back"):
             await db.run_sync(migrate._run, "venue_93_public", True)
-        assert await migrate.current(db) == "venue_94_quotes"
+        assert await migrate.current(db) == migrate.HEAD
+
+
+async def test_existing_public_feed_upgrade_preserves_orders_and_starts_without_channel_consent(database, monkeypatch):
+    await init_db(database)
+    async with database.engine.begin() as db:
+        # Reconstruct the prior schema in the disposable, non-trial database.
+        await migrate.rollback(db, database.exchange_source, "venue_94_quotes")
+        await db.execute(text("DROP TABLE exchange_fill_channels"))
+        await db.execute(text("UPDATE exchange_venue SET trial_mode=true, trial_live_quotes=true"))
+
+    async with connection(database) as conn:
+        owner = await seed(conn)
+        original = await conn.fetchval("""
+            INSERT INTO exchange_trades(id,user_id,symbol,product,side,status,quantity,collateral,fee,
+                                        created_at,checked_at,limit_price)
+            VALUES (gen_random_uuid(),$1,'BTCUSDT','spot','BUY','PENDING',0.01,100,0,1,1,9990) RETURNING id
+        """, owner)
+        await conn.execute("""
+            INSERT INTO exchange_entries(user_id,sequence,trade_id,kind,amount,balance,occurred_at)
+            VALUES($1,7,$2,'HOLD',-100,900,1)
+        """, owner, original)
+        await conn.execute("""
+            INSERT INTO exchange_holdings(user_id,symbol,quantity,locked,cost_basis,avg_price,realized_pnl)
+            VALUES ($1,'ETHUSDT',1,0,100,100,0)
+        """, owner)
+        identity = await conn.fetchval("SELECT workspace_id FROM exchange_venue")
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "1")
+    await asyncio.gather(init_db(database), init_db(database))
+    async with connection(database) as conn:
+        async with conn.transaction():
+            await ensure_trial_quotes(conn, True)
+        assert await conn.fetchval("SELECT version_num FROM exchange_schema_version") == "venue_102_channels"
+        assert await conn.fetchval("SELECT workspace_id FROM exchange_venue WHERE trial_mode AND trial_live_quotes") == identity
+        assert await conn.fetchval("SELECT count(*) FROM exchange_fill_channels") == 0
+        assert await conn.fetchval("""
+            SELECT w.sequence=7 AND w.available=e.balance AND e.balance=900 AND e.kind='HOLD'
+                   AND t.status='PENDING' AND h.quantity=1
+              FROM exchange_wallets w JOIN exchange_entries e USING(user_id)
+              JOIN exchange_holdings h USING(user_id) JOIN exchange_trades t ON e.trade_id=t.id
+             WHERE w.user_id=$1 AND t.id=$2
+        """, owner, original)
 
 
 async def test_quote_preflight_counts_all_symbols_and_preserves_outstanding_records(database, monkeypatch):

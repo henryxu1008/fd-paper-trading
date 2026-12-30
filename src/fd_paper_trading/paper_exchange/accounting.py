@@ -81,7 +81,8 @@ def _inventory(uid):
     funded = or_(CopyPlan.status != "STOPPED", CopyPlan.cash != 0, CopyPlan.quantity != 0, CopyPlan.cost_basis != 0)
     # Select only inventory columns. Loading the plan entity would also join
     # the community publication, outside the worker's read permissions.
-    plans = select(CopyPlan.id, CopyPlan.symbol, CopyPlan.quantity, CopyPlan.cost_basis, CopyPlan.cash)
+    plans = select(CopyPlan.id, CopyPlan.symbol, CopyPlan.quantity, CopyPlan.cost_basis, CopyPlan.cash,
+                   CopyPlan.spec["contracts"].label("contracts"))
     return (
         select(Holding).where(Holding.user_id == uid),
         select(Balance).where(Balance.user_id == uid),
@@ -113,7 +114,8 @@ async def _actual(session, wallet):
             if is_cross(row):
                 actual.cross_debt += Decimal(row.plan.get("cross_offset", "0"))
     for row in await session.execute(plans):
-        actual.plans[str(row.id)] = Inventory(row.symbol, row.quantity, row.cost_basis, row.cash)
+        actual.plans[str(row.id)] = Inventory(row.symbol, row.quantity, row.cost_basis, row.cash,
+                                              contracts=row.contracts or {})
     return actual, locks
 
 

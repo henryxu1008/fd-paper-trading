@@ -185,6 +185,27 @@ class VenueConfig(ExchangeBase):
     trial_live_quotes: Mapped[bool] = mapped_column(server_default=text("false"))
 
 
+class FillChannel(ExchangeBase):
+    """An explicit, single-product grant. Never reuse its public ID after withdrawal."""
+
+    __tablename__ = "exchange_fill_channels"
+    __table_args__ = (
+        UniqueConstraint("user_id", "request_id", name="uq_fill_channel_request"),
+        CheckConstraint("product IN ('spot','futures') AND after_sequence >= 0", name="ck_fill_channel_scope"),
+        Index("uq_fill_channel_owner", "user_id", unique=True, postgresql_where=text("ended_at IS NULL")),
+        Index("ix_fill_channel_latest", "started_at", "id", postgresql_where=text("ended_at IS NULL")),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("exchange_wallets.user_id"))
+    request_id: Mapped[UUID]
+    product: Mapped[str] = mapped_column(String(12))
+    symbol: Mapped[str] = mapped_column(String(16))
+    after_sequence: Mapped[int] = mapped_column(BigInteger)
+    started_at: Mapped[int] = mapped_column(BigInteger)
+    ended_at: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class Publication(ExchangeBase):
     """Consent to share one funded template. A new opt-in gets a fresh public id."""
 
@@ -205,7 +226,7 @@ ARCHIVED_TRADER = text("status = 'STOPPED' AND spec->>'origin' = 'trader'")
 
 
 class CopyPlan(ExchangeBase):
-    """One funded, long-only spot sleeve. Never borrows cash or manual inventory."""
+    """One funded paper sleeve. Never borrows trading cash or manual inventory."""
 
     __tablename__ = "exchange_copy_plans"
     __table_args__ = (

@@ -97,7 +97,7 @@ def order_links(exchange, *columns, order_id=None, order_ids=None, **filters):
     key = func.coalesce(manual_order_key(), literal("copy-") + cast(Entry.sequence, String))
     links = ledger_events(
         exchange, Entry.sequence, key.label("order_id"), Trade.status,
-        ((Trade.plan["time_in_force"].astext == "IOC")
+        (((Trade.plan["time_in_force"].astext == "IOC") | Entry.kind.in_(COPY_FILLS))
          & (cast(Entry.detail["remaining"].astext, Numeric) > 0)).label("ioc_partial"),
         case((parent.is_(None), func.coalesce(Trade.created_at, Entry.occurred_at))).label("created_at"),
         case((parent.is_(None), Trade.status)).label("root"), *columns, **filters,

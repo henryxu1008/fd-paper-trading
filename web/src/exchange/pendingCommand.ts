@@ -26,7 +26,7 @@ export function checkedResult(data: Lookup, owner: string, id: string, requireCl
   return data.result;
 }
 const kinds: Action["action"][] = ["place", "replace", "close", "cancel", "protect", "margin", "asset", "copy_start",
-  "copy_control", "strategy_start", "strategy_publish", "strategy_unpublish", "strategy_portfolio", "trader_copy", "bot_start"];
+  "copy_control", "strategy_start", "strategy_publish", "strategy_unpublish", "strategy_portfolio", "trader_copy", "fill_copy", "bot_start"];
 
 function parse(owner: string, value: string | null): Receipt | null {
   if (!value) return null;

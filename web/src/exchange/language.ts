@@ -43,6 +43,10 @@ export const sideLabel: Record<Side, Words> = {
   CALL: ["看涨", "Call"], PUT: ["看跌", "Put"],
 };
 export const copyReason: Record<string, Words> = {
+  SIGNAL_EXPIRED: ["开仓信号已过期", "Opening signal expired"], SLIPPAGE_LIMIT: ["超出开仓允许价差", "Outside price tolerance"],
+  MARKET_CLOSED: ["市场休市", "Market closed"], POSITION_LIMIT: ["已达持仓上限", "Position limit reached"],
+  WAIT_FILL: ["等待下一笔公开成交", "Waiting for a shared fill"], PAUSED: ["暂停期间跳过开仓", "Opening skipped while paused"],
+  SEQUENCE_GAP: ["等待缺失的成交记录", "Waiting for a missing receipt"], LIQUIDATED: ["触发强平", "Liquidation triggered"],
   SOURCE_ENDED: ["交易员已停止发布", "Trader stopped sharing"],
   MANUAL: ["手动结束", "Manual exit"], MIRROR: ["同步已有持仓", "Mirror existing position"],
   SIGNAL: ["策略成交", "Strategy fill"], TAKE_PROFIT: ["触发止盈", "Take profit"],
@@ -50,12 +54,13 @@ export const copyReason: Record<string, Words> = {
   TOO_SMALL: ["余额或下单量不足", "Insufficient balance or size"],
 };
 export const eventLabel: Record<EventKind, Words> = {
+  COPY_OPEN: ["跟单开仓", "Copy opened"], COPY_CLOSE: ["跟单平仓", "Copy closed"], COPY_FUNDING: ["跟单资金费", "Copy funding"],
   COPY_PUBLISH: ["发布策略", "Strategy published"], COPY_UNPUBLISH: ["撤回策略", "Strategy withdrawn"],
   COPY_START: ["启用自动跟单", "Copy started"], COPY_PAUSE: ["暂停跟单", "Copy paused"],
   COPY_RESUME: ["恢复跟单", "Copy resumed"], COPY_EXIT: ["申请结束跟单", "Copy exit requested"],
   COPY_STOP: ["跟单结算", "Copy settled"], COPY_BUY: ["跟单买入", "Copy buy"],
   COPY_SELL: ["跟单卖出", "Copy sell"], COPY_SKIP: ["跳过跟单", "Copy skipped"],
-  DEPOSIT: ["模拟充值", "Practice deposit"], WITHDRAW: ["模拟提现", "Practice withdrawal"],
+  DEPOSIT: ["补充练习金", "Practice funds added"], WITHDRAW: ["扣减练习金", "Practice funds removed"],
   TRANSFER_IN: ["转入交易账户", "Transfer to trading"], TRANSFER_OUT: ["转入资金账户", "Transfer to funding"],
   CONVERT: ["货币兑换", "Conversion"], RESET: ["重置练习金", "Practice reset"],
   GRANT: ["初始练习金", "Practice credit"], HOLD: ["挂单冻结", "Order placed"],
@@ -76,7 +81,7 @@ const errors: Record<string, readonly [string, string]> = {
   invalid_factor: ["验证码无效或已使用，请重试。", "Invalid or used code. Try again."],
   factor_changed: ["验证器状态已变化，请刷新后重试。", "Authenticator settings changed. Refresh and try again."],
   enrollment_expired: ["绑定已过期，请重新开始。", "Setup expired. Start again."],
-  factor_unavailable: ["验证器密钥不可用，请使用备用码或联系本机管理员。", "Authenticator key unavailable. Use a backup code or contact the local operator."],
+  factor_unavailable: ["验证器密钥不可用，请使用备用码或联系管理员。", "Authenticator key unavailable. Use a backup code or contact support."],
   invalid_strategy: ["请检查策略参数和交易数量。", "Check strategy parameters and size."],
   strategy_version: ["请重新核对版本、策略状态和未结订单。相同参数无需重复保存。",
     "Review versions, strategy state and open orders. Identical settings need only be saved once."],
@@ -139,6 +144,7 @@ const errors: Record<string, readonly [string, string]> = {
   insufficient_position: ["可卖数量不足，请检查冻结中的委托。", "Insufficient available holdings. Check pending orders."],
   invalid_limit: ["请检查限价及小数位数。", "Check the limit price and its precision."],
   invalid_quantity: ["请输入有效数量。", "Enter a valid quantity."],
+  premium_budget: ["权利金超过预算，请核对新报价。", "The premium exceeds your budget. Check the new quote."],
   minimum_order: ["委托价值至少为 1 USDT。", "Order value must be at least 1 USDT."],
   order_changed: ["原单已变化，请重新核对剩余数量和限价。", "The order changed. Check its remaining size and price."],
   order_unchanged: ["请输入不同的限价或剩余数量。", "Change the price or remaining size."],

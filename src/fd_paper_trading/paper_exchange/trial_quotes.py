@@ -10,6 +10,7 @@ from types import MappingProxyType
 import httpx
 
 from .catalogue import PAIRS, TIMEFRAMES
+from .day_window import INTERVAL, STEP, DayWindow
 from .public_data import CRYPTO, MAX_DEVIATION, PublicData, candle, parse_book, positive
 from .rules import number
 
@@ -75,6 +76,8 @@ class TrialPublicData(PublicData):
         self.epochs = {"fx": 0, "xyz": 0}
         self.marks = {}
         self._history = asyncio.Lock()
+        self.windows: dict[str, DayWindow] = {}
+        self._gap_retry: dict[str, int] = {}
 
     @staticmethod
     def source_for(symbol):
@@ -166,6 +169,27 @@ class TrialPublicData(PublicData):
         async with asyncio.TaskGroup() as group:
             for source in _FEEDS:
                 group.create_task(self._listen(source))
+            group.create_task(self._warm_windows())
+
+    async def _warm_windows(self):
+        # Share the chart cache, single-flight tasks and upstream rate limit.
+        # Spread background requests so an interactive chart can interleave.
+        # A provider may publish the final closed candle after the boundary.
+        # Retry a partial window once, without polling a weekend-long gap.
+        while True:
+            for symbol in self.reference_provider.tickers:
+                now = int(time.time())
+                window = self.windows.get(symbol)
+                end = now - now % STEP
+                partial = (window and window.end == end and window.values is None
+                           and self._gap_retry.get(symbol) != end and now - end >= 120)
+                if not window or window.end != end or partial:
+                    self.candles(PAIRS[symbol], INTERVAL, 300)
+                    if partial and (symbol, INTERVAL) in self.loading:
+                        self._gap_retry[symbol] = end
+                    if symbol in XYZ:
+                        await asyncio.sleep(XYZ_INTERVAL + 0.1)
+            await asyncio.sleep(min(30, STEP - time.time() % STEP + 1))
 
     async def _get(self, path, **kwargs):
         # The inherited arbitrary-range archive and secondary hosts are disabled.
@@ -187,15 +211,25 @@ class TrialPublicData(PublicData):
             path = f"{READER}/bars/{symbol}/{timeframe}"
             if symbol in XYZ:
                 async with self._history:
+                    requested = int(time.time())
                     response = await self.client.get(path)
                     if response.status_code == 429:
                         await asyncio.sleep(3)
+                        requested = int(time.time())
                         response = await self.client.get(path)
             else:
                 async with self._requests:
+                    requested = int(time.time())
                     response = await self.client.get(path)
             now = int(time.time())
             updated = _bars(symbol, timeframe, response.raise_for_status().json(), now)
+            if timeframe == INTERVAL and symbol in self.reference_provider.tickers:
+                window = DayWindow.from_bars(updated, requested)
+                previous = self.windows.get(symbol)
+                # A shorter chart retry cannot invalidate an already complete
+                # window for the very same close or promote a cached open bar.
+                if not previous or previous.end != window.end or window.values or not previous.values:
+                    self.windows[symbol] = window
             if updated and (not bars or updated[-1]["time"] >= bars[-1]["time"]):
                 bars = updated
                 closed = [b["time"] for b in bars if b["time"] + TIMEFRAMES[timeframe] <= now]
