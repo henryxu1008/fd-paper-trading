@@ -1,3 +1,5 @@
+import { FillChannels } from "./FillChannels";
+import { fillText } from "./locales/fillChannels";
 import { fundedCopies } from "./CopyPerformance";
 import { useSiteText } from "./TrialProvider";
 import { strategyFeed } from "./historyData";
@@ -47,13 +49,14 @@ export default function Leaders() {
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const mine = params.get("tab") === "mine";
+  const channel = params.get("tab") === "fills";
   const traders = params.get("tab") === "traders";
   const watching = params.get("tab") === "watching";
   const owner = portfolio?.user.id;
   const plans = fundedCopies(portfolio?.copies);
   const [setup, setSetup] = useState<Example>();
   const board = useQuery<Ranking>({
-    queryKey: ["exchange", "leaders"], enabled: !traders && !mine, staleTime: 60_000, refetchInterval: query => query.state.data?.waiting?.length ? 5000 : 60_000,
+    queryKey: ["exchange", "leaders"], enabled: !traders && !mine && !channel, staleTime: 60_000, refetchInterval: query => query.state.data?.waiting?.length ? 5000 : 60_000,
     queryFn: async ({ signal }) => (await api.get<Ranking>("/exchange/leaders", { signal, timeout: 10000 })).data,
   });
   const key = ["exchange", "portfolio", "following", owner];
@@ -66,19 +69,25 @@ export default function Leaders() {
       api.put("/exchange/following/" + id, { enabled }, { timeout: 10000 }),
     onSettled: () => client.invalidateQueries({ queryKey: key }),
   });
-  if ((mine || traders || watching) && !signedIn) return <Navigate replace to="/login"
-    state={{ from: mine ? "/copy-trading?tab=mine" : watching ? "/copy-trading?tab=watching" : "/copy-trading?tab=traders" }} />;
+  if ((mine || traders || watching || channel) && !signedIn) return <Navigate replace to="/login"
+    state={{ from: "/copy-trading?tab=" + params.get("tab") }} />;
   const data = board.data;
   const tracked = follows.data ?? [];
   const running = plans.filter(p => p.status === "RUNNING").length;
   const tabs = <div className="category-tabs">
-    <button aria-pressed={!mine && !traders && !watching} onClick={() => setParams({})}>{t("交易员排行", "Leaderboard")}</button>
+    <button aria-pressed={!mine && !traders && !watching && !channel} onClick={() => setParams({})}>{t("交易员排行", "Leaderboard")}</button>
     <button aria-pressed={traders} onClick={() => setParams({ tab: "traders" })}>{t("社区交易员", "Community traders")}</button>
+    <button aria-pressed={channel} onClick={() => setParams({ tab: "fills" })}>{fillText(t)("title")}</button>
     <button aria-pressed={watching} onClick={() => setParams({ tab: "watching" })}>{t("我的关注", "Watchlist")}
       {owner && follows.data && " (" + tracked.length + ")"}</button>
     <button aria-pressed={mine} onClick={() => setParams({ tab: "mine" })}>{t("我的跟单", "Following")}
       {owner && " (" + plans.length + ")"}</button>
   </div>;
+  if (channel) return <section className="demo-leaders">
+    <h1>{fillText(t)("title")}</h1>
+    {tabs}
+    {owner ? <FillChannels key={owner} owner={owner} plans={plans} /> : <Loading retry={walletFailed ? refresh : undefined} />}
+  </section>;
   if (mine) return <section className="demo-leaders">
     <h1>{t("我的跟单", "Following")}</h1>
     {tabs}

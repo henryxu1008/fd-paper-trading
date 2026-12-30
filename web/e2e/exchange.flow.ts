@@ -114,9 +114,10 @@ test("copy a funded demo position, pause, resume, settle and trace the fills", a
   await expect(page.locator(".copy-row")).toContainText("跟单中");
   await expect(page.locator(".copy-row")).toContainText("1 / ");
   await button("我的跟单 (1)").click();
+  await expect(button("我的跟单 (1)")).toHaveAttribute("aria-pressed", "true");
   await expect(button("我的关注 (0)")).toBeVisible();
-  await page.locator(".copy-performance summary").click();
-  await expect(page.locator(".copy-performance")).toContainText("下次信号检查");
+  await page.locator(".copy-row .copy-performance summary").click();
+  await expect(page.locator(".copy-row .copy-performance")).toContainText("下次信号检查");
   await button("暂停").click();
   await expect(page.locator(".copy-row")).toContainText("已暂停");
   await page.reload();

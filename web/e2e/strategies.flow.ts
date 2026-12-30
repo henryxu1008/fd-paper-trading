@@ -11,6 +11,53 @@ async function checkWidth(page: Page, info: TestInfo, name: string) {
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath(name + ".png") });
 }
 
+test("publish only future paper fills, copy a capped contract and withdraw consent", async ({ page, context }, info) => {
+  const errors: Error[] = [];
+  page.on("pageerror", error => errors.push(error));
+  await register(page);
+  await page.goto("/copy-trading?tab=fills");
+  await page.getByRole("button", { name: "公开我的模拟成交" }).click();
+  const grant = page.getByRole("dialog");
+  await expect(grant.getByRole("button", { name: "确认公开" })).toBeDisabled();
+  await grant.getByLabel("品种").selectOption("BTCUSDT");
+  await grant.getByRole("checkbox").check();
+  await grant.getByLabel("交易产品").selectOption("futures");
+  await expect(grant.getByRole("checkbox")).not.toBeChecked();
+  await grant.getByRole("checkbox").check();
+  await grant.getByRole("button", { name: "确认公开" }).click();
+  await expect(page.locator(".channel-bar").first()).toContainText("我正在公开");
+  const alias = (await page.locator(".channel-bar").first().innerText()).match(/Paper-[a-f0-9]{10}/)![0];
+  const follower = await context.newPage();
+  follower.on("pageerror", error => errors.push(error));
+  await register(follower);
+  await follower.goto("/copy-trading?tab=fills");
+  await follower.locator(".demo-grid article").filter({ hasText: alias }).getByRole("button").click();
+  const modal = follower.getByRole("dialog");
+  await modal.getByLabel(/跟单预算/).fill("500");
+  await modal.getByLabel(/单笔资金上限/).fill("600");
+  const start = modal.getByRole("button", { name: "确认启用逐笔跟单" });
+  await expect(start).toBeDisabled();
+  await modal.getByLabel(/单笔资金上限/).fill("75");
+  await modal.getByLabel("逐仓杠杆").selectOption("2");
+  await start.click();
+  const plan = follower.locator(".copy-row").filter({ hasText: alias });
+  await expect(plan).toContainText("逐仓 2×");
+  await page.goto("/futures/BTCUSDT");
+  const ticket = page.locator("#order");
+  await ticket.getByPlaceholder("0.00").fill("0.002");
+  await ticket.getByRole("button", { name: "模拟开多 BTC" }).click();
+  await expect(plan).toContainText("1 / ", { timeout: 15000 });
+  await plan.locator(".copy-performance summary").click();
+  await expect(plan).toContainText("多仓");
+  await checkWidth(follower, info, "copied-position");
+  await page.goto("/copy-trading?tab=fills");
+  await page.getByRole("button", { name: "停止公开" }).click();
+  await grant.getByRole("button", { name: "确认停止公开" }).click();
+  await expect(plan).toHaveCount(0, { timeout: 15000 });
+  await expect(follower.getByText(/还没有使用练习金/)).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("backtest a private strategy, share its signals and unwind another user's copy", async ({ page, context }, info) => {
   const errors: Error[] = [];
   page.on("pageerror", error => errors.push(error));

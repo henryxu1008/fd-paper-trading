@@ -22,7 +22,7 @@ function progress(wallet: Portfolio): Step | undefined {
   if (start < 0 || entries[0].sequence !== wallet.sequence ||
       entries[start].sequence + start !== wallet.sequence) return;
   const current = entries.slice(0, start);
-  const fills = current.filter(e => ["BUY", "SELL", "OPEN", "PREMIUM", "COPY_BUY", "COPY_SELL"].includes(e.kind));
+  const fills = current.filter(e => ["BUY", "SELL", "OPEN", "PREMIUM", "COPY_BUY", "COPY_SELL", "COPY_OPEN", "COPY_CLOSE"].includes(e.kind));
   if (fills.length) {
     const [fill] = fills;
     // Several partial executions can belong to one manual order.

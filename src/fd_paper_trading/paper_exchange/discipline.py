@@ -42,7 +42,7 @@ def _adds_risk(intent: dict) -> bool:
         return intent["operation"] == "convert" and intent["to_asset"] in assets.CRYPTO
     if action in ("copy_control", "strategy_portfolio"):
         return intent["operation"] == "resume"
-    return action in {"copy_start", "strategy_start", "trader_copy", "bot_start"}
+    return action in {"copy_start", "strategy_start", "trader_copy", "fill_copy", "bot_start"}
 
 
 async def _usage(exchange: AccountContext, now: int) -> tuple[int, Decimal | None]:

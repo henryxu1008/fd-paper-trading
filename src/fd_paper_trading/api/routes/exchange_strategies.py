@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from ...paper_exchange import access, copy_attribution, rankings, strategies, strategy_versions as versions
+from ...paper_exchange import access, copy_attribution, fill_channels, rankings, strategies, strategy_versions as versions
 from ...paper_exchange.leaders import STEP
 from ...paper_exchange.service import Exchange
 from ...paper_exchange.workshop import Workshop
@@ -47,6 +47,21 @@ class Start(Strategy, Funding):
 
 class Subscribe(Funding):
     fixed: _Amount
+
+
+class ShareChannel(Command):
+    owner: UUID
+    symbol: _Symbol
+    product: Literal["spot", "futures"]
+    consent: StrictBool
+
+
+class FollowChannel(Quoted):
+    budget: _Amount
+    fixed: _Amount
+    stop_pct: _Amount
+    slippage_pct: _Amount
+    leverage: StrictInt = Field(ge=1, le=5)
 
 
 class Publish(Command):
@@ -201,6 +216,42 @@ async def evidence(request: Request, publication_id: UUID, owner: Owner, exchang
                    days: Literal["7", "30", "90"] = "30") -> dict:
     with request.app.state.workspace_limits.compute.claim(owner.id):
         return await rankings.evidence(exchange.session, owner.id, publication_id.hex, exchange.clock(), int(days))
+
+
+@router.get("/fill-channels")
+async def channels(owner: Owner, exchange: Venue, symbol: _Symbol | None = None,
+                   before_at: int | None = Query(None, ge=0, le=2**53 - 1), before_id: UUID | None = None):
+    before = (before_at, before_id.hex) if before_at is not None and before_id else None
+    return await fill_channels.listing(exchange.session, owner.id, before, symbol)
+
+
+@router.post("/fill-channels", dependencies=_Writes)
+async def share_channel(payload: ShareChannel, owner: Owner, exchange: Venue):
+    if not payload.consent or payload.owner != owner.id:
+        from ...errors import APIError
+
+        raise APIError("forbidden", "Confirm sharing from your current account", 403)
+    return await fill_channels.share(exchange, payload.request_id, payload.product, payload.symbol)
+
+
+@router.get("/fill-channels/{channel_id}")
+async def channel_signals(channel_id: UUID, owner: Owner, exchange: Venue):
+    return await fill_channels.recent(exchange.session, owner.id, channel_id.hex)
+
+
+@router.delete("/fill-channels/{channel_id}", dependencies=_Writes)
+async def end_channel(channel_id: UUID, owner: Owner, exchange: Venue):
+    await fill_channels.revoke(exchange.session, owner.id, channel_id.hex)
+    await exchange.session.commit()
+    return {"active": False}
+
+
+@router.post("/fill-channels/{channel_id}/copy", dependencies=_Writes)
+async def follow_channel(channel_id: UUID, payload: FollowChannel, owner: Owner, exchange: Venue):
+    fields = payload.model_dump(exclude={"request_id"})
+    return await exchange.execute(payload.request_id, {
+        "action": "fill_copy", "id": channel_id.hex, "mirror": False, **fields,
+    })
 
 
 @router.get("/copies/archive")

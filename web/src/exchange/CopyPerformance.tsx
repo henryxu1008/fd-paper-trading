@@ -1,5 +1,6 @@
 import Decimal from "decimal.js";
 import { amount, signed, utc } from "./format";
+import { fillText } from "./locales/fillChannels";
 import { useT } from "./language";
 import type { CopyPlan } from "./types";
 
@@ -27,7 +28,17 @@ export function CopyPerformance({ plan: p }: { plan: CopyPlan }) {
     {p.status === "RUNNING" && p.next_signal_at && <p>
       {waiting ? t("等待信号数据", "Waiting for signal data") : t("下次信号检查", "Next signal check")} · {utc(p.next_signal_at, true)} UTC
     </p>}
-    {p.status === "PAUSED" && <p>{t("暂停期间不跟随新信号，保护条件仍然生效。", "New signals are paused. Protective exits remain active.")}</p>}
+    {p.channel && <>
+      <p>{fillText(t)("limit")} · {amount(p.channel.slippage_pct)}%</p>
+      {p.channel.positions.map(lot => <dl key={lot.slot}>
+        <div><dt>{lot.side === "LONG" ? t("多仓", "Long") : t("空仓", "Short")} · {lot.leverage}×</dt><dd>{amount(lot.quantity)}</dd></div>
+        <div><dt>{t("开仓价", "Entry price")}</dt><dd>{amount(lot.entry_price)}</dd></div>
+        <div><dt>{t("保证金", "Margin")}</dt><dd>{amount(lot.margin)}</dd></div>
+        <div><dt>{t("资金费", "Funding")}</dt><dd>{signed(lot.funding, 6)}</dd></div>
+        <div><dt>{t("预估强平价", "Est. liquidation")}</dt><dd>{amount(lot.liquidation_price)}</dd></div>
+      </dl>)}
+    </>}
+    {p.status === "PAUSED" && <p>{p.channel ? fillText(t)("exits") : t("暂停期间不跟随新信号，保护条件仍然生效。", "New signals are paused. Protective exits remain active.")}</p>}
     {(p.status === "SELLING" || p.status === "EXITING") && <p>{t("等待有效盘口完成卖出。", "Waiting for executable bids to finish selling.")}</p>}
   </details>;
 }

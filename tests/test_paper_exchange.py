@@ -82,7 +82,7 @@ async def test_local_tables_do_not_leak_to_a_subsequent_general_database():
             "exchange_notification_preferences", "exchange_mobile_quick", "exchange_trial_challenges",
             "exchange_sessions", "exchange_recovery", "exchange_security_events", "exchange_audit",
             "exchange_members", "exchange_contestants", "exchange_authenticators", "exchange_publications",
-            "exchange_copy_plans", "exchange_balances", "exchange_equity",
+            "exchange_copy_plans", "exchange_fill_channels", "exchange_balances", "exchange_equity",
             "exchange_quotes", "exchange_venue", "exchange_candles", "exchange_research_reports",
             "exchange_reconciliations", "exchange_statements",
             "exchange_social_profiles", "exchange_social_items", "exchange_social_saves",

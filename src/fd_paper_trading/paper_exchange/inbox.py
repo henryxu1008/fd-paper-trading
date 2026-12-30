@@ -38,6 +38,8 @@ def on_entry(exchange: AccountContext, entry: Entry, trade: Trade | None) -> Non
     kind = entry.kind
     if kind == "PARTIAL_CLOSE" and facts.get("reason") == "LIQUIDATED":
         kind = "LIQUIDATION_PARTIAL"
+    if kind == "COPY_CLOSE" and facts.get("reason") == "LIQUIDATED":
+        kind = "LIQUIDATION_PARTIAL" if Decimal(facts.get("remaining", "0")) else "LIQUIDATED"
     category = "risk" if kind in ("LIQUIDATED", "LIQUIDATION_PARTIAL") else "option" if kind == "EXPIRED" else "trade"
     fields = {k: facts[k] for k in ("quantity", "price", "leader", "copy_id", "origin", "alias", "template")
               if k in facts}

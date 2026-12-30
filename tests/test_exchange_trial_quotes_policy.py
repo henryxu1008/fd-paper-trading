@@ -94,7 +94,7 @@ async def test_upgrade_retains_paper_execution_and_requires_an_explicit_cutover(
             await migrate.rollback(db, database.exchange_source, "venue_93_public")
         with pytest.raises(RuntimeError, match="cannot roll back"):
             await db.run_sync(migrate._run, "venue_93_public", True)
-        assert await migrate.current(db) == "venue_94_quotes"
+        assert await migrate.current(db) == migrate.HEAD
 
 
 async def test_quote_preflight_counts_all_symbols_and_preserves_outstanding_records(database, monkeypatch):

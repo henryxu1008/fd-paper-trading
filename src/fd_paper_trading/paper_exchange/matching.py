@@ -74,21 +74,21 @@ def template_buy(wallet: Wallet, frame: Frame, target: Decimal, budget: Decimal)
     return result, None
 
 
-def buy_size(wallet: Wallet, frame: Frame, budget: Decimal) -> Decimal:
+def buy_size(wallet: Wallet, frame: Frame, budget: Decimal, rate: Decimal = Decimal(1)) -> Decimal:
     """Largest affordable USDT spot lot including fees, using a non-consuming depth probe."""
     if budget <= 0:
         return ZERO
-    size = (budget / frame.quote.ask).quantize(QUANTITY_STEP, rounding="ROUND_DOWN")
+    size = (budget * rate / frame.quote.ask).quantize(QUANTITY_STEP, rounding="ROUND_DOWN")
     if not size:
         return ZERO
     probe, _ = quote_depth(wallet, frame, True, size)
     total = gross = ZERO
     for price, qty in probe.fills:
-        if spot_amount(gross + price * qty, True)[0] > budget:
+        if spot_amount((gross + price * qty) / rate, True)[0] > budget:
             low, high = 0, int(qty / QUANTITY_STEP)
             while low + 1 < high:
                 mid = (low + high) // 2
-                if spot_amount(gross + price * QUANTITY_STEP * mid, True)[0] <= budget:
+                if spot_amount((gross + price * QUANTITY_STEP * mid) / rate, True)[0] <= budget:
                     low = mid
                 else:
                     high = mid

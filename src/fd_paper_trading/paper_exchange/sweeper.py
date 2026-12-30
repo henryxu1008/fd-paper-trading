@@ -9,7 +9,7 @@ from ..persistence.models import User
 from . import inbox
 from .copying import Copier, CopyQuoteChanged, active
 from .leaders import STEP
-from .models import CopyPlan, PriceAlert, Publication, Trade
+from .models import CopyPlan, FillChannel, PriceAlert, Publication, Trade, Wallet
 from .rules import ACTIVE
 from .service import Exchange
 from .settlement_due import needs_tick
@@ -65,7 +65,7 @@ async def _advance(copier: Copier, follow: bool) -> bool:
     failed = False
     for plan in plans:
         try:
-            if (origin(plan) == "trader") != follow:
+            if (origin(plan) == "trader" or (plan.spec or {}).get("mode") == "fills") != follow:
                 continue
             # The outer wallet lock stays held. SQLAlchemy flushes prior
             # settlement before SAVEPOINT and the plan's writes on release.
@@ -97,13 +97,23 @@ class ExchangeSweeper:
     async def _pending(self):
         factory = self.app.state.db.session_factory
         now = self.app.state.exchange_clock()
-        follower = CopyPlan.spec["origin"].astext == "trader"
+        channel = func.coalesce(CopyPlan.spec["mode"].astext == "fills", False)
+        trader = CopyPlan.spec["origin"].astext == "trader"
+        follower = trader | channel
+        # A flat channel with a current cursor needs no per-owner transaction.
+        # Withdrawal, new receipts and position protection must still wake it.
+        current = select(FillChannel.id).join(Wallet, Wallet.user_id == FillChannel.user_id).where(
+            FillChannel.id == CopyPlan.leader, FillChannel.ended_at.is_(None),
+            CopyPlan.spec["cursor"] == func.to_jsonb(Wallet.sequence),
+        ).exists()
         withdrawn = ~select(Publication.id).where(Publication.id == CopyPlan.leader).exists()
         due = select(CopyPlan.user_id, follower).join(User, User.id == CopyPlan.user_id).where(
             User.is_active, CopyPlan.status != "STOPPED",
-            or_(CopyPlan.status.in_(("EXITING", "SELLING")), CopyPlan.stop_pct.is_not(None),
-                CopyPlan.take_pct.is_not(None), follower & withdrawn,
-                (CopyPlan.status == "RUNNING") & (
+            or_(CopyPlan.status.in_(("EXITING", "SELLING")),
+                channel & ((CopyPlan.quantity > 0) | ~current),
+                ~channel & (CopyPlan.stop_pct.is_not(None) | CopyPlan.take_pct.is_not(None)),
+                trader & withdrawn,
+                ~channel & (CopyPlan.status == "RUNNING") & (
                     (CopyPlan.spec["bot"].astext == "grid") | (CopyPlan.last_bar < now - now % STEP)
                     # Compare numeric JSON directly. A malformed schedule must
                     # not abort discovery for the entire venue with a cast error.

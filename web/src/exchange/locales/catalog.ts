@@ -41,9 +41,10 @@ import { trialJa } from "./trial";
 import { trialHomeJa } from "./trialHome";
 import { feedbackJa } from "./feedback";
 import { privacyJa } from "./privacy";
+import { fillsJa } from "./fillChannels";
 import { practiceJa } from "./practiceJa";
 
-export default { ...practiceJa, ...core, ...quickJa, ...alertsJa, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
+export default { ...practiceJa, ...fillsJa, ...core, ...quickJa, ...alertsJa, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...evidenceJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
   ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa,
   ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa, ...experienceJa, ...firstTradeJa, ...navigationJa, ...terminalJa,

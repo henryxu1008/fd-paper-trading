@@ -201,13 +201,13 @@ def test_same_schema_cannot_substitute_another_binary(gate, drill):
     from exchange_resilience import release_pins
 
     assert tuple(pin[:7] for pin in release_pins()) == (
-        "940205e", "0971f27", "4805ffd", "467b0f3", "2262ff0", "1a8dada", "effd0cd", "8154060", "c16d0d9",
+        "940205e", "e1de390", "4805ffd", "467b0f3", "2262ff0", "1a8dada", "effd0cd", "8154060", "c16d0d9",
         "275778f", "787a090", "40d478b", "3e1e401", "10a474d",
     )
-    assert drill["adjacent"]["previous_schema"] == "venue_93_public"
+    assert drill["adjacent"]["previous_schema"] == "venue_94_quotes"
     assert drill["pre_feedback"]["previous_schema"] == "venue_87_customer"
     assert drill["pre_trial"]["previous_schema"] == drill["pre_qualification"]["previous_schema"] == "venue_84_mobile"
-    assert drill["adjacent"]["current_schema"] == "venue_94_quotes"
+    assert drill["adjacent"]["current_schema"] == "venue_102_channels"
     assert drill["adjacent"]["quick_revisions"] == drill["pre_qualification"]["quick_revisions"] == [1, 2, 3, 3]
     assert drill["pre_mobile"]["previous_schema"] == "venue_833_integrity"
     assert drill["pre_integrity"]["previous_schema"] == "venue_83_appeals"

@@ -54,14 +54,15 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
             <dd>{e.bot_settings.interval_bars * 4}h</dd></>}
           {e.fixed && <><dt>{t("每笔上限", "Per buy")}</dt><dd>{money(e.fixed)}</dd></>}
           {e.origin !== "strategy" && e.origin !== "bot" && <><dt>{t("跟单交易员", "Lead trader")}</dt><dd>{e.alias || e.leader}</dd></>}
-          {e.signal_at && e.bot !== "grid" && <><dt>{t("信号周期截止", "Bar close")}</dt><dd>{utc(e.signal_at, true)} UTC</dd></>}
+          {e.signal_at && e.bot !== "grid" && <><dt>{e.mode === "fills" ? t("来源成交时间", "Source fill time") : t("信号周期截止", "Bar close")}</dt><dd>{utc(e.signal_at, true)} UTC</dd></>}
+          {e.signal_price && <><dt>{t("来源成交价", "Source fill price")}</dt><dd>{price(e.signal_price)}</dd></>}
           {e.budget && <><dt>{t("初始预算", "Budget")}</dt><dd>{money(e.budget)}</dd></>}
           {e.copy_change && <><dt>{t("计划现金变动", "Copy cash change")}</dt><dd>{money(e.copy_change)}</dd></>}
           {e.copy_cash && <><dt>{t("计划现金", "Copy cash")}</dt><dd>{money(e.copy_cash)}</dd></>}
           {e.copy_quantity && <><dt>{t("剩余持仓", "Remaining")}</dt><dd>{amount(e.copy_quantity)} {m?.base}</dd></>}
-          {e.price && <><dt>{t("成交价格", "Fill price")}</dt><dd>{price(e.price)}</dd></>}
+          {e.price && <><dt>{e.kind === "COPY_FUNDING" ? t("标记价格", "Mark price") : t("成交价格", "Fill price")}</dt><dd>{price(e.price)}</dd></>}
           {e.reason && <><dt>{t("原因", "Reason")}</dt>
-            <dd>{copyReason[e.reason] ? t(...copyReason[e.reason]) : e.reason}</dd></>}
+            <dd>{e.mode === "fills" && e.reason === "SIGNAL" ? t("逐笔跟单", "Copy fills") : copyReason[e.reason] ? t(...copyReason[e.reason]) : e.reason}</dd></>}
           {e.plan_pnl != null && <><dt>{t("计划总损益", "Total plan P&L")}</dt>
             <dd className={tone(e.plan_pnl)}>{money(e.plan_pnl)}</dd></>}
         </>}

@@ -86,6 +86,16 @@ def liquidation_preview(bid: Decimal, ask: Decimal) -> dict:
     }
 
 
+def next_funding(ts: int) -> int:
+    return (ts // FUNDING_INTERVAL + 1) * FUNDING_INTERVAL
+
+
+def funding_change(trade: Trade, mark: Decimal, rate: Decimal) -> Decimal:
+    value = mark * trade.quantity / PAIRS[trade.symbol].quote_per_usdt
+    delta = cash(value * (-rate if trade.side == "LONG" else rate))
+    return delta if is_cross(trade) else max(-trade.collateral, delta)
+
+
 def margin_cost(trade: Trade, size: Decimal | None = None) -> tuple[Decimal, Decimal]:
     rate = PAIRS[trade.symbol].quote_per_usdt
     amounts = opening_amounts(contract(trade, size))

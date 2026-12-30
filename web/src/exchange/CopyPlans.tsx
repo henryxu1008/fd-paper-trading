@@ -1,3 +1,4 @@
+import { fillText } from "./locales/fillChannels";
 import { CopyPerformance } from "./CopyPerformance";
 import { useSiteText } from "./TrialProvider";
 import { useState, type FormEvent } from "react";
@@ -152,7 +153,7 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
       {own && (joining || plan.publication_id) && <p>{t("撤下、暂停或结束公开策略会让所有跟单计划退出。恢复策略后需重新发布。",
         "Removing, pausing or ending a published strategy makes all followers exit. Publish again after resuming.")}</p>}
       {operation === "stop" && <>
-        <p>{t("停止跟随新信号。系统将按盘口卖出本计划持仓，全部成交后把剩余资金转回交易账户。报价过期或深度不足时会等待下一次有效报价。",
+        <p>{plan.channel ? fillText(t)("closingText") : t("停止跟随新信号。系统将按盘口卖出本计划持仓，全部成交后把剩余资金转回交易账户。报价过期或深度不足时会等待下一次有效报价。",
           "Stop new signals, sell only this plan’s inventory and return cash after all fills. Stale or insufficient depth delays settlement.")}</p>
         <div className="form-row">{t("当前计划权益", "Plan equity")}<b>{amount(plan.equity)} USDT</b></div>
       </>}
@@ -181,9 +182,10 @@ export function CopyPlans({ plans }: { plans: CopyPlan[] }) {
       const running = p.status === "RUNNING";
       return <article key={p.id} className="panel copy-row">
         <div className="copy-name">
-          <Link to={"/trade/" + p.symbol}>{name} · {p.symbol}</Link>
+          <Link to={(p.channel?.product === "futures" ? "/futures/" : "/trade/") + p.symbol}>{name} · {p.symbol}</Link>
           <span className={running ? "up" : ""}>{running && (own || bot) ? t("运行中", "Running") : states[p.status]}
             {own && p.publication_id && " · " + t("已公开", "Published")}</span>
+          {p.channel && <small>{fillText(t)("title")} · {p.channel.product === "spot" ? t("现货", "Spot") : t("逐仓", "Isolated") + " " + p.channel.leverage + "×"}</small>}
           {p.template && p.params && <small>{strategySummary(p.template, p.params, t)}</small>}
           {bot && <small>{bot.bot === "grid"
             ? amount(bot.lower) + " – " + amount(bot.upper) + " · " + bot.count + " " + t("格", "grids")
@@ -218,8 +220,9 @@ export function CopyPlans({ plans }: { plans: CopyPlan[] }) {
         {!!p.grid?.length && <details className="bot-levels">
           <summary>{t("查看网格", "View grid")}</summary><BotLadder rows={p.grid} />
         </details>}
-        <div className="copy-foot"><small>{p.next_at ? t("下次定投", "Next buy") + " " + utc(p.next_at, true) :
+        <div className="copy-foot"><small>{p.channel ? p.channel.last_signal ? fillText(t)("later") + " " + utc(p.channel.last_signal, true) : t("启动时间", "Started") + " " + utc(p.started_at, true) : p.next_at ? t("下次定投", "Next buy") + " " + utc(p.next_at, true) :
           bot ? t("启动时间", "Started") + " " + utc(p.started_at, true) : t("已处理至", "Processed through") + " " + utc(p.last_bar, true)} UTC
+          {p.channel?.closing && " · " + fillText(t)("closing")}
           {!p.fresh && t(" · 等待新报价", " · Waiting for a quote")}
           {p.reason === "TOO_SMALL" && t(" · 余额或下单量不足", " · Insufficient balance or size")}
           {p.reason === "NO_DEPTH" && t(" · 深度不足", " · Insufficient depth")}

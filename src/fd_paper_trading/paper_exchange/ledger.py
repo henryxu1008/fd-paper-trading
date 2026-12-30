@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException
 
+from . import copy_contracts as contracts
 from .catalogue import PAIRS
 from .ledger_facts import COPY_FILLS, FILLS
 from .matching import average_price, settle_spot
@@ -32,6 +33,7 @@ class Inventory:
     # Used by settle_spot. Basis, not a display average, drives partial sales.
     avg_price: Decimal = ZERO
     realized_pnl: Decimal = ZERO
+    contracts: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -107,7 +109,8 @@ class Books:
                       for s, h in sorted(self.holdings.items()) if h.quantity or locks.get(s)],
             currencies=[dict(asset=s, amount=_decimal(v)) for s, v in sorted(self.currencies.items()) if v],
             plans=[dict(id=k, symbol=v.symbol, quantity=_decimal(v.quantity),
-                        cash=_decimal(v.cash), cost_basis=_decimal(v.cost_basis))
+                        cash=_decimal(v.cash), cost_basis=_decimal(v.cost_basis),
+                        **({"contracts": v.contracts} if v.contracts else {}))
                    for k, v in sorted(self.plans.items())],
         )
 
@@ -119,7 +122,7 @@ class Books:
 
         def inventory(key, by):
             return {r[by]: Inventory(r["symbol"], _amount(r["quantity"]), _amount(r["cost_basis"]),
-                                     _amount(r.get("cash", 0))) for r in snapshot[key]}
+                                     _amount(r.get("cash", 0)), contracts=r.get("contracts", {})) for r in snapshot[key]}
 
         return cls(_amount(snapshot["available"]), _amount(snapshot["funding"]), _amount(snapshot["net_flow"]),
                    {r["asset"]: _amount(r["amount"]) for r in snapshot["currencies"]},
@@ -282,6 +285,45 @@ class Replay:
                 self.check("trade_pnl", realized, trade.realized_pnl, str(trade.id))
         return delta
 
+    def _contract_copy(self, e, data, p, key):
+        slot = data["slot"]
+        self.check("balance", ZERO, e.amount, key)
+        self.check("entry", 1, int(data["product"] == "futures" and data["symbol"] == p.symbol), key)
+        lots = dict(p.contracts)
+        at = data["sample"]
+        if e.kind == "COPY_FUNDING":
+            lots[slot], change = contracts.funded(
+                p.symbol, lots[slot], _amount(data["price"]), _amount(data["funding_rate"]), at,
+            )
+            self.check("funding_allocated", change, _amount(data["funding"]), key)
+        else:
+            price = self._execution_price(e, data, key)
+            if not price:
+                raise ValueError("Missing copy fill")
+            size = _amount(data["quantity"])
+            if e.kind == "COPY_OPEN":
+                self.check("entry", 0, int(slot in lots), key)
+                lots[slot], margin, fee = contracts.opened(p.symbol, data["side"], data["leverage"], size, price, at)
+                change = -margin - fee
+            else:
+                lot = lots[slot]
+                self.check("entry", 1, int((data["side"], data["leverage"]) == (lot["side"], lot["leverage"])), key)
+                self.check("entry_price", _amount(lot["entry_price"]), _amount(data["entry_price"]), key)
+                rest, result = contracts.reduced(p.symbol, lot, size, price)
+                change, fee, margin = result.payout, result.fee, result.margin
+                self._realized(e, result.realized, key)
+                self.check("funding_allocated", result.funding, _amount(data["funding"]), key)
+                if rest:
+                    lots[slot] = rest
+                else:
+                    del lots[slot]
+            self.check("margin", margin, _amount(data["collateral"]), key)
+            self.check("fee", fee, e.fee, key)
+            self.check("copy_cash", change, _amount(data["copy_change"]), key)
+            p.cash += change
+        p.contracts = lots
+        contracts.update(p, lots)
+
     def _copy(self, e, data):
         key = data["copy_id"]
         self.references[key] = e.sequence
@@ -291,7 +333,9 @@ class Replay:
             plans[key] = Inventory(data["symbol"], cash=_amount(data["budget"]))
             self.check("balance", -plans[key].cash, e.amount, key)
         p = plans[key]
-        if e.kind in COPY_FILLS:
+        if e.kind in ("COPY_OPEN", "COPY_CLOSE", "COPY_FUNDING"):
+            self._contract_copy(e, data, p, key)
+        elif e.kind in COPY_FILLS:
             side = e.kind.removeprefix("COPY_")
             change = self._fill(e, data, p, side, key)
             if change is None:
@@ -479,6 +523,8 @@ class Replay:
                 expected, row = expected_rows.get(key), rows.get(key)
                 item = row or expected
                 if collection == "plans":
+                    if expected and row and (expected.contracts or row.contracts):
+                        self.check("entry", 1, int(expected.contracts == row.contracts), key, current=True)
                     keys = {"cash": "copy_cash", "quantity": "copy_quantity", "cost_basis": "copy_basis"}
                 elif collection == "orders":
                     keys = {"quantity": "order_quantity", "collateral": "reserved"}

@@ -43,6 +43,10 @@ export const sideLabel: Record<Side, Words> = {
   CALL: ["看涨", "Call"], PUT: ["看跌", "Put"],
 };
 export const copyReason: Record<string, Words> = {
+  SIGNAL_EXPIRED: ["开仓信号已过期", "Opening signal expired"], SLIPPAGE_LIMIT: ["超出开仓允许价差", "Outside price tolerance"],
+  MARKET_CLOSED: ["市场休市", "Market closed"], POSITION_LIMIT: ["已达持仓上限", "Position limit reached"],
+  WAIT_FILL: ["等待下一笔公开成交", "Waiting for a shared fill"], PAUSED: ["暂停期间跳过开仓", "Opening skipped while paused"],
+  SEQUENCE_GAP: ["等待缺失的成交记录", "Waiting for a missing receipt"], LIQUIDATED: ["触发强平", "Liquidation triggered"],
   SOURCE_ENDED: ["交易员已停止发布", "Trader stopped sharing"],
   MANUAL: ["手动结束", "Manual exit"], MIRROR: ["同步已有持仓", "Mirror existing position"],
   SIGNAL: ["策略成交", "Strategy fill"], TAKE_PROFIT: ["触发止盈", "Take profit"],
@@ -50,6 +54,7 @@ export const copyReason: Record<string, Words> = {
   TOO_SMALL: ["余额或下单量不足", "Insufficient balance or size"],
 };
 export const eventLabel: Record<EventKind, Words> = {
+  COPY_OPEN: ["跟单开仓", "Copy opened"], COPY_CLOSE: ["跟单平仓", "Copy closed"], COPY_FUNDING: ["跟单资金费", "Copy funding"],
   COPY_PUBLISH: ["发布策略", "Strategy published"], COPY_UNPUBLISH: ["撤回策略", "Strategy withdrawn"],
   COPY_START: ["启用自动跟单", "Copy started"], COPY_PAUSE: ["暂停跟单", "Copy paused"],
   COPY_RESUME: ["恢复跟单", "Copy resumed"], COPY_EXIT: ["申请结束跟单", "Copy exit requested"],
