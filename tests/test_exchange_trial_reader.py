@@ -4,12 +4,15 @@ import json
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from fd_paper_trading.api.app import create_app
+from fd_paper_trading.api.routes import exchange_admin
+from fd_paper_trading.paper_exchange import acceptance, incidents, site_capacity
 from fd_paper_trading.paper_exchange import quote_reader as reader
 from fd_paper_trading.paper_exchange import trial_quotes as quotes
 from fd_paper_trading.paper_exchange.catalogue import PAIRS
@@ -53,6 +56,56 @@ def test_explicit_live_mode_never_enables_private_venue_or_replicas(monkeypatch)
     assert {"publish", "retention", "privacy_retention"} <= runtime.cycles.keys()
     assert not {"venue", "references", "comparisons", "private_streams", "credentials"} & runtime.cycles.keys()
     assert runtime.streams is None
+
+
+async def test_trial_uses_ledger_identity_for_release_and_capacity_but_observes_each_feed(monkeypatch, tmp_path):
+    evidence = tmp_path / "evidence.json"
+    for name, value in dict(
+        TRIAL_ENABLED="1", TRIAL_LIVE_QUOTES="1", TRIAL_SMTP_MODE="local", TRIAL_SMTP_HOST="127.0.0.1",
+        TRIAL_SMTP_PORT="1025", TRIAL_FROM="noreply@example.com", EXCHANGE_TARGET="paper",
+        EXCHANGE_RELEASE="a" * 40, EXCHANGE_WORKSPACE_ID=str(uuid4()), EXCHANGE_PEAK_SECONDS="60",
+        VENUE_EVIDENCE_FILE=str(evidence),
+    ).items():
+        monkeypatch.setenv("FD_" + name, value)
+    deployment = dict(acceptance.identity(), source="local_synthetic")
+    proof = dict(deployment, version=acceptance.VERSION, scope="target", checks={})
+    evidence.write_text(json.dumps({"acceptance": proof}), encoding="utf8")
+    app = create_app(paper_only=True, paper_exchange=True,
+                     database_url="postgresql+asyncpg://127.0.0.1:5432/paper_trading_local")
+    state = app.state
+
+    async def overview(_db, state):
+        return {"source": state.exchange_tape.name}
+
+    monkeypatch.setattr(exchange_admin, "overview", overview)
+    try:
+        assert state.db.exchange_source == "local_synthetic"
+        assert state.order_window.deployment == site_capacity.binding(deployment)
+        request = SimpleNamespace(app=app)
+        page = await exchange_admin.monitor(None, None, request)
+        assert page["source"] == "trial_quotes"
+        assert page["acceptance"]["scope"] == "matched" and not page["acceptance"]["complete"]
+        for mismatched in ({"source": "trial_quotes"}, {"source": "public"}, {"release": "b" * 40}):
+            evidence.write_text(json.dumps({"acceptance": proof | mismatched}), encoding="utf8")
+            page = await exchange_admin.monitor(None, None, request)
+            assert page["acceptance"]["scope"] == "mismatch"
+        runtime = state.exchange_runtime
+        runtime.started = state.exchange_clock() - 60
+        monkeypatch.setattr(runtime, "scheduler", SimpleNamespace(running=True))
+        report = runtime.snapshot()
+        code = "feed_binance_spot"
+        assert code in report["alerts"] and incidents._observable(report, code)
+        assert exchange_admin.Incident(code=code, operation="acknowledge", revision=0,
+                                       request_id=uuid4(), password="sample", reason="Feed offline").code == code
+        assert 'paper_alert_active{reason="feed_binance_spot"} 1.0' in state.telemetry.export(report).decode()
+        report["feeds"]["binance_spot"]["expected"] = 0
+        assert not incidents._observable(report, code)
+    finally:
+        await state.order_reads.close()
+        await state.exchange_feed.close()
+        await state.exchange_lab.close()
+        state.telemetry.provider.shutdown()
+        await state.db.engine.dispose()
 
 
 def test_trial_uses_exhaustive_fixed_mappings_and_preserves_upstream_time():

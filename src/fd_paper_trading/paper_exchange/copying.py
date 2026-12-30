@@ -14,7 +14,11 @@ from .leaders import EXAMPLES, STEP, example
 from .matching import arrival, buy_size, fill_facts, settle_spot, template_buy, walk
 from .models import CopyPlan, Wallet
 from .rules import ZERO, cash, number
-from .tape import Frame, after_close, close_wait, source_for
+from .tape import TRIAL_QUOTES, Frame, after_close, close_wait, source_for
+
+
+class CopyQuoteChanged(APIError):
+    """Retry an uncommitted decision without consuming the plan's bar."""
 
 
 class Opening(NamedTuple):
@@ -105,6 +109,18 @@ class Copier:
         return self.record(p, "COPY_STOP", proceeds, plan_pnl=number(proceeds - p.budget))
 
     def fill(self, p: CopyPlan, frame: Frame, buy: bool, target=ZERO, *, limit=None, signal=None):
+        if self.exchange.tape.name == TRIAL_QUOTES:
+            # Signal computation may yield across a publication, disconnect or
+            # timeout. Recheck the same book outside the wallet's frame cache
+            # immediately before the synchronous liquidity and journal writes.
+            now = self.exchange.clock()
+            current = self.exchange.tape.frame(p.symbol, now)
+            if current.at != frame.at or not current.usable(now):
+                if not buy and p.status == "EXITING":
+                    # Keep an explicit stop or protection exit armed.
+                    self.note(p, "waiting", "FEED_STALE", frame=frame)
+                    return None
+                raise CopyQuoteChanged("feed_stale", "The copy decision needs a fresh quote", 409)
         side = "BUY" if buy else "SELL"
         bar_end = p.last_bar if limit is None and p.reason == "SIGNAL" else None
         context = dict(frame=frame, bar_end=bar_end, side=side, signal=number(signal))

@@ -23,6 +23,8 @@
 
 ## 首次切换和核验
 
+运营后台的验收清单和容量测量继续使用模拟账本身份 `local_synthetic`，并核对目标、提交和工作区。行情视图和健康接口使用 `trial_quotes`。如有现场证据，可将只读验收文件挂到 API 的绝对路径并设置 `FD_VENUE_EVIDENCE_FILE`。此配置不授予交易权限。不得把其他发布版本的验收结果用于本次发布。监控和事件处理使用 `feed_binance_spot`、`feed_hyperliquid_xyz`、`feed_gtrade_fx` 区分来源。休市期间缺少可观测品种时，不能据此核验故障恢复。
+
 1. 用 `python scripts/verify-exchange-trial.py` 做离线隔离演练。在目标网络先独立验证行情来源，并备份和验证数据库、身份验证器和证书卷。保存旧发行包及其配置。
 2. 在原有 `compose.exchange.yaml`、`compose.exchange.trial.yaml` 后叠加 `compose.exchange.trial.quotes.yaml`，保留站点专用覆盖层、项目名称及原有环境设置。核对 `docker compose config`，仅 API 增加 `FD_TRIAL_LIVE_QUOTES=1`，worker 和 observer 不读取行情。禁止同时启用 `--public-quotes`、读副本、外部账户或密钥服务。
 3. 使用 `paper_exchange.trial_policy.PREFLIGHT_SQL` 对旧库做只读预检。未结委托、仓位、持币、跟单或价格提醒等有任一项时先停止发布。由账户所有者处理后再重试。不得批量平仓、撤单、删除提醒或重置余额。暂停入口，在经核验的隔离副本上启动新版并保留原卷。

@@ -23,6 +23,9 @@ def _observable(platform, code):
     # warming-up task does not appear in the runtime's list of active alarms.
     if code == "feed":
         return platform["feed_observed"]
+    if code.startswith("feed_"):
+        counts = platform.get("feeds", {}).get(code.removeprefix("feed_"))
+        return bool(platform["feed_observed"] and counts and counts["expected"])
     if code == "lease":
         return platform["active"]
     if code in REASONS:

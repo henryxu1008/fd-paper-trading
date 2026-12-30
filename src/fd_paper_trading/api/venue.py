@@ -71,7 +71,9 @@ def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False, tria
     state.developer_limiter = RateLimiter(rate=5, burst=15)
     state.developer_owner_limiter = RateLimiter(rate=10, burst=30)
     state.telemetry = Telemetry()
-    state.order_window = site_capacity.Window.configured(state.exchange_tape.name, acceptance.identity())
+    # Bind capacity, recovery proofs and release checks to the same deployment.
+    # The trial tape has a distinct display identity, but the ledger is unchanged.
+    state.order_window = site_capacity.Window.configured(state.db.exchange_source, acceptance.identity())
     state.workspace_limits = WorkspaceLimits(pool_size=state.settings.db_pool_size)
     pool = state.workspace_limits.compute
     state.exchange_workshop = Workshop(state.telemetry, pool=pool)

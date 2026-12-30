@@ -122,7 +122,7 @@ async def manage(user_id: UUID, data: Operation, request: Request, db: DB, admin
 async def monitor(db: DB, admin: Monitor, request: Request) -> dict:
     state = request.app.state
     page = await overview(db, state)
-    page["acceptance"] = await acceptance.current(state.exchange_tape.name, access.now())
+    page["acceptance"] = await acceptance.current(state.db.exchange_source, access.now())
     if state.order_window:
         page["order_window"] = state.order_window.status()
     return page

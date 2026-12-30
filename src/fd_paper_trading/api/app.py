@@ -106,7 +106,9 @@ def create_app(
     trial = trial_enabled()
     trial_quotes = trial_quotes_enabled(trial)
     if trial and (not paper_exchange or not paper_only or public_quotes or any(
-        value and key.startswith(("FD_VENUE_", "FD_SANDBOX_", "FD_EXCHANGE_VAULT"))
+        # The release checklist is read-only. It cannot grant venue capabilities.
+        value and key != "FD_VENUE_EVIDENCE_FILE"
+        and key.startswith(("FD_VENUE_", "FD_SANDBOX_", "FD_EXCHANGE_VAULT"))
         for key, value in os.environ.items()
     )):
         raise ValueError("Trials require an isolated synthetic workspace without connected accounts")

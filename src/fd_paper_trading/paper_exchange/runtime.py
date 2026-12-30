@@ -364,7 +364,7 @@ class Runtime:
         if active and self.trial_quotes:
             feeds = state.exchange_tape.feed_health(now)
             if feed_observed:
-                alerts.extend("feed:" + name for name, counts in feeds.items()
+                alerts.extend("feed_" + name for name, counts in feeds.items()
                               if counts["expected"] and not counts["fresh"])
         elif feed_observed:
             from .public_data import CRYPTO

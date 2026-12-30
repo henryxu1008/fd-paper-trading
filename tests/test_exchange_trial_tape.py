@@ -9,15 +9,16 @@ import pytest
 from sqlalchemy import select
 
 from fd_paper_trading.errors import APIError
-from fd_paper_trading.paper_exchange import archive, market, replay_window
+from fd_paper_trading.paper_exchange import archive, copying, market, replay_window
 from fd_paper_trading.paper_exchange.catalogue import PAIRS
 from fd_paper_trading.paper_exchange.data_quality import recording_quality
+from fd_paper_trading.paper_exchange.leaders import STEP
 from fd_paper_trading.paper_exchange.models import Entry, RecordedQuote
 from fd_paper_trading.paper_exchange.public_data import CRYPTO, PublicData, parse_book
 from fd_paper_trading.paper_exchange.tape import session_open
 from fd_paper_trading.paper_exchange.trial_quotes import FX as FX_TICKERS, XYZ, TrialPublicData
 from fd_paper_trading.paper_exchange.trial_tape import TrialTape
-from test_paper_exchange import BASE, MONDAY, NOW, order, submit, venue, wallet
+from test_paper_exchange import BASE, MONDAY, NOW, command, order, submit, venue, wallet
 
 BTC, GOLD, STOCK, FX = "BTCUSDT", "XAUUSD", "AAPLUSD", "EURUSD"
 
@@ -241,3 +242,50 @@ async def test_trial_restart_cannot_transfer_orders_to_a_different_contract(venu
     assert not page["detail"]["book"]["asks"]
     await submit(v, {"request_id": str(uuid4())}, f"/{resting['id']}/cancel")
     assert Decimal((await wallet(v))["available"]) == 10000
+
+
+@pytest.mark.parametrize("side,interrupt", [("BUY", "disconnect"), ("SELL", "expire"), ("BUY", "new_book")])
+async def test_trial_copy_revalidates_after_signal_without_spending_the_bar(venue, monkeypatch, side, interrupt):
+    v = venue
+    reader = Reader()
+    tape = v.app.state.exchange_tape = TrialTape(data=reader)
+    sweep = v.app.state.exchange_sweeper.sweep
+    end = (NOW // STEP + 1) * STEP
+
+    async def publish():
+        reader.publish(BTC, v.clock.now)
+        await tape.publish(v.app, v.clock.now)
+
+    async def example(_tape, _leader, bar):
+        if bar == end and v.clock.now == end:
+            if interrupt == "disconnect":
+                reader.generations["binance_spot"] += 1
+            elif interrupt == "expire":
+                v.clock.advance(6)
+            else:
+                v.clock.advance(1)
+                await publish()
+        return dict(template="sma_cross", delta="1", position="0" if bar == end and side == "SELL" else "1")
+
+    monkeypatch.setattr(copying, "example", example)
+    await publish()
+    await command(v, "/copies", leader="atlas", budget="500", fixed="100", quoted_at=NOW, mirror=side == "SELL")
+    before = await wallet(v)
+    v.clock.now = end
+    await publish()
+    assert await sweep() == (1, 0)
+    waiting = await wallet(v)
+    assert waiting["sequence"] == before["sequence"]
+    plan = waiting["copies"][0]
+    assert plan["diagnostics"][0]["reason"] == "FEED_STALE"
+    for field in ("last_bar", "status", "quantity", "cash", "fees", "fills"):
+        assert plan[field] == before["copies"][0][field]
+    v.clock.advance(1)
+    await publish()
+    assert await sweep() == (1, 0)
+    await sweep()
+    filled = await wallet(v)
+    assert filled["sequence"] == before["sequence"] + 1
+    assert filled["copies"][0]["last_bar"] == end
+    entry = filled["history"]["entries"][0]
+    assert entry["kind"] == "COPY_" + side and entry["time"] == v.clock.now
