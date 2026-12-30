@@ -69,6 +69,8 @@ def test_reports_bind_the_attempt_and_never_promote_to_site(package, tmp_path):
     ("mixed", "mixed.failures", 1), ("capacity", "status", "held"),
     ("capacity", "acceptance.passed", 1), ("capacity", "profile", "mixed"),
     ("kernels", "platform", "other"), ("mixed", "environment.cpu.logical", 2),
+    ("kernels", "workloads.reference_windows_16x96.p95_ms", 0),
+    ("kernels", "workloads.copy_contract_marks_8.p50_ms", -1),
     ("kernels", "samples", True), ("kernels", "workloads.matching_100.p95_ms", 0),
     ("cluster", "cluster.receipt_reads", 0), ("ladder", "batch", "ci-15-2"),
     ("ladder", "stages", []),

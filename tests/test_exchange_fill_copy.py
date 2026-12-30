@@ -73,7 +73,7 @@ async def test_opt_in_scope_revoke_replay_and_wallet_isolation(venue):
     assert "cursor" not in str(plan) and "source_size" not in str(plan)
     public = (await v.client.get(feed, headers=follower)).json()["signals"]
     assert len(public) == 2 and all(set(r) == {"occurred_at", "price", "side", "kind"} for r in public)
-    assert (await v.client.delete(feed, headers=follower)).status_code == 200
+    assert (await v.client.delete(feed, headers=follower)).status_code == 404
     assert (await v.client.get(feed, headers=follower)).status_code == 200
     await submit(v, order(side="SELL", quantity="0.005"))
     await sweep(v)
@@ -81,6 +81,7 @@ async def test_opt_in_scope_revoke_replay_and_wallet_isolation(venue):
     assert reduced["fills"] == 2 and 0 < Decimal(reduced["quantity"]) < Decimal(plan["quantity"])
     await command(v, "/copies/" + plan["id"], auth=follower, operation="pause")
     assert (await v.client.delete(feed, headers=v.auth)).status_code == 200
+    assert (await v.client.delete(feed, headers=v.auth)).status_code == 200  # Same-owner retry.
     assert (await v.client.get(feed, headers=follower)).status_code == 404
     assert not (await share(v, request_id=key))["active"]
     assert (await share(v))["id"] != published["id"]
@@ -125,7 +126,38 @@ async def test_contract_copies_are_isolated_and_partial_closes_reconcile(venue, 
     assert len((await wallet(v))["active"]) == 1
 
 
-async def test_late_signals_do_not_reopen_and_gap_requires_recovery(venue):
+async def test_reset_withdraws_grant_and_stale_request_cannot_restore_consent(venue):
+    v, follower = venue, await user(venue.client)
+    key = str(uuid4())
+    channel = await share(v, request_id=key)
+    await subscribe(v, channel, follower)
+    seq = (await wallet(v))["sequence"]
+    await command(v, "/assets", 409, operation="reset", expected_sequence=seq + 1, confirm="RESET")
+    assert (await v.client.get(BASE + PATH + "/" + channel["id"], headers=follower)).status_code == 200
+    await command(v, "/assets", operation="reset", expected_sequence=seq, confirm="RESET")
+    assert not (await share(v, request_id=key))["active"]
+    await submit(v, order())
+    await sweep(v)
+    assert not (await wallet(v, follower))["copies"]
+    assert (await v.client.get(BASE + PATH + "/" + channel["id"], headers=follower)).status_code == 404
+    assert (await share(v))["id"] != channel["id"]
+
+
+async def test_recent_preview_has_a_bounded_scan_without_changing_follower_delivery(venue, monkeypatch):
+    v, follower = venue, await user(venue.client)
+    channel = await share(v)
+    await subscribe(v, channel, follower)
+    await submit(v, order())
+    await submit(v, order(symbol="ETHUSDT"))
+    monkeypatch.setattr(fill_channels, "RECENT_SCAN", 1)
+    page = (await v.client.get(BASE + PATH + "/" + channel["id"], headers=follower)).json()
+    assert page["signals"] == []
+    await sweep(v)
+    assert (await wallet(v, follower))["copies"][0]["fills"] == 1
+
+
+@pytest.mark.parametrize("empty", [False, True])
+async def test_late_signals_do_not_reopen_and_gap_requires_recovery(venue, empty):
     v, follower = venue, await user(venue.client)
     channel = await share(v)
     plan_id = (await subscribe(v, channel, follower))["id"]
@@ -134,7 +166,7 @@ async def test_late_signals_do_not_reopen_and_gap_requires_recovery(venue):
     original = fill_channels.read_batch
 
     async def gap(*args):
-        return (await original(*args))[1:]
+        return [] if empty else (await original(*args))[1:]
 
     await submit(v, order())
     with pytest.MonkeyPatch.context() as patch:

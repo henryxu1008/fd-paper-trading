@@ -83,6 +83,42 @@ async def test_background_and_chart_share_aggregate_without_altering_ledger_or_e
         assert not any("statistics" in entry[1] for entry in tape.latest.values())
 
 
+async def test_late_close_has_one_shared_retry_and_short_chart_refresh_preserves_complete_stats(monkeypatch):
+    data = trial_quotes.TrialPublicData()
+    complete = DayWindow.from_bars(list(candles()), END)
+    data.windows = dict.fromkeys(data.reference_provider.tickers, complete)
+    data.windows[FX] = DayWindow.from_bars(list(candles())[:-1], END)
+    now = END + 119
+    monkeypatch.setattr(trial_quotes.time, "time", lambda: now)
+    calls = []
+
+    async def get(req):
+        calls.append(req.url.path)
+        return httpx.Response(200, json={"data": []})
+
+    async def stop(delay):
+        if delay > 5:
+            raise asyncio.CancelledError
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(get)) as data.client:
+        for elapsed in (119, 120, 240, 500):
+            now = END + elapsed
+            data.bars.clear()
+            with monkeypatch.context() as patch:
+                patch.setattr(asyncio, "sleep", stop)
+                with pytest.raises(asyncio.CancelledError):
+                    await data._warm_windows()
+            await asyncio.gather(*data.loading.values())
+            assert len(calls) == int(elapsed >= 120)
+        data.windows[FX] = complete
+        await data._seed(FX, INTERVAL, [])
+        assert data.windows[FX] == complete
+        now = END + STEP + 10
+        await data._seed(FX, INTERVAL, [])
+        assert data.windows[FX].values is None
+        assert data.windows[FX].end == END + STEP
+
+
 async def test_cold_start_warms_all_references_without_visitors_and_skips_current_windows(monkeypatch):
     data = trial_quotes.TrialPublicData()
     data.candles = Mock()

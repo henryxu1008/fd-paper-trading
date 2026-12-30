@@ -5,6 +5,7 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from ..errors import APIError
+from . import fill_channels
 from .account_context import AccountContext, AssetWriter
 from .catalogue import PAIRS, QUANTITY_STEP
 from .copying import active
@@ -109,6 +110,9 @@ async def move(exchange: AssetWriter, wallet: Wallet, intent: dict, now: int):
         )
         if exchange.active_count or held or await active(exchange) or await balances(exchange):
             raise APIError("wallet_in_use", "Exit positions, copies, balances and orders before resetting", 409)
+        # Explicit opt-in belongs to this round. Keep the receipt for replay,
+        # but never expose a new round through an old grant.
+        await fill_channels.revoke(exchange.session, wallet.user_id)
         previous = wallet.funding + wallet.available
         grant = Decimal(wallet.initial_usdt)
         wallet.funding = wallet.net_flow = ZERO

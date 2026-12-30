@@ -27,12 +27,12 @@ def summary(p, frame):
 
 async def resume(copier, p):
     db = copier.exchange.session
-    channel = await channels.source(db, p.leader)
+    channel, through = await channels.source(db, p.leader)
     if not channel:
         raise APIError("trader_unavailable", "Channel withdrawn", 409)
     # Drain reductions even across a pause. Never copy an opening accumulated
     # while paused, including a burst which exceeds one worker batch.
-    p.spec = dict(p.spec, skip_through=await channels.watermark(db, channel))
+    p.spec = dict(p.spec, skip_through=through)
     p.status, p.reason = "RUNNING", None
     return copier.record(p, "COPY_RESUME")
 
@@ -252,12 +252,12 @@ class Follower:
                 self.note("waiting", "FEED_STALE")
             return
         db = self.exchange.session
-        channel = await channels.source(db, p.leader)
+        channel, through = await channels.source(db, p.leader)
         if not channel:
             self.stop("SOURCE_ENDED")
             return
         cursor = p.spec["cursor"]
-        batch = await channels.read_batch(db, channel, cursor)
+        batch = await channels.read_batch(db, channel, cursor, through) if through > cursor else []
         # All reads have completed. Revalidate immediately before any
         # synchronous book changes, including risk exits on a paused plan.
         if not self.writer.executable(p.symbol, self.frame):
@@ -268,6 +268,8 @@ class Follower:
             self.retry(pending["slot"], Decimal(pending["size"]))
             if p.spec.get("pending"):
                 return
+        if (not batch and through != cursor) or cursor < channel.after_sequence:
+            return self.note("waiting", "SEQUENCE_GAP")
         for event in batch:
             if event.sequence != cursor + 1:
                 return self.note("waiting", "SEQUENCE_GAP")

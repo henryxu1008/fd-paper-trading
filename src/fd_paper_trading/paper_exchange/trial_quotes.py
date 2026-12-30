@@ -77,6 +77,7 @@ class TrialPublicData(PublicData):
         self.marks = {}
         self._history = asyncio.Lock()
         self.windows: dict[str, DayWindow] = {}
+        self._gap_retry: dict[str, int] = {}
 
     @staticmethod
     def source_for(symbol):
@@ -173,13 +174,19 @@ class TrialPublicData(PublicData):
     async def _warm_windows(self):
         # Share the chart cache, single-flight tasks and upstream rate limit.
         # Spread background requests so an interactive chart can interleave.
-        # Retry missing windows on the next pass without a per-user fetch.
+        # A provider may publish the final closed candle after the boundary.
+        # Retry a partial window once, without polling a weekend-long gap.
         while True:
             for symbol in self.reference_provider.tickers:
                 now = int(time.time())
                 window = self.windows.get(symbol)
-                if not window or window.end < now - now % STEP:
+                end = now - now % STEP
+                partial = (window and window.end == end and window.values is None
+                           and self._gap_retry.get(symbol) != end and now - end >= 120)
+                if not window or window.end != end or partial:
                     self.candles(PAIRS[symbol], INTERVAL, 300)
+                    if partial and (symbol, INTERVAL) in self.loading:
+                        self._gap_retry[symbol] = end
                     if symbol in XYZ:
                         await asyncio.sleep(XYZ_INTERVAL + 0.1)
             await asyncio.sleep(min(30, STEP - time.time() % STEP + 1))
@@ -217,7 +224,12 @@ class TrialPublicData(PublicData):
             now = int(time.time())
             updated = _bars(symbol, timeframe, response.raise_for_status().json(), now)
             if timeframe == INTERVAL and symbol in self.reference_provider.tickers:
-                self.windows[symbol] = DayWindow.from_bars(updated, requested)
+                window = DayWindow.from_bars(updated, requested)
+                previous = self.windows.get(symbol)
+                # A shorter chart retry cannot invalidate an already complete
+                # window for the very same close or promote a cached open bar.
+                if not previous or previous.end != window.end or window.values or not previous.values:
+                    self.windows[symbol] = window
             if updated and (not bars or updated[-1]["time"] >= bars[-1]["time"]):
                 bars = updated
                 closed = [b["time"] for b in bars if b["time"] + TIMEFRAMES[timeframe] <= now]

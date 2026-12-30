@@ -1,4 +1,4 @@
-"""Offline CPU baselines for matching and account risk. No database or feeds."""
+"""Offline CPU baselines for matching, risk, public statistics and simulated copying. No database or feeds."""
 
 import argparse
 import heapq
@@ -11,9 +11,10 @@ from pathlib import Path
 from uuid import UUID
 
 from fd_paper_trading.marketdata.provider import Quote
-from fd_paper_trading.paper_exchange import order_book
+from fd_paper_trading.paper_exchange import copy_contracts, order_book
+from fd_paper_trading.paper_exchange.day_window import COUNT, STEP, DayWindow, reference_stats
 from fd_paper_trading.paper_exchange.matching import walk
-from fd_paper_trading.paper_exchange.models import Trade, Wallet
+from fd_paper_trading.paper_exchange.models import CopyPlan, Trade, Wallet
 from fd_paper_trading.paper_exchange.tape import Frame
 from fd_paper_trading.paper_exchange.valuation import Snapshot
 
@@ -58,6 +59,36 @@ def matching_workloads():
     return {"matching_100": match, "book_projection_100": project}
 
 
+def practice_workloads():
+    # A whole refresh (12 perpetual references and 4 price-only FX pairs),
+    # not one per visitor. The publisher and database are outside this timer.
+    now = 1_800_000_000
+    windows = [
+        [dict(time=now - (COUNT - i) * STEP, open="100", high="103", low="98",
+              close="101", volume=None if symbol >= 12 else 0.5) for i in range(COUNT)]
+        for symbol in range(16)
+    ]
+
+    def statistics_refresh():
+        rows = [reference_stats(DayWindow.from_bars(bars, now), now) for bars in windows]
+        assert all(r["change_pct"] == 1 and r["statistics"]["status"] == "ready" for r in rows)
+        assert sum(r["volume"] is None for r in rows) == 4 and rows[0]["volume"] == 48
+
+    symbol = "BTCUSDT"
+    lots = {str(i): copy_contracts.opened(symbol, "LONG" if i % 2 else "SHORT", 5,
+                                         Decimal(".01"), Decimal(50000), now)[0] for i in range(8)}
+    plan = CopyPlan(symbol=symbol, spec={"contracts": lots}, cash=Decimal(10))
+    copy_contracts.update(plan, lots)
+
+    def contract_marks():
+        mark = Decimal("50050")
+        rows = copy_contracts.summary(plan, mark)
+        assert len(rows) == 8 and all(r["liquidation_price"] for r in rows)
+        assert sum((Decimal(r["equity"]) for r in rows), plan.cash) == copy_contracts.value(plan, mark)
+
+    return {"reference_windows_16x96": statistics_refresh, "copy_contract_marks_8": contract_marks}
+
+
 def measure(workload, samples):
     for _ in range(3):
         workload()
@@ -79,7 +110,7 @@ def main():
         parser.error("Use at least 20 samples and enable Python assertions")
     batch = batch_id()
     revision = checkout_revision() if batch else None
-    workloads = {**matching_workloads(), **risk_workloads()}
+    workloads = {**matching_workloads(), **risk_workloads(), **practice_workloads()}
     report = {
         "batch": batch, "revision": revision, "scope": "offline", "source": VENUE,
         "platform": platform.system(), "python": platform.python_version(), "samples": args.samples,
