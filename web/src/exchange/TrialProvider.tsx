@@ -4,16 +4,20 @@ import { Navigate } from "react-router-dom";
 import { Loading } from "./ui";
 import { readTrialMode } from "./trialMode";
 
-type Mode = { trial: boolean | undefined; retry?: () => void };
-const ModeContext = createContext<Mode>({ trial: false });
+type Mode = { trial: boolean | undefined; publicSignup: boolean; retry?: () => void };
+const ModeContext = createContext<Mode>({ trial: false, publicSignup: false });
 export const useTrial = () => useContext(ModeContext).trial;
+export const usePublicSignup = () => useContext(ModeContext).publicSignup;
 
 export function TrialProvider({ children }: { children: ReactNode }) {
   const mode = useQuery({
     queryKey: ["exchange", "trial-mode"], queryFn: ({ signal }) => readTrialMode(signal),
     retry: false, staleTime: Infinity, networkMode: "always",
   });
-  return <ModeContext.Provider value={{ trial: mode.data, retry: mode.isError ? mode.refetch : undefined }}>
+  return <ModeContext.Provider value={{
+    trial: mode.data?.trial, publicSignup: mode.data?.publicSignup ?? false,
+    retry: mode.isError ? mode.refetch : undefined,
+  }}>
     {children}
   </ModeContext.Provider>;
 }

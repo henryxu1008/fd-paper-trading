@@ -34,10 +34,10 @@ def _milestones():
 async def progress(db: AsyncSession, uid: UUID) -> dict:
     query = select(*_milestones(), Invite.initial_usdt.label("grant"),
                    (Invite.delivery == "email").label("email_verified")).where(
-        Invite.purpose == "invite", Invite.user_id == uid, Invite.consumed_at.is_not(None))
+        Invite.admission(), Invite.user_id == uid)
     row = (await db.execute(query)).mappings().one_or_none()
     if not row:
-        raise APIError("trial_unavailable", "No verified trial account", 404)
+        raise APIError("trial_unavailable", "No registered trial account", 404)
     return dict(row, grant=str(row["grant"]), currency="USDT")
 
 

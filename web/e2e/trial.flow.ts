@@ -8,7 +8,7 @@ const email = "trial@example.com", adminEmail = "staff@example.com";
 const password = "trial-password-example", code = "abc012de".repeat(4);
 const invitations = "/exchange/admin/trial/invitations";
 
-async function mockTrial(page: Page, admin = false, local = false) {
+async function mockTrial(page: Page, admin = false, local = false, publicSignup = false) {
   const posts: string[] = [];
   let ordered = false;
   let batch = "default";
@@ -46,7 +46,9 @@ async function mockTrial(page: Page, admin = false, local = false) {
         return route.fulfill({ status: 204 });
       }
     } else {
-      if (path === "/auth/trial") return route.fulfill({ json: { enabled: true } });
+      if (path === "/auth/trial") return route.fulfill({ json: {
+        enabled: true, ...(publicSignup ? { public_signup: true } : {}),
+      } });
       if (path === "/exchange/markets") return route.fulfill({ json: quotes });
       if (path === "/exchange/trial/progress") return route.fulfill({ json: {
         verified_at: quotes.time - 90, login_at: quotes.time - 80, funded_at: quotes.time - 75,
@@ -81,6 +83,57 @@ async function mockTrial(page: Page, admin = false, local = false) {
 async function fits(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 }
+
+test("public trial registration requires only an email and password", async ({ page }) => {
+  const posts = await mockTrial(page, false, true, true);
+  await page.goto("/");
+  await expect(page.locator(".trial-home")).toBeVisible();
+  await expect(page.locator("body")).not.toContainText("受邀注册");
+  await page.locator('.trial-home a[href="/register"]').first().click();
+  const form = page.locator(".auth-form");
+  await expect(form.getByLabel("试用邀请码")).not.toBeVisible();
+  await form.getByLabel("邮箱", { exact: true }).fill(email);
+  await form.getByLabel("密码", { exact: true }).fill(password);
+  await fits(page);
+  const register = page.waitForRequest(r => r.url().endsWith("/auth/register"));
+  await form.getByRole("button", { name: "注册", exact: true }).click();
+  expect((await register).postDataJSON()).toEqual({ email, password });
+  await expect(page.locator(".trial-home .trial-steps")).toBeVisible();
+  expect(posts).toEqual(["/auth/register", "/auth/login"]);
+});
+
+test("wide browsing keeps prices, navigation and footer in the same column without shrinking the desk", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  await mockTrial(page);
+  for (const path of ["/", "/markets"]) {
+    await page.goto(path);
+    const panel = page.locator(path === "/" ? ".homepage" : ".all-markets");
+    await expect(panel).toBeVisible();
+    for (const width of [1440, 1920, 2560, 3440]) {
+      await page.setViewportSize({ width, height: 1080 });
+      const bounds = (await panel.boundingBox())!;
+      expect(bounds.width).toBeGreaterThanOrEqual(1360);
+      expect(bounds.width).toBeLessThanOrEqual(1440);
+      expect(Math.abs(2 * bounds.x + bounds.width - width)).toBeLessThan(2);
+      for (const selector of [".site-header .brand", ".footer-columns"]) {
+        const left = (await page.locator(selector).first().boundingBox())!.x;
+        expect(Math.abs(left - bounds.x)).toBeLessThan(12);
+      }
+      if (path === "/markets") {
+        const name = (await panel.locator(".asset-name").first().boundingBox())!;
+        expect(Math.abs(name.x - (bounds.x + 0.35 * bounds.width))).toBeLessThan(3);
+      }
+      await fits(page);
+    }
+    await page.locator(".site-header .more > button").click();
+    const menu = (await page.locator(".tool-directory").boundingBox())!;
+    expect(Math.abs(menu.x + menu.width / 2 - 1720)).toBeLessThan(2);
+  }
+  await page.goto("/trade/BTCUSDT");
+  await expect(page.locator(".trade-layout")).toBeVisible();
+  expect((await page.locator(".trade-layout").boundingBox())!.width).toBeGreaterThan(3300);
+  await fits(page);
+});
 
 test("trial home guides an invited customer through a supervised first order and refreshes progress", async ({ page }) => {
   const posts = await mockTrial(page);

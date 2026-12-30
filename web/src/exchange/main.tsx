@@ -5,7 +5,7 @@ import { readTrialMode } from "./trialMode";
 
 // Each workspace loads its own router and styles. The classic workspace remains a separate entry.
 if (/^\/classic(?:\/|$)/.test(window.location.pathname)) {
-  void readTrialMode().then(trial => {
+  void readTrialMode().then(({ trial }) => {
     if (trial) window.location.replace("/");
     else void import("../main");
   }, () => window.location.replace("/"));

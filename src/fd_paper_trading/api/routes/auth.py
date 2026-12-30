@@ -39,7 +39,8 @@ tokens = APIRouter(tags=["auth"])
 @router.get("/auth/trial")
 async def trial_mode(request: Request, response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    return {"enabled": getattr(request.app.state, "trial", None) is not None}
+    settings = getattr(request.app.state, "trial", None)
+    return {"enabled": settings is not None, "public_signup": settings is not None and settings.public_signup}
 
 
 def _admin_emails() -> set[str]:
@@ -61,13 +62,19 @@ async def register(
         from ...paper_exchange import access, trial
 
         access.limit(request, uuid.uuid5(uuid.NAMESPACE_URL, "trial-register:" + email.lower()))
-        email = await trial.check_invite(session, email, payload.trial_code, payload.password, payload.referral_code)
+        email = await trial.check_registration(
+            session, settings, email, payload.trial_code, payload.password, payload.referral_code,
+        )
+        if payload.trial_code is None:
+            # Also bound password hashing across different addresses from one peer.
+            peer = request.client.host if request.client else "unknown"
+            access.limit(request, uuid.uuid5(uuid.NAMESPACE_URL, "trial-signup:" + peer))
     elif payload.trial_code is not None:
         raise APIError("trial_unavailable", "Trial registration is unavailable", 403)
     elif await repo.get_by_email(email) is not None:
         raise APIError("email_exists", "A user with this email already exists", 409)
     hashed = await asyncio.to_thread(hash_exchange_password if exchange else hash_password, payload.password)
-    invitation = await trial.claim(session, settings, email, payload.trial_code) if settings else None
+    admission = await trial.claim(session, settings, email, payload.trial_code) if settings else None
     try:
         user = await repo.create(email, hashed)
     except IntegrityError:
@@ -75,9 +82,11 @@ async def register(
         if await repo.get_by_email(email) is not None:
             raise APIError("email_exists", "A user with this email already exists", 409) from None
         raise
-    if invitation:
-        invitation.user_id = user.id
-        access.record(session, user, request, "trial_manual_join" if invitation.delivery == "manual" else "trial_verified")
+    if admission:
+        admission.user_id = user.id
+        session.add(admission)
+        event = {"public": "trial_public_join", "manual": "trial_manual_join", "email": "trial_verified"}
+        access.record(session, user, request, event[admission.delivery])
     # Promote to admin if the email is in FD_ADMIN_EMAILS (design D7).
     if not exchange and payload.email.lower() in _admin_emails():
         user.is_admin = True

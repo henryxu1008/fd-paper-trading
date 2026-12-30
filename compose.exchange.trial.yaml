@@ -27,6 +27,7 @@ services:
     environment:
       <<: *trial
       FD_TRIAL_LIMIT: "${FD_TRIAL_LIMIT:-30}"
+      FD_TRIAL_PUBLIC_SIGNUP: "${FD_TRIAL_PUBLIC_SIGNUP:-0}"
       FD_TRIAL_SMTP_HOST: 127.0.0.1
       FD_TRIAL_SMTP_PORT: "1025"
       FD_TRIAL_SMTP_MODE: local

@@ -24,9 +24,9 @@ const messages = {
   ready: ["已请求下载，请检查浏览器的下载记录。", "Download requested. Check your browser’s downloads.", "ブラウザーのダウンロード履歴をご確認ください。"],
   close: ["注销试用账户", "Close trial account", "お試しアカウントを削除"],
   impact: [
-    "注销后立即退出所有设备，放弃剩余模拟资产并释放试用名额。账户无法恢复，再次受邀也会从新账户开始。",
-    "Closing signs you out everywhere, forfeits remaining virtual assets and frees your trial seat. A new invitation creates a fresh account. Closure is permanent.",
-    "全端末からログアウトし、残りの仮想資産とお試し枠を失います。アカウントは復元できません。再招待で新規登録できます。",
+    "注销后立即退出所有设备，放弃剩余模拟资产并释放试用名额。账户无法恢复，再次注册会从新账户开始。",
+    "Closing signs you out everywhere, forfeits remaining virtual assets and frees your trial seat. Closure is permanent. Registering again creates a fresh account.",
+    "全端末からログアウトし、残りの仮想資産とお試し枠を失います。アカウントは復元できません。再登録すると新しいアカウントが作成されます。",
   ],
   removal: [
     "注销时立即对邮箱、工单和社区内容脱敏，删除登录凭据及个人偏好。",

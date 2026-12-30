@@ -29,6 +29,7 @@ type SecurityInfo = {
 const labels: Record<string, [string, string]> = {
   trial_verified: trialLabel("verified"),
   trial_manual_join: trialLabel("manualJoin"),
+  trial_public_join: trialLabel("publicJoin"),
   privacy_export: privacyLabel("exported"),
   account_closed: privacyLabel("closed"),
   login: ["登录", "Log in"], logout: ["退出登录", "Log out"],

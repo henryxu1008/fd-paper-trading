@@ -48,7 +48,7 @@ async def scope(db, user, staff, payload, batch):
     # Trial admission limits this projection to 500 pseudonyms. Avoid a
     # cross-schema grant, and never serialize invitation metadata to customers.
     rows = await db.execute(select(TrialChallenge.user_id, TrialChallenge.batch).where(
-        TrialChallenge.purpose == "invite", TrialChallenge.consumed_at.is_not(None),
+        TrialChallenge.admission(),
         TrialChallenge.user_id.is_not(None), TrialChallenge.retired_at.is_(None),
     ))
     return TrialDesk(user.is_admin, {f"{uid.hex}@paper.invalid": name for uid, name in rows})

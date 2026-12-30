@@ -36,12 +36,13 @@ async def test_trial_binding_survives_restarts_and_refuses_unsafe_rollback(datab
     async with db.engine.begin() as conn:
         workspace = await conn.scalar(text("SELECT workspace_id FROM exchange_venue WHERE trial_mode"))
         assert workspace
-        for target in ("venue_89_feedback", "venue_87_customer", "venue_84_mobile", migrate.BASE):
+        for target in ("venue_92_manual", "venue_90_privacy", "venue_89_feedback",
+                       "venue_87_customer", "venue_84_mobile", migrate.BASE):
             with pytest.raises(RuntimeError, match="open registration"):
                 await migrate.rollback_plan(conn, source, target)
             with pytest.raises(RuntimeError, match="open registration"):
                 await migrate.migrate(conn, source, target)
-        with pytest.raises(RuntimeError, match="open registration"):
+        with pytest.raises(RuntimeError, match="Trial databases cannot roll back"):
             await conn.run_sync(migrate._run, "venue_84_mobile", True)
         assert await migrate.current(conn) == migrate.HEAD
     assert "database" not in (await observer.poll(db, source))["alerts"]
@@ -210,5 +211,52 @@ async def test_v90_upgrade_preserves_operator_balance_and_bound_invites(database
             async with conn.begin_nested():
                 await conn.execute(text("UPDATE exchange_wallets SET initial_usdt=0"))
         await conn.execute(text("ALTER TABLE exchange_trial_challenges DROP CONSTRAINT ck_trial_delivery"))
+    with pytest.raises(RuntimeError, match="Missing venue infrastructure"):
+        await init_db(db)
+
+
+async def test_v92_upgrade_preserves_reserved_seat_and_validates_public_receipts(database, monkeypatch):
+    db = database
+    await init_db(db)
+    table = TrialChallenge.__table__
+    async with db.engine.begin() as conn:
+        await migrate.rollback(conn, db.exchange_source, "venue_92_manual")
+        await conn.execute(text("UPDATE exchange_venue SET trial_mode = true WHERE id = 1"))
+        owner = await conn.scalar(text("""
+            INSERT INTO users(id,email,password_hash,is_active,is_admin,created_at)
+            VALUES (gen_random_uuid(),'operator@example.com','!',true,true,now()) RETURNING id
+        """))
+        await conn.execute(table.insert().values(purpose="invite", email=None, delivery="manual", issued_by=owner,
+                                                  digest="e" * 64, initial_usdt=4321, batch="pilot",
+                                                  created_at=1, expires_at=4102444800))
+        with pytest.raises(IntegrityError):
+            async with conn.begin_nested():
+                await conn.execute(table.insert().values(purpose="signup", delivery="public", user_id=owner,
+                                                          email="operator@example.com", digest="b" * 64,
+                                                          created_at=1, consumed_at=1, expires_at=2))
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "1")
+    monkeypatch.setenv("FD_TRIAL_PUBLIC_SIGNUP", "1")
+    await init_db(db)
+    await init_db(db)
+    async with db.engine.begin() as conn:
+        assert await migrate.current(conn) == migrate.HEAD
+        previous = (await conn.execute(text("""
+            SELECT email,issued_by,delivery,batch,initial_usdt,digest,consumed_at
+            FROM exchange_trial_challenges WHERE purpose='invite'
+        """))).one()
+        assert tuple(previous) == (None, owner, "manual", "pilot", 4321, "e" * 64, None)
+        uid = await conn.scalar(text("""
+            INSERT INTO users(id,email,password_hash,is_active,is_admin,created_at)
+            VALUES (gen_random_uuid(),'member@example.com','!',true,false,now()) RETURNING id
+        """))
+        base = dict(purpose="signup", email="member@example.com", delivery="public", batch="public",
+                    created_at=200, expires_at=201, consumed_at=200, user_id=uid, digest="d" * 64)
+        for change in [dict(email=None), dict(user_id=None), dict(issued_by=owner), dict(consumed_at=None),
+                       dict(revoked_at=200), dict(initial_usdt=5678), dict(delivery="email"), dict(purpose="invite")]:
+            with pytest.raises(IntegrityError):
+                async with conn.begin_nested():
+                    await conn.execute(table.insert().values(**(base | change)))
+        await conn.execute(table.insert().values(**base))
+        await conn.execute(text("ALTER TABLE exchange_trial_challenges DROP CONSTRAINT ck_trial_public"))
     with pytest.raises(RuntimeError, match="Missing venue infrastructure"):
         await init_db(db)

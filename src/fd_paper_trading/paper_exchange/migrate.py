@@ -35,8 +35,9 @@ HEALTHY_SCHEMA = """
     AND 2 = (SELECT count(*) FROM pg_attribute WHERE attrelid IN
              (to_regclass('exchange_trial_challenges'), to_regclass('exchange_wallets'))
              AND attname='initial_usdt' AND atttypid='int4'::regtype AND attnotnull AND NOT attisdropped)
-    AND 3 = (SELECT count(*) FROM pg_constraint WHERE convalidated AND
-             ((conrelid=to_regclass('exchange_trial_challenges') AND conname IN ('ck_trial_delivery','ck_trial_initial_usdt'))
+    AND 5 = (SELECT count(*) FROM pg_constraint WHERE convalidated AND
+             ((conrelid=to_regclass('exchange_trial_challenges')
+               AND conname IN ('ck_trial_delivery','ck_trial_initial_usdt','ck_trial_public','ck_exchange_trial_purpose'))
               OR (conrelid=to_regclass('exchange_wallets') AND conname='ck_wallet_initial_usdt')))
     AND 10 = (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('exchange_trial_challenges')
               AND attname IN ('id','email','purpose','digest','created_at','expires_at','consumed_at',

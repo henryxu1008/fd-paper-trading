@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAuth } from "../store/auth";
-import { Registration } from "./Auth";
+import { Auth, Registration } from "./Auth";
 import Recover from "./Recover";
 import { ModeRoute, TrialProvider } from "./TrialProvider";
 import { directory } from "./navigationModel";
@@ -26,6 +26,7 @@ function open(pathname: string, hash = "") {
       <TrialProvider>
         <Routes>
           <Route path="/register" element={<Registration />} />
+          <Route path="/signin" element={<Auth />} />
           <Route path="/recover" element={<ModeRoute><Recover /></ModeRoute>} />
           <Route path="/venues" element={<ModeRoute localOnly><span>Local tools</span></ModeRoute>} />
           <Route path="*" element={<Location />} />
@@ -74,7 +75,88 @@ it("keeps optional community referral codes confined to ordinary local practice"
   expect(screen.queryByLabelText("试用邀请码")).toBeNull();
 });
 
-it("consumes the invitation fragment only for registration and keeps it out of subsequent sign-in", async () => {
+const publicMode = () => api.get.mockResolvedValue({ data: { enabled: true, public_signup: true } });
+
+it("does not open public signup for a truthy string from an older or misconfigured server", async () => {
+  api.get.mockResolvedValue({ data: { enabled: true, public_signup: "true" } });
+  open("/register");
+  expect(await screen.findByLabelText("试用邀请码")).toBeRequired();
+  expect(screen.queryByText("改用普通注册")).toBeNull();
+});
+
+it("registers public trial accounts with just email and password and ignores community referrals", async () => {
+  publicMode();
+  api.post.mockResolvedValueOnce({}).mockResolvedValueOnce({ data: { access_token: "public-user" } });
+  open("/register");
+  expect(await screen.findByRole("heading", { name: "注册账户" })).toBeVisible();
+  expect(screen.getByText(/注册时不验证邮箱/)).toBeVisible();
+  expect(screen.queryByLabelText(/邀请码/)).toBeNull();
+  fill("密码", "too short");
+  click("注册");
+  expect(screen.getByRole("alert")).toHaveTextContent("12");
+  expect(api.post).not.toHaveBeenCalled();
+  fill("密码", password);
+  click("注册");
+  await waitFor(() => expect(useAuth.getState().token).toBe("public-user"));
+  expect(api.post.mock.calls.map(([url, body]) => [url, body])).toStrictEqual([
+    ["/auth/register", { email, password }], ["/auth/login", { email, password }],
+  ]);
+  expect(await screen.findByRole("status")).toHaveTextContent('"pathname":"/"');
+  verifyPrivate();
+});
+
+it("offers public signup at login and defaults unverified users to recovery codes", async () => {
+  publicMode();
+  open("/signin");
+  await waitFor(() => expect(cache.isFetching()).toBe(0));
+  expect(screen.getByRole("link", { name: "去注册" })).toHaveAttribute("href", "/register");
+  fireEvent.click(screen.getByRole("link", { name: "找回密码" }));
+  expect(await screen.findByLabelText("恢复码")).toBeRequired();
+  expect(screen.queryByText("发送重置码")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["trial_capacity", "试用名额已满"],
+  ["trial_invite_conflict", "此邮箱已预留名额"],
+])("shows %s without retrying or attempting sign-in", async (error, message) => {
+  publicMode();
+  api.post.mockRejectedValueOnce({ response: { data: { error: { code: error } } } });
+  open("/register");
+  await screen.findByLabelText("密码");
+  fill("密码", password);
+  click("注册");
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  verifyPrivate();
+});
+
+it("does not downgrade invalid invitations to public signups and only removes codes by explicit choice", async () => {
+  publicMode();
+  open("/register", "#invite=bad");
+  expect(await screen.findByLabelText("试用邀请码")).toBeRequired();
+  expect(screen.getByLabelText("试用邀请码")).toHaveValue("");
+  fill("密码", password);
+  click("注册");
+  expect(api.post).not.toHaveBeenCalled();
+  click("改用普通注册");
+  expect(screen.queryByLabelText("试用邀请码")).toBeNull();
+  click("使用已有邀请码");
+  fill("试用邀请码", code);
+  api.post.mockRejectedValueOnce({ response: { data: { error: { code: "trial_invalid_code" } } } });
+  click("注册");
+  expect(await screen.findByRole("alert")).toHaveTextContent("最新且未过期");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post.mock.calls[0][1]).toEqual({ email, password, trial_code: code });
+  click("改用普通注册");
+  click("注册");
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  expect(api.post.mock.calls[1][1]).toStrictEqual({ email, password });
+  verifyPrivate();
+});
+
+it.each([false, true])("consumes a valid invite link only on registration, public=%s", async publicSignup => {
+  if (publicSignup) publicMode();
   api.post.mockResolvedValueOnce({}).mockResolvedValueOnce({ data: { access_token: "signed-in" } });
   open("/register", "#invite=" + code);
   expect(await screen.findByLabelText("试用邀请码")).toHaveValue(code);

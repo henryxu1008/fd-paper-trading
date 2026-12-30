@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import { Dialog } from "./Dialog";
 import { amount, utc } from "./format";
 import { ManualInvites } from "./ManualInvites";
+import { usePublicSignup } from "./TrialProvider";
 import { errorCode, localError, useT } from "./language";
 import { trialText } from "./locales/trial";
 import { CurrentPassword } from "./PasswordForm";
@@ -127,6 +128,7 @@ function InvitationDialog({ action, admin, close, complete, batch, groups }: {
 
 export function TrialInvitations({ admin, refresh }: { admin: Portfolio["user"]; refresh: () => void }) {
   const t = useT(), w = trialText(t);
+  const publicSignup = usePublicSignup();
   const [action, setAction] = useState<Action | { kind: "manual" }>();
   const [batch, setBatch] = useState("");
   const [notice, setNotice] = useState<"revokedDone" | "inviteDone" | "uncertain">();
@@ -151,7 +153,7 @@ export function TrialInvitations({ admin, refresh }: { admin: Portfolio["user"];
           onClick={() => open({ kind: "manual" })}>{w("generate")}</button>
       </div>
     </div>
-    {data.email_delivery === false && <small>{w("manualOnly")}</small>}
+    {publicSignup ? <small>{w("publicAdmin")}</small> : data.email_delivery === false && <small>{w("manualOnly")}</small>}
     {query.isError && <p className="down" role="alert">{w("uncertain")}</p>}
     <Funnel groups={data.batches ?? []} batch={batch} filter={setBatch} />
     <details>

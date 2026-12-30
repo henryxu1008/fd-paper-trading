@@ -14,7 +14,7 @@ import { FAQ } from "./help";
 import { usePortal } from "./portal";
 import { useNativeNavigation } from "./nativeNavigation";
 import { pages, tradeSymbol } from "./routes";
-import { useTrial } from "./TrialProvider";
+import { usePublicSignup, useTrial } from "./TrialProvider";
 import { trialText } from "./locales/trial";
 
 function Header({ onHelp }: { onHelp: () => void }) {
@@ -26,6 +26,7 @@ function Header({ onHelp }: { onHelp: () => void }) {
   const { pathname, search, hash } = useLocation();
   const symbol = tradeSymbol(pathname);
   const trial = useTrial();
+  const publicSignup = usePublicSignup();
   const nav = useMemo(() => directory(symbol, signedIn, canManage, trial === false), [symbol, signedIn, canManage, trial]);
   const from = ["/login", "/register", "/recover"].includes(pathname) ? "/" : pathname + search + hash;
   return <header className={"site-header" + (signedIn ? " authenticated" : "")}>
@@ -44,7 +45,8 @@ function Header({ onHelp }: { onHelp: () => void }) {
       </> : <>
         <Link className="outline" to="/login" state={{ from }}>{t("登录", "Log in")}</Link>
         <Link className="primary register-link" to="/register" state={{ from }}>
-          {trial ? trialText(t)("signup") : <>{t("注册", "Sign up")}<span>{t("，领取 10,000 模拟 USDT", " · 10,000 practice USDT")}</span></>}
+          {trial && !publicSignup ? trialText(t)("signup") : t("注册", "Sign up")}
+          {trial === false && <span>{t("，领取 10,000 模拟 USDT", " · 10,000 practice USDT")}</span>}
         </Link>
       </>}
     </div>

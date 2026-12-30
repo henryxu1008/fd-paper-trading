@@ -1,4 +1,4 @@
-"""Admission for a single isolated, invitation-only, simulated trading venue."""
+"""Admission for a single capacity-limited simulated trading venue."""
 import asyncio
 import hashlib
 import logging
@@ -206,22 +206,37 @@ def _matches(email, code):
             (Challenge.email == email) | (Challenge.email.is_(None) & (Challenge.delivery == "manual")))
 
 
-async def check_invite(db: AsyncSession, recipient: str, code: str | None, password: str, referral: str | None) -> str:
-    if not code or referral:
+async def check_registration(db: AsyncSession, settings: TrialSettings, recipient: str, code: str | None,
+                             password: str, referral: str | None) -> str:
+    # A supplied code must succeed even when open signup is enabled. Never
+    # silently lose a customer's reserved seat or custom opening balance.
+    if referral or code == "" or (code is None and not settings.public_signup):
         raise APIError("trial_required", "A personal trial invitation is required", 403)
     if len(password) < 12:
         raise APIError("trial_password", "Use a password of at least 12 characters")
     email = address(recipient)
+    if code is None:
+        return email
     match = await db.scalar(select(Challenge.id).where(*_matches(email, code), *_pending(access.now())))
     if not match:
         raise invalid_code()
     return email
 
 
-async def claim(db: AsyncSession, settings: TrialSettings, email: str, code: str) -> Challenge:
-    # Re-check after hashing and waiting. Consumption and user creation share
-    # the same commit, including the default group and verification event.
+async def claim(db: AsyncSession, settings: TrialSettings, email: str, code: str | None) -> Challenge:
+    # Re-check after hashing and waiting. Admission and user creation share
+    # the same commit, including the default group and registration event.
     await _lock_venue(db)
+    if code is None:
+        if not settings.public_signup:
+            raise APIError("trial_required", "A personal trial invitation is required", 403)
+        at = access.now()
+        await _free_addresses(db, [email], at)
+        await _reserve(db, settings, 1, at)
+        # This is a receipt, never a redeemable challenge. Bind its owner
+        # after the user insert, before persisting either in the shared commit.
+        return Challenge(purpose="signup", delivery="public", batch="public", email=email,
+                         digest=secrets.token_hex(32), created_at=at, expires_at=at + 1, consumed_at=at)
     row = await db.scalar(select(Challenge).where(*_matches(email, code)).with_for_update())
     at = access.now()
     if not row or summary(row, at)["status"] != "pending":

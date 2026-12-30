@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TrialHome } from "./TrialHome";
+import { TrialProvider, ModeRoute } from "./TrialProvider";
+import { FAQ } from "./help";
 import { quotes, wallet } from "./fixtures.testdata";
 import { useLanguage } from "./language";
 import { afterLogin } from "./routes";
@@ -23,6 +25,16 @@ let cache: QueryClient;
 const home = () => <QueryClientProvider client={cache}>
   <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><TrialHome /></MemoryRouter>
 </QueryClientProvider>;
+
+function publicTrial() {
+  api.get.mockImplementation(async (url: string) => ({ data: url === "/auth/trial"
+    ? { enabled: true, public_signup: true } : { ...ready, email_verified: false } }));
+  return render(<QueryClientProvider client={cache}>
+    <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <TrialProvider><ModeRoute><TrialHome /><FAQ /></ModeRoute></TrialProvider>
+    </MemoryRouter>
+  </QueryClientProvider>);
+}
 
 beforeEach(() => {
   cache = new QueryClient();
@@ -47,6 +59,28 @@ it("keeps guest access read-only and defaults only trial visitors to the guided 
   expect(afterLogin(undefined, true)).toBe("/");
   expect(afterLogin("//external.invalid", true)).toBe("/");
   expect(afterLogin("/support?feedback=1", true)).toBe("/support?feedback=1");
+});
+
+it.each([
+  ["zh", "注册"], ["zh-TW", "註冊"], ["en", "Sign up"], ["ja", "登録"],
+] as const)("explains public signup and the default practice grant for %s guests", async (language, label) => {
+  useLanguage.getState().set(language);
+  venue.signedIn = false;
+  const { container } = publicTrial();
+  expect(await screen.findByRole("link", { name: label })).toHaveAttribute("href", "/register");
+  expect(container.querySelector(".trial-home")).toHaveTextContent("10,000");
+  expect(container.querySelector(".faq")).toHaveTextContent("10,000");
+  expect(container).not.toHaveTextContent(/邀请|邀請|招待|invit/i);
+  expect(api.get).toHaveBeenCalledTimes(1);
+});
+
+it("shows registration, recovery and the actual account grant for a signed-in public customer", async () => {
+  publicTrial();
+  expect(await screen.findByText("完成注册")).toBeVisible();
+  expect(screen.queryByText("已验证试用邮箱")).toBeNull();
+  expect(screen.getByRole("link", { name: "前往安全中心保存恢复码" })).toHaveAttribute("href", "/security");
+  fireEvent.click(screen.getByText("练习金如何使用？"));
+  expect(screen.getByText(/首次打开钱包自动记入/)).toHaveTextContent("12,500 USDT");
 });
 
 it("guides an unfunded account to its wallet without claiming a credit or prompting an order", async () => {
