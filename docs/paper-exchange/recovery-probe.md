@@ -6,6 +6,8 @@ V8.3.3 将已终止的请求号纳入控制摘要，按完整日结行生成 `da
 
 ## 采集前准备
 
+试用库还须单独核对[注销和留存记录](./trial-privacy.md)。钱包摘要不覆盖身份、工单或注销标记。
+
 - 按[恢复手册](./operations-resilience.md)冻结指令并核实在途请求，保留原库和已验证备份，排空队列，停止 API、候选实例、迁移和 worker。每次采集期间均须保持停写。至少准备有钱包、订单和账本分录的样本。
 - 在**宿主机**的受控环境中提供 `PAPER_DATABASE_URL`，只允许通过回环地址、显式端口连接 `paper_trading_local`。数据库角色需要读取订单和账本等相关表并调用 PostgreSQL 的 `pg_control_system()`。不要把口令或连接串写入命令行和报告。
 - 提供与本机实例一致的 `FD_EXCHANGE_TARGET`、`FD_EXCHANGE_WORKSPACE_ID` 和 `FD_EXCHANGE_RELEASE`。工作区 UUID 延续源库的部署编号。构建号使用每个阶段实际运行代码的完整小写 Git SHA。始终用本次候选版的采集工具。公开行情库的采集命令需加 `--public-quotes`，仅查询本地副本。

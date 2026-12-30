@@ -182,6 +182,10 @@ def _handle(uid: UUID, staff: bool, ticket_id: int | None, payload: dict | None,
     owner = f"{uid.hex}@paper.invalid"
     queues = QUEUES + trial.EXTRA_QUEUES if desk else QUEUES
     tickets = Ticket.objects.filter(queue__slug__in=queues).select_related("queue", "assigned_to")
+    if desk:
+        from .privacy_support import RETIRED
+
+        tickets = tickets.exclude(submitter_email=RETIRED)
     if not staff:
         tickets = tickets.filter(submitter_email=owner)
     if not payload and ticket_id is None:

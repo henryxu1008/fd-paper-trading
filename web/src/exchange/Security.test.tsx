@@ -31,6 +31,7 @@ function Login() {
 }
 
 const invitePath = "/exchange/admin/trial/invitations";
+const policy = { user_id: wallet.user.id, retention_days: 15, factor_required: true, blockers: ["active_orders"] };
 const pending = { id: "invitation-1", batch: "pilot-a", email: "invite@example.com", created_at: 1, expires_at: 3, status: "pending" };
 
 function openPage(route: string, admin = false, trial = false) {
@@ -45,6 +46,7 @@ function openPage(route: string, admin = false, trial = false) {
         pending, { ...pending, id: "invitation-2", status: "used", email: target.email },
       ] } };
       case "/exchange/markets": return { data: quotes };
+      case "/exchange/privacy": return { data: policy };
       case "/exchange/portfolio": return { data: account };
       case "/exchange/community/portal": return { data: {
         role: admin ? "admin" : "member", announcements: [], activities: [],
@@ -98,10 +100,23 @@ it.each(["/security", "/admin"])("redirects guests without fetching private data
   expect(api.get.mock.calls.every(([path]) => path === "/exchange/markets" || path === "/auth/trial")).toBe(true);
 });
 
+it("only offers data controls for trials, with reauthentication before download", async () => {
+  openPage("/security#privacy", false, true);
+  expect(await screen.findByText(/保留 15 天/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "注销试用账户" })).toBeDisabled();
+  expect(screen.getByRole("link", { name: "当前委托" })).toHaveAttribute("href", "/wallet?tab=orders");
+  click("导出我的数据");
+  expect(screen.getByLabelText("动态验证码或备用码")).toBeRequired();
+  expect(screen.getByLabelText("当前密码")).toBeRequired();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 it("displays a recovery code once and keeps all credentials out of browser storage and query caches", async () => {
   api.post.mockResolvedValueOnce({ data: { code } });
   openPage("/security");
   fireEvent.click(await screen.findByRole("button", { name: "生成恢复码" }));
+  expect(screen.queryByText("数据与隐私")).toBeNull();
+  expect(api.get.mock.calls.some(([path]) => path === "/exchange/privacy")).toBe(false);
   fill("当前密码", pwd);
   click("确认生成");
   expect(await screen.findByText(code)).toBeVisible();

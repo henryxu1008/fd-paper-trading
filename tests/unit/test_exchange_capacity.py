@@ -250,28 +250,165 @@ def test_failed_measurement_keeps_diagnostics_but_cannot_pass(capacity, measurem
     assert rejected["status"] == "failed" and rejected["http"] == measurements["http"]
 
 
-@pytest.fixture
-def soak_measurements(capacity, measurements):
-    p = capacity.PROFILES["soak"]
-    measurements.update(active=100, duration_seconds=1800, late_rounds=0)
-    measurements["market"].update(subscriptions=500, min_frames=1700, min_updates=850)
-    measurements["ledger"].update(wallets=1000, command_effects=9000)
+def hundred_concurrent(p, measurements):
+    count, seconds = 100 * p.rounds, p.rounds * p.period_seconds
+    measurements.update(active=100, duration_seconds=seconds, late_rounds=0)
+    measurements["market"].update(subscriptions=500, min_frames=seconds, min_updates=seconds // 2)
+    measurements["ledger"].update(wallets=1000, command_effects=count * 3 // 2)
     http = measurements["http"]
-    http.update(requests=27000, retry_batches=600, confirmed_retries=6000, peak_clients=100, peak_server_order_requests=100)
+    http.update(requests=count * 9 // 2, retry_batches=count // 10, confirmed_retries=count, peak_clients=100,
+                peak_server_order_requests=100)
     http["round_peaks"] = [100] * p.rounds
-    http["server_place"]["count"] = 6000
+    http["server_place"]["count"] = count
     for stage in http["phases"].values():
-        stage["count"] = 6000
+        stage["count"] = count
     http["latency"]["place"].update(p50_ms=300, p95_ms=740, p99_ms=1112)
     for key, bucket in http["latency"].items():
-        bucket["count"] = 3000 if key == "cancel" else 6000
+        bucket["count"] = count // 2 if key == "cancel" else count
     for key, stage in http["followup"].items():
-        stage["count"] = 3000 if key.startswith("cancel.") else 6000
+        stage["count"] = count // 2 if key.startswith("cancel.") else count
     for key, op in measurements["sql"]["per_request"].items():
         n = http["latency"][key]["count"]
         op.update(count=n, total=4 * n)
-    measurements["sql"]["statements"] = 120000
+    measurements["sql"]["statements"] = count * 20
     return measurements
+
+
+@pytest.fixture
+def soak_measurements(capacity, measurements):
+    return hundred_concurrent(capacity.PROFILES["soak"], measurements)
+
+
+@pytest.fixture
+def comparison(capacity, measurements, monkeypatch, tmp_path):
+    import exchange_compare
+
+    batch, revisions = "local-" + uuid4().hex, dict(A="a" * 40, B="b" * 40)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setenv("FD_EXCHANGE_BATCH", batch)
+    sample = hundred_concurrent(capacity.PROFILES["burst"], measurements)
+    sample["http"]["flows"] = {name: dict(count=100, p50_ms=410, p95_ms=530, p99_ms=580)
+                               for name in ("immediate", "rest_cancel")}
+    sample["sql"].update(peak_connections=26, new_connections=0)
+    sample.update(process_cpu_seconds=2.3,
+                  process=dict(gc_ms=20, half_bursts=[dict(cpu_ms=50, wall_ms=80)] * 2, process_peak_rss_kib=123456),
+                  environment=dict(pool_size=30, max_overflow=0, placement_slots=18, system="Linux",
+                                   python="3.12", cpu=dict(logical=4), postgres=capacity.IMAGE, event_loop="uvloop"))
+    path = tmp_path / "raw.json"
+    reports = []
+    for label in "ABBAAB":
+        sample["http"]["latency"]["place"].update(p50_ms=230 if label == "A" else 200, p95_ms=500, p99_ms=1000)
+        capacity.publish("burst", revisions[label], sample, path)
+        reports.append(orjson.loads(path.read_bytes()))
+    return exchange_compare, reports, revisions, batch
+
+
+def test_adjacent_comparison_preserves_individual_goals_even_when_the_median_passes(capacity, comparison):
+    driver, reports, revisions, batch = comparison
+    result = driver.compare(reports, revisions, batch)
+    assert result["status"] == "passed"
+    assert result["read_p95_increases_ms"] == {}
+    assert result["medians"]["rest_cancel.p95_ms"]["B"] == 530
+    assert result["medians"]["immediate.p50_ms"]["B"] == 410
+    assert result["medians"]["peak_connections"]["B"] == 26
+    assert result["medians"]["new_connections"]["B"] == 0
+    assert result["medians"]["process_peak_rss_kib"]["B"] == 123456
+    assert result["medians"]["place.p50_ms"] == dict(A=230, B=200, delta=-30)
+    report = reports[-1]
+    report["http"]["latency"]["place"]["p50_ms"] = 201
+    report["first_order_goal"] = capacity.latency_review(report["http"])
+    report.update(acceptance=capacity.acceptance("burst", report), status="held")
+    result = driver.compare(reports, revisions, batch)
+    assert result["status"] == "held" and result["medians"]["place.p50_ms"]["B"] == 200
+    message = driver.summary(result)
+    assert "6B" in message and "201 / 500 / 1000" in message and "p50_ms" in message
+    assert all(f"{key}.p95_ms" in message for key in report["http"]["latency"])
+
+
+def test_read_latency_warning_is_independent_of_first_placement_goal(comparison, capsys, monkeypatch):
+    driver, reports, revisions, batch = comparison
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", "summary.md")
+    for row in (reports[1], reports[2]):
+        row["http"]["latency"]["lookup"]["p95_ms"] = 520.51
+        row["http"]["latency"]["replay"]["p95_ms"] = 500.01
+    result = driver.compare(reports, revisions, batch)
+    assert result["status"] == "passed"
+    assert result["read_p95_increases_ms"] == {"lookup": 20.51, "replay": .01}
+    warning = "Higher median P95 (B - A): lookup +20.51 ms, replay +0.01 ms"
+    assert warning in driver.summary(result)
+    driver.log_results(result)
+    log = capsys.readouterr().out
+    assert "::warning::" + warning in log
+    assert "Median B place=200/500/1000 replay=100/500.01 lookup=100/520.51" in log
+    assert "peak_connections=26 new_connections=0" in log and "process_peak_rss_kib=123456" in log
+    assert "requests=900 errors=0" in log
+
+
+def test_non_linux_burst_does_not_substitute_zero_for_unknown_peak_memory(comparison):
+    driver, reports, revisions, batch = comparison
+    for row in reports:
+        row["environment"].update(system="Windows", max_overflow=2)
+        row["process"]["process_peak_rss_kib"] = None
+        row["sql"]["peak_connections"] = 32
+    result = driver.compare(reports, revisions, batch)
+    assert result["medians"]["peak_connections"]["A"] == 32
+    assert "process_peak_rss_kib" not in result["medians"]
+
+
+@pytest.mark.parametrize(("field", "bad"), [
+    ("batch", "local-" + "0" * 32), ("revision", "a" * 40), ("status", "held"),
+    ("source", "other"), ("environment.pool_size", 19), ("target.active", 99), ("late_rounds", 1),
+    ("http.round_peaks", [100, 99]), ("http.errors", 1), ("ledger.duplicates", 1), ("ledger.differences", 1),
+    ("sql.statements", 20000), ("http.latency.lookup.count", 199), ("http.latency.place.p50_ms", 210),
+    ("process.half_bursts", []), ("process_cpu_seconds", float("nan")),
+    ("http.flows.rest_cancel.count", 99), ("http.flows.immediate.p95_ms", 600),
+    ("sql.peak_connections", 31), ("sql.peak_connections", 0), ("sql.new_connections", -1),
+    ("process.process_peak_rss_kib", None), ("process.process_peak_rss_kib", 0),
+])
+def test_comparison_rejects_invalid_or_mixed_evidence(comparison, field, bad):
+    driver, reports, revisions, batch = comparison
+    row = reports[1]
+    *parts, key = field.split(".")
+    for part in parts:
+        row = row[part]
+    row[key] = bad
+    with pytest.raises(RuntimeError):
+        driver.compare(reports, revisions, batch)
+
+
+def test_comparison_cli_binds_each_run_and_invalidates_stale_results(comparison, tmp_path, monkeypatch):
+    import sys
+
+    driver, reports, revisions, batch = comparison
+    output = tmp_path / "comparison.json"
+    summary = tmp_path / "summary.md"
+    monkeypatch.setattr(sys, "argv", ["exchange_compare.py", "--report", str(output)])
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(driver, "_previous_revision", lambda: revisions["A"])
+    monkeypatch.setattr(driver, "checkout_revision", lambda: revisions["B"])
+    monkeypatch.setattr(driver, "unpack_previous", lambda directory, rev: None)
+    monkeypatch.setattr(driver, "unpack_candidate", lambda directory, rev: None)
+    monkeypatch.setattr(driver, "batch_id", lambda: batch)
+    seen = []
+
+    def measure(directory, path):
+        assert orjson.loads(path.read_bytes()) == {"status": "incomplete"}
+        seen.append(directory.name)
+        raw = reports[len(seen) - 1]
+        path.write_bytes(orjson.dumps(raw))
+        return raw
+
+    monkeypatch.setattr(driver, "measure", measure)
+    driver.main()
+    assert "".join(seen) == "ABBAAB"
+    assert orjson.loads(output.read_bytes())["status"] == "passed"
+    assert "lookup.p95_ms" in summary.read_text(encoding="utf-8")
+    seen.clear()
+    reports[0]["ledger"]["duplicates"] = 1
+    with pytest.raises(RuntimeError, match="ledger"):
+        driver.main()
+    assert orjson.loads(output.read_bytes())["status"] == "failed"
+    assert "Invalid measurement" in summary.read_text(encoding="utf-8")
 
 
 def test_soak_needs_full_server_overlap_and_sustained_cadence(capacity, soak_measurements):

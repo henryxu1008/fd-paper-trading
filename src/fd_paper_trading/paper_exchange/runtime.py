@@ -69,6 +69,8 @@ class Runtime:
             if os.getenv("FD_EXCHANGE_VAULT") != expected:
                 raise ValueError("Vault scope does not match this local instance")
             self.cycles["credentials"] = Cycle(vault.REFRESH)
+        if getattr(self.state, "trial", None):
+            self.cycles["privacy_retention"] = Cycle(3600)
         if vault.enabled() or os.getenv("FD_SANDBOX_OKX_OWNER"):
             self.cycles["demo_cleanup"] = Cycle(15)
         if self.state.public_quotes:
@@ -240,6 +242,11 @@ class Runtime:
                 connection.terminate()
                 raise
             return 1, 0
+        if name == "privacy_retention":
+            from .trial_privacy import purge
+
+            async with state.db.session_factory.begin() as db:
+                return await purge(db), 0
         if name == "queue_retention":
             return await supervision.maintain(state), 0
         if name == "credentials":

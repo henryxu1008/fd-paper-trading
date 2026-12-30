@@ -5,6 +5,7 @@ import { useExchange } from "./data";
 import { utc } from "./format";
 import { useT } from "./language";
 import { pages } from "./routes";
+import { firstTradePrefix } from "./ownerStorage";
 import type { Market, Portfolio } from "./types";
 import "./first-trade.css";
 
@@ -85,6 +86,6 @@ export function FirstTrade({ market }: { market?: Market }) {
   const step = progress(portfolio);
   if (!step || (step.kind === "ready" && (unavailable || stale || (market && !market.open)))) return null;
   if (market && step.kind !== "ready" && step.symbol !== market.symbol) return null;
-  const preference = "fd-first-trade:" + portfolio.user.id + ":" + (portfolio.reset_at ?? 0);
+  const preference = firstTradePrefix(portfolio.user.id) + (portfolio.reset_at ?? 0);
   return <Guide key={preference} preference={preference} step={step} inTicket={!!market} />;
 }

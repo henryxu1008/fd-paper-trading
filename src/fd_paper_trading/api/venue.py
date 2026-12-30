@@ -34,9 +34,12 @@ def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False) -> N
     state = app.state
     if trial:
         from ..paper_exchange.trial_mail import TrialSettings
-        from .routes import exchange_trial
+        from .routes import exchange_privacy, exchange_trial
 
         state.trial = TrialSettings.read()
+        state.db.engine.sync_engine.hide_parameters = True
+        state.db.session_factory.configure(info={"trial": True})
+        app.include_router(exchange_privacy.router, prefix="/api/v1")
         state.trial_mail_limiter = RateLimiter(rate=1 / 60, burst=1)
         app.include_router(exchange_trial.router, prefix="/api/v1")
     state.db.local_schemas += (ExchangeBase.metadata,)

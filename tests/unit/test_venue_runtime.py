@@ -146,10 +146,17 @@ def test_unsafe_factor_files_rejected(config, tmp_path, case, capsys):
     assert key.decode() not in capsys.readouterr().err
 
 
-def test_main_keeps_loopback_and_rotates_only_session_secret(config, tmp_path, monkeypatch):
+@pytest.mark.parametrize("trial", [False, True])
+def test_main_keeps_loopback_and_rotates_only_session_secret(config, tmp_path, monkeypatch, trial):
+    from fd_paper_trading.paper_exchange import trial_logging
+
+    install = Mock()
+    monkeypatch.setattr(trial_logging, "install", install)
     runtime = read_runtime(["--exchange"], environ={**config, "PAPER_TOTP_KEY": Fernet.generate_key().decode()},
                            root=tmp_path)
     state = SimpleNamespace(db=SimpleNamespace(engine=SimpleNamespace(dispose=AsyncMock())))
+    if trial:
+        state.trial = object()
     app = SimpleNamespace(state=state)
     server = Mock(return_value=SimpleNamespace(serve=AsyncMock()))
     uv_config = Mock()
@@ -171,7 +178,8 @@ def test_main_keeps_loopback_and_rotates_only_session_secret(config, tmp_path, m
     factory.assert_called_with(database_url=DSN, web_dist_dir=runtime.web_dist, paper_only=True,
                                paper_exchange=True, public_quotes=False)
     uv_config.assert_called_with(app, host="127.0.0.1", port=38581, ws_per_message_deflate=False,
-                                 timeout_keep_alive=45)
+                                 timeout_keep_alive=45, **({"access_log": False} if trial else {}))
+    assert install.call_count == (2 if trial else 0)
     assert state.db.engine.dispose.await_count == 2
 
 

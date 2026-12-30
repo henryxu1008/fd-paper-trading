@@ -847,15 +847,7 @@ def run_ladder(revision, path):
     return _publish(payload, gate, path)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", choices=[*PROFILES, "ladder"], default="smoke")
-    parser.add_argument("--report", type=Path)
-    args = parser.parse_args()
-    profile = PROFILES.get(args.profile)
-    if args.report:
-        # Invalidate any previous result even if startup fails or the run is interrupted.
-        args.report.write_text(json.dumps(dict(profile=args.profile, status="incomplete")) + "\n", encoding="utf-8")
+def configure(profile):
     os.environ.update(FD_EXCHANGE_PLAN_DIGEST="", FD_EXCHANGE_PEAK_SECONDS="", FD_EXCHANGE_TARGET="", FD_EXCHANGE_RELEASE="",
                       FD_EXCHANGE_WORKSPACE_ID="", FD_VENUE_EVIDENCE_FILE="", FD_VENUE_EXECUTION="0", FD_EXCHANGE_VAULT="", FD_VENUE_ACCOUNTS_FILE="",
                       FD_SANDBOX_BINANCE_ENABLED="0", FD_SANDBOX_OKX_ENABLED="0",
@@ -865,6 +857,18 @@ def main():
 
     get_settings.cache_clear()
     pin_local_docker()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=[*PROFILES, "ladder"], default="smoke")
+    parser.add_argument("--report", type=Path)
+    args = parser.parse_args()
+    profile = PROFILES.get(args.profile)
+    if args.report:
+        # Invalidate any previous result even if startup fails or the run is interrupted.
+        args.report.write_text(json.dumps(dict(profile=args.profile, status="incomplete")) + "\n", encoding="utf-8")
+    configure(profile)
     formal = args.profile in ("soak", "endurance", "sustained") or os.environ.get("GITHUB_ACTIONS") or batch_id()
     revision = checkout_revision() if formal else None
     if args.profile == "ladder":

@@ -34,6 +34,7 @@ from .tape import SYNTHETIC, Frame, Tape, session_open
 MAX_ACTIVE = 100
 _LOCK = (select(Wallet).where(Wallet.user_id == bindparam("owner")).with_for_update()
          .execution_options(populate_existing=True))
+_ACTIVE_OWNER = select(User.is_active).where(User.id == bindparam("owner"))
 
 
 class ReplayPhase(IntEnum):
@@ -156,6 +157,12 @@ class Exchange:
                 wallet = await self.session.scalar(_LOCK, {"owner": self.user_id})
         if wallet is None:
             raise RuntimeError("Failed to initialize exchange wallet")
+        # Trial closure locks the user, then the wallet. A command authorized
+        # before that transaction committed must check again in a new snapshot
+        # after obtaining the wallet (or the FK lock on first enrollment).
+        # Never request a user lock in the reverse order.
+        if self.session.info.get("trial") and not await self.session.scalar(_ACTIVE_OWNER, {"owner": self.user_id}):
+            raise APIError("invalid_credentials", "Account unavailable", 401)
         now = self.clock()
         now -= now % self.tape.tick
         self.frames.clear()

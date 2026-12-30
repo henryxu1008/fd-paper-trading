@@ -10,6 +10,7 @@ import { localError, useT } from "./language";
 import { afterLogin } from "./routes";
 import { useTrial } from "./TrialProvider";
 import { trialText } from "./locales/trial";
+import { privacyText } from "./locales/privacy";
 import { TrialCode } from "./TrialCode";
 
 export function Auth({ register = false }: { register?: boolean }) {
@@ -77,6 +78,8 @@ export function Auth({ register = false }: { register?: boolean }) {
     <form className="panel auth-form" onSubmit={submit}>
       <h1>{register ? trial ? w("signup") : t("注册账户", "Create account") : t("登录", "Log in")}</h1>
       {trial && <p><strong>{w("mode")}</strong> · {w("scope")}</p>}
+      {trial && !register && credentials.closed && /^\/security\/?(?:\?|$)/.test(location.state?.from) &&
+        <p role="status" className="up">{privacyText(t)("done")}</p>}
       <p>{register ? trial ? w("activation") : t("注册即获 10,000 模拟 USDT，无现金价值。", "Receive 10,000 practice USDT with no cash value.")
         : location.state?.registered === true ?
           t("账户已创建，自动登录未完成。请重新输入密码登录。",

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { Action, Result } from "./types";
+import { legacyPendingKey as legacy, pendingKey as key } from "./ownerStorage";
 
 export function validResult(value: Result | null | undefined): value is Result {
   return !!value && (value.sequence === undefined || (Number.isSafeInteger(value.sequence) && value.sequence > 0)) &&
@@ -10,8 +11,6 @@ export function validResult(value: Result | null | undefined): value is Result {
 // A receipt selector must survive a reload but must never be sufficient to
 // re-issue an operation. Keep the body, quote and credentials out of storage.
 export type Receipt = { owner: string; request_id: string; kind: Action["action"] };
-const key = (owner: string) => "fd-exchange-pending-v2:" + owner;
-const legacy = (owner: string) => "fd-exchange-pending-v1" + owner;
 const changed = "fd-exchange-command";
 const notify = () => window.dispatchEvent(new Event(changed));
 export const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;

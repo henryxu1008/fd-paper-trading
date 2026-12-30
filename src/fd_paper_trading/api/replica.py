@@ -112,6 +112,14 @@ def _serve(listener, url, instance, lease, clock):
                             ws_per_message_deflate=False, timeout_graceful_shutdown=3,
                             timeout_keep_alive=HTTP_IDLE_SECONDS)
 
+    from ..paper_exchange.deployment import trial_enabled
+
+    if trial_enabled():
+        from ..paper_exchange.trial_logging import install
+
+        app.state.db.engine.sync_engine.hide_parameters = True
+        install()
+
     async def run():
         server = uvicorn.Server(config)
         parent = multiprocessing.parent_process()

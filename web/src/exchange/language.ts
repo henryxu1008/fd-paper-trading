@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 import type { Category, EventKind, Product, Side } from "./types";
 import { disciplineErrors } from "./locales/discipline";
 import { trialErrors } from "./locales/trial";
+import { privacyLabel } from "./locales/privacy";
 import japanese from "./locales/catalog";
 import { traditional } from "./locales/traditional";
 
@@ -69,6 +70,8 @@ export const eventLabel: Record<EventKind, Words> = {
 const errors: Record<string, readonly [string, string]> = {
   ...disciplineErrors,
   ...trialErrors,
+  privacy_email_mismatch: privacyLabel("privacy_email_mismatch"),
+  privacy_blocked: privacyLabel("privacy_blocked"),
   factor_required: ["请输入动态验证码或备用码。", "Enter an authenticator or backup code."],
   invalid_factor: ["验证码无效或已使用，请重试。", "Invalid or used code. Try again."],
   factor_changed: ["验证器状态已变化，请刷新后重试。", "Authenticator settings changed. Refresh and try again."],

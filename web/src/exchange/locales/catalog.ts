@@ -40,9 +40,10 @@ import { alertsJa } from "./alerts";
 import { trialJa } from "./trial";
 import { trialHomeJa } from "./trialHome";
 import { feedbackJa } from "./feedback";
+import { privacyJa } from "./privacy";
 
 export default { ...core, ...quickJa, ...alertsJa, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...evidenceJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
   ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa,
   ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa, ...experienceJa, ...firstTradeJa, ...navigationJa, ...terminalJa,
-  ...strategyPlatformJa, ...resourcesJa, ...insightsJa, ...serviceDeskJa, ...trialJa, ...trialHomeJa, ...feedbackJa };
+  ...strategyPlatformJa, ...resourcesJa, ...insightsJa, ...serviceDeskJa, ...trialJa, ...trialHomeJa, ...feedbackJa, ...privacyJa };

@@ -1,5 +1,6 @@
 import { usePortal } from "./portal";
 import { useTrial } from "./TrialProvider";
+import { privacyText } from "./locales/privacy";
 import { trialText } from "./locales/trial";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -311,6 +312,7 @@ export function ProfilePage() {
       <Link className="outline" to="/journal">{t("交易日志", "Trading journal")}</Link>
       <Link className="outline" to="/discipline">{t("交易纪律", "Trading discipline")}</Link>
       <Link className="outline" to="/security">{t("安全中心", "Security")}</Link>
+      {trial && <Link className="outline" to="/security#privacy">{privacyText(t)("title")}</Link>}
       <Link className="outline" to="/mobile">{t("移动设置", "Mobile settings")}</Link>
       {trial === false && <>
         <Link className="outline" to="/developer">{t("开放平台", "Developer platform")}</Link>

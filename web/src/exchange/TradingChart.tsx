@@ -8,6 +8,7 @@ import { intervals, type Detail, type Interval, type Market, type Product } from
 import { calculate, oscillators, overlays, studies, type Study, type StudyLine } from "./indicators";
 import Replay from "./Replay";
 import { DrawingPane } from "./DrawingPane";
+import { drawingPrefix } from "./ownerStorage";
 import { orderLines } from "./chartOrders";
 import type { PickChart } from "./ticketDraft";
 
@@ -54,7 +55,7 @@ export default function TradingChart({ detail, market, option = false, group: sh
     <Pane mode={area ? "area" : "candles"} lines={lines} {...common} />
   </div>;
   const owner = signedIn ? portfolio?.user.id : "guest";
-  const scope = ["fd-paper-lines-v1", owner, product, detail.symbol, detail.timeframe].join(":");
+  const scope = drawingPrefix(owner ?? "") + [product, detail.symbol, detail.timeframe].join(":");
   const active = paper && product === "futures" && signedIn && !walletFailed ? portfolio?.active.filter(p =>
     p.product === product && p.symbol === market.symbol && p.status === "ACTIVE" && !p.plan?.exit) ?? [] : [];
   return <div className={"charts" + (expanded ? " expanded" : "")}>

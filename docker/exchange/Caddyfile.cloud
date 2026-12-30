@@ -1,5 +1,9 @@
 {
 	admin off
+	# Proxy errors may include the entire request, including query parameters.
+	log {
+		exclude http.log.access http.log.error
+	}
 	servers {
 		protocols h1 h2
 	}

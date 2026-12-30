@@ -1,7 +1,7 @@
 """Single-use challenges. Only the digest of a delivered secret is kept."""
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String, UniqueConstraint, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..persistence.base import ExchangeBase
@@ -28,6 +28,15 @@ class TrialChallenge(ExchangeBase):
     created_at: Mapped[int] = mapped_column(BigInteger)
     expires_at: Mapped[int] = mapped_column(BigInteger)
     consumed_at: Mapped[int | None] = mapped_column(BigInteger)
+    retired_at: Mapped[int | None] = mapped_column(BigInteger)
     revoked_at: Mapped[int | None] = mapped_column(BigInteger)
     user_id: Mapped[UUID | None] = mapped_column(ForeignKey(User.id))
     issued_by: Mapped[UUID | None] = mapped_column(ForeignKey(User.id))
+
+
+def retired(uid):
+    """Only a consumed invitation can permanently retire a registered account."""
+    return select(TrialChallenge.id).where(
+        TrialChallenge.user_id == uid, TrialChallenge.purpose == "invite",
+        TrialChallenge.consumed_at.is_not(None), TrialChallenge.retired_at.is_not(None),
+    ).exists()

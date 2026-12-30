@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { mobileText } from "./locales/mobile";
 import type { Translate } from "./language";
+import { devicePrefix } from "./ownerStorage";
 
 declare global {
   interface Window {
@@ -12,7 +13,7 @@ declare global {
 // Preferences and an opaque cursor only. Device permissions never grant access to trading.
 type Preference = "swipe" | "notifications";
 const changed = "fd-device-change";
-const key = (owner: string, kind: Preference) => "fd-practice:" + owner + ":" + kind;
+const key = (owner: string, kind: Preference) => devicePrefix(owner) + kind;
 function enabled(owner: string, kind: Preference) {
   try { return localStorage.getItem(key(owner, kind)) === "1"; } catch { return false; }
 }
@@ -82,7 +83,7 @@ export async function notifyDevice(owner: string, t: Translate, delivery?: Deliv
     if (!native && !legacy && !permitted()) return "muted";
     // Do not serialize permission prompts or service worker lookup behind an arrival.
     const registration = native || legacy ? undefined : await navigator.serviceWorker?.getRegistration();
-    const cursor = "fd-practice:" + owner + ":notified";
+    const cursor = devicePrefix(owner) + "notified";
     const id = delivery?.id;
     const send = async (): Promise<DeliveryState> => {
       if (delivery && !delivery.valid()) return "muted";
