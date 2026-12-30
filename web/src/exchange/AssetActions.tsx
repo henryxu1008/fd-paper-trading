@@ -1,3 +1,4 @@
+import { useSiteText } from "./TrialProvider";
 import { useState, type FormEvent } from "react";
 import { IconArrowsExchange, IconArrowDownLeft, IconArrowUpRight, IconRefresh, IconTransfer } from "@tabler/icons-react";
 import Decimal from "decimal.js";
@@ -12,6 +13,7 @@ const Money = Decimal.clone({ precision: 36 });
 export const validAssetAmount = (input: string) => /^(?:0|[1-9]\d{0,14})(?:\.\d{1,8})?$/.test(input) && new Money(input).gt(0);
 
 function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; close: () => void }) {
+  const site = useSiteText();
   const t = useT();
   const { snapshot, busy, unavailable, stale, run, actionError } = useExchange();
   const [out, setOut] = useState(false);
@@ -71,7 +73,7 @@ function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; 
   const trading = t("交易账户", "Trading");
   const funds = t("资金账户", "Funding");
   return <form className="money-form" onSubmit={submit}>
-    <p>{t("仅限本机模拟练习，不收付真实资金。", "Local simulation only. No real payments.")}</p>
+    <p>{site?.("scope") ?? t("仅限本机模拟练习，不收付真实资金。", "Local simulation only. No real payments.")}</p>
     {sheet === "transfer" && <button className="transfer-route" type="button" aria-label={t("切换划转方向", "Reverse transfer")}
       onClick={() => { setOut(!out); setInput(""); }}>
       {out ? trading : funds}<IconArrowsExchange size={22} />{out ? funds : trading}

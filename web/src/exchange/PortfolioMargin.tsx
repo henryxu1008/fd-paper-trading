@@ -89,7 +89,7 @@ export function PortfolioMargin({ data }: { data: RiskSnapshot }) {
           <dd>{amount(cross.portfolio_margin)} → {amount(after.portfolio_margin)}</dd></div>
         <div><dt>{t("可动用资金", "Spendable")}</dt><dd>{amount(cross.spendable)} → {amount(after.spendable)}</dd></div>
       </dl>
-      <p>{t("本机模拟按各品种独立逆向波动计算缓冲。全仓保留已缴保证金与维持保证金加缓冲两者中的较大值。仅限制动用交易现金，强平线不变。",
+      <p>{t("模拟盘按各品种独立逆向波动计算缓冲。全仓保留已缴保证金与维持保证金加缓冲两者中的较大值。仅限制动用交易现金，强平线不变。",
         "This simulation shocks each symbol independently. Cross margin protects the greater of posted margin and maintenance plus the buffer. It limits cash use without moving liquidation thresholds.")}</p>
       {cross.stale && <p role="status" className="gold">{t("全仓行情异常，暂停动用交易现金。", "Cross prices are unreliable. Trading cash is frozen.")}</p>}
       {(Number(cross.stress_deficit) > 0 || Number(after.stress_deficit) > 0) &&

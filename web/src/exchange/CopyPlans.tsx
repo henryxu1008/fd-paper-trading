@@ -1,3 +1,4 @@
+import { useSiteText } from "./TrialProvider";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import Decimal from "decimal.js";
@@ -101,6 +102,7 @@ export function CopySetup(props: Setup) {
 type Operation = "publish" | "unpublish" | "pause" | "stop";
 
 function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Operation; close: () => void }) {
+  const site = useSiteText();
   const t = useT();
   const { busy, checking, unavailable, run, actionError } = useExchange();
   const [alias, setAlias] = useState("");
@@ -132,7 +134,7 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
     <form className="money-form" onSubmit={submit}>
       {own && plan.template && plan.params && <strong>{strategySummary(plan.template, plan.params, t)} · {plan.symbol}</strong>}
       {joining && <>
-        <p>{t("本机其他用户可以跟单，并查看别名、交易对、指标参数、运行时间、是否持仓和跟单人数。",
+        <p>{site?.("publish") ?? t("本机其他用户可以跟单，并查看别名、交易对、指标参数、运行时间、是否持仓和跟单人数。",
           "Local users can copy this strategy and see your alias, market, indicators, start time, position status and follower count.")}</p>
         <label className="input-row"><span>{t("公开别名", "Public alias")}</span>
           <input autoComplete="off" value={alias} maxLength={20} onChange={e => setAlias(e.target.value.trim())} />

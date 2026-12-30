@@ -38,6 +38,9 @@
 @media (max-width: 820px) {
   .mobile-trade-tabs {
     display: flex;
+    position: sticky;
+    top: var(--safe-top, 0px);
+    z-index: 4;
     border: 1px solid var(--line);
     border-radius: 10px;
     overflow: hidden;
@@ -45,11 +48,15 @@
   }
   .mobile-trade-tabs button {
     flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    padding-inline: 1px;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
     gap: 4px;
     font-size: 14px;
     font-weight: 600;
     color: var(--sub);
-    min-height: 42px;
     border-right: 1px solid var(--line);
   }
   .mobile-trade-tabs button:last-child { border-right: 0; }
@@ -67,11 +74,16 @@
   .trade-right .order-ticket + .tape { margin-top: 0; }
   .workspace:not([data-tab="markets"]) .market-rail,
   .workspace:not([data-tab="order"]) .order-ticket,
-  .workspace:not([data-tab="order"]) .activity,
+  .workspace:not([data-tab="order"]):not([data-tab="activity"]) .activity,
   .workspace:not([data-tab="book"]) .tape,
   .workspace:not([data-tab="chart"]) .charts,
   .workspace:not([data-tab="chart"]) .pair-stats,
   .workspace[data-tab="markets"] .pair-head { display: none; }
+  .workspace[data-tab="activity"] .trade-journey,
+  .workspace[data-tab="activity"] .feed-note { display: none; }
+  .workspace[data-tab="activity"] .activity { margin-top: 12px; }
+  .workspace[data-tab="activity"] .activity .text-action { min-height: 44px; }
+  .mobile-trade-tabs .tab-count { border-radius: 5px; padding: 1px 4px; color: var(--gold); background: var(--raised); }
   .pair-list { max-height: none; }
   .pair-list a { padding-inline: 16px; gap: 12px; }
   .pair-head { grid-template-columns: 38px minmax(0, 1fr); column-gap: 14px; row-gap: 6px; }

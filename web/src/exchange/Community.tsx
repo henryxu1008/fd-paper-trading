@@ -1,3 +1,4 @@
+import { useSiteText } from "./TrialProvider";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -62,6 +63,7 @@ export function useTraderBoard(owner: string, days: string) {
 }
 
 export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }) {
+  const site = useSiteText();
   const t = useT(), w = evidenceText(t);
   const { snapshot } = useExchange();
   const [selectedId, setSelected] = useState<string>();
@@ -78,7 +80,7 @@ export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }
   const evidence = list?.find(row => row.id === inspected && row.assessment);
   return <>
     <div className="trader-intro">
-      <p>{t("跟随本机用户公开的自动策略。只同步策略信号，手动订单不参与。每个计划独立分配模拟资金。",
+      <p>{site?.("community") ?? t("跟随本机用户公开的自动策略。只同步策略信号，手动订单不参与。每个计划独立分配模拟资金。",
         "Copy the signals of local users’ published strategies. Manual trades are excluded. Each plan has a separate practice budget.")}</p>
       <button type="button" className="outline" onClick={() => setArchive(true)}>{w("archive")}</button>
       <Link to="/strategies?tab=mine" className="outline">{t("交易员入驻", "Become a trader")}<IconArrowUpRight size={15} /></Link>

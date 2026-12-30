@@ -1,3 +1,4 @@
+import { useSiteText } from "./TrialProvider";
 import { strategyFeed } from "./historyData";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -39,6 +40,7 @@ interface Ranking {
 }
 
 export default function Leaders() {
+  const site = useSiteText();
   const t = useT();
   const { signedIn, portfolio, snapshot, walletFailed, refresh } = useExchange();
   const client = useQueryClient();
@@ -90,7 +92,7 @@ export default function Leaders() {
   const list = data.leaders.filter(row => !mine || tracked.includes(row.id));
   return <section className="demo-leaders">
     <h1>{t("模拟跟单", "Demo traders")}</h1>
-    <p>{t("关注仅收藏交易员。启用自动跟单后，独立预算将跟随示例的现货成交信号。关闭浏览器后，本机服务仍会执行。",
+    <p>{site?.("traders") ?? t("关注仅收藏交易员。启用自动跟单后，独立预算将跟随示例的现货成交信号。关闭浏览器后，本机服务仍会执行。",
       "Watch a trader or enable automatic spot copying with a separate budget. Copying continues while the local service runs.")}</p>
     {tabs}
     {(change.isError || follows.isError || board.isError) && <p role="alert" className="down">

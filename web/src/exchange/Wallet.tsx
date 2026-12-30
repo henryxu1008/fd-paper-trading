@@ -24,10 +24,9 @@ import { PositionDialog, RiskSummary, type PositionAction } from "./Protection";
 import { percent, RiskMonitor } from "./ContractRisk";
 import { useLocalOrderActions } from "./LocalOrderActions";
 import { SpotProgress } from "./SpotProgress";
+import { activityScope, panelTabs, receiptTab, type ActivityTab as Tab, type ActivityRequest } from "./activityModel";
 import type { Entry, Ledger, Portfolio, Product } from "./types";
 
-const tabs = ["holdings", "orders", "futures", "options", "history"] as const;
-type Tab = typeof tabs[number];
 const pnl = (value: string | null | undefined) =>
   value == null ? "—" : <span className={tone(value)}>{signed(value, 6)}</span>;
 
@@ -201,39 +200,43 @@ function Positions({ wallet, tab, fixed, buttons }: {
   }
 }
 
-export function Activity({ product, symbol, ordersRequest }: { product?: Product; symbol?: string; ordersRequest?: number }) {
+export function Activity({ product, symbol, request, dedicated }: {
+  product?: Product; symbol?: string; request?: ActivityRequest; dedicated?: boolean;
+}) {
   const { portfolio, placed } = useExchange();
   const orders = useLocalOrderActions();
   const [onlyPair, setOnlyPair] = useState(false);
   const fixed = product && onlyPair ? symbol : undefined;
-  const wallet = fixed && portfolio ? { ...portfolio,
-    active: portfolio.active.filter(r => r.symbol === fixed),
-    holdings: portfolio.holdings.filter(h => h.symbol === fixed),
-  } : portfolio;
+  const tabs = panelTabs(dedicated ? product : undefined);
+  const wallet = portfolio && activityScope(portfolio, fixed, dedicated ? product : undefined);
   const last = useRef(placed);
   const ordersButton = useRef<HTMLButtonElement>(null);
-  const lastRequest = useRef(ordersRequest);
+  const lastRequest = useRef(request);
   const t = useT();
   const [params, setParams] = useSearchParams();
   const [local, setLocal] = useState<Tab>(!product || product === "spot" ? "holdings" : product);
   useEffect(() => {
     if (placed && placed !== last.current && product) {
       last.current = placed;
-      if ((placed.execution?.symbol && placed.execution.symbol !== symbol) ||
-          (placed.execution?.product && placed.execution.product !== product)) return;
-      setLocal(placed.event === "HOLD" || placed.execution?.resting ? "orders" : product === "spot" ? "holdings" : product);
+      const next = receiptTab(placed, product, symbol);
+      if (next && !dedicated) setLocal(next);
     }
-  }, [placed, product, symbol]);
+  }, [placed, product, symbol, dedicated]);
   useLayoutEffect(() => {
-    if (lastRequest.current === ordersRequest) return;
-    lastRequest.current = ordersRequest;
-    setLocal("orders");
+    if (!request || lastRequest.current === request) return;
+    lastRequest.current = request;
+    setLocal(request.tab);
     setOnlyPair(true);
+    if (!request.focusOrders) return;
     ordersButton.current?.focus({ preventScroll: true });
     ordersButton.current?.parentElement?.scrollIntoView({ block: "start" });
-  }, [ordersRequest]);
+  }, [request]);
   if (!wallet) return null;
-  const tab = product ? local : tabs.find(id => id === params.get("tab")) ?? "holdings";
+  const tab = product ? tabs.includes(local) ? local : tabs[0] : tabs.find(id => id === params.get("tab")) ?? "holdings";
+  const filters = new URLSearchParams();
+  if (symbol && (!dedicated || fixed)) filters.set("symbol", symbol);
+  if (dedicated && product) filters.set("product", product);
+  const history = "/orders?" + filters;
   const count = (product: Product) => wallet.active.filter(r => r.product === product && r.status === "ACTIVE").length;
   const options: Record<Tab, [string, number?]> = {
     holdings: [t("现货持仓", "Spot"), wallet.holdings.length],
@@ -254,13 +257,15 @@ export function Activity({ product, symbol, ordersRequest }: { product?: Product
     {product && symbol && <div className="pair-scope">
       <label><input type="checkbox" checked={onlyPair} onChange={e => setOnlyPair(e.target.checked)} />
         {t("仅看当前交易对", "Current pair only")} · {symbol}</label>
-      <Link to={"/orders?symbol=" + encodeURIComponent(symbol)}>{t("该交易对订单", "Pair orders")}</Link>
-      <Link to={"/review?symbol=" + encodeURIComponent(symbol)}>{t("该交易对复盘", "Pair review")}</Link>
+      {dedicated && product === "options" ?
+        <Link to={history + "&status=EXPIRED"}>{t("已结算订单", "Settled orders")}</Link> :
+        <Link to={history}>{dedicated ? t("历史订单", "Past orders") : t("该交易对订单", "Pair orders")}</Link>}
+      <Link to={"/review?" + filters}>{dedicated ? t("查看复盘", "Review trades") : t("该交易对复盘", "Pair review")}</Link>
     </div>}
     {tab === "orders" && !wallet.active.some(row => row.status === "PENDING") ?
       <div className="empty">
         <p>{t("没有未成交委托", "No open orders")}</p>
-        <Link className="text-action" to={symbol ? "/orders?symbol=" + encodeURIComponent(symbol) : "/orders"}>
+        <Link className="text-action" to={symbol ? history : "/orders"}>
           {t("查看最近成交", "View recent fills")} <IconArrowRight size={15} />
         </Link>
       </div> : <Positions wallet={wallet} tab={tab} fixed={fixed} buttons={orders.buttons} />}

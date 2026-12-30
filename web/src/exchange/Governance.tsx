@@ -17,7 +17,7 @@ function SettingsDialog({ settings, ...props }: ActionProps & { settings: Settin
   return <AdminCommand {...props} title={t("运营配置", "Venue settings")} endpoint="settings"
     disabled={settings.enrollment_open === draft.enrollment_open && settings.claims_open === draft.claims_open}
     prepare={() => ({ ...draft })}>
-    <p>{t("对本机所有账户生效。已报名的用户仍可参赛，暂停领取不会清除已有奖励。",
+    <p>{t("对当前平台所有账户生效。已报名的用户仍可参赛，暂停领取不会清除已有奖励。",
       "Applies to this venue. Existing entries remain valid and paused claims retain accrued rewards.")}</p>
     {(["enrollment_open", "claims_open"] as const).map(key => <label className="gov-check" key={key}>
       <input type="checkbox" checked={draft[key]} onChange={e => setDraft({ ...draft, [key]: e.target.checked })} />

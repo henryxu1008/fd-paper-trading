@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { useTrial } from "./TrialProvider";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSessionMutation } from "./sessionMutation";
 import {
@@ -222,6 +223,7 @@ function Results({ owner, report }: { owner: string; report: Report }) {
 }
 
 function Center({ wallet }: { wallet: Portfolio }) {
+  const trial = useTrial();
   const t = useT();
   const owner = wallet.user.id;
   const key = [...keyFor(owner), "report", wallet.sequence, Math.floor(wallet.time / 86400)];
@@ -256,7 +258,7 @@ function Center({ wallet }: { wallet: Portfolio }) {
       {data && " " + t("下方仍是上次结果。", "The previous result is still displayed.")}</p>}
     {data ? <Results owner={owner} report={data} /> :
       <Loading retry={query.isError ? () => void query.refetch() : undefined} />}
-    {data && <details className="panel acct-recovery">
+    {trial === false && data && <details className="panel acct-recovery">
       <summary><IconDatabase size={17} />{t("本机备份与恢复", "Local backup and restore")}</summary>
       <p>{t("由本机管理员在项目目录运行。恢复命令默认在隔离环境演练，保留运行中的数据库。",
         "A local administrator runs these commands in the project directory. Restore uses an isolated rehearsal by default and preserves the running database.")}</p>

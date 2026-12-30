@@ -1,3 +1,4 @@
+import { useSiteText } from "./TrialProvider";
 import { useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
@@ -62,6 +63,7 @@ function Series({ data, digits }: { data: History; digits: number }) {
 }
 
 function ArchiveResult({ data, market, cachedOnly }: { data: History; market: Market; cachedOnly: boolean }) {
+  const site = useSiteText();
   const t = useT();
   const label = (ts: number) => utc(ts, true).slice(0, data.timeframe === "1d" ? 10 : 16);
   return <div className="archive-results">
@@ -80,7 +82,7 @@ function ArchiveResult({ data, market, cachedOnly }: { data: History; market: Ma
         <IconDownload size={16} />{t("导出 CSV", "Export CSV")}
       </button>
     </div>
-    {cachedOnly && <p role="status">{t("仅显示本机缓存，未请求补录。", "Showing the local cache. No backfill requested.")}</p>}
+    {cachedOnly && <p role="status">{site?.("cached") ?? t("仅显示本机缓存，未请求补录。", "Showing the local cache. No backfill requested.")}</p>}
     {!data.expected && <p>{t("区间内没有交易日。", "No trading sessions in this range.")}</p>}
     <GapDetails gaps={data.gaps} archive daily={data.timeframe === "1d"} />
     {!!data.rows.length && <Series data={data} digits={market.precision} />}
@@ -156,6 +158,7 @@ function ArchiveForm({ market, snapshot }: { market: Market; snapshot: Snapshot 
 }
 
 function Metrics({ m, mode, stale }: { m: Market; mode: Snapshot["source"]; stale: boolean }) {
+  const site = useSiteText();
   const t = useT();
   const live = mode === "public";
   const session = m.session;
@@ -182,7 +185,7 @@ function Metrics({ m, mode, stale }: { m: Market; mode: Snapshot["source"]; stal
         <div><dt>{t("盘口事件", "Depth event")} · UTC</dt><dd>{m.depth_event_at
           ? utc(m.depth_event_at, true) : t("未核实", "Unverified")}</dd></div>
         <div><dt>{t("接收盘口", "Depth received")} · UTC</dt><dd>{m.depth_received_at ? utc(m.depth_received_at, true) : "—"}</dd></div>
-        <div><dt>{t("本机发布", "Published")} · UTC</dt><dd>{m.sample ? utc(m.sample, true) : "—"}</dd></div>
+        <div><dt>{site?.("published") ?? t("本机发布", "Published")} · UTC</dt><dd>{m.sample ? utc(m.sample, true) : "—"}</dd></div>
       </>}
     </dl>
     <p>{mode === "trial_quotes" ? trialHomeText(t)(m.source === "hyperliquid_xyz" ? "contract" : m.source === "gtrade_fx" ? "reference" : "feedData") : live && m.category === "crypto"

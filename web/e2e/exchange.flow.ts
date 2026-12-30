@@ -37,11 +37,22 @@ test("reserve and cancel a limit, protect an isolated position and settle both h
   await dialog.getByLabel(/移动止损/).fill("3");
   await dialog.getByRole("button", { name: "保存设置" }).click();
   await expect(activity.locator(".risk-summary")).toContainText("3%");
+  if (info.project.use.isMobile) {
+    const tabs = page.locator(".mobile-trade-tabs");
+    await order.getByPlaceholder("0.00").fill("0.005");
+    await tabs.getByText("图表").click();
+    await tabs.getByRole("button", { name: /持仓/ }).click();
+    await expect(order).toBeHidden();
+    await expect(activity.getByRole("button", { name: "平仓", exact: true })).toBeVisible();
+    await tabs.getByText("交易", { exact: true }).click();
+    await expect(order.getByPlaceholder("0.00")).toHaveValue("0.005");
+  }
   await page.goto("/wallet?tab=futures");
   const close = activity.getByRole("button", { name: "平仓", exact: true });
   await close.click();
   await dialog.getByRole("button", { name: "50%", exact: true }).click();
   await expect(dialog.getByLabel(/平仓数量/)).toHaveValue("0.001");
+  await expect(dialog.getByText("预计净损益")).toBeVisible();
   await dialog.getByRole("button", { name: "确认平仓" }).click();
   await expect(dialog).toHaveCount(0);
   await close.click();
