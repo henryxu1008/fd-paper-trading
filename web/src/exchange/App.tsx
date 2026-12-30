@@ -9,7 +9,7 @@ import { Loading } from "./ui";
 import Home from "./Home";
 import Shell from "./Shell";
 import { Markets } from "./Markets";
-import { Auth } from "./Auth";
+import { Auth, Registration } from "./Auth";
 import { ModeRoute, TrialProvider } from "./TrialProvider";
 import { Wallet, ProfilePage } from "./Wallet";
 import { pages, products } from "./routes";
@@ -86,7 +86,7 @@ export default function ExchangeApp() {
               <Route key={path} path={path}
                 element={<ModeRoute localOnly><Suspense fallback={<Loading />}><Screen /></Suspense></ModeRoute>} />)}
             <Route path="login" element={<Auth key="login" />} />
-            <Route path="register" element={<ModeRoute><Auth key="register" register /></ModeRoute>} />
+            <Route path="register" element={<Registration />} />
             <Route path={pages.account} element={<ProfilePage />} />
             <Route path={pages.invites} element={<ModeRoute localOnly><Suspense fallback={<Loading />}><Activities invites /></Suspense></ModeRoute>} />
             <Route path="recover" element={<ModeRoute><Suspense fallback={<Loading />}><Recover /></Suspense></ModeRoute>} />

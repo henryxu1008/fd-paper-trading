@@ -148,3 +148,67 @@ async def test_v89_upgrade_keeps_active_members_and_detects_missing_retirement_c
         await conn.execute(text("ALTER TABLE exchange_trial_challenges DROP COLUMN retired_at"))
     with pytest.raises(RuntimeError, match="Missing venue infrastructure"):
         await init_db(db)
+
+
+async def test_v90_upgrade_preserves_operator_balance_and_bound_invites(database, monkeypatch):
+    db = database
+    await init_db(db)
+    async with db.engine.begin() as conn:
+        # The rehearsal downgrade deliberately retains additive columns.
+        # Reconstruct the actual V9.0 layout before seeding the previous release.
+        await migrate.rollback(conn, db.exchange_source, "venue_90_privacy")
+        await conn.execute(text("""
+            ALTER TABLE exchange_trial_challenges DROP COLUMN delivery,
+                DROP COLUMN initial_usdt, ALTER COLUMN email SET NOT NULL
+        """))
+        await conn.execute(text("ALTER TABLE exchange_wallets DROP COLUMN initial_usdt"))
+        await conn.execute(text("UPDATE exchange_venue SET trial_mode = true WHERE id = 1"))
+        owner = await conn.scalar(text("""
+            INSERT INTO users(id,email,password_hash,is_active,is_admin,created_at)
+            VALUES (gen_random_uuid(),'operator@example.com','!',true,true,now()) RETURNING id
+        """))
+        await conn.execute(text("""
+            INSERT INTO exchange_wallets(user_id,available,sequence) VALUES (:owner,8765,3)
+        """), {"owner": owner})
+        await conn.execute(text("""
+            INSERT INTO exchange_trial_challenges
+                (id,email,purpose,digest,created_at,expires_at,consumed_at,user_id,issued_by,batch)
+            VALUES
+                (gen_random_uuid(),'operator@example.com','invite',repeat('a',64),100,200,150,:owner,NULL,'default'),
+                (gen_random_uuid(),'pilot@example.com','invite',repeat('b',64),200,4102444800,NULL,NULL,:owner,'pilot')
+        """), {"owner": owner})
+
+    monkeypatch.setenv("FD_TRIAL_ENABLED", "1")
+    await init_db(db)
+    await init_db(db)
+    async with db.engine.begin() as conn:
+        assert await migrate.current(conn) == migrate.HEAD
+        operator = (await conn.execute(text("""
+            SELECT u.id,u.is_active,u.is_admin,w.available,w.sequence,w.initial_usdt,i.delivery,i.consumed_at
+            FROM users u JOIN exchange_wallets w ON w.user_id=u.id
+            JOIN exchange_trial_challenges i ON i.user_id=u.id
+        """))).one()
+        assert tuple(operator) == (owner, True, True, 8765, 3, 10000, "email", 150)
+        invite = (await conn.execute(text("""
+            SELECT email,batch,digest,expires_at,initial_usdt,delivery FROM exchange_trial_challenges
+            WHERE issued_by=:owner AND consumed_at IS NULL AND revoked_at IS NULL
+        """), {"owner": owner})).one()
+        assert tuple(invite) == ("pilot@example.com", "pilot", "b" * 64, 4102444800, 10000, "email")
+        table = TrialChallenge.__table__
+        base = dict(email=None, purpose="invite", delivery="manual", issued_by=owner, created_at=100, expires_at=200)
+        for digest in ("c", "d"):
+            await conn.execute(table.insert().values(**base, digest=digest * 64))
+        candidate = dict(base, digest="e" * 64)
+        for change in [
+            dict(email="pilot@example.com"), dict(digest="c" * 64), dict(delivery="email"),
+            dict(issued_by=None), dict(consumed_at=120), dict(initial_usdt=0), dict(initial_usdt=1000001),
+        ]:
+            with pytest.raises(IntegrityError):
+                async with conn.begin_nested():
+                    await conn.execute(table.insert().values(**(candidate | change)))
+        with pytest.raises(IntegrityError):
+            async with conn.begin_nested():
+                await conn.execute(text("UPDATE exchange_wallets SET initial_usdt=0"))
+        await conn.execute(text("ALTER TABLE exchange_trial_challenges DROP CONSTRAINT ck_trial_delivery"))
+    with pytest.raises(RuntimeError, match="Missing venue infrastructure"):
+        await init_db(db)

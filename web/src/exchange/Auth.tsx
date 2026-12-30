@@ -8,12 +8,27 @@ import { useAuth } from "../store/auth";
 import { FactorInput, useLoginFactor } from "../components/FactorInput";
 import { localError, useT } from "./language";
 import { afterLogin } from "./routes";
-import { useTrial } from "./TrialProvider";
+import { ModeRoute, useTrial } from "./TrialProvider";
 import { trialText } from "./locales/trial";
 import { privacyText } from "./locales/privacy";
 import { TrialCode } from "./TrialCode";
 
-export function Auth({ register = false }: { register?: boolean }) {
+// Consume the fragment before trial mode resolves. Keep it out of router state,
+// query strings, return URLs and storage, including on invalid or local links.
+export function Registration() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [prefill, setPrefill] = useState("");
+  const linked = location.hash.startsWith("#invite=");
+  useEffect(() => {
+    if (!linked) return;
+    setPrefill(/^#invite=([a-f0-9]{32})$/i.exec(location.hash)?.[1] ?? "");
+    navigate(location.pathname + location.search, { replace: true, state: location.state });
+  }, [linked, location, navigate]);
+  return linked ? null : <ModeRoute><Auth register prefill={prefill} /></ModeRoute>;
+}
+
+export function Auth({ register = false, prefill }: { register?: boolean; prefill?: string }) {
   const t = useT();
   const trial = useTrial();
   const w = trialText(t);
@@ -90,7 +105,7 @@ export function Auth({ register = false }: { register?: boolean }) {
         <input type="email" required disabled={busy} maxLength={320} autoComplete="email" placeholder="name@example.com"
           value={email} onChange={e => { factor.reset(); setEmail(e.target.value); }} />
       </label>
-      {register && trial && <TrialCode invite disabled={busy} />}
+      {register && trial && <TrialCode invite disabled={busy} prefill={prefill} />}
       {register && !trial && <label>{t("邀请码（选填）", "Invitation code (optional)")}
         <input autoComplete="off" disabled={busy} maxLength={12} value={invite}
           onChange={event => setInvite(event.target.value.toUpperCase().trim())} />

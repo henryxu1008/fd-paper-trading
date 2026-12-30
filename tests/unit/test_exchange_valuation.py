@@ -22,7 +22,7 @@ def book(*sides, cross=False, mark="100"):
               plan={"margin_mode": "cross" if cross else "isolated", "maintenance_rate": "0.005"})
         for side in sides
     ]
-    wallet = Wallet(available=Decimal(500), funding=Decimal(20), sequence=4)
+    wallet = Wallet(available=Decimal(500), funding=Decimal(20), sequence=4, initial_usdt=10000)
     return Snapshot(wallet, trades, [], [], [], {"BTCUSDT": frame})
 
 

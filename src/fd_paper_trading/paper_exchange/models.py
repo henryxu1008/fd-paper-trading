@@ -4,7 +4,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
-    ARRAY, BigInteger, CheckConstraint, ForeignKey, Index, Numeric, SmallInteger, String, UniqueConstraint, text,
+    ARRAY, BigInteger, CheckConstraint, ForeignKey, Index, Integer, Numeric, SmallInteger, String, UniqueConstraint, text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -60,10 +60,14 @@ class Following(ExchangeBase):
 
 class Wallet(ExchangeBase):
     __tablename__ = "exchange_wallets"
-    __table_args__ = (CheckConstraint("available >= 0", name="exchange_cash_nonnegative"),)
+    __table_args__ = (
+        CheckConstraint("available >= 0", name="exchange_cash_nonnegative"),
+        CheckConstraint("initial_usdt BETWEEN 1 AND 1000000", name="ck_wallet_initial_usdt"),
+    )
 
     user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
     available: Mapped[Decimal] = mapped_column(_CASH)
+    initial_usdt: Mapped[int] = mapped_column(Integer, default=10000, server_default="10000")
     sequence: Mapped[int] = mapped_column(BigInteger)
     # Per-wallet consumption of a displayed depth snapshot, bounded by the catalogue.
     liquidity: Mapped[dict | None] = mapped_column(JSONB)

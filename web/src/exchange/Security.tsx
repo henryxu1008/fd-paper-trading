@@ -20,12 +20,15 @@ type Session = {
 type SecurityInfo = {
   sessions: Session[];
   recovery_enabled: boolean;
+  email_verified?: boolean;
+  email_delivery?: boolean;
   authenticator_enabled: boolean;
   backup_count: number;
   events: { action: string; device: string; time: number }[];
 };
 const labels: Record<string, [string, string]> = {
   trial_verified: trialLabel("verified"),
+  trial_manual_join: trialLabel("manualJoin"),
   privacy_export: privacyLabel("exported"),
   account_closed: privacyLabel("closed"),
   login: ["登录", "Log in"], logout: ["退出登录", "Log out"],
@@ -131,12 +134,14 @@ function SecurityCenter({ id, email }: { id: string; email: string }) {
       <section className="panel">
         <h2><IconLock />{t("登录密码", "Login password")}</h2>
         <p>{email}</p>
+        {trial && info.data.email_verified === false && <p>{trialText(t)("unverified")}</p>}
         <button className="outline" onClick={() => setOperation("password")}>{t("修改密码", "Change password")}</button>
       </section>
       <section className="panel">
         <h2><IconKey />{t("恢复码", "Recovery code")}</h2>
         <p>{recovery_enabled ? t("已启用 · 忘记密码时可用", "Enabled · Recover a forgotten password")
-          : trial ? trialText(t)("optional") : t("尚未设置，忘记密码后将无法自助重置。", "Set up a code to reset a forgotten password.")}</p>
+          : trial ? trialText(t)(info.data.email_verified && info.data.email_delivery ? "optional" : "saveRecovery")
+          : t("尚未设置，忘记密码后将无法自助重置。", "Set up a code to reset a forgotten password.")}</p>
         <button className={recovery_enabled ? "outline" : "primary"}
           onClick={() => setOperation({ type: "recovery", renew: recovery_enabled })}>
           {recovery_enabled ? t("重新生成恢复码", "Replace recovery code") : t("生成恢复码", "Generate recovery code")}

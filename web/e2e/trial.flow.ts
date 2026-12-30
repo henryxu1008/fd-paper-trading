@@ -8,7 +8,7 @@ const email = "trial@example.com", adminEmail = "staff@example.com";
 const password = "trial-password-example", code = "abc012de".repeat(4);
 const invitations = "/exchange/admin/trial/invitations";
 
-async function mockTrial(page: Page, admin = false) {
+async function mockTrial(page: Page, admin = false, local = false) {
   const posts: string[] = [];
   let ordered = false;
   let batch = "default";
@@ -31,6 +31,15 @@ async function mockTrial(page: Page, admin = false) {
         status = "pending";
         batch = request.postDataJSON().batch ?? "default";
         return route.fulfill({ status: 201, json: {} });
+      }
+      if (path === invitations + "/manual") {
+        const body = request.postDataJSON();
+        if (body.count !== 2 || body.initial_usdt !== 12345 || body.valid_days !== 14 || body.current_password !== password)
+          return route.fulfill({ status: 422 });
+        return route.fulfill({ status: 201, json: { items: [code, "cd".repeat(16)].map((value, i) => ({
+          code: value, id: "manual-" + i, email: null, status: "pending", batch: "default",
+          delivery: "manual", initial_usdt: body.initial_usdt, expires_at: 1710000000,
+        })) } });
       }
       if (path === invitations + "/example/revoke") {
         status = "revoked";
@@ -61,7 +70,7 @@ async function mockTrial(page: Page, admin = false) {
         items: status ? [{ id: "example", email, status, batch, created_at: 1, expires_at: 86401 }] : [],
         batches: status ? [{ batch, invited: 1, pending: status === "pending" ? 1 : 0,
           verified: 0, logged_in: 0, funded: 0, first_order: 0 }] : [],
-        limit: 2, pending: status === "pending" ? 1 : 0, registered: 1,
+        email_delivery: !local, limit: local ? 30 : 2, pending: status === "pending" ? 1 : 0, registered: 1,
       } });
     }
     return route.fulfill({ status: 404 });
@@ -79,12 +88,13 @@ test("trial home guides an invited customer through a supervised first order and
   const hero = page.locator(".trial-home");
   await expect(hero.getByRole("heading", { name: "从第一笔模拟交易开始" })).toBeVisible();
   await hero.getByText("练习金如何使用？").click();
-  await expect(hero.getByText(/首次打开钱包自动记入/)).toContainText("10,000 USDT");
+  await expect(hero.getByText(/初始练习金由邀请人设置/)).toBeVisible();
+  await expect(hero).not.toContainText("10,000 USDT");
   await fits(page);
   await hero.getByRole("link", { name: "受邀注册" }).click();
   const form = page.locator(".auth-form");
   await form.getByLabel("邮箱", { exact: true }).fill(email);
-  await form.getByLabel("邮箱邀请码").fill(code);
+  await form.getByLabel("试用邀请码").fill(code);
   await form.getByLabel("密码", { exact: true }).fill(password);
   await form.getByRole("button", { name: "注册", exact: true }).click();
   const steps = hero.getByRole("region", { name: "试用进度" });
@@ -124,11 +134,11 @@ test("trial visitors recover by email and register using only the invitation fro
   expect(posts).toEqual(["/auth/trial/request-reset", "/auth/trial/reset"]);
   await page.goto("/account");
   await form.getByRole("link", { name: "受邀注册" }).click();
-  await expect(form.getByLabel("邮箱邀请码")).toHaveValue("");
+  await expect(form.getByLabel("试用邀请码")).toHaveValue("");
   await expect(form).toContainText("仅模拟交易");
   await fits(page);
   await form.getByLabel("邮箱", { exact: true }).fill(email);
-  await form.getByLabel("邮箱邀请码").fill(code);
+  await form.getByLabel("试用邀请码").fill(code);
   await form.getByLabel("密码", { exact: true }).fill(password);
   await form.getByRole("button", { name: "注册", exact: true }).click();
   await expect(page.locator(".profile")).toContainText("客户试用");
@@ -168,4 +178,56 @@ test("trial administrators confirm invitations and see refreshed status after re
   await dialog.getByRole("button", { name: "撤销邀请" }).click();
   await expect(panel.getByText("已撤销", { exact: true })).toBeVisible();
   expect(posts).toEqual(["/auth/login", invitations, invitations + "/example/revoke"]);
+});
+
+test("trial admins share manual invitations without SMTP and customers redeem a private link", async ({ page, context }) => {
+  const posts = await mockTrial(page, true, true);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (text: string) => { (window as Window & { copied?: string }).copied = text; },
+    } });
+  });
+  const copied = () => page.evaluate(() => (window as Window & { copied?: string }).copied);
+  await page.goto("/admin");
+  const form = page.locator(".auth-form");
+  await form.getByLabel("邮箱", { exact: true }).fill(adminEmail);
+  await form.getByLabel("密码", { exact: true }).fill(password);
+  await form.getByRole("button", { name: "登录", exact: true }).click();
+  const panel = page.getByRole("region", { name: "客户试用邀请" });
+  await expect(panel.getByText(/外部邮件未启用/)).toBeVisible();
+  await panel.getByRole("button", { name: "生成邀请码" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("生成数量").fill("2");
+  await dialog.getByLabel("有效期（天）").fill("14");
+  await dialog.getByLabel("初始模拟资金（USDT）").fill("12345");
+  await dialog.getByLabel("管理员密码").fill(password);
+  await dialog.getByRole("button", { name: /生成邀请码 × 2/ }).click();
+  await expect(dialog.getByText(code)).toBeVisible();
+  await dialog.getByRole("button", { name: "复制全部邀请码" }).click();
+  await expect.poll(copied).toBe(code + "\n" + "cd".repeat(16));
+  await dialog.getByRole("button", { name: "复制邀请链接" }).first().click();
+  const link = new URL("/register#invite=" + code, page.url()).href;
+  await expect.poll(copied).toBe(link);
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await fits(page);
+  await dialog.getByRole("button", { name: "我已保存" }).click();
+  await expect(page.getByText(code)).toHaveCount(0);
+  expect(posts).toEqual(["/auth/login", invitations + "/manual"]);
+
+  const guest = await context.newPage();
+  const guestPosts = await mockTrial(guest);
+  const urls: string[] = [];
+  guest.on("request", req => { urls.push(req.url()); });
+  await guest.goto(link);
+  await expect(guest).toHaveURL(url => url.pathname === "/register" && !url.hash);
+  await expect(guest.getByLabel("试用邀请码")).toHaveValue(code);
+  await guest.getByLabel("邮箱", { exact: true }).fill(email);
+  await guest.getByLabel("密码", { exact: true }).fill(password);
+  const register = guest.waitForRequest(req => req.url().endsWith("/auth/register"));
+  await guest.getByRole("button", { name: "注册", exact: true }).click();
+  expect((await register).postDataJSON()).toEqual({ email, password, trial_code: code });
+  await expect(guest.getByRole("region", { name: "试用进度" })).toBeVisible();
+  expect(guestPosts).toEqual(["/auth/register", "/auth/login"]);
+  expect(urls.some(url => url.includes(code))).toBe(false);
+  expect(await guest.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state]))).not.toContain(code);
 });

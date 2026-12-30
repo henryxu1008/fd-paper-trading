@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { Dialog } from "./Dialog";
-import { utc } from "./format";
+import { amount, utc } from "./format";
+import { ManualInvites } from "./ManualInvites";
 import { errorCode, localError, useT } from "./language";
 import { trialText } from "./locales/trial";
 import { CurrentPassword } from "./PasswordForm";
@@ -13,14 +14,15 @@ import { Table } from "./Wallet";
 const endpoint = "/exchange/admin/trial/invitations";
 export const invitationsKey = (owner: string) => ["exchange", "portfolio", "admin", owner, "trial-invitations"];
 type Invitation = {
-  id: string; email: string; created_at: number; expires_at: number;
+  id: string; email: string | null; created_at: number; expires_at: number;
+  delivery: "manual" | "email"; initial_usdt: number;
   batch: string | null; login_at?: number | null; funded_at?: number | null; first_order_at?: number | null;
   status: "pending" | "expired" | "used" | "revoked";
 };
 type Batch = {
   batch: string; invited: number; verified: number; logged_in: number; funded: number; first_order: number;
 };
-type Invitations = { items: Invitation[]; limit: number; registered: number; pending: number; batches: Batch[] };
+type Invitations = { items: Invitation[]; limit: number; registered: number; pending: number; batches: Batch[]; email_delivery: boolean };
 const steps = [
   ["invited", "invited"], ["verified", "activated"], ["logged_in", "signedIn"],
   ["funded", "funded"], ["first_order", "firstOrder"],
@@ -48,9 +50,27 @@ function Funnel({ groups, batch, filter }: { groups: Batch[]; batch: string; fil
 }
 type Action = { kind: "invite" } | { kind: "resend" | "revoke"; item: Invitation };
 
+function BatchField({ batch, groups }: { batch: string; groups: Batch[] }) {
+  const w = trialText(useT());
+  return <>
+    <label>{w("batch")}
+      <input name="batch" maxLength={40} defaultValue={batch} placeholder="default" list="trial-batches"
+        aria-describedby="batch-hint" pattern="[a-zA-Z0-9一-鿿][a-zA-Z0-9一-鿿_\-]*" autoComplete="off" />
+    </label>
+    <datalist id="trial-batches">{groups.map(row => <option value={row.batch} key={row.batch} />)}</datalist>
+    <small id="batch-hint">{w("batchHelp")}</small>
+  </>;
+}
+
+function Contact({ item }: { item: Invitation }) {
+  const w = trialText(useT());
+  return <>{item.email ?? w("unbound")}{item.delivery === "manual" && <small> · #{item.id.slice(0, 8)}</small>}</>;
+}
+
 function InvitationDialog({ action, admin, close, complete, batch, groups }: {
   batch: string; groups: Batch[];
-  action: Action; admin: string; close: () => void; complete: (uncertain: boolean) => void;
+  action: Action;
+  admin: string; close: () => void; complete: (uncertain: boolean) => void;
 }) {
   const t = useT(), w = trialText(t);
   const [busy, setBusy] = useState(false);
@@ -93,15 +113,8 @@ function InvitationDialog({ action, admin, close, complete, batch, groups }: {
     <form className="money-form credential-form" onSubmit={submit}>
       {action.kind === "invite" ? <label>{t("邮箱", "Email")}
         <input type="email" name="email" required maxLength={254} autoComplete="off" disabled={busy} />
-      </label> : <strong>{action.item.email}</strong>}
-      {action.kind === "invite" && <>
-        <label>{w("batch")}
-          <input name="batch" maxLength={40} defaultValue={batch} placeholder="default" list="trial-batches"
-            aria-describedby="batch-hint" pattern="[a-zA-Z0-9一-鿿][a-zA-Z0-9一-鿿_\-]*" autoComplete="off" disabled={busy} />
-        </label>
-        <datalist id="trial-batches">{groups.map(row => <option value={row.batch} key={row.batch} />)}</datalist>
-        <small id="batch-hint">{w("batchHelp")}</small>
-      </>}
+      </label> : <strong><Contact item={action.item} /></strong>}
+      {action.kind === "invite" && <BatchField batch={batch} groups={groups} />}
       <p>{w(revoke ? "revokeHint" : "inviteHint")}</p>
       <CurrentPassword email={admin} admin />
       {error && <div role="alert" className="down">{error}</div>}
@@ -114,7 +127,7 @@ function InvitationDialog({ action, admin, close, complete, batch, groups }: {
 
 export function TrialInvitations({ admin, refresh }: { admin: Portfolio["user"]; refresh: () => void }) {
   const t = useT(), w = trialText(t);
-  const [action, setAction] = useState<Action>();
+  const [action, setAction] = useState<Action | { kind: "manual" }>();
   const [batch, setBatch] = useState("");
   const [notice, setNotice] = useState<"revokedDone" | "inviteDone" | "uncertain">();
   const query = useQuery({
@@ -122,30 +135,39 @@ export function TrialInvitations({ admin, refresh }: { admin: Portfolio["user"];
     queryFn: async ({ signal }) => (await api.get<Invitations>(endpoint, { signal, timeout: 10000, params: { batch: batch || undefined } })).data,
   });
   const { data } = query;
-  if (query.isError || !data) return <Loading retry={query.isError ? refresh : undefined} />;
-  const full = data.registered + data.pending >= data.limit;
-  const open = (next: Action) => { setNotice(undefined); setAction(next); };
+  // A background refresh failure must not unmount a one-time set of codes.
+  if (!data) return <Loading retry={query.isError ? refresh : undefined} />;
+  const available = Math.max(0, data.limit - data.registered - data.pending);
+  const full = !available;
+  const open = (next: Action | { kind: "manual" }) => { setNotice(undefined); setAction(next); };
   const close = () => { setAction(undefined); refresh(); };
   return <section className="trial-invites" aria-label={w("invites")}>
     <div className="page-top">
       <h2>{w("invites")}</h2>
-      <button className="primary" disabled={full || query.isFetching} onClick={() => open({ kind: "invite" })}>
-        {w("invite")}
-      </button>
+      <div className="trial-actions">
+        {data.email_delivery !== false && <button className="outline" disabled={full || query.isFetching}
+          onClick={() => open({ kind: "invite" })}>{w("invite")}</button>}
+        <button className="primary" disabled={full || query.isFetching}
+          onClick={() => open({ kind: "manual" })}>{w("generate")}</button>
+      </div>
     </div>
+    {data.email_delivery === false && <small>{w("manualOnly")}</small>}
+    {query.isError && <p className="down" role="alert">{w("uncertain")}</p>}
     <Funnel groups={data.batches ?? []} batch={batch} filter={setBatch} />
     <details>
       <summary>{w("limit")} <b>{data.limit}</b> · {w("registered")} <b>{data.registered}</b> · {w("pending")} <b>{data.pending}</b></summary>
       {!data.items.length ? <p className="empty">{w("noInvites")}</p> :
-        <Table columns={[t("邮箱", "Email"), w("batch"), t("状态", "Status"), w("milestone"), w("expires") + " (UTC)", t("操作", "Actions")]}
+        <Table columns={[t("邮箱", "Email"), w("batch"), w("delivery"), w("funds"), t("状态", "Status"), w("milestone"), w("expires") + " (UTC)", t("操作", "Actions")]}
           rows={data.items.map(item => ({ key: item.id, cells: [
-            item.email, item.batch ?? w("bootstrap"), w(item.status),
+            <Contact item={item} />, item.batch ?? w("bootstrap"), item.delivery === "manual" ? w("hand") : t("邮箱", "Email"),
+            amount(item.initial_usdt), w(item.status),
             item.first_order_at ? w("firstOrder") : item.funded_at ? w("funded") :
               item.login_at ? w("signedIn") : item.status === "used" ? w("activated") : "—",
             utc(item.expires_at, true),
             item.status === "used" ? "—" : <div className="operator-user">
-              <button className="text-action" disabled={query.isFetching || (full && item.status !== "pending")}
-                onClick={() => open({ kind: "resend", item })}>{w("resend")}</button>
+              {item.delivery !== "manual" && data.email_delivery !== false && item.email &&
+                <button className="text-action" disabled={query.isFetching || (full && item.status !== "pending")}
+                  onClick={() => open({ kind: "resend", item })}>{w("resend")}</button>}
               {item.status === "pending" && <button className="text-action" disabled={query.isFetching}
                 onClick={() => open({ kind: "revoke", item })}>{w("revoke")}</button>}
             </div>,
@@ -153,7 +175,10 @@ export function TrialInvitations({ admin, refresh }: { admin: Portfolio["user"];
     </details>
     {notice && <p role={notice === "uncertain" ? "alert" : "status"}
       className={notice === "uncertain" ? "down" : "up"}>{w(notice)}</p>}
-    {action && <InvitationDialog action={action} admin={admin.email} close={close} batch={batch} groups={data.batches ?? []}
+    {action?.kind === "manual" ? <ManualInvites endpoint={endpoint} admin={admin.email} available={available} close={close}
+      uncertain={() => { setNotice("uncertain"); close(); }}>
+      <BatchField batch={batch} groups={data.batches ?? []} />
+    </ManualInvites> : action && <InvitationDialog action={action} admin={admin.email} close={close} batch={batch} groups={data.batches ?? []}
       complete={uncertain => {
         setNotice(uncertain ? "uncertain" : action.kind === "revoke" ? "revokedDone" : "inviteDone");
         close();

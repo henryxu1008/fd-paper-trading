@@ -111,8 +111,8 @@ function Results({ wallet, params }: { wallet: Portfolio; params: ReportParams }
           "Net P&L is recognized on exit and excludes open P&L and transfers. Fees are shown on the day charged. Do not subtract them again.")}</p>
         <p>{t("胜率为盈利笔数除以结算笔数。部分平仓和到期结算均按笔计。",
           "Win rate is profitable exits divided by all exits. Each partial close and expiry counts separately.")}</p>
-        <p>{t("最大回撤以 10,000 USDT 加区间累计净损益为基准，按日计算从峰值到后续低点的最大跌幅。",
-          "Max drawdown measures the largest daily peak-to-trough decline on 10,000 USDT plus cumulative net P&L in this period.")}</p>
+        <p>{t("最大回撤以账户初始练习金加区间累计净损益为基准，按日计算从峰值到后续低点的最大跌幅。",
+          "Max drawdown measures the largest daily peak-to-trough decline on your starting balance plus cumulative net P&L in this period.")}</p>
       </details>
     </section>
     <DailyResults rows={s.fills ? daily : []} />

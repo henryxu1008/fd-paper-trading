@@ -54,7 +54,9 @@ function openPage(route: string, admin = false, trial = false) {
           "analytics", "analytics_export", "support", "moderation"] : [],
       } };
       case "/exchange/security": return { data: { sessions: [here, other], recovery_enabled: false,
-        events: [{ action: "login", device: here.device, time: 1 }] } };
+        email_delivery: false, email_verified: false,
+        events: [{ action: "login", device: here.device, time: 1 },
+          ...(trial ? [{ action: "trial_manual_join", device: here.device, time: 1 }] : [])] } };
       case "/exchange/admin/users": return { data: userList };
       case "/exchange/admin/audit": return { data: { before: 21, items: [
         { id: 21, time: 1, actor: wallet.user.email, target: target.email, action: "credit", amount: "5", reason: "Test adjustment" },
@@ -92,6 +94,14 @@ afterEach(() => {
 
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const fill = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+
+it("explains manual account recovery without claiming a verified mailbox", async () => {
+  openPage("/security", false, true);
+  expect(await screen.findByText("邮箱未验证")).toBeVisible();
+  expect(screen.getByText("已使用手动邀请码注册")).toBeVisible();
+  expect(screen.getByText(/暂不能通过邮箱重置密码/)).toBeVisible();
+  expect(screen.queryByText("已验证试用邮箱")).toBeNull();
+});
 
 it.each(["/security", "/admin"])("redirects guests without fetching private data from %s", async route => {
   useAuth.getState().logout();

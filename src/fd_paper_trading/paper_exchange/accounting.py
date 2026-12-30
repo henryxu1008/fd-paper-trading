@@ -141,7 +141,8 @@ async def _inspect(session: AsyncSession, wallet: Wallet, previous=None, *, full
         if (last and _readable(last) and last.payload["last_sequence"] == previous.verified_sequence
                 and last.payload.get("snapshot") == previous.report["snapshot"]):
             prior = last.payload
-    replay = Replay(prior, previous.verified_sequence if previous else 0, previous.report if prior else None)
+    replay = Replay(prior, previous.verified_sequence if previous else 0, previous.report if prior else None,
+                    initial_usdt=wallet.initial_usdt)
     if flat:
         replay.apply([pair for pair in flat.entries if pair[0].sequence > replay.sequence])
     else:
@@ -253,7 +254,9 @@ class Accounting:
         if wallet is None:
             return dict(ok=True, issue_count=0, sequence=0, checked_at=now, checks=[], issues=[],
                         source=state.exchange_tape.name, snapshot=Books().snapshot(), days=[])
-        full = (force or not current or "settlement" not in current.report or not 0 <= now - current.full_at < FULL_INTERVAL
+        # A checkpoint tied to another capital baseline cannot attest the first receipt.
+        full = (force or not current or current.report.get("settlement", {}).get("initial_usdt") != wallet.initial_usdt
+                or not 0 <= now - current.full_at < FULL_INTERVAL
                 or _utc(current.checked_at) != _utc(now) or current.sequence > wallet.sequence)
         if full or current.sequence != wallet.sequence or now - current.checked_at >= REFRESH:
             full = full or not current.report["ok"]

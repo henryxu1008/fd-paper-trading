@@ -62,6 +62,10 @@ class Recover(BaseModel):
 
 @router.get("")
 async def overview(request: Request, db: DB, user: Owner) -> dict:
+    trial_flags = {}
+    if settings := getattr(request.app.state, "trial", None):
+        from ...paper_exchange.trial import email_verified
+        trial_flags = {"email_verified": await email_verified(db, user.id), "email_delivery": settings.mode != "local"}
     factor = await db.get(authenticator.Authenticator, user.id)
     enabled = bool(factor and factor.enabled)
     sessions = await db.scalars(select(Login).where(
@@ -71,6 +75,7 @@ async def overview(request: Request, db: DB, user: Owner) -> dict:
         SecurityEvent.user_id == user.id
     ).order_by(SecurityEvent.id.desc()).limit(30))
     return {
+        **trial_flags,
         "sessions": [
             {"id": str(item.id), "current": item.id == request.state.exchange_session_id,
              "device": item.device, "created_at": item.created_at, "last_seen": item.last_seen,

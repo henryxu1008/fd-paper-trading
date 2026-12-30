@@ -12,7 +12,7 @@ from sqlalchemy.orm import Bundle
 
 from ..persistence.models import User
 from . import advanced, assets, copying, inbox, order_book, risk, valuation
-from .catalogue import DAY, GRANT
+from .catalogue import DAY
 from .ledger_facts import SETTLEMENTS
 from .ledger_projection import entry_record, realized_amount
 from .models import Entry, EquityPoint, Holding, Trade, Wallet
@@ -339,10 +339,10 @@ def project(source, book, now, history_page, inbox_page, *, positions_only=False
         if trade.product == "futures":
             item.update(risk.position(trade, metrics))
         active.append(item)
-    net_pnl = values.equity - GRANT - wallet.net_flow
+    net_pnl = values.equity - wallet.initial_usdt - wallet.net_flow
     result = {
         "risk": metrics, "time": now, "currency": "USDT", "equity": number(values.equity),
-        "sequence": wallet.sequence, "source": source,
+        "sequence": wallet.sequence, "source": source, "grant": str(wallet.initial_usdt),
         **{key: number(value) for key, value in values.buckets.items()},
         "currencies": book.currencies, "net_flow": number(wallet.net_flow),
         "pnl": number(net_pnl), "reset_at": wallet.reset_at,

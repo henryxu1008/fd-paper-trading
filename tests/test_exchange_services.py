@@ -131,7 +131,8 @@ async def test_operator_rollback_is_the_rehearsed_schema_and_keeps_receipts(venu
         if operation != "upgrade":
             plan = json.loads(lines[-2])["preflight"]
             assert plan["current"] == migrate.HEAD and plan["target"] == target
-            assert plan["mobile_quick"] == ("active" if target in ("venue_84_mobile", "venue_87_customer", "venue_89_feedback") else "preserved_inactive")
+            assert plan["mobile_quick"] == ("active" if target in (
+                "venue_84_mobile", "venue_87_customer", "venue_89_feedback", "venue_90_privacy") else "preserved_inactive")
             assert (plan["permissions"] == "preserve") == (target != migrate.BASE)
             assert (plan["queue"] == "preserve") == (target != migrate.BASE)
         async with db.engine.connect() as conn:

@@ -21,7 +21,7 @@ from .cross_replay import CrossReplay
 from .catalogue import GRANT, LEVERAGES, PAIRS, Pair
 from .events import PROTECTION, check, synthetic_event
 from .matching import arrival, fill_facts, quote_depth, settle_spot, walk
-from .models import Entry, Holding, Trade, Wallet
+from .models import Entry, Holding, Trade, TrialChallenge, Wallet
 from .order_posting import post_single_spot
 from .replay_window import windows
 from .rules import (
@@ -35,6 +35,12 @@ MAX_ACTIVE = 100
 _LOCK = (select(Wallet).where(Wallet.user_id == bindparam("owner")).with_for_update()
          .execution_options(populate_existing=True))
 _ACTIVE_OWNER = select(User.is_active).where(User.id == bindparam("owner"))
+_TRIAL_GRANT = (select(TrialChallenge.initial_usdt)
+                .join(User, User.id == TrialChallenge.user_id)
+                .where(User.id == bindparam("owner"), User.is_active, TrialChallenge.purpose == "invite",
+                       TrialChallenge.consumed_at.is_not(None), TrialChallenge.revoked_at.is_(None),
+                       TrialChallenge.retired_at.is_(None))
+                .with_for_update(of=User, read=True, key_share=True))
 
 
 class ReplayPhase(IntEnum):
@@ -144,11 +150,20 @@ class Exchange:
             # Enrollment and account management lock the user before the wallet.
             # Acquire the FK lock before competing for the new wallet's unique
             # key, or a concurrent first visit can hold that key and wait on them.
-            await self.session.scalar(
-                select(User.id).where(User.id == self.user_id).with_for_update(read=True, key_share=True)
-            )
+            if self.session.info.get("trial"):
+                # The consumed invitation is bound to this user ID, never to
+                # a recycled address. Snapshot its grant under the same FK lock.
+                result = await self.session.execute(_TRIAL_GRANT, {"owner": self.user_id})
+                initial = result.scalar_one_or_none()
+                if initial is None:
+                    raise APIError("invalid_credentials", "Account unavailable", 401)
+            else:
+                await self.session.scalar(
+                    select(User.id).where(User.id == self.user_id).with_for_update(read=True, key_share=True)
+                )
+                initial = int(GRANT)
             wallet = await self.session.scalar(
-                insert(Wallet).values(user_id=self.user_id, available=ZERO, sequence=0)
+                insert(Wallet).values(user_id=self.user_id, available=ZERO, sequence=0, initial_usdt=initial)
                 .on_conflict_do_nothing(index_elements=[Wallet.user_id]).returning(Wallet)
             )
             # Only a competing insert can leave us without the newly owned row.
@@ -168,7 +183,7 @@ class Exchange:
         self.frames.clear()
         self._inventory.clear()
         if wallet.sequence == 0:
-            self._book(wallet, None, "GRANT", GRANT, now)
+            self._book(wallet, None, "GRANT", Decimal(wallet.initial_usdt), now)
         return wallet, now
 
     def _book(self, wallet: Wallet, trade: Trade | None, kind: str, amount: Decimal, ts: int,
