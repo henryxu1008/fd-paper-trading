@@ -22,8 +22,13 @@ def book(*sides, cross=False, mark="100"):
               plan={"margin_mode": "cross" if cross else "isolated", "maintenance_rate": "0.005"})
         for side in sides
     ]
-    wallet = Wallet(available=Decimal(500), funding=Decimal(20), sequence=4, initial_usdt=10000)
+    wallet = Wallet(available=Decimal(500), funding=Decimal(20), sequence=4)
     return Snapshot(wallet, trades, [], [], [], {"BTCUSDT": frame})
+
+
+def test_opening_capital_is_available_before_a_wallet_is_persisted():
+    assert Wallet().initial_usdt == 10_000
+    assert Wallet(initial_usdt=3_250).initial_usdt == 3_250
 
 
 def test_cross_hedge_keeps_gross_exposures_and_counts_deferred_loss_once():

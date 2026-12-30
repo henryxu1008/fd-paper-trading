@@ -10,6 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
+from .catalogue import GRANT
 from .trial_models import TrialChallenge as TrialChallenge
 
 _CASH = Numeric(30, 8)
@@ -67,13 +68,18 @@ class Wallet(ExchangeBase):
 
     user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
     available: Mapped[Decimal] = mapped_column(_CASH)
-    initial_usdt: Mapped[int] = mapped_column(Integer, default=10000, server_default="10000")
+    initial_usdt: Mapped[int] = mapped_column(Integer, default=int(GRANT), server_default=str(GRANT))
     sequence: Mapped[int] = mapped_column(BigInteger)
     # Per-wallet consumption of a displayed depth snapshot, bounded by the catalogue.
     liquidity: Mapped[dict | None] = mapped_column(JSONB)
     funding: Mapped[Decimal] = mapped_column(_CASH, server_default="0")
     net_flow: Mapped[Decimal] = mapped_column(_CASH, server_default="0")
     reset_at: Mapped[int] = mapped_column(BigInteger, server_default="0")
+
+    def __init__(self, *, initial_usdt: int = int(GRANT), **fields):
+        # Pure valuation and risk workloads also build transient wallets.
+        # SQL column defaults only fire once an INSERT is executed.
+        super().__init__(initial_usdt=initial_usdt, **fields)
 
 
 class Holding(ExchangeBase):
