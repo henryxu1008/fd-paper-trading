@@ -2,6 +2,10 @@ import { expect, test } from "@playwright/test";
 
 test("install guidance and a reconnect-only offline page keep private routes out of caches", async ({ page, context }) => {
   await page.goto("/#app");
+  const logo = page.locator(".site-header .brand img");
+  await expect(logo).toBeVisible();
+  await expect.poll(() => logo.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(224);
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/fd-paper-192.png");
   await expect(page.locator('link[rel="manifest"]')).toHaveAttribute("href", "/manifest.webmanifest");
   const manifest = await (await page.request.get("/manifest.webmanifest")).json();
   expect(manifest).toMatchObject({ name: "FD Paper", scope: "/", start_url: "/", display: "standalone" });

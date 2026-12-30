@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   IconBarrel, IconBrandAmazon, IconBrandAppleFilled, IconBrandTesla, IconBrandWindowsFilled,
-  IconChartBarPopular, IconChartCandle, IconCoin, IconCoins, IconCpu, IconCurrencyDollarAustralian,
+  IconChartBarPopular, IconCoin, IconCoins, IconCpu, IconCurrencyDollarAustralian,
   IconCurrencyEuro, IconCurrencyPound, IconCurrencyYen, IconDropletFilled, IconFlame,
   IconPick, IconRefresh, IconStack2, IconStack3, IconStar, IconStarFilled, type Icon,
 } from "@tabler/icons-react";
@@ -19,6 +19,7 @@ import xrp from "cryptocurrency-icons/svg/color/xrp.svg";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { useT } from "./language";
+import brandMark from "./pwa/getkr.jpg";
 import { fmt, pairName, signed, tone } from "./format";
 import type { Market } from "./types";
 
@@ -47,7 +48,7 @@ export function AssetIcon({ market, size = 32 }: { market: Pick<Market, "base">;
 
 export function Brand() {
   return <Link className="brand" to="/" aria-label="FD Paper">
-    <span><IconChartCandle size={23} stroke={2.3} /></span>FD Paper
+    <img src={brandMark} width={32} height={32} alt="" />FD Paper
   </Link>;
 }
 
