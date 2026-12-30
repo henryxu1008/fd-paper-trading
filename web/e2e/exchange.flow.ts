@@ -71,18 +71,32 @@ test("public playback is read-only and the account stream needs a valid token", 
   const publicFeed = await page.evaluate(async () => {
     const read = (token?: string) => new Promise<string>((resolve, reject) => {
       const socket = new WebSocket("ws://" + location.host + "/api/v1/exchange/stream?symbol=BTCUSDT");
+      const timer = window.setTimeout(() => {
+        reject(new Error("No stream frame or close code"));
+        socket.close();
+      }, 10_000);
       socket.onopen = () => socket.send(JSON.stringify({ type: "subscribe", token }));
       socket.onmessage = ({ data }) => {
-        const message = JSON.parse(data);
-        resolve(message.account ? "unexpected account" : message.market.detail.symbol);
-        socket.close();
+        window.clearTimeout(timer);
+        try {
+          const message = JSON.parse(data);
+          resolve(message.account ? "unexpected account" : "market:" + message.market.detail.symbol);
+        } catch (error) {
+          reject(error);
+        } finally {
+          socket.close();
+        }
       };
-      socket.onclose = event => resolve(String(event.code));
-      socket.onerror = () => reject(new Error("Connection failed"));
+      // WebKit can signal error before a valid 4401 close. Like useStream,
+      // wait for the close code. An abnormal close (1006) must still fail.
+      socket.onclose = event => {
+        window.clearTimeout(timer);
+        resolve("closed:" + event.code);
+      };
     });
     return await Promise.all([read(), read("invalid")]);
   });
-  expect(publicFeed).toEqual(["BTCUSDT", "4401"]);
+  expect(publicFeed).toEqual(["market:BTCUSDT", "closed:4401"]);
   if (info.project.use.isMobile) await page.locator(".mobile-trade-tabs").getByText("图表").click();
   await page.getByRole("button", { name: "行情回放" }).click();
   const replay = page.getByRole("dialog", { name: "行情回放" });
