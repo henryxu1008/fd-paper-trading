@@ -242,6 +242,10 @@ def rehearse(compose):
     new_session = request(login, customer)
     assert new_session["user_id"] == session["user_id"]
     assert request(PORTFOLIO, token=new_session["access_token"])["user"]["id"] == member["id"]
+    manual = request(INVITE + "/manual", dict(count=2, valid_days=7, initial_usdt=3250,
+                     current_password=admin["password"], batch="offline"), admin_token, expected=201)["items"]
+    assert len(manual) == 2 and manual[0]["code"] != manual[1]["code"]
+    assert all(item["email"] is None and item["delivery"] == "manual" for item in manual)
 
     compose("down")
     request, retained = start(compose)
@@ -281,9 +285,24 @@ def rehearse(compose):
     request(account_path, dict(enable, request_id=str(uuid4())), admin_token, expected=404)
     request(ticket_url + "?staff=true", token=admin_token, expected=404)
     assert request(INVITE, token=admin_token)["registered"] == 2
+    # Codes survive a full service restart but must not be recoverable via the directory.
+    directory = request(INVITE + "?batch=offline", token=admin_token)
+    assert directory["pending"] == 2 and all("code" not in row for row in directory["items"])
+    request(INVITE + "/" + manual[1]["id"] + "/revoke", dict(current_password=admin["password"]),
+            admin_token, expected=204)
+    recipient = dict(email="offline-seat@example.com", password=secrets.token_hex(18))
+    request(register, dict(recipient, trial_code=manual[1]["code"]), expected=400)
+    request(register, dict(recipient, trial_code=manual[0]["code"]), expected=201)
+    request(register, dict(recipient, trial_code=manual[0]["code"]), expected=400)
+    activated = request(login, recipient)["access_token"]
+    assert request(progress, token=activated)["email_verified"] is False
+    assert request(PORTFOLIO, token=activated)["grant"] == "3250"
+    assert request(EXCHANGE + "/accounting", token=activated)["ok"]
+    print("Manual seats, single-use registration, custom funding and reconciliation verified.")
     marker = "trial-log-" + secrets.token_hex(12)
     request(USERS + "?q=" + marker, token=admin_token)
     logs = compose("logs", "--no-color", "api", "edge", "db", capture=True)
+    assert all(item["code"] not in logs for item in manual)
     assert all(value not in logs for value in (marker, customer["email"], customer["password"], token))
     print("Private export, closure, account retirement and log minimization verified.")
 

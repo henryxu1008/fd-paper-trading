@@ -77,7 +77,7 @@ async def register(
         raise
     if invitation:
         invitation.user_id = user.id
-        access.record(session, user, request, "trial_verified")
+        access.record(session, user, request, "trial_manual_join" if invitation.delivery == "manual" else "trial_verified")
     # Promote to admin if the email is in FD_ADMIN_EMAILS (design D7).
     if not exchange and payload.email.lower() in _admin_emails():
         user.is_admin = True

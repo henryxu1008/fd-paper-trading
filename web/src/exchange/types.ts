@@ -288,6 +288,7 @@ export type Arrival = {
 };
 
 export interface Portfolio {
+  grant?: string;
   source?: Snapshot["source"];
   matching?: Record<string, MatchingBook>;
   risk?: AccountRisk;

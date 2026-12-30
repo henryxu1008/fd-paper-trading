@@ -20,6 +20,14 @@ class Send(Verify):
     email: str = Field(min_length=1, max_length=320)
 
 
+class ManualInvites(Verify):
+    batch: Batch | None = None
+    count: int = Field(default=1, strict=True, ge=1, le=50)
+    emails: list[Annotated[str, Field(min_length=1, max_length=320)]] = Field(default_factory=list, max_length=50)
+    valid_days: int = Field(default=1, strict=True, ge=1, le=30)
+    initial_usdt: int = Field(default=10000, strict=True, ge=1, le=1_000_000)
+
+
 class ResetRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: str = Field(min_length=1, max_length=320)
@@ -48,6 +56,13 @@ async def invitations(request: Request, db: DB, admin: Administrator, batch: Bat
 async def issue_invitation(data: Send, request: Request, db: DB, admin: Administrator) -> dict:
     await access.confirm(request, admin, data.current_password)
     return await trial.invite(db, request.app.state.trial, data.email, admin=admin, batch=data.batch)
+
+
+@router.post(INVITATIONS + "/manual", status_code=201)
+async def generate_invitations(data: ManualInvites, request: Request, db: DB, admin: Administrator) -> dict:
+    await access.confirm(request, admin, data.current_password)
+    return await trial.manual(db, request.app.state.trial, admin=admin, count=data.count, emails=data.emails,
+                              batch=data.batch or "default", valid_days=data.valid_days, initial_usdt=data.initial_usdt)
 
 
 @router.post(INVITATIONS + "/{invitation_id}/revoke", status_code=204)

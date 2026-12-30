@@ -26,6 +26,11 @@ def book(*sides, cross=False, mark="100"):
     return Snapshot(wallet, trades, [], [], [], {"BTCUSDT": frame})
 
 
+def test_opening_capital_is_available_before_a_wallet_is_persisted():
+    assert Wallet().initial_usdt == 10_000
+    assert Wallet(initial_usdt=3_250).initial_usdt == 3_250
+
+
 def test_cross_hedge_keeps_gross_exposures_and_counts_deferred_loss_once():
     sample = book("LONG", "SHORT", cross=True)
     sample.trades[0].plan["cross_offset"] = "25"

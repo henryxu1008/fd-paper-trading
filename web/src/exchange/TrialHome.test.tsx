@@ -60,6 +60,13 @@ it("guides an unfunded account to its wallet without claiming a credit or prompt
   expect(api.get).toHaveBeenCalledWith("/exchange/trial/progress", expect.anything());
 });
 
+it("distinguishes successful manual signup from a verified email", async () => {
+  api.get.mockResolvedValueOnce({ data: { ...ready, email_verified: false } });
+  render(home());
+  expect(await screen.findByText("完成注册")).toBeVisible();
+  expect(screen.queryByText("已验证试用邮箱")).toBeNull();
+});
+
 it("shows the grant separately from spendable funds and refreshes after a ledger change", async () => {
   const view = render(home());
   expect(await screen.findByRole("link", { name: "试试快捷交易" })).toHaveAttribute("href", "/quick/BTCUSDT");

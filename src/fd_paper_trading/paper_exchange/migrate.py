@@ -28,6 +28,16 @@ HEALTHY_SCHEMA = """
                 AND attname='batch' AND atttypid='varchar'::regtype AND atttypmod=44 AND attnotnull AND NOT attisdropped)
     AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_trial_challenges')
                 AND attname='retired_at' AND atttypid='int8'::regtype AND NOT attnotnull AND NOT attisdropped)
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_trial_challenges')
+                AND attname='email' AND NOT attnotnull AND NOT attisdropped)
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_trial_challenges')
+                AND attname='delivery' AND atttypid='varchar'::regtype AND attnotnull AND NOT attisdropped)
+    AND 2 = (SELECT count(*) FROM pg_attribute WHERE attrelid IN
+             (to_regclass('exchange_trial_challenges'), to_regclass('exchange_wallets'))
+             AND attname='initial_usdt' AND atttypid='int4'::regtype AND attnotnull AND NOT attisdropped)
+    AND 3 = (SELECT count(*) FROM pg_constraint WHERE convalidated AND
+             ((conrelid=to_regclass('exchange_trial_challenges') AND conname IN ('ck_trial_delivery','ck_trial_initial_usdt'))
+              OR (conrelid=to_regclass('exchange_wallets') AND conname='ck_wallet_initial_usdt')))
     AND 10 = (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('exchange_trial_challenges')
               AND attname IN ('id','email','purpose','digest','created_at','expires_at','consumed_at',
                               'revoked_at','user_id','issued_by') AND NOT attisdropped)

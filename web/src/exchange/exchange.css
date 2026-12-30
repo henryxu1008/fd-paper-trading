@@ -83,7 +83,7 @@ main { padding: 24px 16px 48px; width: 100%; min-width: 0; }
 .neutral { color: var(--sub); }
 .gold, .star[aria-pressed="true"], .star:hover { color: var(--gold); }
 .brand { font-size: 23px; font-weight: 750; gap: 9px; white-space: nowrap; letter-spacing: -.5px; }
-.brand > span { display: grid; place-items: center; width: 30px; height: 30px; color: #11151a; background: var(--gold); border-radius: 6px; }
+.brand > img { display: block; flex: none; border-radius: 7px; }
 .change, .closed { white-space: nowrap; }
 .closed {
   display: inline-block;

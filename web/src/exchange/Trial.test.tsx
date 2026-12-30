@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAuth } from "../store/auth";
-import { Auth } from "./Auth";
+import { Registration } from "./Auth";
 import Recover from "./Recover";
 import { ModeRoute, TrialProvider } from "./TrialProvider";
 import { directory } from "./navigationModel";
@@ -19,13 +19,13 @@ function Location() {
   return <output>{JSON.stringify({ pathname, state })}</output>;
 }
 
-function open(pathname: string) {
+function open(pathname: string, hash = "") {
   return render(<QueryClientProvider client={cache}>
     <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
-      initialEntries={[{ pathname, search: "?ref=welcome12345", state: { email: email.toUpperCase() } }]}>
+      initialEntries={[{ pathname, hash, search: "?ref=welcome12345", state: { email: email.toUpperCase() } }]}>
       <TrialProvider>
         <Routes>
-          <Route path="/register" element={<ModeRoute><Auth register /></ModeRoute>} />
+          <Route path="/register" element={<Registration />} />
           <Route path="/recover" element={<ModeRoute><Recover /></ModeRoute>} />
           <Route path="/venues" element={<ModeRoute localOnly><span>Local tools</span></ModeRoute>} />
           <Route path="*" element={<Location />} />
@@ -63,28 +63,49 @@ it("does not offer open registration on a malformed mode response and allows an 
   expect(await screen.findByRole("button", { name: /连接失败/ })).toBeVisible();
   expect(screen.queryByLabelText("密码")).toBeNull();
   click("连接失败，重新加载");
-  expect(await screen.findByLabelText("邮箱邀请码")).toBeVisible();
+  expect(await screen.findByLabelText("试用邀请码")).toBeVisible();
   expect(api.get.mock.calls.map(([path]) => path)).toEqual(["/auth/trial", "/auth/trial"]);
 });
 
 it("keeps optional community referral codes confined to ordinary local practice", async () => {
   api.get.mockResolvedValue({ data: { enabled: false } });
-  open("/register");
+  open("/register", "#invite=" + code);
   expect(await screen.findByLabelText("邀请码（选填）")).toHaveValue("WELCOME12345");
-  expect(screen.queryByLabelText("邮箱邀请码")).toBeNull();
+  expect(screen.queryByLabelText("试用邀请码")).toBeNull();
+});
+
+it("consumes the invitation fragment only for registration and keeps it out of subsequent sign-in", async () => {
+  api.post.mockResolvedValueOnce({}).mockResolvedValueOnce({ data: { access_token: "signed-in" } });
+  open("/register", "#invite=" + code);
+  expect(await screen.findByLabelText("试用邀请码")).toHaveValue(code);
+  expect(screen.getByText("已从链接填入邀请码")).toBeVisible();
+  fill("密码", password);
+  click("注册");
+  await waitFor(() => expect(useAuth.getState().token).toBe("signed-in"));
+  expect(api.post.mock.calls.map(([url, body]) => [url, body])).toEqual([
+    ["/auth/register", { email, password, trial_code: code }], ["/auth/login", { email, password }],
+  ]);
+  verifyPrivate();
+});
+
+it("does not auto-fill a malformed invitation link", async () => {
+  open("/register", "#invite=" + code + "&invite=" + code);
+  expect(await screen.findByLabelText("试用邀请码")).toHaveValue("");
+  expect(screen.queryByText("已从链接填入邀请码")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 it("requires a trial invitation independent of the referral URL and posts it only once", async () => {
   api.post.mockResolvedValueOnce({}).mockResolvedValueOnce({ data: { access_token: "trial-user" } });
   open("/register");
-  const invite = await screen.findByLabelText("邮箱邀请码");
+  const invite = await screen.findByLabelText("试用邀请码");
   expect(invite).toHaveValue("");
   expect(screen.queryByLabelText("邀请码（选填）")).toBeNull();
   fill("密码", password);
-  fill("邮箱邀请码", "invalid");
+  fill("试用邀请码", "invalid");
   click("注册");
   expect(api.post).not.toHaveBeenCalled();
-  fill("邮箱邀请码", " " + code + " ");
+  fill("试用邀请码", " " + code + " ");
   fill("密码", "short");
   click("注册");
   expect(screen.getByRole("alert")).toHaveTextContent("12");

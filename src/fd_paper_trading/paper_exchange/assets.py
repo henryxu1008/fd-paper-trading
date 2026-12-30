@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from ..errors import APIError
 from .account_context import AccountContext, AssetWriter
-from .catalogue import GRANT, PAIRS, QUANTITY_STEP
+from .catalogue import PAIRS, QUANTITY_STEP
 from .copying import active
 from .matching import buy_size
 from .models import Balance, EquityPoint, Holding, Wallet
@@ -110,16 +110,17 @@ async def move(exchange: AssetWriter, wallet: Wallet, intent: dict, now: int):
         if exchange.active_count or held or await active(exchange) or await balances(exchange):
             raise APIError("wallet_in_use", "Exit positions, copies, balances and orders before resetting", 409)
         previous = wallet.funding + wallet.available
+        grant = Decimal(wallet.initial_usdt)
         wallet.funding = wallet.net_flow = ZERO
         wallet.reset_at = now
         point = await exchange.session.get(EquityPoint, (wallet.user_id, now // 3600))
         if point:
-            point.at, point.equity, point.pnl = now, GRANT, ZERO
+            point.at, point.equity, point.pnl = now, grant, ZERO
         else:
-            exchange.session.add(EquityPoint(user_id=wallet.user_id, hour=now // 3600, at=now, equity=GRANT, pnl=ZERO))
-        return exchange._book(wallet, None, "RESET", GRANT - wallet.available, now,
+            exchange.session.add(EquityPoint(user_id=wallet.user_id, hour=now // 3600, at=now, equity=grant, pnl=ZERO))
+        return exchange._book(wallet, None, "RESET", grant - wallet.available, now,
                               previous_value=number(previous), funding_change=number(wallet.available - previous),
-                              funding_balance="0", flow=number(GRANT - previous))
+                              funding_balance="0", flow=number(grant - previous))
     amount = Decimal(intent["amount"])
     if amount <= 0:
         raise APIError("invalid_quantity", "Amount must be positive")

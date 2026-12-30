@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException
 
-from .catalogue import GRANT, PAIRS
+from .catalogue import PAIRS
 from .ledger_facts import COPY_FILLS, FILLS
 from .matching import average_price, settle_spot
 from .models import Entry, Trade
@@ -127,7 +127,8 @@ class Books:
 
 
 class Replay:
-    def __init__(self, prior=None, verified_sequence=0, report=None):
+    def __init__(self, prior=None, verified_sequence=0, report=None, *, initial_usdt: int):
+        self.grant = Decimal(initial_usdt)
         self.book = Books.restore(prior["snapshot"]) if prior else Books()
         self.unverified = None
         if prior:
@@ -208,12 +209,12 @@ class Replay:
         kind = e.kind
         if kind == "GRANT":
             self.check("entry", 1, e.sequence)
-            self.check("balance", GRANT, e.amount)
+            self.check("balance", self.grant, e.amount)
         elif kind == "RESET":
-            self.check("balance", GRANT - before, e.amount)
+            self.check("balance", self.grant - before, e.amount)
             self.check("funding_balance", -book.funding, _amount(data["funding_change"]))
             self.check("funding_balance", ZERO, _amount(data["funding_balance"]))
-            self.check("net_flow", GRANT - before - book.funding, _amount(data["flow"]))
+            self.check("net_flow", self.grant - before - book.funding, _amount(data["flow"]))
             book.funding = book.net_flow = ZERO
         elif kind in ("DEPOSIT", "WITHDRAW", "TRANSFER_IN", "TRANSFER_OUT"):
             change = _amount(data["funding_change"])
@@ -491,5 +492,5 @@ class Replay:
                 for attr, code in keys.items():
                     self.check(code, getattr(expected, attr, ZERO), getattr(row, attr, ZERO), key, current=True)
         return dict(ok=not self.issue_count, issue_count=self.issue_count, checks=self.checks,
-                    settlement=wanted.checkpoint(), unverified_pnl=self.unverified,
+                    settlement=dict(wanted.checkpoint(), initial_usdt=int(self.grant)), unverified_pnl=self.unverified,
                     issues=self.issues, sequence=wallet.sequence, snapshot=actual.snapshot(locks))

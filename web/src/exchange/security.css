@@ -81,6 +81,22 @@
 .trial-invites summary b { color: var(--text); }
 .trial-invites .records { max-height: 45vh; overflow: auto; }
 .trial-invites [role="alert"] { padding-bottom: 14px; font-size: 14px; }
+.trial-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.trial-actions .outline { white-space: normal; }
+.trial-actions .outline [role="status"] { color: var(--green); padding: 0; font-size: 12px; }
+.trial-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.trial-manual select { text-align: left; }
+.trial-manual input[readonly] { color: var(--sub); }
+.trial-manual small { margin-top: -8px; font-size: 12px; }
+.trial-receipt { font-size: 14px; overflow-wrap: anywhere; }
+.trial-receipt ol { display: grid; gap: 12px; list-style: none; padding: 0 4px 0 0; margin: 0; max-height: 42dvh; overflow: auto; }
+.trial-receipt li { border-top: 1px solid var(--line); padding: 12px 0 0; display: grid; gap: 8px; min-width: 0; }
+.trial-receipt .outline { flex: 1; min-height: 42px; padding-inline: 8px; }
+.trial-receipt code { color: var(--gold); font-size: 14px; user-select: all; }
+.trial-receipt b { color: var(--text); }
+.trial-invites textarea { display: block; width: 100%; border: 1px solid var(--line); padding: 10px; color: var(--text);
+  background: var(--bg); font: inherit; border-radius: 6px; resize: vertical; }
+.trial-invites textarea:focus { outline: 1px solid var(--gold); }
 
 @media (max-width: 700px) {
   .security-center, .credential-settings { gap: 12px; }
@@ -98,6 +114,9 @@
   .operator-tools form { width: 100%; }
   .operator-tools input { flex: 1; }
   .credential-form :is(input, select), .operator-tools input { font-size: 16px; }
+  .trial-invites textarea { font-size: 16px; }
+  .trial-receipt .outline { flex-basis: 42%; }
+  .trial-invites .trial-actions button { min-height: 44px; }
   .operator-reason { text-align: right; }
 }
 

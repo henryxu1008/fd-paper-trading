@@ -80,15 +80,21 @@ async def test_new_wallet_uses_returned_row_without_a_second_locking_query(venue
 
 @pytest.mark.parametrize("enrolled", [False, True])
 async def test_trial_closure_while_authorized_order_waits_cannot_post_a_grant_or_trade(venue, enrolled):
-    from fd_paper_trading.paper_exchange.models import Entry, Wallet
+    from fd_paper_trading.paper_exchange.models import Entry, TrialChallenge, Wallet
     from fd_paper_trading.persistence.models import User
 
     factory = venue.app.state.db.session_factory
     factory.configure(info={"trial": True})
+    # This fixture starts with a personal account. Give it the same enrollment
+    # fact a real trial registration commits before the first wallet lock.
+    async with factory.begin() as db:
+        uid = await db.scalar(select(Login.user_id))
+        email = await db.scalar(select(User.email).where(User.id == uid))
+        db.add(TrialChallenge(user_id=uid, email=email, purpose="invite", digest="a" * 64,
+                              created_at=NOW - 2, consumed_at=NOW - 1, expires_at=NOW + 1))
     if enrolled:
         await wallet(venue)
     async with factory() as db:
-        uid = await db.scalar(select(Login.user_id))
         await db.scalar(select(User.id).where(User.id == uid).with_for_update())
         await db.scalar(select(Wallet).where(Wallet.user_id == uid).with_for_update())
         await db.execute(update(User).where(User.id == uid).values(is_active=False))

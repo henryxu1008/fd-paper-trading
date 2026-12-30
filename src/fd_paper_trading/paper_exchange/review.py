@@ -224,7 +224,8 @@ async def review(exchange: AccountContext, *, start, end, by_symbol=False, **fil
     if wallet and start < end:
         results, instruments = await _breakdown(exchange, wallet, start, end, filters, by_symbol)
     daily = []
-    equity = [GRANT]
+    grant = Decimal(wallet.initial_usdt) if wallet else GRANT
+    equity = [grant]
     empty = dict(fills=0, closed=0, wins=0, losses=0, fees=ZERO, realized_pnl=ZERO)
     totals = empty.copy()
     first_day = start - start % DAY if start < end else end
@@ -235,7 +236,7 @@ async def review(exchange: AccountContext, *, start, end, by_symbol=False, **fil
                 totals[key] = None
             elif totals[key] is not None:
                 totals[key] += day[key]
-        equity.append(GRANT + totals["realized_pnl"])
+        equity.append(grant + totals["realized_pnl"])
         daily.append({"time": ts, **_metrics(day), "cumulative_pnl": number(totals["realized_pnl"])})
     rate = Decimal(totals["wins"]) / totals["closed"] if totals["closed"] else None
     summary = {

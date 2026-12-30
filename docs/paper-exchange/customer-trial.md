@@ -78,6 +78,8 @@ curl --fail "https://$FD_TRIAL_DOMAIN/api/v1/auth/trial"
 
 ### 首个管理员与客户
 
+已开通管理员且未启用外部 SMTP 的站点，可直接从管理后台[生成单人和批量邀请码](./trial-accounts.md)。手动分发不读取 Mailpit、不发送邮件。邮箱重置仅用于经邮件邀请验证的账户。默认 30 个名额中，首位管理员占用 1 个。
+
 1. 在空库设置 `TRIAL_ADMIN_EMAIL` 为管理员本人可收信的邮箱，运行 `customer exec -T api python launch.py trial-invite --email "$TRIAL_ADMIN_EMAIL"`。首邀重发使之前的首邀失效，首位账户注册后该命令关闭。
 2. 收件人通过试用站点的注册入口输入受邀邮箱、邮件中的一次性邀请码及 12–128 位密码。邀请码 24 小时内有效。注册完成后先核实该用户身份，再在受控主机运行 `customer exec -T api python launch.py admin --email "$TRIAL_ADMIN_EMAIL" --grant`。授予角色后需重新登录。不要把验证码、密码、完整邮箱列表或会话写入工单。
 3. 管理员在后台的「客户试用邀请」中输入目标邮箱和自己的当前密码，可查看待注册状态、重发或撤销邀请。重发替换旧码，撤销释放待注册名额。发送结果不明确时先刷新列表核对。用户需单独获得正确的站点地址。

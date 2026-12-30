@@ -89,7 +89,8 @@ function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; 
         <b>1 {src} ≈ {amount(rate.toFixed())} {dst}</b></div>
     </>}
     {reset ? <>
-      <div className="form-row"><span>{t("重置后交易账户", "Trading after reset")}</span><b>10,000 USDT</b></div>
+      <div className="form-row"><span>{t("重置后交易账户", "Trading after reset")}</span>
+        <b>{amount(wallet.grant ?? snapshot?.rules.grant)} USDT</b></div>
       <p>{t("资金账户将归零，累计损益重新计算。历史流水和关注列表保留。输入 RESET 确认。", "Funding resets to zero and P&L restarts. History and watchlists remain. Type RESET to confirm.")}</p>
       <label className="input-row"><span>{t("输入确认词", "Confirmation")}</span><input value={confirmation}
         placeholder="RESET" autoComplete="off" onChange={e => setConfirmation(e.target.value)} /></label>

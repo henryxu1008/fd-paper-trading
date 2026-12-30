@@ -13,6 +13,7 @@ import { Loading } from "./ui";
 import "./trial-home.css";
 
 type Progress = {
+  email_verified: boolean;
   verified_at: number;
   login_at: number | null;
   funded_at: number | null;
@@ -33,18 +34,17 @@ async function readProgress(signal: AbortSignal) {
 }
 
 function CreditInfo({ grant }: { grant?: string }) {
-  const w = trialHomeText(useT());
-  if (!grant) return null;
+  const t = useT(), w = trialHomeText(t);
   return <details className="trial-credit">
     <summary>{w("funding")}</summary>
-    <p>{w("explain").replace("{grant}", fmt(grant, 2, true) + " USDT")}</p>
+    <p>{grant ? w("explain").replace("{grant}", fmt(grant, 2, true) + " USDT") : trialText(t)("guestCredit")}</p>
   </details>;
 }
 
 function Steps({ progress }: { progress: Progress }) {
   const t = useT(), w = trialHomeText(t);
   const steps = [
-    { name: trialText(t)("verified"), time: progress.verified_at },
+    { name: trialText(t)(progress.email_verified ? "verified" : "activated"), time: progress.verified_at },
     { name: w("credit"), time: progress.funded_at },
     { name: w("submitted"), time: progress.first_order_at },
   ];
@@ -118,7 +118,7 @@ function CustomerGuide() {
 
 export function TrialHome() {
   const t = useT(), w = trialHomeText(t);
-  const { signedIn, snapshot } = useExchange();
+  const { signedIn } = useExchange();
   return <section className="hero trial-home">
     {signedIn ? <CustomerGuide /> : <>
       <div>
@@ -130,7 +130,7 @@ export function TrialHome() {
           <Link className="outline" to="/login">{t("登录", "Log in")}</Link>
         </div>
         <small>{trialText(t)("activation")}</small>
-        <CreditInfo grant={snapshot?.rules.grant} />
+        <CreditInfo />
       </div>
       <img src={hero} width="1774" height="887" alt="" />
     </>}

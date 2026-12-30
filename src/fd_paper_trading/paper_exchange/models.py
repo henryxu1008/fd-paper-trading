@@ -4,12 +4,13 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
-    ARRAY, BigInteger, CheckConstraint, ForeignKey, Index, Numeric, SmallInteger, String, UniqueConstraint, text,
+    ARRAY, BigInteger, CheckConstraint, ForeignKey, Index, Integer, Numeric, SmallInteger, String, UniqueConstraint, text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..persistence.base import ExchangeBase
 from ..persistence.models import JSONB, User
+from .catalogue import GRANT
 from .trial_models import TrialChallenge as TrialChallenge
 
 _CASH = Numeric(30, 8)
@@ -60,16 +61,25 @@ class Following(ExchangeBase):
 
 class Wallet(ExchangeBase):
     __tablename__ = "exchange_wallets"
-    __table_args__ = (CheckConstraint("available >= 0", name="exchange_cash_nonnegative"),)
+    __table_args__ = (
+        CheckConstraint("available >= 0", name="exchange_cash_nonnegative"),
+        CheckConstraint("initial_usdt BETWEEN 1 AND 1000000", name="ck_wallet_initial_usdt"),
+    )
 
     user_id: Mapped[UUID] = mapped_column(ForeignKey(User.id), primary_key=True)
     available: Mapped[Decimal] = mapped_column(_CASH)
+    initial_usdt: Mapped[int] = mapped_column(Integer, default=int(GRANT), server_default=str(GRANT))
     sequence: Mapped[int] = mapped_column(BigInteger)
     # Per-wallet consumption of a displayed depth snapshot, bounded by the catalogue.
     liquidity: Mapped[dict | None] = mapped_column(JSONB)
     funding: Mapped[Decimal] = mapped_column(_CASH, server_default="0")
     net_flow: Mapped[Decimal] = mapped_column(_CASH, server_default="0")
     reset_at: Mapped[int] = mapped_column(BigInteger, server_default="0")
+
+    def __init__(self, *, initial_usdt: int = int(GRANT), **fields):
+        # Pure valuation and risk workloads also build transient wallets.
+        # SQL column defaults only fire once an INSERT is executed.
+        super().__init__(initial_usdt=initial_usdt, **fields)
 
 
 class Holding(ExchangeBase):
