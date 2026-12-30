@@ -50,7 +50,32 @@ test("install guidance and a reconnect-only offline page keep private routes out
   } finally {
     await context.setOffline(false);
   }
-  await page.getByRole("button", { name: "重新连接" }).click();
-  await expect(page).toHaveURL(/\/markets$/);
+  // One public GET restores the same route. A network change must not
+  // submit anything from an old page.
   await expect(page.locator(".site-header")).toBeVisible();
+  await expect(page).toHaveURL(/\/markets$/);
+});
+
+test("offline notice ignores an unavailable server, avoids retries and allows a manual reconnect", async ({ page, context }) => {
+  const writes: string[] = [];
+  page.on("request", r => { if (r.method() !== "GET") writes.push(r.method()); });
+  await page.goto("/markets?cat=crypto");
+  await page.waitForFunction(() => !!navigator.serviceWorker?.controller);
+  await context.setOffline(true);
+  try {
+    await page.reload();
+    await expect(page.locator("meta[name=fd-paper-offline]")).toHaveCount(1);
+    await page.route("**/health", route => route.fulfill({ status: 503, json: { status: "unavailable" } }));
+    const probe = page.waitForResponse(r => r.url().endsWith("/health"));
+    await context.setOffline(false);
+    expect((await probe).status()).toBe(503);
+    await expect(page.getByRole("button", { name: "重新连接" })).toBeVisible();
+  } finally {
+    await context.setOffline(false);
+    await page.unroute("**/health");
+  }
+  await page.getByRole("button", { name: "重新连接" }).click();
+  await expect(page.locator(".site-header")).toBeVisible();
+  expect(writes).toEqual([]);
+  await expect(page).toHaveURL(/\/markets\?cat=crypto$/);
 });

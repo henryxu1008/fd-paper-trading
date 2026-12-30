@@ -1,9 +1,10 @@
-import { lazy, Suspense, useMemo } from "react";
+import { lazy, Suspense, useEffect, useMemo } from "react";
 import { BrowserRouter, Link, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { ExchangeProvider } from "./data";
 import { useAuth } from "../store/auth";
+import { observeNotificationSession } from "./device";
 import { useT } from "./language";
 import { Loading } from "./ui";
 import Home from "./Home";
@@ -69,6 +70,7 @@ let nextSession = 0;
 
 export default function ExchangeApp() {
   const token = useAuth(state => state.token);
+  useEffect(observeNotificationSession, []);
   // A new session gets new observers, stream, pending UI and forms even on a
   // direct account switch. Keep credentials out of React keys and query keys.
   const session = useMemo(() => ({ id: ++nextSession, cache: createCache() }), [token]);

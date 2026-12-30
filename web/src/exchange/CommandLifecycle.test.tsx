@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { useAuth } from "../store/auth";
 import { useSessionMutation } from "./sessionMutation";
@@ -351,6 +351,32 @@ it("does not queue USB-forwarded writes behind external connectivity", async () 
   onlineManager.setOnline(true);
   await client.resumePausedMutations();
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+it("cancels a suspended inbox read even when messages arrived without a new wallet sequence", async () => {
+  const queryKey = ["exchange", "portfolio", "messages", owner, 7];
+  let late!: (result: string) => void;
+  let cancelled = false;
+  const queryFn = vi.fn().mockResolvedValueOnce("before")
+    .mockImplementationOnce(({ signal }: { signal: AbortSignal }) => new Promise<string>(resolve => {
+      signal.addEventListener("abort", () => { cancelled = true; });
+      late = resolve;
+    })).mockResolvedValue("fresh");
+  function Inbox() {
+    const { awaiting } = useExchange();
+    const query = useQuery({ queryKey, queryFn, staleTime: Infinity });
+    return <output>{awaiting(queryKey) ? "waiting" : String(query.data)}</output>;
+  }
+  mount(<Inbox />);
+  await screen.findByText("before");
+  act(() => { void client.refetchQueries({ queryKey }); });
+  fireEvent(window, new Event("pagehide"));
+  fireEvent(window, Object.assign(new Event("pageshow"), { persisted: true }));
+  await screen.findByText("fresh");
+  expect(cancelled).toBe(true);
+  await act(async () => late("suspended"));
+  expect(client.getQueryData(queryKey)).toBe("fresh");
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 it("requires fresh account and market reads on resume even if the device clock moves backwards", async () => {

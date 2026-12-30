@@ -13,6 +13,7 @@ import { Brand, Change, Closed, Quote } from "./ui";
 import { PublicFeedInfo, QuoteFeed } from "./QuoteFeed";
 import { FAQ } from "./help";
 import { usePortal } from "./portal";
+import { useKeyboardViewport } from "./useKeyboardViewport";
 import { useNativeNavigation } from "./nativeNavigation";
 import { pages, tradeSymbol } from "./routes";
 import { usePublicSignup, useTrial } from "./TrialProvider";
@@ -139,6 +140,7 @@ function FloatingHelp({ open }: { open: () => void }) {
 
 export default function Shell() {
   useNativeNavigation();
+  useKeyboardViewport();
   const t = useT();
   const trial = useTrial();
   const { lang } = useLanguage();

@@ -1,13 +1,16 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { notifyDevice, useDeviceSetting } from "./device";
+import { notifyDevice, observeNotificationSession, useDeviceSetting, useNotificationPermission } from "./device";
+import { useAuth } from "../store/auth";
 import { translate } from "./language";
 
+const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
 const original = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  if (locks) Object.defineProperty(navigator, "locks", locks);
   if (original) Object.defineProperty(navigator, "serviceWorker", original);
   else Reflect.deleteProperty(navigator, "serviceWorker");
   localStorage.clear();
@@ -99,6 +102,55 @@ it("never assumes consent when the browser blocks preference storage", () => {
   const setting = renderHook(() => useDeviceSetting("a", "swipe")).result;
   expect(setting.current[1](true)).toBe(false);
   expect(setting.current[0]).toBe(false);
+});
+
+it("serializes overlapping background arrivals without Web Locks and releases the queue after failure", async () => {
+  const show = vi.fn().mockRejectedValueOnce(new Error("try again")).mockResolvedValue(undefined);
+  vi.stubGlobal("Notification", { permission: "granted" });
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true,
+    value: { getRegistration: async () => ({ active: true, showNotification: show }) } });
+  Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+  localStorage.setItem("fd-practice:a:notifications", "1");
+  const attempt = () => notifyDevice("a", translate.en, { id: 20, valid: () => true });
+  expect(await Promise.all([attempt(), attempt(), attempt()])).toEqual(["retry", "posted", "muted"]);
+  expect(show).toHaveBeenCalledTimes(2);
+  expect(localStorage.getItem("fd-practice:a:notified")).toBe("20");
+});
+
+it("tracks system permission changes on return and dismisses only app alerts on session changes", async () => {
+  const permission = { permission: "granted" };
+  vi.stubGlobal("Notification", permission);
+  const close = vi.fn();
+  const getNotifications = vi.fn().mockResolvedValue([{ close }]);
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true,
+    value: { getRegistration: async () => ({ getNotifications }) } });
+  const settings = renderHook(useNotificationPermission);
+  expect(settings.result.current).toBe("granted");
+  permission.permission = "denied";
+  act(() => { window.dispatchEvent(new Event("focus")); });
+  expect(settings.result.current).toBe("denied");
+  useAuth.getState().setToken("previous");
+  const detach = observeNotificationSession();
+  try {
+    await act(async () => useAuth.getState().setToken("next"));
+    await act(async () => useAuth.getState().logout());
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(getNotifications).toHaveBeenCalledWith({ tag: "fd-paper-inbox" });
+  } finally { detach(); useAuth.getState().logout(); }
+});
+
+it("closes a late alert if the account changed while the system was posting", async () => {
+  const close = vi.fn();
+  let active = true;
+  const registration = {
+    active: true, showNotification: async () => { active = false; }, getNotifications: async () => [{ close }],
+  };
+  vi.stubGlobal("Notification", { permission: "granted" });
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { getRegistration: async () => registration } });
+  localStorage.setItem("fd-practice:a:notifications", "1");
+  expect(await notifyDevice("a", translate.en, { id: 22, valid: () => active })).toBe("muted");
+  expect(close).toHaveBeenCalledOnce();
+  expect(localStorage.getItem("fd-practice:a:notified")).toBeNull();
 });
 
 it("advances the cross-tab watermark only after a successful service worker post", async () => {

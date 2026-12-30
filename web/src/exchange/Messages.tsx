@@ -64,7 +64,7 @@ const messagesKey = [...walletKey, "messages"];
 
 function Feed({ wallet }: { wallet: Portfolio }) {
   const t = useT();
-  const { snapshot } = useExchange();
+  const { snapshot, awaiting, walletFailed, hidden } = useExchange();
   const client = useQueryClient();
   const labels = {
     all: t("全部", "All"), trade: t("成交", "Fills"), price: t("到价", "Price"),
@@ -74,10 +74,12 @@ function Feed({ wallet }: { wallet: Portfolio }) {
   const [unread, setUnread] = useState(false);
   const [pages, setPages] = useState<number[]>([]);
   const filters = { category, unread, before: pages[pages.length - 1] };
+  const queryKey = [...messagesKey, wallet.user.id, wallet.inbox?.generation, filters];
+  const pending = hidden || walletFailed || awaiting(queryKey);
   const page = useQuery({
     // A late first page may still be in flight when another device reads
     // the message. Keep it out of a newer generation's cache entirely.
-    queryKey: [...messagesKey, wallet.user.id, wallet.inbox?.generation, filters],
+    queryKey, notifyOnChangeProps: pending ? "all" : undefined,
     gcTime: 0,
     queryFn: async ({ signal }) => (await api.get<Inbox>("/exchange/messages", { params: filters, signal, timeout: 10000 })).data,
   });
@@ -92,7 +94,7 @@ function Feed({ wallet }: { wallet: Portfolio }) {
       <button aria-pressed={unread} onClick={() => { setUnread(!unread); setPages([]); }}>
         {t("仅未读", "Unread only")} · {data?.unread ?? wallet.inbox?.unread ?? 0}
       </button>
-      <button disabled={!data?.unread || read.isPending} onClick={() => {
+      <button disabled={pending || page.isError || !data?.unread || read.isPending} onClick={() => {
         if (data) read.mutate({ through: data.latest_id });
       }}><IconChecks size={18} />{t("全部已读", "Mark all as read")}</button>
     </div>
@@ -110,7 +112,7 @@ function Feed({ wallet }: { wallet: Portfolio }) {
     {page.isError || !data ? <Loading retry={page.isError ? () => void page.refetch() : undefined} /> :
       data.items.length ? data.items.map(item =>
         <MessageRow key={item.id} item={item} market={snapshot?.markets.find(m => m.symbol === item.symbol)}
-          pending={read.isPending} read={() => read.mutate({ id: item.id })} />) :
+          pending={pending || read.isPending} read={() => read.mutate({ id: item.id })} />) :
         <div className="empty"><IconInbox size={40} stroke={1.4} />
           {unread ? t("暂无未读消息", "No unread messages") : t("暂无消息", "No messages yet")}
           {!unread && category === "all" && <p>{t("成交、到价、强平风险和期权到期提醒会显示在这里。",

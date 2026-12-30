@@ -9,7 +9,7 @@
     <style>
       body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
         background: #0b0e11; color: #eaecef; font: 16px/1.6 system-ui, sans-serif; }
-      main { padding: 28px; max-width: 27rem; text-align: center; }
+      main { padding: max(28px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(28px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left)); max-width: 27rem; text-align: center; }
       img { display: block; margin: 0 auto 12px; border-radius: 14px; }
       h1 { font-size: 1.55rem; margin: 28px 0 8px; }
       p { color: #a9b4c0; margin: 0 0 24px; }
@@ -22,14 +22,14 @@
       <img src="/fd-paper-192.png" width="62" height="62" alt="">
       <b>FD Paper</b>
       <h1>暂时无法连接模拟服务</h1>
-      <p>行情和交易需要连接服务。请检查网络和本机服务，恢复后先核对未确认的订单。</p>
-      <button onclick="location.reload()">重新连接</button>
+      <p>网络恢复后将尝试重新连接。请先核对未确认的模拟订单，避免重复提交。</p>
+      <button type="button">重新连接</button>
     </main>
     <script>
       const languages = {
-        en: ["Simulator unavailable", "Check your connection and the local simulator. Review any unconfirmed orders after reconnecting.", "Reconnect"],
-        ja: ["シミュレーターに接続できません", "ネットワークとローカルサービスを確認してください。再接続後、未確認の注文を確認してください。", "再接続"],
-        "zh-TW": ["暫時無法連線模擬服務", "行情和交易需要連線。請檢查網路和本機服務，恢復後先核對未確認的訂單。", "重新連線"]
+        en: ["Simulator unavailable", "We’ll try to reconnect when you’re online. Check unconfirmed practice orders before submitting again.", "Reconnect"],
+        ja: ["シミュレーターに接続できません", "ネットワークの復旧時に再接続を試みます。再注文の前に、未確認の模擬注文をご確認ください。", "再接続"],
+        "zh-TW": ["暫時無法連線模擬服務", "網路恢復後將嘗試重新連線。請先核對未確認的模擬訂單，避免重複提交。", "重新連線"]
       };
       let lang;
       try { lang = JSON.parse(localStorage.getItem("fd-exchange-language"))?.state?.lang; } catch {}
@@ -37,6 +37,30 @@
         document.documentElement.lang = lang;
         document.querySelectorAll("h1,p,button").forEach((node, i) => node.textContent = languages[lang][i]);
       }
+      // Workbox serves this notice only for same-origin GET navigations.
+      // Probe once per online transition. No stored ticket, token or replay.
+      let pending;
+      const reload = () => {
+        pending?.abort();
+        location.reload();
+      };
+      document.querySelector("button").addEventListener("click", reload);
+      window.addEventListener("online", async () => {
+        // The Android bridge owns its own bounded USB reconnect schedule.
+        if (pending || window.fdPaperDevice) return;
+        const controller = pending = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 5000);
+        try {
+          const result = await fetch("/health", {
+            cache: "no-store", credentials: "omit", redirect: "error",
+            referrerPolicy: "no-referrer", signal: controller.signal,
+          });
+          if (!result.ok) return;
+          const data = await result.json();
+          if (!controller.signal.aborted && data.status === "ok" && data.exchange === true) reload();
+        } catch { /* Keep the manual reconnect button available. */ }
+        finally { clearTimeout(timeout); pending = undefined; }
+      });
     </script>
   </body>
 </html>
