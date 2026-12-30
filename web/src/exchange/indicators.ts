@@ -24,10 +24,13 @@ export function calculate(study: Study, candles: Candle[]): StudyLine[] {
         line("MA" + period, [gold, pink, cyan, "#fa8c32"][i], sma({ period, values })));
     case "EMA":
       return [12, 26].map((period, i) => line("EMA" + period, i ? "#fe8fa0" : "#a3de80", ema({ period, values })));
-    case "VWAP":
+    case "VWAP": {
+      const volume = candles.flatMap(b => b.volume == null ? [] : [b.volume]);
+      if (volume.length !== candles.length) return [];
       // Anchor to the first candle in the requested history, not the current viewport.
-      return [line("VWAP", "#849dff", vwap({ ...prices(), volume: candles.map(b => b.volume) })
+      return [line("VWAP", "#849dff", vwap({ ...prices(), volume })
         .map(price => Number.isFinite(price) ? price : undefined))];
+    }
     case "ATR":
       return [line("ATR14", cyan, atr({ ...prices(), period: 14 }))];
     case "ADX": {

@@ -20,6 +20,7 @@ from .market import candles
 from .models import CandleRecord
 from .public_data import CRYPTO, REFERENCES, positive
 from .sessions import has_trading_day
+from .tape import TRIAL_QUOTES
 
 EPOCH = date(1970, 1, 1)
 FIELDS = ("open", "high", "low", "close", "volume")
@@ -73,6 +74,9 @@ def window(tape, symbol: str, timeframe: str, start: int, stop: int) -> Window:
         source = tape.name
     elif symbol in CRYPTO:
         source = "binance_spot"
+    elif tape.name == TRIAL_QUOTES:
+        # A ticker feed cannot stand in for a pinned historical OHLCV dataset.
+        raise APIError("invalid_range", "No historical archive is available for this reference feed")
     elif symbol in REFERENCES and timeframe == "1d":
         source = "yahoo_reference"
     else:

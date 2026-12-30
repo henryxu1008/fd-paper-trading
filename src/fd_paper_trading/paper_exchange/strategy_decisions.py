@@ -20,7 +20,7 @@ from .matching import PRICE_STEP, fill_facts, settle_spot, template_buy, walk
 from .models import CopyPlan, Wallet
 from .quant_models import Decision, Version
 from .rules import ZERO, number
-from .tape import close_wait
+from .tape import close_wait, source_for
 
 ENGINE = "template-4h-v1"
 FUNDS = ("cash", "quantity", "avg_price", "cost_basis", "realized_pnl", "fees")
@@ -88,7 +88,7 @@ async def decide(tape, plan, end, *, shadow=False):
         return None
     rows = [[b.ts, number(b.open), number(b.high), number(b.low), number(b.close), number(b.volume)] for b in bars]
     inputs = dict(program=program, cash=number(plan.cash), quantity=number(plan.quantity),
-                  source=tape.name, end=end, bars=rows)
+                  source=source_for(tape, plan.symbol), end=end, bars=rows)
     result = await asyncio.to_thread(_calculate, inputs)
     return Decision(plan_id=plan.id, release=release(plan), bar_end=end, version=plan.spec.get("version", 1),
                     shadow=shadow, inputs=inputs, digest=fingerprint(inputs), result=result)

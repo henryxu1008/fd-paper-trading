@@ -1,4 +1,5 @@
 import Decimal from "decimal.js";
+import { currentQuote } from "./marketSnapshot";
 import type { Level, Market, Product, Rules, SpotExecution } from "./types";
 
 const Money = Decimal.clone({ precision: 40 });
@@ -16,7 +17,8 @@ export function validAmount(input: string, digits = 6) {
 // A synthetic market keeps its closing frame tradable for inventory sales.
 // A closed public feed has no executable depth, including for sales.
 export function marketAllows(market: Market, selling: boolean) {
-  return market.open || (selling && !market.source);
+  return currentQuote(market) || (selling && !market.source && !market.open &&
+    !!market.observed_at && (!market.quality || market.quality === "closed"));
 }
 
 // Entry size is tested at the best eligible quote. A crossing limit is

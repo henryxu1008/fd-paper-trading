@@ -24,6 +24,7 @@ from ...paper_exchange.portfolio import export_csv, history, observed_portfolio,
 from ...paper_exchange.replication import shared_stream
 from ...paper_exchange.rules import PREMIUM_RATES, number
 from ...paper_exchange.service import Exchange, resolve_pair
+from ...paper_exchange.tape import TRIAL_QUOTES, source_for
 from ...persistence.models import User
 from ..errors import APIError
 from .exchange_admission import require_primary, trading_session
@@ -237,7 +238,8 @@ async def replay(
     end = min(now, until) if until is not None else now
     window = limit * tape.tick if tape.name == "local_synthetic" else 900
     frames = await tape.replay(session, pair.symbol, max(0, end - window), end)
-    return {"symbol": symbol, "source": tape.name, "samples": [
+    provenance = {"book_kind": tape.book_kind(symbol)} if tape.name == TRIAL_QUOTES else {}
+    return {"symbol": symbol, "source": source_for(tape, symbol), **provenance, "samples": [
         {"time": f.at, "price": number(f.mark), "bid": number(f.quote.bid), "ask": number(f.quote.ask),
          "depth_event_at": f.quote.ts_event or None, "depth_received_at": f.depth_received_at, "depth_clock": f.depth_clock}
         for f in frames[-limit:]

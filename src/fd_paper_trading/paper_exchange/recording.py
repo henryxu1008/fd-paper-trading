@@ -29,14 +29,11 @@ def executable(symbol: str, data: dict, now: int) -> bool:
             and public_session(symbol, ts)["open"])
 
 
-def replayable(symbol: str, at: int, data: dict) -> bool:
-    """Evaluate the stored decision and freshness at publication, never at query time."""
-    return data.get("executable") is True and executable(symbol, data, at)
-
-
 def depth_event(symbol: str, data: dict) -> int:
     # Legacy crypto rows only recorded a clock-adjusted receipt. They can
     # still replay manual fills, but cannot authorize a closed-bar decision.
+    if data.get("simulated_depth"):
+        return 0
     if symbol not in CRYPTO:
         return data["observed_at"]
     event = data.get("depth_event_ms")
@@ -55,6 +52,9 @@ def unpack(symbol: str, at: int, data: dict, tradable: bool) -> Frame:
 class RecordedTape:
     name = "public"
     tick = 1
+    trust_env = True
+    align_unfinished_candle = True
+    _eligible = staticmethod(executable)
 
     def completed(self, symbol: str, end: int, limit: int) -> list[dict]:
         rows = self.data.candles(PAIRS[symbol], "4h", 300)
@@ -62,12 +62,22 @@ class RecordedTape:
             return []
         return [r for r in rows if r["time"] < end][-limit:]
 
-    def __init__(self, reference_provider: ReferenceProvider | None = None):
-        self.data = PublicData(reference_provider)
+    def __init__(self, reference_provider: ReferenceProvider | None = None, *, data: PublicData | None = None):
+        self.data = data if data is not None else PublicData(reference_provider)
         self.latest = {}
         self.stream_task = None
         self.ready = set()
         self.revision = 0
+
+    def replayable(self, symbol: str, at: int, data: dict) -> bool:
+        """Evaluate the committed decision at publication, never on today's socket."""
+        return data.get("executable") is True and self._eligible(symbol, data, at)
+
+    def _connected(self, symbol, data):
+        return symbol not in CRYPTO or data.get("connection") == self.data.connection
+
+    def _observations(self, now):
+        return self.data.observations(now)
 
     async def restore(self, app):
         self.ready.clear()
@@ -82,7 +92,7 @@ class RecordedTape:
     async def start(self, app):
         await asyncio.to_thread(warm_sessions, app.state.exchange_clock())
         await self.restore(app)
-        self.data.client = httpx.AsyncClient(timeout=6)
+        self.data.client = httpx.AsyncClient(timeout=6, trust_env=self.trust_env)
         self.stream_task = asyncio.create_task(self.data.stream(), name="exchange-stream")
 
     async def stop(self):
@@ -111,7 +121,7 @@ class RecordedTape:
 
     async def record(self, session, now: int, cleanup=False):
         updates = {}
-        for symbol, data in self.data.observations(now):
+        for symbol, data in self._observations(now):
             old = self.latest.get(symbol)
             # Keep pending orders tied to their original venue and instrument across restarts.
             if old and (data["source"], data.get("reference")) != (old[1]["source"], old[1].get("reference")):
@@ -120,7 +130,7 @@ class RecordedTape:
             if old and (old[0] >= now or data["serial"] <= old[1]["serial"]):
                 continue
             # Closed reference bars may be shown, but must never trigger orders.
-            data["executable"] = executable(symbol, data, now)
+            data["executable"] = self._eligible(symbol, data, now)
             updates[symbol] = now, data
             session.add(RecordedQuote(symbol=symbol, at=now, data=data))
         if cleanup:
@@ -148,8 +158,8 @@ class RecordedTape:
     def _quality(self, symbol: str, data: dict, now: int) -> tuple[str, bool]:
         """Return trading status and whether the primary quote is fresh enough to compare."""
         # A commit may finish after its socket has failed. Never reactivate that book.
-        current = (symbol in self.ready and data["executable"] and executable(symbol, data, now)
-                   and (symbol not in CRYPTO or data.get("connection") == self.data.connection))
+        current = (symbol in self.ready and data["executable"] and self._eligible(symbol, data, now)
+                   and self._connected(symbol, data))
         if symbol in self.data.anomalies or (current and self.data.divergent(symbol, Decimal(data["price"]), now)):
             return "anomaly", current
         if current:
@@ -168,7 +178,7 @@ class RecordedTape:
             RecordedQuote.symbol == symbol, RecordedQuote.at > after, RecordedQuote.at <= until,
         ).order_by(RecordedQuote.at))
         return [unpack(symbol, row.at, row.data, True) for row in rows
-                if replayable(symbol, row.at, row.data)]
+                if self.replayable(symbol, row.at, row.data)]
 
     async def replay_pages(self, session, bounds, now, size):
         """Read a single snapshot with a server cursor. Never split a publication tick."""
@@ -183,7 +193,7 @@ class RecordedTape:
                 if count >= size and at != previous:
                     yield previous, frames
                     frames, count = {}, 0
-                if replayable(symbol, at, data):
+                if self.replayable(symbol, at, data):
                     frames.setdefault(symbol, []).append(unpack(symbol, at, data, True))
                     count += 1
                 previous = at
@@ -217,13 +227,14 @@ class RecordedTape:
             if frame.tradable:
                 info.update(index_price=number(((frame.mark + comparison) / 2).normalize()),
                             index_source="binance_okx")
-        change = frame.mark - Decimal(row["open_price"])
+        prior = Decimal(row["open_price"]) if row.get("open_price") else None
+        change = frame.mark - prior if prior else None
         return dict(info, source=frame.source, observed_at=row["observed_at"], sample=ts, transport=row.get("transport"),
                     depth_event_at=frame.quote.ts_event or None, depth_received_at=frame.depth_received_at,
                     depth_clock=frame.depth_clock,
                     price=number(frame.mark), bid=number(frame.quote.bid), ask=number(frame.quote.ask),
-                    open=frame.tradable, high=row["high"], low=row["low"], volume=row["volume"],
-                    change=number(change), change_pct=round(float(100 * change / Decimal(row["open_price"])), 3))
+                    open=frame.tradable, high=row.get("high"), low=row.get("low"), volume=row.get("volume"),
+                    change=number(change), change_pct=round(float(100 * change / prior), 3) if prior else None)
 
     async def snapshot(self, now, pair, timeframe, limit):
         bars = self.data.candles(pair, timeframe, limit) if pair else []
@@ -235,7 +246,7 @@ class RecordedTape:
             if symbol in self.latest:
                 frame = self.frame(symbol, now)
                 book = frame.book
-                if symbol in CRYPTO:
+                if symbol in CRYPTO and self.align_unfinished_candle:
                     # Keep the unfinished candle on exactly the sampled mark. The REST
                     # seed can lag the stream across an interval boundary.
                     step = TIMEFRAMES[timeframe]

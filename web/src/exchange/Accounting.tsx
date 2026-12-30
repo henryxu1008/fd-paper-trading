@@ -180,7 +180,7 @@ function Results({ owner, report }: { owner: string; report: Report }) {
         {report.ok && report.unverified_pnl ? <h2><IconAlertTriangle size={23} />
           {t("余额相符，历史盈亏未完全核实", "Balances match, historical P&L partly unverified")}</h2> : report.ok ? <h2 className="up"><IconCircleCheck size={23} />{t("账实相符", "Reconciled")}</h2> :
           <h2 className="down"><IconAlertTriangle size={23} />{t("发现差异", "Discrepancies")} · {report.issue_count}</h2>}
-        <span>{report.source === "public" ? t("公开行情", "Public quotes") : t("本机合成", "Synthetic")}
+        <span>{report.source === "public" || report.source === "trial_quotes" ? t("公开行情", "Public quotes") : t("本机合成", "Synthetic")}
           {" · "}{utc(report.checked_at, true)} UTC · #{report.sequence}</span>
       </div>
       <dl>{cash.map(code => <div key={code}><dt>{checkLabel(code, t)} · USDT</dt><dd>{exact(report.snapshot[code])}</dd></div>)}</dl>

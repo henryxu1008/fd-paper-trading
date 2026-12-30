@@ -4,7 +4,12 @@ import argparse
 import json
 import re
 import secrets
+import socket
 import ssl
+import sys
+from decimal import Decimal
+from functools import partial
+from http.client import HTTPSConnection
 from ipaddress import IPv4Network
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,11 +21,36 @@ from uuid import uuid4
 from exchange_compose import ROOT, local_env, project
 
 TRIAL = "compose.exchange.trial.yaml"
+QUOTES = "compose.exchange.trial.quotes.yaml"
 AUTH = "/api/v1/auth"
 EXCHANGE = "/api/v1/exchange"
 INVITE = EXCHANGE + "/admin/trial/invitations"
 PORTFOLIO = EXCHANGE + "/portfolio"
 USERS = EXCHANGE + "/admin/users"
+
+
+def check_quotes(compose, *, offline=False):
+    plan = json.loads(compose("config", "--format", "json", capture=True))
+    services = plan["services"]
+    api, feed = services["api"], services["quote-feed"]
+    assert api["environment"]["FD_TRIAL_LIVE_QUOTES"] == "1"
+    assert api["environment"]["EXCHANGE_QUOTE_SOURCE"] == "synthetic"
+    assert api["network_mode"] == "service:gateway" and "quote-feed" in api["depends_on"]
+    assert set(services["gateway"]["networks"]) == {"backend"}
+    assert all(services[name]["network_mode"] == "service:gateway" for name in ("db", "worker", "observer"))
+    assert [k for k, v in services.items() if v.get("ports")] == ["edge"]
+    assert [k for k, v in services.items() if "quote-egress" in v.get("networks", {})] == ["quote-feed"]
+    assert set(feed["networks"]) == {"backend", "quote-egress"}
+    assert feed["build"] == api["build"] and feed["build"]["target"] == "exchange"
+    assert feed["read_only"] and feed["cap_drop"] == ["ALL"] and "no-new-privileges:true" in feed["security_opt"]
+    assert not any(feed.get(k) for k in ("environment", "env_file", "secrets", "volumes", "configs",
+                                        "network_mode", "privileged", "cap_add", "ports"))
+    if offline:
+        assert feed["entrypoint"] == ["python", "-c", FIXTURE]
+        assert all(plan["networks"][name]["internal"] for name in feed["networks"])
+    else:
+        assert "fd_paper_trading.paper_exchange.quote_reader:app" in feed["entrypoint"]
+        assert not plan["networks"]["quote-egress"].get("internal")
 
 
 def check_config(env, compose):
@@ -35,6 +65,8 @@ def check_config(env, compose):
     for render in (compose, cloud):
         plan = json.loads(render("config", "--format", "json", capture=True))
         services = plan["services"]
+        assert "quote-feed" not in services
+        check_quotes(partial(render, "-f", QUOTES))
         assert [key for key, service in services.items() if service.get("ports")] == ["edge"]
         for name in ("api", "worker", "observer"):
             settings = services[name]["environment"]
@@ -55,7 +87,26 @@ def check_config(env, compose):
             assert api["environment"]["FD_TRIAL_SMTP_MODE"] == "local" and not api.get("secrets")
 
 
-def start(compose):
+def local_https(port, root):
+    # Docker binds IPv4 only. Connect there directly and keep localhost for
+    # TLS verification and SNI. Trying IPv6 first costs ~2 s/request on Windows.
+    context = ssl.create_default_context(cadata=root)
+
+    class LocalConnection(HTTPSConnection):
+        def connect(self):
+            if self.host != "localhost" or self.port != port:
+                raise RuntimeError("Unexpected trial endpoint")
+            with socket.create_connection(("127.0.0.1", port), self.timeout) as sock:
+                self.sock = context.wrap_socket(sock, server_hostname="localhost")
+
+    class LocalHandler(HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(LocalConnection, req)
+
+    return build_opener(ProxyHandler({}), LocalHandler())
+
+
+def start(compose, *, quotes="local_synthetic"):
     compose("up", "--no-build", "--detach", "--wait", "--wait-timeout", "120")
     address = compose("port", "edge", "8443", capture=True)
     assert re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", address), address
@@ -67,8 +118,7 @@ def start(compose):
                        "test ! -s /data/caddy/pki/authorities/local/root.crt || "
                        "cat /data/caddy/pki/authorities/local/root.crt", capture=True)
         if root:
-            context = ssl.create_default_context(cadata=root)
-            http = build_opener(ProxyHandler({}), HTTPSHandler(context=context))
+            http = local_https(int(address.split(":")[1]), root)
             try:
                 with http.open(base + "/health", timeout=5) as reply:
                     health = json.load(reply)
@@ -80,7 +130,7 @@ def start(compose):
             raise RuntimeError("Local TLS did not become ready")
         sleep(1)
     assert health["status"] == "ok" and health["mode"] == "local_paper"
-    assert health["exchange"] and health["quotes"] == "local_synthetic"
+    assert health["exchange"] and health["quotes"] == quotes
 
     def request(path, body=None, token=None, *, expected=200):
         headers = {"Content-Type": "application/json", "Origin": base}
@@ -321,6 +371,155 @@ def public_signup(compose):
     assert request(PORTFOLIO, token=token)["grant"] == "10000"
     assert request(EXCHANGE + "/accounting", token=token)["ok"]
     print("Public signup, unverified address, ordinary permissions and opening grant verified.")
+    return visitor
+
+
+# Replace only upstream I/O inside the disposable reader. The real ASGI
+# protocol, internal HTTP streams, source parsers, tape, and scheduler run.
+FIXTURE = """
+import asyncio, time
+from decimal import Decimal
+from pathlib import Path
+import uvicorn
+from fd_paper_trading.paper_exchange import quote_reader as reader
+from fd_paper_trading.paper_exchange.catalogue import PAIRS
+
+# No default route, credential files or database socket in this container.
+assert not any(line.split()[1] == "00000000" for line in Path("/proc/net/route").read_text().splitlines()[1:])
+assert not any(Path(path).exists() for path in (
+    "/venue-login/password", "/venue-keys/totp.key", "/run/secrets/trial_smtp_password",
+    "/var/run/postgresql/.s.PGSQL.5432",
+))
+def ms():
+    return int(time.time() * 1000) - 200
+
+def price(symbol):
+    return {"BTCUSDT": "45678.25", "EURUSD": "1.2345", "XAUUSD": "2543.21"}.get(symbol, PAIRS[symbol].anchor)
+
+def depth(symbol):
+    mid = Decimal(price(symbol))
+    tick = PAIRS[symbol].price_step
+    return [str(mid - tick), str(mid + tick)]
+
+async def stream(source):
+    while True:
+        at = ms()
+        if source == "spot":
+            for symbol in reader.CRYPTO:
+                px = price(symbol)
+                bid, ask = depth(symbol)
+                yield dict(stream=symbol.lower()+"@ticker", data=dict(E=at, c=px, o=px, h=px, l=px, v="50"))
+                yield dict(stream=symbol.lower()+"@depth20",
+                           data=dict(E=at, lastUpdateId=at, bids=[[bid, "5"]], asks=[[ask, "5"]]))
+        else:
+            assert source == "fx"
+            yield [dict(market=name, updatedAt=at, mark=price(s), index=price(s)) for s, name in reader.FX.items()]
+        await asyncio.sleep(.7)
+
+async def read(source, url, *, body=None, params=None):
+    if url.endswith("/time"):
+        return {"serverTime": int(time.time() * 1000)}
+    if source == "xyz":
+        coin = body.get("coin") or body["req"]["coin"]
+        symbol = next(s for s, value in reader.XYZ.items() if value == coin)
+        if body["type"] == "l2Book":
+            return dict(coin=coin, time=ms(), levels=[[dict(px=px, sz="5")] for px in depth(symbol)])
+        interval = body["req"]["interval"]
+    else:
+        interval = params["interval"]
+        symbol = params["symbol"] if source == "spot" else next(
+            s for s, name in reader.FX.items() if name.replace("/", "%2F") in url)
+    step = reader.TIMEFRAMES[interval] * 1000
+    at = ms() // step * step - step
+    px = price(symbol)
+    if source == "spot":
+        return [[at, px, px, px, px, "5"]]
+    if source == "fx":
+        return {"data": [dict(time=at, open=px, high=px, low=px, close=px)]}
+    return [dict(t=at, s=coin, i=interval, o=px, h=px, l=px, c=px, v="5")]
+
+reader._read, reader._websocket = read, stream
+uvicorn.run(reader.app, host="0.0.0.0", port=8080, ws="none", access_log=False)
+"""
+
+
+def observed(request, *, disconnected=False):
+    deadline = monotonic() + 35
+    while monotonic() < deadline:
+        page = request(EXCHANGE + "/markets")
+        assert page["source"] == "trial_quotes"
+        rows = {m["symbol"]: m for m in page["markets"]}
+        assert len(rows) == len(page["markets"]) == 26 and "XGUSD" not in rows
+        if disconnected:
+            if all(m["quality"] in ("stale", "closed") and not m["open"] for m in rows.values()):
+                assert rows["BTCUSDT"]["quality"] == "stale"
+                return page["time"]
+        elif all(m["observed_at"] and m["quality"] in ("ok", "closed") for m in rows.values()):
+            sources = {"crypto": "binance_spot", "forex": "gtrade_fx",
+                       "stock": "hyperliquid_xyz", "commodities": "hyperliquid_xyz"}
+            for row in rows.values():
+                assert row["source"] == sources[row["category"]]
+                assert row["book_kind"] == ("simulated" if row["category"] == "forex" else "public")
+                assert Decimal(row["bid"]) < Decimal(row["ask"])
+                assert row["open"] == (row["quality"] == "ok")
+            assert rows["BTCUSDT"]["open"]
+            assert {row["category"] for row in rows.values()} == set(sources)
+            for symbol, px in (("BTCUSDT", "45678.25"), ("EURUSD", "1.2345"), ("XAUUSD", "2543.21")):
+                assert Decimal(rows[symbol]["price"]) == Decimal(px)
+            return page["time"]
+        sleep(.5)
+    raise RuntimeError("Expected trial feed state was not observed")
+
+
+def live_quotes(compose, visitor):
+    request, root = start(compose, quotes="trial_quotes")
+    session = request(AUTH + "/login", visitor)
+    token = session["access_token"]
+    observed(request)
+    check_stream(compose, root, session)
+    request(EXCHANGE + "/markets?symbol=XGUSD", expected=404)
+    for symbol in ("BTCUSDT", "EURUSD", "XAUUSD"):
+        deadline = monotonic() + 15
+        while True:
+            page = request(EXCHANGE + "/markets?symbol=" + symbol)
+            detail = page["detail"]
+            if detail["candles"]:
+                assert detail["book"]["asks"] and detail["book"]["bids"]
+                row = next(m for m in page["markets"] if m["symbol"] == symbol)
+                assert detail["source"] == row["source"] and detail["candles"][-1]["close"] == row["price"]
+                break
+            if monotonic() > deadline:
+                raise RuntimeError("Missing offline chart for " + symbol)
+            sleep(.5)
+    orders = EXCHANGE + "/orders"
+    buy = dict(symbol="BTCUSDT", product="spot", side="BUY", quantity="0.01", request_id=str(uuid4()),
+               quoted_at=observed(request))
+    filled = request(orders, buy, token)
+    assert filled["event"] == "BUY" and not filled["replayed"]
+    assert Decimal(filled["execution"]["price"]) == Decimal("45678.26")
+    resting = dict(buy, request_id=str(uuid4()), quoted_at=observed(request), limit_price="100", post_only=True)
+    pending = request(orders, resting, token)
+    assert pending["event"] == "HOLD"
+    print("All 26 trial symbols, three source protocols, charts, WSS and simulated spot fill verified.")
+    compose("stop", "--timeout", "2", "quote-feed")
+    stale = dict(buy, request_id=str(uuid4()), quoted_at=observed(request, disconnected=True))
+    assert request(orders, stale, token, expected=409)["error"]["code"] == "feed_stale"
+    cancel = request(orders + "/" + pending["id"] + "/cancel", dict(request_id=str(uuid4())), token)
+    assert cancel["event"] == "CANCEL" and cancel["id"] == pending["id"]
+    print("Feed loss blocks placements without disabling cancellation.")
+    compose("down")
+    request, retained = start(compose, quotes="trial_quotes")
+    assert root == retained
+    observed(request)
+    session = request(AUTH + "/login", visitor)
+    token = session["access_token"]
+    retry = request(orders, buy, token)
+    assert retry["replayed"] and retry["id"] == filled["id"]
+    wallet = request(PORTFOLIO, token=token)
+    assert not wallet["active"] and len(wallet["holdings"]) == 1
+    assert wallet["holdings"][0]["symbol"] == "BTCUSDT" and Decimal(wallet["holdings"][0]["quantity"]) == Decimal(".01")
+    assert request(EXCHANGE + "/accounting", token=token)["ok"]
+    print("Quote reader restart, retained holding, original receipt and reconciliation verified.")
 
 
 def main():
@@ -333,28 +532,45 @@ def main():
     # Even if the operator's normal configuration selects a public feed, the
     # trial must resolve to synthetic. Check the merged plan before starting.
     env.update(FD_TRIAL_HTTPS_PORT="0", EXCHANGE_QUOTE_SOURCE="public")
+    if sys.platform == "win32":
+        env["COMPOSE_PARALLEL_LIMIT"] = "1"
     with TemporaryDirectory() as directory:
         files = [TRIAL]
+        reader_network = {"internal": True}
         if subnet:
             private = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
             if subnet.prefixlen != 27 or not any(subnet.subnet_of(IPv4Network(p)) for p in private):
                 parser.error("Choose a free RFC 1918 /27 subnet")
+            backend, rest = subnet.subnets()
+            frontend, reader = rest.subnets()
             networks = {
-                name: {"ipam": {"config": [{"subnet": str(block)}]}}
-                for name, block in zip(("backend", "frontend"), subnet.subnets())
+                "backend": {"ipam": {"config": [{"subnet": str(backend)}]}},
+                "frontend": {"ipam": {"config": [{"subnet": str(frontend)}]}},
             }
+            reader_network["ipam"] = {"config": [{"subnet": str(reader)}]}
             overlay = Path(directory) / "networks.json"
             overlay.write_text(json.dumps({"networks": networks}), encoding="utf-8")
             files.append(str(overlay))
         compose = project(env, *files)
         check_config(env, compose)
+        fixture = Path(directory) / "offline-feed.json"
+        fixture.write_text(json.dumps({
+            "services": {"quote-feed": {"entrypoint": ["python", "-c", FIXTURE]}},
+            "networks": {"quote-egress": reader_network},
+        }), encoding="utf-8")
+        # Use the same generated project name, release image builds, database
+        # and certificates across the upgrade. Never start the egress plan.
+        quotes = partial(compose, "-f", QUOTES, "-f", str(fixture))
+        check_quotes(quotes, offline=True)
         try:
-            compose("build")
+            quotes("build")
             rehearse(compose)
             env["FD_TRIAL_PUBLIC_SIGNUP"] = "1"
-            public_signup(compose)
+            visitor = public_signup(compose)
+            compose("down")
+            live_quotes(quotes, visitor)
         finally:
-            compose("down", "--volumes", "--rmi", "local")
+            quotes("down", "--volumes", "--rmi", "local")
 
 
 if __name__ == "__main__":

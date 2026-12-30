@@ -8,8 +8,9 @@ from ..errors import APIError
 from .catalogue import PAIRS
 from .models import RecordedQuote
 from .public_data import CRYPTO, REFERENCES
-from .recording import RETENTION_SECONDS, depth_event, replayable
-from .tape import SyntheticTape, session_open
+from .recording import RETENTION_SECONDS, depth_event
+from .tape import TRIAL_QUOTES, SyntheticTape, session_open
+from .trial_quotes import XYZ_INTERVAL
 
 MAX_MINUTES = RETENTION_SECONDS // 60
 _YEAR_2000 = 946684800
@@ -33,6 +34,12 @@ def _identity(tape, symbol):
     if symbol in CRYPTO:
         return "recorded", "binance_spot", None, tape.tick
     provider = tape.data.reference_provider
+    if tape.name == TRIAL_QUOTES:
+        source = tape.source_for(symbol)
+        if source != "unavailable":
+            step = XYZ_INTERVAL if source == "hyperliquid_xyz" else tape.tick
+            return "recorded", source, provider.tickers[symbol], step
+        return "unavailable", source, None, tape.tick
     if symbol in REFERENCES and (ticker := provider.tickers.get(symbol)):
         return "recorded", provider.source, ticker, 60
     return "unavailable", "unavailable", None, 60
@@ -50,7 +57,7 @@ def _measure(tape, symbol, identity, slots, rows):
             continue
         # A burst of reference publications counts once and cannot mask a missing minute.
         observed.add(slot)
-        if replayable(symbol, data["at"], data):
+        if tape.replayable(symbol, data["at"], data):
             usable.add(slot)
             if symbol in CRYPTO and not depth_event(symbol, data):
                 unverified.add(slot)
@@ -75,7 +82,7 @@ async def recording_quality(sessions, tape, symbol: str, minutes: int, now: int,
         # Project only eligibility metadata. The (symbol, at) primary key bounds the scan
         # even when outstanding orders require retaining much older books.
         q = RecordedQuote
-        fields = ("source", "reference", "executable", "received_at", "observed_at", "depth_event_ms")
+        fields = ("source", "reference", "executable", "received_at", "observed_at", "depth_event_ms", "simulated_depth")
         async with sessions() as session:
             rows = (await session.execute(select(q.at, *(q.data[k].label(k) for k in fields)).where(
                 q.symbol == symbol, q.at >= slots.start, q.at < slots.stop,

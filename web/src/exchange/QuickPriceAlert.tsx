@@ -6,6 +6,7 @@ import Decimal from "decimal.js";
 import { api } from "../api/client";
 import { useExchange } from "./data";
 import { validAmount } from "./estimate";
+import { currentQuote } from "./marketSnapshot";
 import { fmt, pairName } from "./format";
 import { errorCode, localError, useT } from "./language";
 import {
@@ -82,8 +83,7 @@ function AlertForm({ market, selector, state }: AlertView & { market: Market }) 
   const [direction, setDirection] = useState<Direction>("above");
   const [draft, setDraft] = useState(emptyDraft);
   const { alerts, change, uncertain, locked, pending, submit } = state;
-  const live = !stale && market.open && !!market.observed_at && validAmount(market.price) &&
-    (!market.quality || market.quality === "ok") && market.source !== "waiting" && market.source !== "unavailable";
+  const live = !stale && currentQuote(market) && validAmount(market.price);
   const target = draft[direction];
   const body = { symbol: market.symbol, direction, target };
   const error = !live ? t("等待可用报价", "Waiting for a live quote") :

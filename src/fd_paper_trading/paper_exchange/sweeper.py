@@ -7,7 +7,7 @@ from sqlalchemy import BigInteger, func, literal, or_, select
 
 from ..persistence.models import User
 from . import inbox
-from .copying import Copier, active
+from .copying import Copier, CopyQuoteChanged, active
 from .leaders import STEP
 from .models import CopyPlan, PriceAlert, Publication, Trade
 from .rules import ACTIVE
@@ -71,9 +71,11 @@ async def _advance(copier: Copier, follow: bool) -> bool:
             # settlement before SAVEPOINT and the plan's writes on release.
             async with db.begin_nested():
                 await copier.advance(plan)
-        except Exception:
-            failed = True
-            log.exception("Could not advance a local exchange plan")
+        except Exception as error:
+            stale = isinstance(error, CopyQuoteChanged)
+            if not stale:
+                failed = True
+                log.exception("Could not advance a local exchange plan")
             # Rollback expires changed ORM state. Explicitly reload both the
             # ledger sequence and consumed depth before the next plan runs.
             await db.refresh(copier.wallet)
@@ -82,7 +84,7 @@ async def _advance(copier: Copier, follow: bool) -> bool:
             try:
                 async with db.begin_nested():
                     await db.refresh(plan)
-                    copier.note(plan, "waiting", "EXECUTION_RETRY")
+                    copier.note(plan, "waiting", "FEED_STALE" if stale else "EXECUTION_RETRY")
             except Exception:
                 log.exception("Could not record retry diagnostics for a local exchange plan")
     return failed

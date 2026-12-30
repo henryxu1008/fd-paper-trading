@@ -5,7 +5,7 @@ import { isAxiosError } from "axios";
 import { IconX } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { acceptsTicket, tradeSymbol } from "./routes";
-import { latestMarket, matchesMarket } from "./marketSnapshot";
+import { latestMarket, matchesMarket, useQuoteClock } from "./marketSnapshot";
 export { latestMarket } from "./marketSnapshot";
 import { backoffDelay } from "../realtime/useRealtime";
 import { useAuth } from "../store/auth";
@@ -324,6 +324,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   const pending = useReceipt(owner);
   const stale = syncing || market.isError || market.isPlaceholderData || market.isPaused || !market.data;
   const missingPair = isAxiosError(market.error) && market.error.response?.status === 404;
+  const snapshot = useQuoteClock(symbol && !market.isFetchedAfterMount && !market.isPlaceholderData ? undefined : market.data);
   const marketFailed = !missingPair && (syncing || market.isError || market.isPaused);
   const walletFailed = !!token && (walletSyncing || account.isError || account.isPaused);
   const readBlocked = walletFailed || (!!token && !account.data);
@@ -451,7 +452,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
   return <Context.Provider value={{
     awaiting: link.awaiting, hidden, bookVersion,
     resetBook: () => setBookVersion(v => v + 1),
-    snapshot: symbol && !market.isFetchedAfterMount && !market.isPlaceholderData ? undefined : market.data,
+    snapshot,
     timeframe, portfolio: token ? account.data : undefined, signedIn: !!token,
     busy: busy || !!pending || !!catchingUp, checking: !!pending && !busy, placed,
     syncingAccount: catchingUp || phase === "settling" ? confirmed : undefined, offline: link.offline,

@@ -10,6 +10,7 @@ import { useExchange } from "./data";
 import { findMarkets, fmt, pairName, signed, utc } from "./format";
 import { coverage, csv, health, provider, qualityClass, revisionLabel, type History } from "./historyData";
 import { localError, useT } from "./language";
+import { trialHomeText } from "./locales/trialHome";
 import { dateRange } from "./researchModel";
 import { intervals, type Interval, type Market, type Snapshot } from "./types";
 import { AssetIcon, Loading } from "./ui";
@@ -154,10 +155,11 @@ function ArchiveForm({ market, snapshot }: { market: Market; snapshot: Snapshot 
   </section>;
 }
 
-function Metrics({ m, live, stale }: { m: Market; live: boolean; stale: boolean }) {
+function Metrics({ m, mode, stale }: { m: Market; mode: Snapshot["source"]; stale: boolean }) {
   const t = useT();
+  const live = mode === "public";
   const session = m.session;
-  const source = provider(live ? m.source : "local_synthetic", t);
+  const source = provider(mode === "local_synthetic" ? "local_synthetic" : m.source, t);
   const price = (v?: string | null) => fmt(v, m.precision);
   return <section className="panel data-metrics">
     <div className="data-heading"><h2><AssetIcon market={m} size={26} />{pairName(m)}</h2>
@@ -183,7 +185,7 @@ function Metrics({ m, live, stale }: { m: Market; live: boolean; stale: boolean 
         <div><dt>{t("本机发布", "Published")} · UTC</dt><dd>{m.sample ? utc(m.sample, true) : "—"}</dd></div>
       </>}
     </dl>
-    <p>{live && m.category === "crypto"
+    <p>{mode === "trial_quotes" ? trialHomeText(t)(m.source === "hyperliquid_xyz" ? "contract" : m.source === "gtrade_fx" ? "reference" : "feedData") : live && m.category === "crypto"
       ? t("指数取 Binance 标记价与 OKX 参考价的均值，仅供比较。偏差超过 3% 时暂停成交。", "The index averages the Binance mark and OKX reference for comparison. Spreads above 3% pause fills.")
       : live ? t("参考行情仅用于本机模拟，可能存在延迟。", "Reference quotes are for simulation and may be delayed.")
         : t("按本机逐笔行情生成，未接入外部指数。", "Generated from simulated trades. No external index.")}</p>
@@ -195,7 +197,6 @@ function Dashboard({ snapshot, stale, owner }: { snapshot: Snapshot; stale: bool
   const [symbol, select] = useState("BTCUSDT");
   const [term, search] = useState("");
   const { markets, source, time } = snapshot;
-  const live = source === "public";
   const current = markets.find(m => m.symbol === symbol) ?? markets[0];
   const matching = findMarkets(markets, term);
   return <div className="data-center">
@@ -214,7 +215,7 @@ function Dashboard({ snapshot, stale, owner }: { snapshot: Snapshot; stale: bool
         {matching.map(m => <button type="button" aria-pressed={symbol === m.symbol} key={m.symbol}
           onClick={() => select(m.symbol)}>
           <strong><AssetIcon market={m} size={21} />{pairName(m)}</strong>
-          <span>{provider(live ? m.source : "local_synthetic", t)} {m.reference}</span>
+          <span>{provider(source === "local_synthetic" ? "local_synthetic" : m.source, t)} {m.reference}</span>
           <span>{m.age_seconds == null ? "—" : fmt(m.age_seconds, 0) + " s"}</span>
           <b className={qualityClass(m, stale)}>{health(m, stale, t)}</b>
         </button>)}
@@ -222,8 +223,9 @@ function Dashboard({ snapshot, stale, owner }: { snapshot: Snapshot; stale: bool
       </div>
     </section>
     <RecordingQuality market={current} source={source} owner={owner} />
-    <Metrics m={current} live={live} stale={stale} />
-    <ArchiveForm key={source + ":" + current.symbol} market={current} snapshot={snapshot} />
+    <Metrics m={current} mode={source} stale={stale} />
+    {source !== "trial_quotes" &&
+      <ArchiveForm key={source + ":" + current.symbol} market={current} snapshot={snapshot} />}
   </div>;
 }
 

@@ -157,7 +157,8 @@ class Telemetry:
                 self.cache.labels(scope, outcome).set(cache[outcome])
         for name, value in report["compute"].items():
             self.compute.labels(name).set(value["busy"])
-        for name in (*report["jobs"], "lease", "feed"):
+        feeds = ["feed_" + name for name in report.get("feeds", {})]
+        for name in (*report["jobs"], "lease", "feed", *feeds):
             self.alarm.labels(name).set(int(name in report["alerts"]))
         return generate_latest(self.registry)
 

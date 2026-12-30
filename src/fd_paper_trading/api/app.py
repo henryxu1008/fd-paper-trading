@@ -101,14 +101,17 @@ def create_app(
     unmatched non-API GET paths fall back to ``index.html`` for client-side
     routing. Defaults to ``<repo>/web/dist``.
     """
-    from ..paper_exchange.deployment import trial_enabled
+    from ..paper_exchange.deployment import trial_enabled, trial_quotes_enabled
 
     trial = trial_enabled()
+    trial_quotes = trial_quotes_enabled(trial)
     if trial and (not paper_exchange or not paper_only or public_quotes or any(
-        value and key.startswith(("FD_VENUE_", "FD_SANDBOX_", "FD_EXCHANGE_VAULT"))
+        # The release checklist is read-only. It cannot grant venue capabilities.
+        value and key != "FD_VENUE_EVIDENCE_FILE"
+        and key.startswith(("FD_VENUE_", "FD_SANDBOX_", "FD_EXCHANGE_VAULT"))
         for key, value in os.environ.items()
     )):
-        raise ValueError("Trials require an isolated synthetic paper exchange without external connections")
+        raise ValueError("Trials require an isolated synthetic workspace without connected accounts")
     if public_quotes and not paper_exchange:
         raise ValueError("Public quotes require the isolated paper exchange")
     if paper_exchange and not paper_only:
@@ -215,7 +218,7 @@ def create_app(
             if paper_exchange:
                 from .venue import attach_venue
 
-                attach_venue(app, public_quotes=public_quotes, trial=trial)
+                attach_venue(app, public_quotes=public_quotes, trial=trial, trial_quotes=trial_quotes)
         elif paper_exchange:
             raise ValueError("The practice exchange requires a dedicated loopback PostgreSQL database")
     if not paper_exchange:

@@ -1,0 +1,26 @@
+# Optional last layer for an isolated, simulated trial. Only this reader has
+# Internet access for prices. It cannot see the database or the API loopback.
+services:
+  api:
+    environment:
+      FD_TRIAL_LIVE_QUOTES: "1"
+    depends_on:
+      quote-feed:
+        condition: service_started
+  quote-feed:
+    build:
+      context: .
+      dockerfile: Dockerfile.exchange
+      target: exchange
+    entrypoint: [python, -m, uvicorn, fd_paper_trading.paper_exchange.quote_reader:app,
+                 --host, 0.0.0.0, --port, "8080", --no-access-log, --ws, none]
+    networks: [backend, quote-egress]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
+
+networks:
+  quote-egress: {}

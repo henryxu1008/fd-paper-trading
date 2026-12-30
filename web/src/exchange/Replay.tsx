@@ -5,9 +5,11 @@ import { api } from "../api/client";
 import { ChartGroup, Pane } from "./ChartPane";
 import { fmt, utc } from "./format";
 import { useT } from "./language";
-import type { Market } from "./types";
+import { trialHomeText } from "./locales/trialHome";
+import type { Detail, Market } from "./types";
 
 type Sample = { time: number; price: string; bid: string; ask: string };
+type Recording = { samples: Sample[]; source: string; book_kind?: Detail["book_kind"] };
 
 export default function Replay({ market, close }: { market: Market; close: () => void }) {
   const t = useT();
@@ -15,18 +17,19 @@ export default function Replay({ market, close }: { market: Market; close: () =>
   const [index, setIndex] = useState<number>();
   const [playing, setPlaying] = useState(false);
   const group = useMemo(() => new ChartGroup(), []);
-  const { data = [], isError, isLoading } = useQuery({
+  const { data: recording, isError, isLoading } = useQuery({
     queryKey: ["exchange", "replay", market.symbol],
-    queryFn: async ({ signal }) => (await api.get<{ samples: Sample[] }>("/exchange/replay", {
+    queryFn: async ({ signal }) => (await api.get<Recording>("/exchange/replay", {
       params: { symbol: market.symbol }, signal,
-    })).data.samples,
+    })).data,
     staleTime: Infinity, gcTime: 0, retry: false,
   });
+  const data = recording?.samples ?? [];
   const last = data.length - 1;
   const current = Math.min(last, index ?? Math.floor(data.length / 2));
   const sample = data[current];
   const candles = useMemo(() => data.slice(0, current + 1).map(({ price, time }) => ({
-    time, open: price, high: price, low: price, close: price, volume: 0,
+    time, open: price, high: price, low: price, close: price, volume: null,
   })), [current, data]);
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
@@ -40,6 +43,8 @@ export default function Replay({ market, close }: { market: Market; close: () =>
     <div>
       <button className="dialog-close icon-button" aria-label={t("关闭", "Dismiss")} onClick={() => dialog.current?.close()}><IconX size={18} /></button>
       <h2>{market.symbol} · {title}</h2>
+      {recording?.book_kind === "simulated" && <p className="gold">{trialHomeText(t)("reference")}</p>}
+      {recording?.source === "hyperliquid_xyz" && <p className="gold">{trialHomeText(t)("contract")}</p>}
       <p>{t("最近的有效报价，仅供回看。当前持仓和委托仍按实时行情处理。",
         "Recent executable samples for review. Open positions and orders continue on the current feed.")}</p>
       {isLoading ? <p>{t("读取中…", "Loading…")}</p> : !sample ? <p>{isError ?

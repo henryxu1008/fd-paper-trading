@@ -5,8 +5,9 @@ import { api } from "../api/client";
 import { useExchange } from "./data";
 import { pairName, routeFor } from "./format";
 import { useT } from "./language";
-import { latestMarket, matchesMarket } from "./marketSnapshot";
+import { latestMarket, matchesMarket, useQuoteClock } from "./marketSnapshot";
 import { Change, Loading, Quote } from "./ui";
+import { QuoteFeed } from "./QuoteFeed";
 import TradingChart from "./TradingChart";
 import type { ChartGroup } from "./ChartPane";
 import type { Detail, Market, Product, Snapshot } from "./types";
@@ -49,7 +50,7 @@ function Peer({ market, product, timeframe, group, select, promote }: {
     },
   });
   const failed = query.isError || query.isPaused;
-  const frame = !failed && !stale && !syncing && query.isFetchedAfterMount ? query.data : undefined;
+  const frame = useQuoteClock(!failed && !stale && !syncing && query.isFetchedAfterMount ? query.data : undefined);
   const detail = frame?.detail;
   const quote = frame?.markets.find(m => m.symbol === symbol);
   const unavailable = quote && (!quote.observed_at || quote.quality === "stale" || quote.quality === "waiting" ||
@@ -58,6 +59,7 @@ function Peer({ market, product, timeframe, group, select, promote }: {
   return <section className="compare-chart">
     <header>
       {select}
+      {source === "trial_quotes" && quote && <QuoteFeed market={quote} stale={stale} compact />}
       {ready && <>
         <Quote market={quote}/><Change market={quote}/>
         {!busy && !checking && <Link className="promote-chart"

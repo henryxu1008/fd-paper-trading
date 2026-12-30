@@ -173,11 +173,16 @@ class RecordedQuote(ExchangeBase):
 
 class VenueConfig(ExchangeBase):
     __tablename__ = "exchange_venue"
-    __table_args__ = (CheckConstraint("id = 1"),)
+    __table_args__ = (
+        CheckConstraint("id = 1"),
+        CheckConstraint("NOT trial_live_quotes OR (trial_mode AND source = 'local_synthetic')",
+                        name="ck_trial_live_quotes"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     source: Mapped[str] = mapped_column(String(32))
     workspace_id: Mapped[UUID] = mapped_column(server_default=text("gen_random_uuid()"))
     trial_mode: Mapped[bool] = mapped_column(server_default=text("false"))
+    trial_live_quotes: Mapped[bool] = mapped_column(server_default=text("false"))
 
 
 class Publication(ExchangeBase):

@@ -13,6 +13,8 @@ from ..marketdata.provider import Quote
 from . import market
 from .catalogue import PAIRS, TICK, Pair
 
+TRIAL_QUOTES = "trial_quotes"
+
 
 @dataclass(frozen=True)
 class Frame:
@@ -76,8 +78,13 @@ class Tape(Protocol):
     async def replay(self, session: AsyncSession, symbol: str, after: int, until: int) -> list[Frame]: ...
 
 
+def source_for(tape: Tape, symbol: str) -> str:
+    """Preserve the legacy ledger identity and pin new trial receipts to their feed."""
+    return tape.source_for(symbol) if tape.name == TRIAL_QUOTES else tape.name
+
+
 def session_open(tape: Tape, pair: Pair, ts: int) -> bool:
-    if tape.name == "public":
+    if tape.name in ("public", TRIAL_QUOTES):
         from .sessions import public_session
 
         return public_session(pair.symbol, ts)["open"]

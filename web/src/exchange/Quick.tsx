@@ -7,6 +7,8 @@ import { useT } from "./language";
 import { Protected } from "./Wallet";
 import { AssetIcon, Change, Loading, Quote } from "./ui";
 import { fmt, pairName, utc } from "./format";
+import { FeedNote } from "./QuoteFeed";
+import { trialHomeText } from "./locales/trialHome";
 import { pages } from "./routes";
 import { useMedia } from "./useMedia";
 import { useDiscipline } from "./disciplineState";
@@ -22,6 +24,7 @@ const suggested = ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
 
 function Quotes({ market, snapshot }: { market: Market; snapshot: Snapshot }) {
   const t = useT();
+  const { stale } = useExchange();
   const navigate = useNavigate();
   const wide = useMedia("(min-width: 840px)");
   const [expanded, show] = useState(false);
@@ -47,15 +50,17 @@ function Quotes({ market, snapshot }: { market: Market; snapshot: Snapshot }) {
       {!wide && <button type="button" aria-expanded={expanded} aria-controls="quick-trend"
         onClick={() => show(!expanded)}><IconChartLine size={20} />{t("分时图", "Line chart")}</button>}
     </div>
+    {snapshot.source === "trial_quotes" && snapshot.detail && <FeedNote market={market} detail={snapshot.detail} stale={stale} />}
     <div id="quick-trend" hidden={!wide && !expanded}>
-      {(wide || expanded) && snapshot.detail && (Trend
+      {(wide || expanded) && snapshot.detail && (snapshot.source === "trial_quotes" && !snapshot.detail.candles.length
+        ? <p className="empty">{trialHomeText(t)("noBars")}</p> : Trend
         ? <Trend candles={snapshot.detail.candles} precision={market.precision} />
         : <Loading retry={chart.isError ? () => void chart.refetch() : undefined} />)}
     </div>
     <div className="quick-spread">
-      <span>{t("买一", "Bid")} <b className="up">{fmt(market.bid, market.precision)}</b></span>
-      <span>{t("卖一", "Ask")} <b className="down">{fmt(market.ask, market.precision)}</b></span>
-      <time>{utc(snapshot.time)} UTC</time>
+      <span>{t("买一", "Bid")} <b className="up">{market.observed_at ? fmt(market.bid, market.precision) : "—"}</b></span>
+      <span>{t("卖一", "Ask")} <b className="down">{market.observed_at ? fmt(market.ask, market.precision) : "—"}</b></span>
+      {snapshot.source !== "trial_quotes" && <time>{utc(snapshot.time)} UTC</time>}
     </div>
   </section>;
 }

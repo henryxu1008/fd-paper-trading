@@ -26,6 +26,8 @@ WSS = "wss://data-stream.binance.vision/stream?streams="
 BACKUP_REST = "https://api.binance.com/api/v3"
 BACKUP_WSS = "wss://stream.binance.com:443/stream?streams="
 CRYPTO = tuple(p.symbol for p in PAIRS.values() if p.category == "crypto")
+SPOT_CHANNELS = ("ticker", "depth20", "depth", "aggTrade", *("kline_" + tf for tf in TIMEFRAMES))
+SPOT_STREAMS = "/".join(f"{s.lower()}@{ch}" for s in CRYPTO for ch in SPOT_CHANNELS)
 OKX_TICKERS = "https://www.okx.com/api/v5/market/tickers"
 OKX_SYMBOLS = {f"{PAIRS[s].base}-{PAIRS[s].quote}": s for s in CRYPTO}
 MAX_DEVIATION = Decimal("0.03")
@@ -333,8 +335,6 @@ class PublicData:
                 continue
 
     async def stream(self):
-        channels = ["ticker", "depth20", "depth", "aggTrade", *("kline_" + tf for tf in TIMEFRAMES)]
-        streams = "/".join(f"{s.lower()}@{ch}" for s in CRYPTO for ch in channels)
         delay = 1
         while True:
             try:
@@ -344,7 +344,7 @@ class PublicData:
                 if abs(self.offset) > 90:
                     raise ValueError("Local clock outside tolerance")
                 endpoint = BACKUP_WSS if self.backup else WSS
-                async with connect(endpoint + streams, open_timeout=10, close_timeout=2, max_queue=64) as socket:
+                async with connect(endpoint + SPOT_STREAMS, open_timeout=10, close_timeout=2, max_queue=64) as socket:
                     while True:
                         message = await asyncio.wait_for(socket.recv(), timeout=8)
                         self.accept(json.loads(message), time.time())
@@ -372,12 +372,14 @@ class PublicData:
             raise RuntimeError("No recent reference data during an open session")
         return bool(active)
 
+    def _seed_due(self, symbol, cached, bars):
+        return (not cached or time.monotonic() - cached > 30) and (symbol in CRYPTO or symbol in self.references)
+
     def candles(self, pair: Pair, timeframe: str, limit: int) -> list:
         """Keep REST seeds off the quote path. Newer streaming bars win over older seeds."""
         key = pair.symbol, timeframe
         cached, bars = self.bars.get(key, (0, []))
-        if (key not in self.loading and self.client and (not cached or time.monotonic() - cached > 30)
-                and (pair.symbol in CRYPTO or pair.symbol in self.references)):
+        if key not in self.loading and self.client and self._seed_due(pair.symbol, cached, bars):
             self.loading[key] = asyncio.create_task(self._seed(pair.symbol, timeframe, bars))
         combined = {bar["time"]: bar for bar in bars}
         for ts, (_, bar) in self.live_bars.get(key, {}).items():

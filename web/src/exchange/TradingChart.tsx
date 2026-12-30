@@ -91,7 +91,8 @@ export default function TradingChart({ detail, market, option = false, group: sh
       : <Pane mode={area ? "area" : "candles"} lines={lines} {...common} />}
     <div className="indicator-tools">
       <span>{t("技术指标", "Indicators")}</span>
-      {studies.map(id => <button key={id} aria-pressed={enabled.includes(id)}
+      {studies.map(id => <button key={id} disabled={id === "VWAP" && detail.candles.some(bar => bar.volume == null)}
+        aria-pressed={enabled.includes(id)}
         onClick={() => setEnabled(prev => prev.includes(id) ? prev.filter(n => n !== id) : [...prev, id])}>
         {id === "MA" ? t("均线 ", "") : id === "BOLL" ? t("布林带 ", "") : ""}{id}
       </button>)}

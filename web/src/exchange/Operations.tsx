@@ -53,7 +53,7 @@ export function Monitor({ value, admin, access }: { value: Overview; admin: stri
   ];
   return <section className="ops-monitor">
     <div><b className={worker.status === "ok" ? "up" : "down"}>{status[worker.status]}</b>
-      {value.source === "public" ? t("公开行情", "Public quotes") : t("模拟行情", "Synthetic")}
+      {value.source === "public" || value.source === "trial_quotes" ? t("公开行情", "Public quotes") : t("模拟行情", "Synthetic")}
       <small>{utc(value.time, true)} UTC · {t("每 10 秒更新", "Updates every 10s")}</small>
     </div>
     <div className="ops-groups">{groups.map(group => <section key={group.title}>

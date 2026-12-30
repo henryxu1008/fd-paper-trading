@@ -5,7 +5,7 @@ import type { Translate } from "./language";
 export type Gap = { start: number; stop: number; count: number };
 export type HistoryBar = Omit<Candle, "volume"> & { volume: string; revision: number };
 export interface History {
-  source: "binance_spot" | "yahoo_reference" | "local_synthetic";
+  source: Exclude<Market["source"], "waiting" | "unavailable" | undefined> | "local_synthetic";
   reference: string | null;
   symbol: string;
   timeframe: Interval;
@@ -54,9 +54,18 @@ export function provider(source: Market["source"] | "local_synthetic", t: Transl
   switch (source) {
     case "local_synthetic": return t("本机合成", "Synthetic");
     case "binance_spot": return "Binance Spot";
+    case "hyperliquid_xyz": return "Hyperliquid xyz";
+    case "gtrade_fx": return "gTrade FX";
     case "yahoo_reference": return "Yahoo Finance";
     default: return "—";
   }
+}
+
+export function strategyFeed(source: string | undefined, t: Translate) {
+  if (source === "public" || source === "binance_spot") return "Binance Spot";
+  if (source === "trial_quotes") return t("公开行情", "Public quotes");
+  if (source === "hyperliquid_xyz" || source === "gtrade_fx") return provider(source, t);
+  return t("模拟行情", "Synthetic");
 }
 
 export function revisionLabel(id: number, t: Translate) {

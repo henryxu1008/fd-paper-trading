@@ -72,7 +72,7 @@ def _signals():
         func.min(Entry.occurred_at).label("at"),
         func.min(numeric_fact("price", PRICE_PATTERN)).label("price"),
     ).select_from(Entry).where(
-        Entry.detail["reason"].astext == "SIGNAL", feed.in_(("public", "local_synthetic")),
+        Entry.detail["reason"].astext == "SIGNAL", feed.in_(("public", "local_synthetic", "binance_spot")),
     ).group_by(Entry.kind, feed, bar).having(
         func.count() == 1,
         # A watermark can end at the very first slice of a partial sale.

@@ -1,0 +1,54 @@
+import { fmt, utc } from "./format";
+import { health, provider } from "./historyData";
+import { useT } from "./language";
+import { trialHomeText } from "./locales/trialHome";
+import { currentQuote } from "./marketSnapshot";
+import type { Detail, Market } from "./types";
+
+export function PublicFeedInfo() {
+  const w = trialHomeText(useT());
+  return <>
+    <span>{w("sources")} · <a href="https://developers.binance.com/docs/binance-spot-api-docs/faqs/market_data_only"
+      target="_blank" rel="noreferrer">Binance Spot</a> / gTrade FX / Hyperliquid xyz · {w("feedHint")}</span>
+    <span className="feed-license">{w("license")} <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/"
+      target="_blank" rel="noreferrer">CC BY-NC-SA 4.0</a></span>
+  </>;
+}
+
+// Read age from the sampled feed. A fresh HTTP/WS frame can carry an old quote.
+export function QuoteFeed({ market: m, stale, compact }: { market: Market; stale: boolean; compact?: boolean }) {
+  const t = useT();
+  const name = provider(m.source, t);
+  const perp = m.source === "hyperliquid_xyz";
+  const pending = m.source === "waiting" || m.source === "unavailable" || !m.observed_at;
+  const paused = stale || !currentQuote(m);
+  const status = paused ? health(m, stale, t) : "";
+  const age = m.age_seconds == null ? "" : m.age_seconds + "s";
+  const source = perp ? "xyz " + trialHomeText(t)("perp") : compact ? name.split(" ")[0] :
+    m.source === "gtrade_fx" ? "gTrade " + trialHomeText(t)("fx") : name;
+  return <span className={"quote-feed" + (paused ? " down" : "")}
+    title={[name, m.reference, status, m.observed_at ? utc(m.observed_at, true) + " UTC" : ""].filter(Boolean).join(" · ")}>
+    {pending ? status : [source, status, compact && paused ? "" : age].filter(Boolean).join(" · ")}
+  </span>;
+}
+
+export function FeedNote({ market, detail, stale }: { market: Market; detail: Detail; stale: boolean }) {
+  const t = useT(), w = trialHomeText(t);
+  const latest = detail.candles.at(-1);
+  const markLabel = market.source === "hyperliquid_xyz" ? w("midpoint") :
+    market.source === "gtrade_fx" ? w("fx") : t("标记价", "Mark");
+  return <p className="feed-note">
+    {market.source === "hyperliquid_xyz" && "Hyperliquid · "}
+    <QuoteFeed market={market} stale={stale} />
+    {market.reference && " · " + market.reference}
+    {!!market.observed_at && " · " + utc(market.observed_at, true) + " UTC"}
+    {(stale || !currentQuote(market)) && <b className="down"> · {w("paused")}</b>}
+    {detail.book_kind === "simulated" && <span className="contract-reference">{w("reference")}</span>}
+    {market.source === "hyperliquid_xyz" && <span className="contract-reference">{w("contract")}</span>}
+    {latest && <span className="candle-comparison">
+      {markLabel} <b>{market.observed_at ? fmt(market.mark_price ?? market.price, market.precision) : "—"}</b>
+      {" · "}{w("latestBar")} <b>{fmt(latest.close, market.precision)}</b>
+      {market.category !== "crypto" && " · " + w("candleLag")}
+    </span>}
+  </p>;
+}
