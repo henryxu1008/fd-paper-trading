@@ -133,8 +133,9 @@ class OrderReads:
 
     async def _status(self, keys):
         state = self.state
-        permit = state.workspace_limits.receipt_lookup(state.db.engine.pool)
-        async with permit, state.db.session_factory.begin() as db:
+        # A completed batch can release dozens of cancels and portfolio
+        # requests at once. Preserve FIFO even with idle pool connections.
+        async with state.workspace_limits.trading(), state.db.session_factory.begin() as db:
             owners = _pack({k[0] for k in keys})
             held = set(await db.scalars(_OWNERS, dict(owners=owners)))
             eligible = {k for k in keys if k[0] in held}

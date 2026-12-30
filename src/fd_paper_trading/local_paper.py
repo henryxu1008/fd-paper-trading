@@ -55,9 +55,11 @@ def main() -> None:
     async def run() -> None:
         try:
             trial = bool(getattr(app.state, "trial", None))
-            config = uvicorn.Config(app, access_log=not trial, host="127.0.0.1", port=runtime.port,
+            options = {"access_log": False} if trial else {}
+            config = uvicorn.Config(app, host="127.0.0.1", port=runtime.port,
                                     ws_per_message_deflate=not runtime.exchange,
-                                    timeout_keep_alive=venue_loop.HTTP_IDLE_SECONDS if runtime.exchange else 5)
+                                    timeout_keep_alive=venue_loop.HTTP_IDLE_SECONDS if runtime.exchange else 5,
+                                    **options)
             if trial:
                 from .paper_exchange.trial_logging import install
 

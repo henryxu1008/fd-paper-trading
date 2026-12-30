@@ -584,16 +584,12 @@ async def test_primary_batches_live_receipt_lookups_but_never_touches_a_wallet(v
     assert all("exchange_wallets" not in q and q.startswith("SELECT") for q in sql)
 
 
-@pytest.mark.parametrize("size,checked_out,independent", [(30, 25, True), (30, 26, False), (18, 12, False)])
-async def test_primary_lookup_uses_only_surplus_connections(venue, monkeypatch, size, checked_out, independent):
+async def test_primary_lookup_respects_trading_queue_even_with_idle_connections(venue):
     state = venue.app.state
     cmd = order()
     original = await submit(venue, cmd)
     async with state.db.session_factory() as db:
         grant = await db.scalar(select(Login))
-    pool = state.db.engine.pool
-    monkeypatch.setattr(pool, "size", lambda: size)
-    monkeypatch.setattr(pool, "checkedout", lambda: checked_out)
     slots = state.workspace_limits.placements
     holders = [object() for _ in range(slots.total_tokens)]
     for holder in holders:
@@ -601,11 +597,8 @@ async def test_primary_lookup_uses_only_surplus_connections(venue, monkeypatch, 
     async with asyncio.timeout(8), asyncio.TaskGroup() as tasks:
         try:
             pending = tasks.create_task(state.order_reads.lookup(grant.user_id, grant.id, UUID(cmd["request_id"])))
-            if independent:
-                assert (await pending).entry.sequence == original["sequence"]
-            else:
-                await _waiting(slots, 1)
-                assert not pending.done()
+            await _waiting(slots, 1)
+            assert not pending.done()
         finally:
             for holder in holders:
                 slots.release_on_behalf_of(holder)

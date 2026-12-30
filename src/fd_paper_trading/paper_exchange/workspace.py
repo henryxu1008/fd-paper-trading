@@ -10,12 +10,6 @@ from ..errors import APIError
 from ..rate_limit import RateLimiter
 
 
-# Two independent serial batches (retry, status) can each hold one
-# connection. Keep the remaining headroom for feed and scheduler work.
-_BACKGROUND = 4
-_RESERVE = _BACKGROUND + 2
-
-
 class Slots:
     """Non-queuing grants on the elected event loop. Never retain idle owners."""
 
@@ -79,7 +73,7 @@ class WorkspaceLimits:
         # Keep the same AnyIO queue, including holders and existing waiters.
         # Preserve six pool slots for the scheduler, retries and status reads.
         prior = self.placements.total_tokens
-        expanded = min(24, self._pool_size - _RESERVE)
+        expanded = min(24, self._pool_size - 6)
         if prior != 18 or expanded <= prior:
             yield
             return
@@ -94,13 +88,6 @@ class WorkspaceLimits:
         finally:
             self._windows = None
             self.placements.total_tokens = prior
-
-    def receipt_lookup(self, pool):
-        """Let the one serial, nonblocking status batch use spare pool capacity."""
-        size = min(pool.size(), self._pool_size)
-        if size >= self.placements.total_tokens + _RESERVE and size - pool.checkedout() > _BACKGROUND:
-            return nullcontext()
-        return self.trading()
 
     @asynccontextmanager
     async def trading(self, *, operation=None, phase=None):
