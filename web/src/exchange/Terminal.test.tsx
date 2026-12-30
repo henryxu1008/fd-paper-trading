@@ -336,7 +336,7 @@ describe("local trading experience", () => {
     const quantity = () => screen.getByRole("textbox", { name: "数量 BTC" });
     enter("数量 BTC", "0.001");
     if (product === "options") {
-      click("点");
+      click("行权价偏移");
       enter("偏移点数 × 0.01", "42");
     }
     if (product === "futures") {
@@ -346,7 +346,7 @@ describe("local trading experience", () => {
     click("Back");
     await waitFor(() => expect(button(up)).toHaveAttribute("aria-pressed", "true"));
     expect(quantity()).toHaveValue("");
-    if (product === "options") expect(button("选项")).toHaveAttribute("aria-pressed", "true");
+    if (product === "options") expect(button("平值")).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByRole("textbox", { name: "触发价格 USDT" })).toBeNull();
     if (product !== "options") click("限价单");
     enter("数量 BTC", "0.002");
@@ -696,11 +696,25 @@ describe("local trading experience", () => {
     expect(mock.post.mock.calls[0][0]).toBe("/exchange/orders");
     expect(mock.post.mock.calls[0][1]).toMatchObject({ product: "futures", side: "SHORT", quantity: "0.015", leverage: 10 });
   });
+  it("constrains premium spending and previews an expiry scenario without placing it", async () => {
+    app("options");
+    await screen.findByRole("button", { name: "模拟看涨 BTC" });
+    click("按权利金");
+    enter("权利金预算 USDT", "50");
+    expect(screen.getByText("50,050.00 USDT")).toBeVisible();
+    fireEvent.click(screen.getByText(/试算到期损益/));
+    enter("假设结算价 USDT", "50030");
+    expect(screen.getByText("-20 USDT")).toBeVisible();
+    expect(mock.post).not.toHaveBeenCalled();
+    click("模拟看涨 BTC");
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+    expect(mock.post.mock.calls[0][1]).toMatchObject({ product: "options", quantity: "1", max_premium: "50" });
+  });
   it("limits the strike offset to 100 ticks and sends the selected expiry", async () => {
     app("options");
     await screen.findByRole("button", { name: "模拟看涨 BTC" });
     click("看跌");
-    click("点");
+    click("行权价偏移");
     click("1m");
     const offset = screen.getByRole("textbox", { name: /偏移点数/ });
     fireEvent.change(offset, { target: { value: "101" } });

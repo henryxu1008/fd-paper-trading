@@ -80,6 +80,10 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
         </> : e.limit_price && <><dt>{t("委托价格", "Limit price")}</dt><dd>{price(e.limit_price)}</dd></>}
         {e.entry_price && <><dt>{e.product === "spot" ? t("成交价格", "Fill price") : t("开仓价格", "Entry price")}</dt>
           <dd>{price(e.entry_price)}</dd></>}
+        {e.kind === "EXPIRED" && <>
+          <dt>{t("结算取价时间 (UTC)", "Settlement sample (UTC)")}</dt><dd>{utc(e.time, true)}</dd>
+          <dt>{t("到期兑付", "Gross payout")}</dt><dd>{money(e.amount)}</dd>
+        </>}
         {e.strike && <><dt>{t("行权价", "Strike")}</dt><dd>{price(e.strike)}</dd></>}
         {e.expires_at && <><dt>{t("到期 (UTC)", "Expiry (UTC)")}</dt><dd>{utc(e.expires_at, true)}</dd></>}
         {e.collateral && <><dt>{e.product === "options" ? t("权利金", "Premium") : t("本笔保证金", "Margin")}</dt>

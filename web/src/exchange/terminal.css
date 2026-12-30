@@ -8,6 +8,18 @@
 .workspace.options .trade-layout { grid-template-columns: 320px minmax(0, 1fr) 380px; }
 .trade-layout > * { min-width: 0; }
 .mobile-trade-tabs, .choose-market { display: none; }
+.option-outcomes, .close-estimate {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--raised);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.option-outcomes summary { cursor: pointer; color: var(--gold); padding: 8px 0; }
+.option-outcomes .ticket-hint, .close-estimate small { display: block; margin: 4px 0 0; color: var(--sub); }
+.option-outcomes .form-row, .close-estimate .form-row { flex-wrap: wrap; gap: 5px; }
+.option-outcomes output { font-weight: 600; }
 .market-rail, .trade-right { position: sticky; top: 14px; }
 .market-rail { overflow: hidden; }
 .order-views a { display: inline-flex; min-height: 44px; align-items: center; padding-inline: 14px; color: var(--sub); }

@@ -192,7 +192,7 @@ function Positions({ wallet, tab, fixed, buttons }: {
           <div><Pair symbol={r.symbol} product={r.product} />{details(r.id)}</div>,
           <span className={r.side === "CALL" ? "up" : "down"}>{t(...sideLabel[r.side])}</span>,
           amount(r.quantity), amount(r.strike), amount(r.mark), amount(r.collateral), pnl(r.unrealized_pnl),
-          r.expires_at && utc(r.expires_at, true), r.expires_at && r.expires_at > time ? (r.expires_at - time) + "s" : t("结算中", "Settling"),
+          r.expires_at && utc(r.expires_at, true), r.expires_at && r.expires_at > time ? (r.expires_at - time) + "s" : r.fresh === false ? t("等待有效报价结算", "Waiting for a valid settlement quote") : t("结算中", "Settling"),
         ] }))} />;
     case "history":
       return <LedgerTable key={JSON.stringify([fixed, search.get("section"), search.get("symbol"), search.get("leader"), wallet.reset_at])}

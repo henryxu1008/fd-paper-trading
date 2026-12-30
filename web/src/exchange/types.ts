@@ -326,7 +326,7 @@ type Order = { symbol: string; quantity: string; quoted_at: number } & (
   | (Protection & SpotExecution & { product: "spot"; side: "BUY" | "SELL"; limit_price?: string; stop_price?: string; oco?: boolean })
   | (Protection & { product: "futures"; side: "LONG" | "SHORT"; leverage: number; limit_price?: string; stop_price?: string;
     margin_mode?: MarginMode; position_mode?: PositionMode })
-  | { product: "options"; side: "CALL" | "PUT"; duration: number; offset_ticks: number }
+  | { product: "options"; side: "CALL" | "PUT"; duration: number; offset_ticks: number; max_premium?: string }
 );
 export type Action =
   | ({ action: "bot_start"; quoted_at: number } & BotRequest)

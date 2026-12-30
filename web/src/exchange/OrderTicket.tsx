@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { IconClockPause, IconInfoCircle } from "@tabler/icons-react";
 import Decimal from "decimal.js";
 import { useHotkeys } from "react-hotkeys-hook";
+import { OptionPayoff } from "./OptionPayoff";
 import { ContractControls, percent } from "./ContractRisk";
 import { ProtectionFields, protectionError } from "./Protection";
 import { SpotControls, SpotHint } from "./SpotControls";
@@ -89,11 +90,11 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
   const settings = { product, market: m, positive, leverage, limit: spotExit || (oco && positive) ? undefined : limit,
     stop: conditional ? trigger : undefined, duration, rules, offset: ticks, execution: policy, protectiveSell: spotExit,
     levels: options ? undefined : positive ? snapshot.detail?.book.asks : snapshot.detail?.book.bids };
-  const cashMode = byCash && !options && (!spot || positive);
+  const cashMode = byCash && (!spot || positive);
   // A quick budget includes fees. The preview holds its exact base quantity
   // across quote ticks, even when the same budget would now buy a different size.
   const qty = !cashMode ? input : compact && preview ? preview.command.order.quantity :
-    validAmount(input) ? estimate(settings, "").sizeFor(input, 100, !compact) : "";
+    validAmount(input) ? estimate(settings, "").sizeFor(input, 100, !compact && !options) : "";
   const calc = estimate(settings, qty);
   const capped = cashMode && validAmount(input) && calc.depthLimit != null &&
     calc.filled.eq(calc.depthLimit) && (spot ? calc.notional : calc.margin).lt(input);
@@ -136,6 +137,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
       (positive ? t("OCO 买入限价须低于卖一价。", "OCO buy limit must be below the ask.") :
         t("OCO 卖出限价须高于买一价。", "OCO sell limit must exceed the bid."))
     : !validTicks ? t("请输入 1 至 100 的整数点数。", "Enter 1 to 100 whole ticks.")
+    : options && calc.strike.lte(0) ? t("请减少偏移点数，行权价须大于零。", "Reduce the offset. The strike must be positive.")
+    : options && cashMode && validAmount(input) && !qty ? t("预算不足以购买最小数量。", "Budget is below the minimum size.")
     : !validAmount(qty) ? t("请输入正数，最多 9 位整数、6 位小数。", "Use a positive quantity with up to 9 whole and 6 decimal digits.")
     : policyError ? policyError
     : !calc.selling && ((policy ? calc.orderValue : calc.notional).lt(1) || (oco && new Decimal(limit).times(qty).lt(m.quote_per_usdt))) ?
@@ -164,7 +167,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
       product === "spot" ? { ...common, product, side: positive ? "BUY" : "SELL", ...(oco ? { oco: true } : {}), ...policy, ...execution } :
       product === "futures" ? { ...common, product, side: positive ? "LONG" : "SHORT", leverage,
         margin_mode: margin, position_mode: position, ...execution } :
-        { ...common, product, side: positive ? "CALL" : "PUT", duration, offset_ticks: ticks } };
+        { ...common, product, side: positive ? "CALL" : "PUT", duration, offset_ticks: ticks,
+          ...(cashMode ? { max_premium: input } : {}) } };
   }
 
   // Quotes may advance during the review. Keep the original timestamp for
@@ -294,13 +298,13 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
           "The first limit fill or stop-market trigger cancels the other buy leg. Cash is reserved at the stop. A gap beyond available funds cancels the order.") :
         t("限价卖出与触发市价卖出共用一份持仓，限价首次成交或触发市价单后，另一侧失效。下方按限价估算。",
           "A limit sell and stop-market sell share one reservation. The first limit fill or stop trigger cancels the other leg. Estimates use the limit.")}</small>}
-      {!compact && !options && (positive || !spot) && <div className="input-unit">
+      {!compact && (positive || !spot) && <div className="input-unit">
         <button type="button" aria-pressed={!cashMode} onClick={() => { setByCash(false); setQty(""); }}>{t("按数量", "Quantity")}</button>
         <button type="button" aria-pressed={cashMode} onClick={() => { setByCash(true); setQty(""); }}>
-          {spot ? t("按金额", "Amount") : t("按保证金", "Margin")}</button>
+          {spot ? t("按金额", "Amount") : options ? t("按权利金", "Premium budget") : t("按保证金", "Margin")}</button>
       </div>}
       <label className="input-row">
-        <span>{!cashMode ? t("数量", "Quantity") : compact ? t("含费预算", "Budget incl. fee") : spot ? t("金额", "Amount") : t("保证金", "Margin")}</span>
+        <span>{!cashMode ? t("数量", "Quantity") : options ? t("权利金预算", "Max premium") : compact ? t("含费预算", "Budget incl. fee") : spot ? t("金额", "Amount") : t("保证金", "Margin")}</span>
         <input inputMode="decimal" maxLength={16} value={input} placeholder="0.00"
           onChange={e => setQty(e.target.value.trim())} {...fieldError(!badStop && !badLimit && !badOco && validTicks && !validAmount(qty))} />
         <span>{cashMode ? "USDT" : m.base}</span>
@@ -314,7 +318,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
         <button type="button" key={percent} onClick={() => {
           const size = calc.sizeFor(available, percent);
           const value = estimate(settings, size);
-          setQty(cashMode ? (spot ? value.notional : value.margin).toDecimalPlaces(6, Decimal.ROUND_DOWN).toFixed() : size);
+          setQty(cashMode ? (options ? new Decimal(available).times(percent).div(100) :
+            spot ? value.notional : value.margin).toDecimalPlaces(6, Decimal.ROUND_DOWN).toFixed() : size);
           setAttempt(true);
         }}>{percent}%</button>)}</div>}
       {product === "futures" && <label className="risk-check">
@@ -344,6 +349,9 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
         <div><dt>{options ? t("预计权利金", "Est. premium") : calc.selling ? t("预计到账", "Est. proceeds") : t("预计占用", "Est. required")}</dt>
           <dd>{amount(calc.cash.toFixed())} USDT</dd></div>
       </dl>}
+      {options && validTicks && calc.strike.gt(0) && <OptionPayoff market={m} call={positive}
+        strike={calc.strike} quantity={calc.filled} premium={calc.premium} expires={snapshot.time + duration}
+        budget={cashMode && validAmount(input) ? input : undefined} />}
       {capped && <p className="ticket-hint">{t("已按盘口可成交数量下调，实际占用以成交为准。", "Size capped at displayed depth. Actual cost depends on fills.")}</p>}
       {visibleError && <div className="down ticket-error" role="alert" id={errorId}>{visibleError}</div>}
       {restricted && retryRules && <p className="ticket-hint" role="alert">
@@ -404,8 +412,8 @@ export default function OrderTicket(props: TicketProps) {
       {props.accountSwitch}
     </div>}
     {options ? <div className="category-tabs option-tabs">
-      <button aria-pressed={!points} onClick={() => setPoints(false)}>{t("选项", "At the money")}</button>
-      <button aria-pressed={points} onClick={() => setPoints(true)}>{t("点", "Points")}</button>
+      <button aria-pressed={!points} onClick={() => setPoints(false)}>{t("平值", "At the money")}</button>
+      <button aria-pressed={points} onClick={() => setPoints(true)}>{t("行权价偏移", "Strike offset")}</button>
     </div> : signedIn && !props.accountSwitch && !props.quickAmounts && <h3>{t(...productLabel[product])}<span>{t("模拟交易", "Paper trading")}</span></h3>}
     {options && points && <p className="points-help">{t("向看涨或看跌方向偏移行权价，每点为一个最小价格单位。",
       "Move the strike up for calls or down for puts. One point equals one tick.")}</p>}

@@ -139,6 +139,7 @@ const errors: Record<string, readonly [string, string]> = {
   insufficient_position: ["可卖数量不足，请检查冻结中的委托。", "Insufficient available holdings. Check pending orders."],
   invalid_limit: ["请检查限价及小数位数。", "Check the limit price and its precision."],
   invalid_quantity: ["请输入有效数量。", "Enter a valid quantity."],
+  premium_budget: ["权利金超过预算，请核对新报价。", "The premium exceeds your budget. Check the new quote."],
   minimum_order: ["委托价值至少为 1 USDT。", "Order value must be at least 1 USDT."],
   order_changed: ["原单已变化，请重新核对剩余数量和限价。", "The order changed. Check its remaining size and price."],
   order_unchanged: ["请输入不同的限价或剩余数量。", "Change the price or remaining size."],

@@ -371,6 +371,21 @@ async def test_isolated_long_short_close_and_liquidation(venue):
     assert Decimal(after["available"]) < 10_000
 
 
+async def test_option_premium_cap_is_checked_at_fill_and_bound_to_the_receipt(venue):
+    v = venue
+    intent = dict(product="options", side="CALL", duration=300, quantity="1")
+    before = await wallet(v)
+    denied = await submit(v, order(**intent, max_premium="0.00000001"), status=409)
+    assert denied["error"]["code"] == "premium_budget"
+    after = await wallet(v)
+    assert after["available"] == before["available"] and not after["active"]
+    accepted = order(**intent, max_premium="1000")
+    receipt = await submit(v, accepted)
+    assert (await submit(v, accepted))["id"] == receipt["id"]
+    await submit(v, dict(accepted, max_premium="999"), status=409)
+    assert len((await wallet(v))["active"]) == 1
+
+
 async def test_expiry_uses_exact_expiry_tick_and_shared_wallet(venue):
     v = venue
     await submit(v, order(product="options", side="PUT", duration=60, quantity="1"))

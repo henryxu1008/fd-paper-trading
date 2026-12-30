@@ -444,6 +444,9 @@ class Exchange:
                 raise APIError("expiry_closed", "Expiry falls outside the practice session", 409)
             trade.status, trade.entry_price = "ACTIVE", basis
             trade.strike, trade.collateral = option_terms(pair, basis, qty, side, duration, intent["offset_ticks"])
+            # Recheck the actual settlement unit and rounding at execution.
+            if intent.get("max_premium") is not None and trade.collateral > Decimal(intent["max_premium"]):
+                raise APIError("premium_budget", "Premium exceeds your budget. Review the new quote.", 409)
             return self._book(wallet, trade, "PREMIUM", -trade.collateral, now, fee=ZERO, price=number(basis))
         if trade.plan.get("stop_price") or trade.plan.get("oco"):
             return await self._hold(wallet, trade, now, frame)
