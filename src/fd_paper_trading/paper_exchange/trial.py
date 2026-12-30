@@ -114,7 +114,8 @@ async def _reserve(db, settings, count, at, *, replace_email=None):
         # NULL also represents a reserved seat.
         pending = pending.where(Challenge.email.is_distinct_from(replace_email))
     registered = await _registered(db)
-    if registered + await db.scalar(pending) + count > settings.limit:
+    reserved = await db.scalar(pending)
+    if registered + reserved + count > settings.limit:
         raise APIError("trial_capacity", "All seats are reserved", 409)
 
 

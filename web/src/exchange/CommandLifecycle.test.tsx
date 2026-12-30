@@ -117,6 +117,14 @@ it("continues polling after a private stream quota refusal without a reconnect l
   }
 });
 
+it("previews the account grant on reset even when the public market advertises the default", async () => {
+  mount(<AssetActions wallet={{ ...wallet, grant: "17500", holdings: [] }} />);
+  fireEvent.click(await screen.findByText("重置练习金"));
+  expect(screen.getByRole("dialog")).toHaveTextContent("17,500 USDT");
+  expect(screen.getByRole("dialog")).not.toHaveTextContent("10,000 USDT");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 it.each(["deposit", "close", "margin"] as const)("retires a %s form after a lost response", async initial => {
   api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 408 } });
   mount(<Form initial={initial} />);

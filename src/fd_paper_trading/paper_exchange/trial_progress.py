@@ -32,18 +32,19 @@ def _milestones():
 
 
 async def progress(db: AsyncSession, uid: UUID) -> dict:
-    query = select(*_milestones(), Invite.initial_usdt, (Invite.delivery == "email").label("email_verified")).where(
+    query = select(*_milestones(), Invite.initial_usdt.label("grant"),
+                   (Invite.delivery == "email").label("email_verified")).where(
         Invite.purpose == "invite", Invite.user_id == uid, Invite.consumed_at.is_not(None))
     row = (await db.execute(query)).mappings().one_or_none()
     if not row:
         raise APIError("trial_unavailable", "No verified trial account", 404)
-    result = dict(row)
-    return dict(result, grant=str(result.pop("initial_usdt")), currency="USDT")
+    return dict(row, grant=str(row["grant"]), currency="USDT")
 
 
 async def groups(db: AsyncSession, at: int) -> list[dict]:
     # The operator bootstrap consumes capacity but is not a customer.
-    # One row per normalized recipient, independent of retries and resends.
+    # An unbound code contributes one seat. Legacy "verified" means the
+    # registration completed, independently of proof of email ownership.
     facts = select(Invite.batch, Invite.expires_at, Invite.revoked_at, *_milestones()).where(
         Invite.purpose == "invite", Invite.issued_by.is_not(None),
     ).subquery().c

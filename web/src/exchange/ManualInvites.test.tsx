@@ -138,3 +138,15 @@ it("never replays a generation when its result is unknown", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(refresh).toHaveBeenCalledOnce();
 });
+
+it("never presents a malformed batch as shareable or repeats its request", async () => {
+  api.post.mockResolvedValueOnce({ data: { items: [result[0], { ...result[1], code: result[0].code }] } });
+  await open();
+  fill("生成数量", "2");
+  fill("管理员密码", current_password);
+  fireEvent.click(generate());
+  expect(await screen.findByRole("alert")).toHaveTextContent("刷新邀请列表");
+  expect(api.post).toHaveBeenCalledOnce();
+  expect(document.body).not.toHaveTextContent(result[0].code);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

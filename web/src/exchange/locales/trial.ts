@@ -17,7 +17,7 @@ const messages = {
   optional: ["可用已验证的邮箱找回密码，也可以保存一份备用恢复码。", "You can recover your account by email or save a recovery code as a backup.", "確認済みのメールで再設定できます。予備の復旧コードも保存できます。"],
   byEmail: ["通过邮箱找回", "Recover by email", "メールで再設定"],
   byRecovery: ["使用已保存的恢复码", "Use a saved recovery code", "保存済みの復旧コードを使う"],
-  recoveryHint: ["请输入注册时验证过的邮箱。我们会向符合条件的账户发送一次性重置码。", "Enter your verified email. Eligible accounts will receive a one-time reset code.", "登録時に確認したメールアドレスを入力してください。対象のアカウントに再設定コードを送信します。"],
+  recoveryHint: ["手动邀请注册的账户请使用已保存的恢复码。仅支持邮件找回的账户会收到一次性重置码。", "For a manual invitation, use your saved recovery code. Only accounts eligible for email recovery receive a reset code.", "手動招待で登録した場合は保存した復旧コードをお使いください。メール復旧が有効な場合のみ再設定コードが届きます。"],
   sendCode: ["发送重置码", "Send reset code", "再設定コードを送信"],
   haveCode: ["已有重置码", "I already have a reset code", "再設定コードを入力"],
   newCode: ["重新申请重置码", "Request another code", "再設定コードを再申請"],

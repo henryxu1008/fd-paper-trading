@@ -42,10 +42,12 @@ function Receipt({ items, close }: { items: ManualItem[]; close: () => void }) {
     const selection = item ? [item] : items;
     const id = item?.id ?? "all";
     return <div className="trial-actions">
-      <button className="outline" onClick={() => void copy(id + "-code", selection.map(i => i.code).join("\n"))}>
+      <button className="outline" aria-label={w(item ? "copyCode" : "copyCodes")}
+        onClick={() => void copy(id + "-code", selection.map(i => i.code).join("\n"))}>
         <IconCopy size={16} />{w(item ? "copyCode" : "copyCodes")}{copied === id + "-code" && <span role="status">{w("copied")}</span>}
       </button>
-      <button className="outline" onClick={() => void copy(id + "-link", selection.map(registrationLink).join("\n"))}>
+      <button className="outline" aria-label={w(item ? "copyLink" : "copyLinks")}
+        onClick={() => void copy(id + "-link", selection.map(registrationLink).join("\n"))}>
         <IconLink size={16} />{w(item ? "copyLink" : "copyLinks")}{copied === id + "-link" && <span role="status">{w("copied")}</span>}
       </button>
     </div>;
@@ -114,8 +116,8 @@ export function ManualInvites({ endpoint, admin, available, children, close, unc
       if (controller.signal.aborted) return;
       const rows = data?.items;
       if (!Array.isArray(rows) || rows.length !== Number(quantity) ||
-          new Set(rows.map(i => i.code)).size !== rows.length ||
-          rows.some(i => !i.id || !/^[a-f0-9]{32}$/i.test(i.code) || !Number.isSafeInteger(i.expires_at) ||
+          new Set(rows.map(i => i.code.toLowerCase())).size !== rows.length ||
+          rows.some(i => typeof i.id !== "string" || !/^[a-f0-9]{32}$/i.test(i.code) || !Number.isSafeInteger(i.expires_at) ||
             i.expires_at <= 0 || i.expires_at >= 8.64e12 || i.initial_usdt !== Number(funds))) {
         uncertain();
         return;
