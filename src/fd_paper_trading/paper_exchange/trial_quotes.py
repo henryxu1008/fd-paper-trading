@@ -145,6 +145,10 @@ class TrialPublicData(PublicData):
                     self.offset = (time.time() + start) / 2 - exchange_time
                     if abs(self.offset) > 3:
                         raise ValueError("Exchange clock skew")
+                    # The reader is accepting requests. Warm shared charts once,
+                    # outside the socket path, including after an initial outage.
+                    for symbol in CRYPTO:
+                        self.candles(PAIRS[symbol], "1m", 300)
                 async with self.client.stream("GET", READER + "/live/" + source, timeout=12) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
@@ -162,8 +166,6 @@ class TrialPublicData(PublicData):
         async with asyncio.TaskGroup() as group:
             for source in _FEEDS:
                 group.create_task(self._listen(source))
-            for symbol in CRYPTO:
-                self.candles(PAIRS[symbol], "1m", 300)
 
     async def _get(self, path, **kwargs):
         # The inherited arbitrary-range archive and secondary hosts are disabled.
@@ -172,15 +174,10 @@ class TrialPublicData(PublicData):
     async def refresh_comparisons(self):
         raise ValueError("No cross-venue comparison in trials")
 
-    def candles(self, pair, timeframe, limit):
-        if pair.symbol in CRYPTO:
-            return super().candles(pair, timeframe, limit)
-        key = pair.symbol, timeframe
-        cached, bars = self.bars.get(key, (0, []))
-        if (self.client and pair.symbol in self.reference_provider.tickers and key not in self.loading
-                and (not cached or time.monotonic() - cached >= 30)):
-            self.loading[key] = asyncio.create_task(self._seed(*key, bars))
-        return bars[-limit:]
+    def _seed_due(self, symbol, cached, bars):
+        # Empty results during startup must not hide the first chart for 30s.
+        return (self.source_for(symbol) != "unavailable" and
+                (not cached or time.monotonic() - cached >= (30 if bars else 2)))
 
     async def _seed(self, symbol, timeframe, bars):
         key = symbol, timeframe

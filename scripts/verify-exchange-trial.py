@@ -463,6 +463,7 @@ def observed(request, *, disconnected=False):
                 assert Decimal(row["bid"]) < Decimal(row["ask"])
                 assert row["open"] == (row["quality"] == "ok")
             assert rows["BTCUSDT"]["open"]
+            assert {row["category"] for row in rows.values()} == set(sources)
             for symbol, px in (("BTCUSDT", "45678.25"), ("EURUSD", "1.2345"), ("XAUUSD", "2543.21")):
                 assert Decimal(rows[symbol]["price"]) == Decimal(px)
             return page["time"]

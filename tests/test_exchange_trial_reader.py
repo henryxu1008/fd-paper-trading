@@ -18,7 +18,7 @@ from fd_paper_trading.paper_exchange.runtime import Runtime
 from fd_paper_trading.paper_exchange.trial_tape import TrialTape
 from fd_paper_trading.venue_runtime import read_runtime
 
-NOW = 1_799_000_000
+NOW = 1_700_000_000
 STAMP = NOW * 1000
 
 
@@ -88,6 +88,8 @@ async def test_trial_clock_reconnect_and_no_external_archive(monkeypatch):
         requests.append(str(request.url))
         if request.url.path == "/time":
             return httpx.Response(200, json={"serverTime": round(time.time() * 1000)})
+        if request.url.path.startswith("/bars/"):
+            return httpx.Response(200, json=[])
         return httpx.Response(200, text="broken upstream row\n")
 
     async def stop(_):
@@ -98,12 +100,40 @@ async def test_trial_clock_reconnect_and_no_external_archive(monkeypatch):
             context.setattr(asyncio, "sleep", stop)
             with pytest.raises(asyncio.CancelledError):
                 await data._listen("spot")
+        await asyncio.gather(*data.loading.values())
         assert data.connection == 1
         with pytest.raises(ValueError):
             await data.klines("BTCUSDT", "1m", 100, bounds=(0, 6000))
         with pytest.raises(ValueError):
             await data.refresh_comparisons()
-    assert requests == [quotes.READER + "/time", quotes.READER + "/live/spot"]
+    assert requests[0] == quotes.READER + "/time"
+    assert sorted(requests[1:]) == sorted([quotes.READER + "/live/spot"] +
+                                          [f"{quotes.READER}/bars/{s}/1m" for s in CRYPTO])
+
+
+async def test_empty_chart_retries_promptly_and_concurrent_clients_share_one_seed():
+    data = quotes.TrialPublicData()
+    pair = PAIRS["BTCUSDT"]
+    key = pair.symbol, "1m"
+    calls = []
+
+    async def handler(request):
+        calls.append(request.url.path)
+        if len(calls) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json=[[(NOW - NOW % 60) * 1000, "10", "12", "9", "11", "34"]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as data.client:
+        for _ in range(20):
+            assert not data.candles(pair, "1m", 300)
+        await data.loading[key]
+        assert not data.candles(pair, "1m", 300) and not data.loading
+        data.bars[key] = time.monotonic() - 3, []
+        data.candles(pair, "1m", 300)
+        await data.loading[key]
+        data.bars[key] = time.monotonic() - 3, data.bars[key][1]
+        assert data.candles(pair, "1m", 300)[0]["close"] == "11"
+        assert not data.loading and calls == ["/bars/BTCUSDT/1m"] * 2
 
 
 def test_reference_bars_omit_missing_volume_and_reject_wrong_market_or_time():

@@ -372,12 +372,14 @@ class PublicData:
             raise RuntimeError("No recent reference data during an open session")
         return bool(active)
 
+    def _seed_due(self, symbol, cached, bars):
+        return (not cached or time.monotonic() - cached > 30) and (symbol in CRYPTO or symbol in self.references)
+
     def candles(self, pair: Pair, timeframe: str, limit: int) -> list:
         """Keep REST seeds off the quote path. Newer streaming bars win over older seeds."""
         key = pair.symbol, timeframe
         cached, bars = self.bars.get(key, (0, []))
-        if (key not in self.loading and self.client and (not cached or time.monotonic() - cached > 30)
-                and (pair.symbol in CRYPTO or pair.symbol in self.references)):
+        if key not in self.loading and self.client and self._seed_due(pair.symbol, cached, bars):
             self.loading[key] = asyncio.create_task(self._seed(pair.symbol, timeframe, bars))
         combined = {bar["time"]: bar for bar in bars}
         for ts, (_, bar) in self.live_bars.get(key, {}).items():
