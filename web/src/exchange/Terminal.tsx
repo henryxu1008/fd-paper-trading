@@ -138,7 +138,7 @@ function Workspace(props: Props & { directory: Directory }) {
   ];
   const local = useTrial() === false;
   const selector = local && signedIn && portfolio && <AccountSwitch directory={directory} wallet={portfolio} busy={busy || checking} />;
-  const ticket = paper ? <OrderTicket accountSwitch={selector} key={revision} chartDraft={chartDraft} product={product}
+  const ticket = paper ? <OrderTicket accountSwitch={selector} key={product === "futures" ? "contract" : revision} draftRevision={revision} chartDraft={chartDraft} product={product}
     snapshot={executable === detail ? snapshot : { ...snapshot, detail: executable }}
     market={market} limit={limit} setLimit={setLimit} blocked={discipline.data?.blocked?.[0]}
     verifying={discipline.isPending} retryRules={discipline.isError ? () => void discipline.refetch() : undefined} />

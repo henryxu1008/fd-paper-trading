@@ -14,6 +14,8 @@ export type Prepared = {
   cash: string;
   price: string;
   owner: string;
+  terms?: string;
+  ratio?: string;
   reservedAsset?: string;
 };
 
@@ -46,8 +48,8 @@ export function SwipeRail({ disabled, open }: { disabled: boolean; open: () => v
   </div>;
 }
 
-export function Preview({ value, now, close, confirm }: {
-  value: Prepared; now: number; close: () => void; confirm: () => void;
+export function Preview({ value, now, close, confirm, refresh }: {
+  value: Prepared; refresh?: () => void; now: number; close: () => void; confirm: () => void;
 }) {
   const t = useT(), w = mobileText(t);
   const description = useId();
@@ -98,13 +100,17 @@ export function Preview({ value, now, close, confirm }: {
             : t("预计占用", "Est. required")}</dt><dd>{value.cash} USDT</dd></div>}
         <div><dt>{w("quote")}</dt><dd>{utc(order.quoted_at)} UTC</dd></div>
       </dl>
+      {value.terms && <p className="gold">{t("高杠杆会放大亏损，请核对强平风险。", "High leverage amplifies losses. Review liquidation risk.")}</p>}
+      {value.ratio && <p>{t("全仓风险率 · 假设成交后", "Cross risk · if filled")} {value.ratio}%</p>}
       <p role="status">{valid ? w(value.reservedAsset ? "protective" : "estimate") : w("expired")}</p>
+      {refresh && valid ? <button type="button" className="primary" onClick={refresh}>
+        {t("行情已变动，重新预览", "Quote changed. Refresh preview")}</button> :
       <button type="button" className="primary" disabled={!valid} onClick={() => {
         if (valid && !sent.current && !document.hidden) {
           sent.current = true;
           confirm();
         }
-      }}>{w("confirm")}</button>
+      }}>{w("confirm")}</button>}
     </div>
   </Dialog>, document.body);
 }

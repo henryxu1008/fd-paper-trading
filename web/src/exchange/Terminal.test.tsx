@@ -680,6 +680,29 @@ describe("local trading experience", () => {
     click("卖出");
     await waitFor(() => expect(button("模拟卖出 BTC")).toBeEnabled());
   });
+  it("keeps simple entry on side change and requires a second action for high leverage", async () => {
+    const original = HTMLDialogElement.prototype.showModal;
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    try {
+      app("futures");
+      await screen.findByRole("button", { name: "简洁" });
+      click("简洁");
+      click("开空");
+      expect(button("简洁")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.queryByRole("button", { name: "限价单" })).toBeNull();
+      enter("保证金 USDT", "20");
+      click("专业");
+      click("按数量");
+      fireEvent.change(screen.getByRole("combobox", { name: "逐仓杠杆" }), { target: { value: "100" } });
+      enter("数量 BTC", "0.01");
+      click("预览模拟订单");
+      expect(screen.getByRole("dialog")).toHaveTextContent("高杠杆");
+      expect(mock.post).not.toHaveBeenCalled();
+      click("确认模拟下单");
+      await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+      expect(mock.post.mock.calls[0][1]).toMatchObject({ product: "futures", side: "SHORT", leverage: 100 });
+    } finally { HTMLDialogElement.prototype.showModal = original; }
+  });
   it("passes selected contract leverage and direction to the paper-only API", async () => {
     market = { ...quotes, detail: {
       ...quotes.detail!, liquidation: { LONG: { 5: "40201.25" }, SHORT: { 10: "54725.35" } },
