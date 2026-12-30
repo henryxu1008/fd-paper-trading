@@ -1,4 +1,5 @@
 import { useSiteText } from "./TrialProvider";
+import { Link } from "react-router-dom";
 import { useState, type FormEvent } from "react";
 import { IconArrowsExchange, IconArrowDownLeft, IconArrowUpRight, IconRefresh, IconTransfer } from "@tabler/icons-react";
 import Decimal from "decimal.js";
@@ -12,12 +13,31 @@ type Sheet = "deposit" | "withdraw" | "transfer" | "convert" | "reset";
 const Money = Decimal.clone({ precision: 36 });
 export const validAssetAmount = (input: string) => /^(?:0|[1-9]\d{0,14})(?:\.\d{1,8})?$/.test(input) && new Money(input).gt(0);
 
-function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; close: () => void }) {
+function ResetSteps({ wallet, close }: { wallet: Portfolio; close: () => void }) {
+  const t = useT();
+  const pending = wallet.active.filter(row => row.status === "PENDING").length;
+  const holdings = wallet.holdings.length + wallet.active.length - pending;
+  const plans = wallet.copies?.length ?? 0;
+  const balances = wallet.currencies?.length ?? 0;
+  if (!pending && !holdings && !plans && !balances) return null;
+  return <ul className="reset-steps">
+    {pending > 0 && <li><Link to="/wallet?tab=orders" onClick={close}>{t("管理挂单", "Manage open orders")} · {pending}</Link></li>}
+    {holdings > 0 && <li><Link to={"/wallet?tab=" + (wallet.holdings.length ? "holdings" :
+      wallet.active.some(r => r.product === "futures" && r.status === "ACTIVE") ? "futures" : "options")} onClick={close}>
+      {t("持仓", "Positions")} · {holdings}</Link></li>}
+    {plans > 0 && <li><Link to={wallet.copies?.some(p => p.origin === "strategy") ? "/strategies?tab=mine" :
+      wallet.copies?.some(p => p.origin === "bot") ? "/bots?tab=mine" : "/copy-trading?tab=mine"} onClick={close}>
+      {t("策略与跟单", "Strategies & copying")} · {plans}</Link></li>}
+    {balances > 0 && <li>{t("请兑换为 USDT", "Convert to USDT")} · {wallet.currencies?.map(c => c.asset).join(", ")}</li>}
+  </ul>;
+}
+
+function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet: Sheet; close: () => void; initial?: string }) {
   const site = useSiteText();
   const t = useT();
   const { snapshot, busy, unavailable, stale, run, actionError } = useExchange();
   const [out, setOut] = useState(false);
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(initial ?? "");
   const [src, setSrc] = useState("USDT");
   const [dst, setDst] = useState("USD");
   const [confirmation, setConfirmation] = useState("");
@@ -91,6 +111,7 @@ function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; 
         <b>1 {src} ≈ {amount(rate.toFixed())} {dst}</b></div>
     </>}
     {reset ? <>
+      <ResetSteps wallet={wallet} close={close} />
       <div className="form-row"><span>{t("重置后交易账户", "Trading after reset")}</span>
         <b>{amount(wallet.grant ?? snapshot?.rules.grant)} USDT</b></div>
       <p>{t("资金账户将归零，累计损益重新计算。历史流水和关注列表保留。输入 RESET 确认。", "Funding resets to zero and P&L restarts. History and watchlists remain. Type RESET to confirm.")}</p>
@@ -113,12 +134,20 @@ function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; 
           t("从交易账户兑换，其他货币可随时换回 USDT。", "Convert from trading. Practice currencies can be converted back to USDT.")}</p>
       </> : <div className="form-row"><span>{t("操作后资金账户", "Funding after")}</span>
         <b>{amount(new Money(funding).plus(sheet === "deposit" || fromTrade ? qty : qty.neg()).toFixed())} USDT</b></div>}
-      {sheet === "deposit" && <p>{t("模拟充值记入资金账户，划转至交易账户后可下单。", "Transfer practice deposits from funding to trading before placing orders.")}</p>}
+      {sheet === "transfer" && <>
+        <div className="form-row"><span>{t("操作后交易账户", "Trading after")}</span>
+          <b>{amount(new Money(wallet.available).plus(fromTrade ? qty.neg() : qty).toFixed())} USDT</b></div>
+        <p>{t("内部划转不改变总权益和净损益。可交易余额还受保证金要求限制。",
+          "Internal transfers leave equity and net P&L unchanged. Margin requirements can limit spending.")}</p>
+      </>}
+      {sheet === "deposit" && <p>{t("练习金先进入资金账户，划入交易账户后才能下单。", "Practice funds start in Funding. Move them to Trading before placing orders.")}</p>}
     </>}
     {(error || failed) && <p className="down" role="alert">{error || actionError ||
       t("操作未确认，请关闭窗口核对流水。", "Unconfirmed. Close to review the ledger.")}</p>}
     <button className="primary" type="submit" disabled={!allowed}>
-      {sheet === "deposit" ? t("确认模拟充值", "Confirm practice deposit") : sheet === "withdraw" ?
+      {sheet === "deposit" && site ? t("确认补充练习金", "Confirm adding practice funds") :
+        sheet === "withdraw" && site ? t("确认扣减练习金", "Confirm removing practice funds") :
+        sheet === "deposit" ? t("确认模拟充值", "Confirm practice deposit") : sheet === "withdraw" ?
         t("确认模拟提现", "Confirm practice withdrawal") : reset ? t("确认重置", "Confirm reset") :
         convert ? t("确认兑换", "Confirm conversion") : t("确认划转", "Confirm transfer")}
     </button>
@@ -127,19 +156,37 @@ function AssetForm({ wallet, sheet, close }: { wallet: Portfolio; sheet: Sheet; 
 
 export function AssetActions({ wallet }: { wallet: Portfolio }) {
   const [sheet, setSheet] = useState<Sheet>();
+  const [initial, prefill] = useState("");
+  const site = useSiteText();
+  const funding = new Money(wallet.funding_account ?? 0);
+  const latest = wallet.history.entries[0];
+  const deposit = latest?.kind === "DEPOSIT" && latest.funding_change && validAssetAmount(latest.funding_change)
+    ? Money.min(funding, latest.funding_change) : undefined;
   const t = useT();
   const choices = {
-    deposit: [t("模拟充值", "Deposit"), IconArrowDownLeft], withdraw: [t("模拟提现", "Withdraw"), IconArrowUpRight],
+    deposit: [site ? t("补充练习金", "Add practice funds") : t("模拟充值", "Deposit"), IconArrowDownLeft],
+    withdraw: [site ? t("扣减练习金", "Remove practice funds") : t("模拟提现", "Withdraw"), IconArrowUpRight],
     transfer: [t("划转", "Transfer"), IconTransfer], convert: [t("兑换", "Convert"), IconArrowsExchange],
     reset: [t("重置练习金", "Reset funds"), IconRefresh],
   } as const;
   return <div className="asset-actions">{(Object.keys(choices) as Sheet[]).map(key => {
     const [text, Icon] = choices[key];
-    return <button key={key} className={key === "deposit" ? "primary" : "outline"} onClick={() => setSheet(key)}>
+    return <button key={key} className={key === "deposit" ? "primary" : "outline"} onClick={() => { prefill(""); setSheet(key); }}>
       <Icon size={17} />{text}</button>;
   })}
+    {funding.gt(0) && <div className="funding-next">
+      <span>{deposit?.gt(0) ? t("练习金已到账", "Practice funds credited") : t("资金账户", "Funding")} · {amount(funding.toFixed())} USDT</span>
+      <button type="button" className="gold" onClick={() => {
+        prefill((deposit ?? funding).toFixed()); setSheet("transfer");
+      }}>{t("划入交易账户", "Move to trading")}</button>
+    </div>}
+    {latest?.kind === "TRANSFER_IN" && <div className="funding-next">
+      <span>{t("交易可用", "Trading")} · {amount(wallet.risk?.spendable ?? wallet.available)} USDT</span>
+      <Link className="gold" to="/markets">{t("选择交易品种", "Choose a market")}</Link>
+      <Link to="/wallet?tab=history">{t("资金流水", "Ledger")}</Link>
+    </div>}
     {sheet && <Dialog title={choices[sheet][0]} close={() => setSheet(undefined)}>
-      <AssetForm wallet={wallet} sheet={sheet} close={() => setSheet(undefined)} />
+      <AssetForm key={wallet.user.id} wallet={wallet} sheet={sheet} initial={initial} close={() => setSheet(undefined)} />
     </Dialog>}
   </div>;
 }

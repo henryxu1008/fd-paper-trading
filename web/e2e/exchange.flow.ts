@@ -144,7 +144,13 @@ test("funding, internal transfers, conversion, export and confirmed reset", asyn
   };
   await movement("模拟充值", "300");
   await expect(balance).toHaveText("10,300.0000");
-  await movement("划转", "150");
+  await button("划入交易账户").click();
+  await expect(dialog.getByLabel(/金额/)).toHaveValue("300");
+  await expect(dialog.getByText("操作后交易账户")).toBeVisible();
+  await dialog.getByLabel(/金额/).fill("150");
+  await dialog.getByRole("button", { name: "确认划转" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "选择交易品种" })).toBeVisible();
   await expect(page.locator(".balance-grid")).toContainText("10,150");
   await movement("模拟提现", "50");
   await expect(balance).toHaveText("10,250.0000");

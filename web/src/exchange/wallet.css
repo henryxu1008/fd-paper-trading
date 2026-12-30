@@ -59,6 +59,15 @@
 .asset-top, .asset-actions, .asset-links, .currency-list, .ledger-tools, .return-metrics {
   display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
 }
+.funding-next {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px 16px;
+  flex: 1 0 100%; grid-column: 1 / -1; padding-top: 8px; border-top: 1px solid var(--line);
+  font-size: 13px; min-width: 0; overflow-wrap: anywhere;
+}
+.funding-next span { flex: auto; }
+.funding-next > :is(button, a), .reset-steps a { display: inline-flex; align-items: center; min-height: 44px; }
+.reset-steps { padding-inline-start: 18px; margin: 0; }
+.reset-steps a { color: var(--gold); text-decoration: underline; text-underline-offset: 3px; }
 .asset-top, .return-metrics { justify-content: space-between; }
 .asset-overview p, .balance-grid dt { font-size: 13px; color: var(--sub); }
 .asset-top strong { font-size: clamp(26px, 3vw, 38px); overflow-wrap: anywhere; }

@@ -39,7 +39,7 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
         <strong>{fmt(w.equity, 4)}</strong>
         {w.risk?.cross_ratio != null && <p>{t("可动用资金", "Spendable")} · {amount(w.risk.spendable)} USDT</p>}
       </div>
-      <AssetActions wallet={w} />
+      <AssetActions key={w.user.id} wallet={w} />
     </div>
     <div className="asset-body">
       <div>

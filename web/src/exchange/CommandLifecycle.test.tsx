@@ -117,6 +117,28 @@ it("continues polling after a private stream quota refusal without a reconnect l
   }
 });
 
+it("suggests the latest confirmed credit and previews both balances without posting", () => {
+  mount(<AssetActions wallet={{ ...wallet, funding_account: "250", history: { before: null, entries: [
+    { kind: "DEPOSIT", sequence: 2, time: wallet.time, amount: "0", balance: "9200", funding_change: "125.50" },
+  ] } }} />);
+  fireEvent.click(screen.getByText("划入交易账户"));
+  expect(screen.getByDisplayValue("125.5")).toBeTruthy();
+  expect(screen.getByText("124.5 USDT")).toBeTruthy();
+  expect(screen.getByText("9,325.5 USDT")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("切换划转方向"));
+  expect(screen.getByDisplayValue("")).toBeTruthy();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it("routes from the reset dialog to positions and blocks reset while invested", () => {
+  mount(<AssetActions wallet={wallet} />);
+  fireEvent.click(screen.getByText("重置练习金"));
+  expect(screen.getByRole("link", { name: /持仓/ }).getAttribute("href")).toBe("/wallet?tab=holdings");
+  fireEvent.change(screen.getByPlaceholderText("RESET"), { target: { value: "RESET" } });
+  expect((screen.getByText("确认重置") as HTMLButtonElement).disabled).toBe(true);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 it("previews the account grant on reset even when the public market advertises the default", async () => {
   mount(<AssetActions wallet={{ ...wallet, grant: "17500", holdings: [] }} />);
   fireEvent.click(await screen.findByText("重置练习金"));
