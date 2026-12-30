@@ -479,7 +479,7 @@ body:has(dialog[open]) { overflow: hidden; }
     font-size: 16px !important;
     scroll-margin-block: 12px;
   }
-  html[data-editing] { scroll-padding-bottom: max(16px, var(--keyboard-inset, 0px)); }
+  html[data-editing] { scroll-padding-bottom: max(calc(var(--dock-height, 4px) + 12px), var(--keyboard-inset, 0px)); }
   html[data-editing] .floating-help { display: none; }
   html[data-editing] .help-dialog {
     inset-block-start: var(--viewport-top, 0px);
@@ -541,6 +541,16 @@ body:has(dialog[open]) { overflow: hidden; }
   .authenticated .header-right select { grid-column: 4; }
   .authenticated .user-menu { grid-row: 1; grid-column: 5; }
   .authenticated nav { grid-row: 2; }
+  .site-header.public-entry { grid-template-columns: auto minmax(30px, 1fr) auto auto auto auto; gap: 4px; }
+  .public-entry > .brand { grid-column: 1; }
+  .public-entry > .brand span { display: none; }
+  .public-entry .site-search { grid-column: 2; justify-self: end; }
+  .public-entry .help-trigger { grid-column: 3; }
+  .public-entry .header-right select { grid-column: 4; }
+  .public-entry .header-right a { min-height: 36px; padding-inline: 8px; }
+  .public-entry .header-right > a:first-of-type { grid-row: 1; grid-column: 5; }
+  .public-entry .header-right .register-link { grid-row: 1; grid-column: 6; }
+  .public-entry nav { grid-row: 2; }
 }
 @media (max-width: 392px) {
   .site-header.authenticated { gap: 4px; }
@@ -548,8 +558,21 @@ body:has(dialog[open]) { overflow: hidden; }
   .site-header .brand { font-size: 17px; gap: 5px; }
   html[lang="ja"] .site-header nav { font-size: 11px; }
 }
+@media (max-width: 700px) {
+  .site-header .header-right select {
+    appearance: none;
+    min-height: 36px;
+    padding: 0 15px 0 4px;
+    line-height: 1.25;
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+                      linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-size: 4px 4px;
+    background-position: right 9px center, right 5px center;
+    background-repeat: no-repeat;
+  }
+}
 @media (max-width: 356px) {
-  .site-header.authenticated .help-trigger { display: none; }
+  .site-header:is(.authenticated, .public-entry) .help-trigger { display: none; }
 }
 @media (pointer: coarse) {
   .input-row input, .auth-form input, .filter-input input, .search-field input { font-size: 16px; }

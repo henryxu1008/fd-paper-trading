@@ -52,27 +52,39 @@ test("find markets and tools from the keyboard and compact header without submit
   expect(placements).toEqual([]);
 });
 
-test("the pair directory survives a product switch without an executable market snapshot", async ({ page }, info) => {
-  // Keep only the initial market directory available. Instrument-specific
-  // HTTP snapshots and the live stream are both unavailable during the switch.
-  await page.routeWebSocket(url => url.pathname === "/api/v1/exchange/stream", () => {});
-  await page.route(url => url.pathname === "/api/v1/exchange/markets" && url.searchParams.has("symbol"),
-    route => route.fulfill({ status: 503, json: { detail: "No current snapshot" } }));
-  await page.goto("/markets");
-  await expect(page).toHaveTitle(/行情 · FD Paper/);
-  const { header, open, search, selected } = searchControls(page, info.project.use.isMobile);
-  await open();
-  await search.fill("BTC");
-  await expect(selected).toHaveAttribute("href", "/trade/BTCUSDT");
-  await search.press("Enter");
-  await expect(page).toHaveTitle(/BTCUSDT · 现货/);
-  await header.getByRole("link", { name: "合约交易" }).click();
-  await expect(page).toHaveTitle(/BTCUSDT · 永续合约/);
-  await open();
-  await search.fill("ETH");
-  await expect(selected).toHaveAttribute("href", "/futures/ETHUSDT");
-  await expect(page.locator("#order")).toHaveCount(0);
-  await search.press("Enter");
-  await expect(page).toHaveURL(/\/futures\/ETHUSDT/);
-  await expect(header.getByRole("listbox")).toHaveCount(0);
+// WebKit lets a controlling service worker pass HTTP requests through without
+// invoking page.route. Keep the outage fixture deterministic. The install and
+// mobile flows exercise the real worker separately.
+test.describe("without an instrument feed", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("the pair directory survives a product switch without an executable market snapshot", async ({ page }, info) => {
+    // Keep only the initial market directory available. Instrument-specific
+    // HTTP snapshots and the live stream are both unavailable during the switch.
+    await page.routeWebSocket(url => url.pathname === "/api/v1/exchange/stream", () => {});
+    const unavailable = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/v1/exchange/markets" && url.searchParams.get("symbol") === "BTCUSDT";
+    });
+    await page.route(url => url.pathname === "/api/v1/exchange/markets" && url.searchParams.has("symbol"),
+      route => route.fulfill({ status: 503, json: { detail: "No current snapshot" } }));
+    await page.goto("/markets");
+    await expect(page).toHaveTitle(/行情 · FD Paper/);
+    const { header, open, search, selected } = searchControls(page, info.project.use.isMobile);
+    await open();
+    await search.fill("BTC");
+    await expect(selected).toHaveAttribute("href", "/trade/BTCUSDT");
+    await search.press("Enter");
+    await expect(page).toHaveTitle(/BTCUSDT · 现货/);
+    expect((await unavailable).status()).toBe(503);
+    await header.getByRole("link", { name: "合约交易" }).click();
+    await expect(page).toHaveTitle(/BTCUSDT · 永续合约/);
+    await open();
+    await search.fill("ETH");
+    await expect(selected).toHaveAttribute("href", "/futures/ETHUSDT");
+    await expect(page.locator("#order")).toHaveCount(0);
+    await search.press("Enter");
+    await expect(page).toHaveURL(/\/futures\/ETHUSDT/);
+    await expect(header.getByRole("listbox")).toHaveCount(0);
+  });
 });

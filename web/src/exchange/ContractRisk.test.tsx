@@ -86,7 +86,9 @@ describe("paper margin controls and estimates", () => {
     change("逐仓杠杆", "100");
     expect(screen.getByText("50,490 USDT")).toBeVisible();
     expect(screen.getByText("1%")).toBeVisible();
-    click("模拟开多 BTC");
+    expect(screen.queryByRole("button", { name: "模拟开多 BTC" })).not.toBeInTheDocument();
+    click("预览模拟订单");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("50×");
     expect(run).not.toHaveBeenCalled();
   });

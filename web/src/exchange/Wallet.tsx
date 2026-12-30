@@ -24,7 +24,7 @@ import { PositionDialog, RiskSummary, type PositionAction } from "./Protection";
 import { percent, RiskMonitor } from "./ContractRisk";
 import { useLocalOrderActions } from "./LocalOrderActions";
 import { SpotProgress } from "./SpotProgress";
-import { activityScope, panelTabs, receiptTab, type ActivityTab as Tab, type ActivityRequest } from "./activityModel";
+import { activityScope, manualFilters, panelTabs, receiptTab, type ActivityTab as Tab, type ActivityRequest } from "./activityModel";
 import type { Entry, Ledger, Portfolio, Product } from "./types";
 
 const pnl = (value: string | null | undefined) =>
@@ -233,9 +233,8 @@ export function Activity({ product, symbol, request, dedicated }: {
   }, [request]);
   if (!wallet) return null;
   const tab = product ? tabs.includes(local) ? local : tabs[0] : tabs.find(id => id === params.get("tab")) ?? "holdings";
-  const filters = new URLSearchParams();
-  if (symbol && (!dedicated || fixed)) filters.set("symbol", symbol);
-  if (dedicated && product) filters.set("product", product);
+  const filters = dedicated && product ? manualFilters(product, fixed) :
+    new URLSearchParams(symbol ? { symbol } : undefined);
   const history = "/orders?" + filters;
   const count = (product: Product) => wallet.active.filter(r => r.product === product && r.status === "ACTIVE").length;
   const options: Record<Tab, [string, number?]> = {
@@ -259,8 +258,8 @@ export function Activity({ product, symbol, request, dedicated }: {
         {t("仅看当前交易对", "Current pair only")} · {symbol}</label>
       {dedicated && product === "options" ?
         <Link to={history + "&status=EXPIRED"}>{t("已结算订单", "Settled orders")}</Link> :
-        <Link to={history}>{dedicated ? t("历史订单", "Past orders") : t("该交易对订单", "Pair orders")}</Link>}
-      <Link to={"/review?" + filters}>{dedicated ? t("查看复盘", "Review trades") : t("该交易对复盘", "Pair review")}</Link>
+        <Link to={history}>{dedicated ? t("委托记录", "Order history") : t("该交易对订单", "Pair orders")}</Link>}
+      <Link to={"/review?" + filters}>{dedicated ? t("盈亏复盘", "Review P&L") : t("该交易对复盘", "Pair review")}</Link>
     </div>}
     {tab === "orders" && !wallet.active.some(row => row.status === "PENDING") ?
       <div className="empty">

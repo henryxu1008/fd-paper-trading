@@ -5,7 +5,17 @@ test("screen quotes, compare heatmap and open a mover", async ({ page }, info) =
   const screen = page.locator(".all-markets");
   await expect(screen.locator(".market-row")).toHaveCount(27);
   await screen.getByRole("button", { name: "加密货币" }).click();
+  const filter = screen.getByRole("button", { name: "筛选行情" });
+  if (info.project.use.isMobile) {
+    await expect(screen.getByLabel("交易状态")).toBeHidden();
+    await filter.click();
+  }
   await screen.getByLabel("交易状态").selectOption("open");
+  if (info.project.use.isMobile) {
+    await filter.click();
+    await expect(filter).toHaveText("1");
+    await expect(screen.getByLabel("交易状态")).toBeHidden();
+  }
   const products = screen.getByRole("radiogroup", { name: "打开交易产品" });
   await products.getByLabel("现货").click();
   await expect(products.getByLabel("现货")).toBeChecked();

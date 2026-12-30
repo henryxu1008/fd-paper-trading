@@ -712,10 +712,44 @@ describe("local trading experience", () => {
       enter("数量 BTC", "0.01");
       click("预览模拟订单");
       expect(screen.getByRole("dialog")).toHaveTextContent("高杠杆");
+      expect(screen.getByRole("dialog")).toHaveTextContent("100× · 逐仓 · 双向");
+      expect(screen.getByRole("dialog")).toHaveTextContent("预计手续费");
       expect(mock.post).not.toHaveBeenCalled();
       click("确认模拟下单");
       await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
       expect(mock.post.mock.calls[0][1]).toMatchObject({ product: "futures", side: "SHORT", leverage: 100 });
+    } finally { HTMLDialogElement.prototype.showModal = original; }
+  });
+  it.each([5, 100])("keeps a margin preview visible on ticks and reprices high leverage (%i×)", async leverage => {
+    const original = HTMLDialogElement.prototype.showModal;
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    try {
+      app("futures");
+      fireEvent.click(await screen.findByRole("button", { name: "简洁" }));
+      fireEvent.change(screen.getByRole("combobox", { name: "逐仓杠杆" }), { target: { value: String(leverage) } });
+      enter("保证金 USDT", "20");
+      click("预览模拟订单");
+      const first = within(screen.getByRole("dialog")).getByText("数量").nextElementSibling!.textContent;
+      const key = cache.getQueryCache().find({ exact: false, queryKey: ["exchange", "markets", "BTCUSDT", "1m"] })!.queryKey;
+      market = { ...quotes, time: quotes.time + 2, revision: 12,
+        markets: [{ ...quotes.markets[0], price: "51000", ask: "51001.25", bid: "50998.75" }],
+        detail: { ...quotes.detail!, book: { ...quotes.detail!.book,
+          asks: [{ price: "51001.25", quantity: 1, total: 1 }] } },
+      };
+      act(() => { cache.setQueryData(key, market); });
+      await screen.findByText("51,001.25 USDT");
+      expect(screen.getByRole("dialog")).toHaveTextContent(first!);
+      if (leverage === 100) {
+        expect(screen.queryByRole("button", { name: "确认模拟下单" })).toBeNull();
+        click("行情已变动，重新预览");
+      }
+      const reviewed = within(screen.getByRole("dialog")).getByText("数量").nextElementSibling!.textContent;
+      expect(reviewed === first).toBe(leverage === 5);
+      expect(mock.post).not.toHaveBeenCalled();
+      click("确认模拟下单");
+      await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+      expect(mock.post.mock.calls[0][1]).toMatchObject({ quantity: reviewed, leverage,
+        quoted_at: leverage === 100 ? market.time : quotes.time });
     } finally { HTMLDialogElement.prototype.showModal = original; }
   });
   it("passes selected contract leverage and direction to the paper-only API", async () => {

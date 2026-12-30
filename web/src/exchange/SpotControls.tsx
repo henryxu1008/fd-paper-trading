@@ -9,7 +9,7 @@ export function SpotControls({ draft, change, limit, base }: {
   const canQueue = mode === "GTC" || mode === "post_only";
   return <>
     <label className="form-row spot-execution">
-      {t("执行方式", "Execution")}
+      <span>{t("执行方式", "Execution")}</span>
       <select value={mode} onChange={e => {
         const next = e.target.value as Policy;
         change({ ...draft, mode: next, queue: draft.queue && (next === "GTC" || next === "post_only") });

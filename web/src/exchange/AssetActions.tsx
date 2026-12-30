@@ -74,7 +74,7 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
     convert && (!snapshot || stale || !targets.includes(dst) || (crypto && !crypto.open)) ?
       t("暂无可用报价。", "Quote unavailable.") :
     input && !validAssetAmount(input) ? t("请输入正数，最多 8 位小数。", "Enter a positive amount with up to 8 decimals.") :
-    sheet === "deposit" && qty.gte(1e9) ? t("单次充值需低于 10 亿 USDT。", "Deposit less than 1 billion USDT at a time.") :
+    sheet === "deposit" && qty.gte(1e9) ? t("每次补充练习金需低于 10 亿 USDT。", "Add less than 1 billion practice USDT at a time.") :
     sheet !== "deposit" && qty.gt(available) ? t("可用余额不足。", "Insufficient balance.") :
     convert && input && crypto && !buy && qty.decimalPlaces() > 6 ? t("现货数量最多 6 位小数。", "Use up to 6 decimals for spot.") :
     convert && input && notional.lt(10) && !(dst === "USDT" && qty.eq(available)) ?
@@ -112,6 +112,7 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
     </>}
     {reset ? <>
       <ResetSteps wallet={wallet} close={close} />
+      <p>{t("重置也会停止公开你的模拟成交。新一轮需要重新授权。", "Resetting also stops sharing your paper fills. Sharing requires fresh consent in the new round.")}</p>
       <div className="form-row"><span>{t("重置后交易账户", "Trading after reset")}</span>
         <b>{amount(wallet.grant ?? snapshot?.rules.grant)} USDT</b></div>
       <p>{t("资金账户将归零，累计损益重新计算。历史流水和关注列表保留。输入 RESET 确认。", "Funding resets to zero and P&L restarts. History and watchlists remain. Type RESET to confirm.")}</p>

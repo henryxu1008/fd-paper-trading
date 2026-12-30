@@ -78,7 +78,7 @@ export function Markets({ home = false }: { home?: boolean }) {
   const scope = selected === "all" ? all :
     all.filter(m => selected === "favorites" ? watch.symbols.includes(m.symbol) : m.category === selected);
   const matches = screenMarkets(scope, term, filters, stale);
-  const w = trialHomeText(t);
+  const coverage = !home && sources ? scope.filter(m => rankedMove(m, stale)).length + "/" + scope.length : undefined;
 
   return <section className={"panel market-overview " + (home ? "home-markets" : "all-markets")}>
     <div className="market-title">
@@ -105,11 +105,7 @@ export function Markets({ home = false }: { home?: boolean }) {
       choose(product, value);
     }} />
     {selected === "favorites" && <WatchGroups markets={all} value={watch.name} select={watch.select} />}
-    {!home && snapshot && <ScannerTools filters={filters} set={setFilters} count={matches.length} stale={stale} />}
-    {!home && sources && <div className="ranking-note">
-      <strong>{w("scope")} {scope.filter(m => rankedMove(m, stale)).length}/{scope.length}</strong>
-      <span>{w("scopeHint")}</span>
-    </div>}
+    {!home && snapshot && <ScannerTools filters={filters} set={setFilters} count={matches.length} stale={stale} coverage={coverage} />}
     {!snapshot ? <Loading retry={marketFailed ? refresh : undefined} /> :
       matches.length && filters.view !== "list" ? <MarketMap product={product} items={matches} movers={filters.view === "moves"} stale={stale} sources={sources} /> :
       matches.length ? matches.map(m => <MarketRow key={m.symbol} product={product} market={m} home={home} sources={sources} stale={stale} />) :

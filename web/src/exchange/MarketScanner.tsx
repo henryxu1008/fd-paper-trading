@@ -1,7 +1,10 @@
+import { useId, useState } from "react";
 import { Link } from "react-router-dom";
-import { IconLayoutGrid, IconList, IconArrowsSort } from "@tabler/icons-react";
+import { IconAdjustmentsHorizontal, IconInfoCircle, IconLayoutGrid, IconList, IconArrowsSort } from "@tabler/icons-react";
 import { findMarkets, pairName, routeFor, signed, tone } from "./format";
 import { useT } from "./language";
+import { useMedia } from "./useMedia";
+import { trialHomeText } from "./locales/trialHome";
 import type { Market, Product } from "./types";
 import { AssetIcon, Closed, Quote } from "./ui";
 import { currentQuote } from "./marketSnapshot";
@@ -40,10 +43,15 @@ export function screenMarkets(markets: Market[], term: string, f: Filters, stale
   return items;
 }
 
-export function ScannerTools({ filters: f, set, count, stale }: {
-  filters: Filters; set: (f: Filters) => void; count: number; stale: boolean;
+export function ScannerTools({ filters: f, set, count, stale, coverage }: {
+  filters: Filters; set: (f: Filters) => void; count: number; stale: boolean; coverage?: string;
 }) {
-  const t = useT();
+  const t = useT(), w = trialHomeText(t);
+  const mobile = useMedia("(max-width: 740px)");
+  const id = useId();
+  const [expanded, expand] = useState(false);
+  const [explain, toggle] = useState(false);
+  const applied = Number(f.view !== "moves" && f.status !== "all") + Number(f.direction !== "all") + Number(f.threshold > 0);
   return <div className="scan-tools">
     <div className="scan-views">
       {([["list", IconList, t("列表", "List")], ["heat", IconLayoutGrid, t("热力图", "Heatmap")],
@@ -53,7 +61,12 @@ export function ScannerTools({ filters: f, set, count, stale }: {
           <Icon size={16} />{label}
         </button>)}
     </div>
-    <div className="scan-filters">
+    {mobile && <button type="button" className="outline scan-toggle" aria-controls={id} aria-expanded={expanded}
+      aria-label={t("筛选行情", "Filter markets")} onClick={() => expand(!expanded)}>
+      <IconAdjustmentsHorizontal size={18} />
+      {!!applied && <b>{applied}</b>}
+    </button>}
+    <div className="scan-filters" id={id} hidden={mobile && !expanded}>
       <select aria-label={t("交易状态", "Market status")} value={f.status} disabled={f.view === "moves"}
         onChange={e => set({ ...f, status: e.target.value as Filters["status"] })}>
         <option value="all">{t("全部状态", "All states")}</option>
@@ -78,6 +91,11 @@ export function ScannerTools({ filters: f, set, count, stale }: {
       t("按可交易品种的 24 小时涨跌幅绝对值排序", "Open pairs ranked by absolute 24h move") :
       f.view === "heat" ? t("24 小时涨跌幅，颜色越深变动越大，灰色为休市或暂停", "24h move · stronger color for larger moves, gray for closed or paused") :
       t("24 小时涨跌幅", "24h change")}</small>
+    {coverage && (mobile ? <>
+      <button type="button" className="ranking-note" aria-expanded={explain} aria-controls={id + "-coverage"}
+        onClick={() => toggle(!explain)}>{w("scope")} {coverage} <IconInfoCircle size={15} /></button>
+      <span className="ranking-help" id={id + "-coverage"} hidden={!explain}>{w("scopeHint")}</span>
+    </> : <div className="ranking-note"><strong>{w("scope")} {coverage}</strong><span>{w("scopeHint")}</span></div>)}
     {stale && <span className="down">{t("行情已过期，等待更新", "Quotes are stale. Waiting for updates.")}</span>}
   </div>;
 }

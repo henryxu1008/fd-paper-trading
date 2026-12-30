@@ -90,9 +90,10 @@ test("public trial quotes keep provider times, contract prices and paper executi
   const coin: Market = { ...btc, quality: "ok", source: "binance_spot", age_seconds: 1 };
   const gold: Market = { ...coin, base: "XAU", quote: "USD", symbol: "XAUUSD", name: "Gold", name_zh: "黄金",
     category: "commodities", reference: "xyz:GOLD", source: "hyperliquid_xyz", high: null, low: null, volume: null,
-    change: null, change_pct: null };
+    change: "15", change_pct: 0.03, statistics: { status: "ready", through: quotes.time, interval: "15m", count: 96, expected: 96 } };
   const fx: Market = { ...gold, base: "AUD", symbol: "AUDUSD", category: "forex", reference: "AUD/USD",
-    source: "gtrade_fx", name: "Australian dollar", name_zh: "澳元" };
+    source: "gtrade_fx", name: "Australian dollar", name_zh: "澳元", change: null, change_pct: null,
+    statistics: { status: "gap", through: quotes.time, interval: "15m", count: 95, expected: 96 } };
   const pending: Market = { ...coin, base: "ETH", symbol: "ETHUSDT", source: "waiting", quality: "waiting",
     price: "0", bid: "0", ask: "0", open: false, observed_at: 0, age_seconds: null };
   const paused: Market = { ...coin, base: "SOL", symbol: "SOLUSDT", quality: "stale", open: false, age_seconds: 20 };
@@ -120,7 +121,10 @@ test("public trial quotes keep provider times, contract prices and paper executi
   await expect(banner).toContainText("仅模拟交易");
   await expect(banner).toContainText("CC BY-NC-SA 4.0");
   await expect(page.locator(".trial-home")).toContainText("公开市场行情");
-  await expect(page.locator(".trend-card")).toHaveCount(1);
+  await expect(page.locator(".trend-card")).toHaveCount(2);
+  await expect(page.locator(".trending")).toContainText("可排名 2/5");
+  await expect(page.locator("#faq")).toContainText("96 根已收盘");
+  await expect(page.locator("#faq")).not.toContainText("本机");
   await expect(page.locator(".home-markets .quote-feed")).toContainText("永续参考");
   await fits(page);
   await page.goto("/markets");
@@ -128,6 +132,18 @@ test("public trial quotes keep provider times, contract prices and paper executi
   await expect(row(coin.symbol)).toContainText("Binance Spot");
   await expect(row(fx.symbol)).toContainText("gTrade 合约标记价");
   await expect(row(fx.symbol).locator(".change")).toHaveText("—");
+  await expect(row(fx.symbol)).toContainText("95/96");
+  await expect(page.locator(".ranking-note")).toContainText("可排名 2/5");
+  if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("trial-markets.png") });
+  if (info.project.use.isMobile) {
+    const coverage = page.locator(".ranking-note");
+    await expect(coverage).toHaveAttribute("aria-expanded", "false");
+    await expect.poll(() => row(gold.symbol).evaluate(node =>
+      node.getBoundingClientRect().bottom <= document.querySelector(".mobile-dock")!.getBoundingClientRect().top)).toBe(true);
+    await coverage.click();
+    await expect(page.locator(".ranking-help")).toBeVisible();
+    await coverage.click();
+  }
   await expect(row(pending.symbol).locator(".quote")).toContainText("—");
   await expect(row(pending.symbol)).toContainText("等待报价");
   await expect(row(paused.symbol)).toContainText("已延迟");
@@ -137,9 +153,11 @@ test("public trial quotes keep provider times, contract prices and paper executi
   await expect(page.locator(".heat-board .quote-feed")).toHaveCount(markets.length);
   await fits(page);
   await page.getByRole("button", { name: "异动排行" }).click();
-  await expect(page.locator(".move-board a")).toHaveCount(1);
+  await expect(page.locator(".move-board a")).toHaveCount(2);
+  await expect(page.locator('.move-board a[href="/futures/AUDUSD"]')).toHaveCount(0);
   await page.goto("/trade/XAUUSD");
   await expect(page.locator(".feed-note")).toContainText("xyz:GOLD");
+  await expect(page.locator(".feed-note")).toContainText("已收盘");
   await expect(page.locator(".feed-note")).toContainText("永续合约参考价");
   await expect(page.locator(".candle-comparison")).toContainText("永续盘口中间价 50,000.00 · 最新 K 线收盘价 49,990.00");
   if (info.project.use.isMobile) await page.locator(".mobile-trade-tabs").getByText("图表").click();
@@ -147,6 +165,7 @@ test("public trial quotes keep provider times, contract prices and paper executi
   await fits(page);
   await page.goto("/trade/AUDUSD");
   await expect(page.locator(".feed-note")).toContainText("gTrade 合约标记价");
+  await expect(page.locator(".feed-note")).toContainText("外汇报价源未提供成交量");
   if (info.project.use.isMobile) await page.locator(".mobile-trade-tabs").getByText("图表").click();
   await page.getByRole("button", { name: "行情回放" }).click();
   await expect(page.locator(".replay")).toContainText("盘口和买卖价为模拟值");

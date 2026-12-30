@@ -46,3 +46,18 @@ it("fits a sheet above the visual keyboard without hijacking zoom, toggles or te
   page.unmount();
   expect(root).not.toHaveAttribute("data-editing");
 });
+
+it.each(["pointerup", "pointercancel"])("keeps the dock away until %s when an input blurs mid-tap", async finish => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  render(<Sheet />);
+  const root = document.documentElement;
+  screen.getByRole("textbox").focus();
+  await waitFor(() => expect(root).toHaveAttribute("data-editing"));
+  const target = screen.getByRole("checkbox");
+  fireEvent.pointerDown(target);
+  target.focus();
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  expect(root).toHaveAttribute("data-editing");
+  fireEvent(target, new Event(finish, { bubbles: true }));
+  await waitFor(() => expect(root).not.toHaveAttribute("data-editing"));
+});

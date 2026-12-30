@@ -10,6 +10,14 @@ const panels: Record<Product, readonly ActivityTab[]> = {
   spot: ["orders", "holdings"], futures: ["futures", "orders"], options: ["options"],
 };
 
+export function manualFilters(product: Product, symbol?: string) {
+  const filters = new URLSearchParams();
+  if (symbol) filters.set("symbol", symbol);
+  filters.set("product", product);
+  filters.set("source", "manual");
+  return filters;
+}
+
 export function panelTabs(product?: Product) {
   return product ? panels[product] : activityTabs;
 }

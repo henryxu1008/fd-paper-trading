@@ -52,7 +52,7 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
       <div className="account-returns">
         <div className="return-metrics">
           <div><p>{t("累计净损益", "Net P&L")}</p><b className={tone(pnl)}>{signed(pnl, 4)}</b></div>
-          <div><p>{t("累计净充值", "Net deposits")}</p><b>{amount(w.net_flow ?? "0")}</b></div>
+          <div><p>{t("练习金净流入", "Net practice funding")}</p><b>{amount(w.net_flow ?? "0")}</b></div>
         </div>
         {curve.times.length > 1 ? <>
           <EquityCurve {...curve} start={0} interval={3600} />

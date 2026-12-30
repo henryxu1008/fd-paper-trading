@@ -12,6 +12,7 @@ const words = {
   empty: ["当前范围还没有其他用户公开模拟成交。", "No other members are sharing fills in this view.", "この範囲で約定を公開している他のユーザーはいません。"],
   all: ["全部品种", "All markets", "全銘柄"],
   details: ["查看成交与跟单", "View fills and copy", "約定の確認とコピー"],
+  sampleScope: ["仅展示最近 512 条流水中符合授权范围的至多 12 笔成交。", "Up to 12 eligible fills from the latest 512 ledger entries.", "直近512件の履歴から、公開対象の約定を最大12件表示します。"],
   sample: ["最近公开成交 · UTC", "Recent shared fills · UTC", "最近の公開約定 · UTC"],
   waiting: ["等待下一笔公开成交", "Waiting for a shared fill", "次の公開約定を待機中"],
   unavailable: ["未能核对公开状态，请刷新后重试。", "Could not verify sharing status. Refresh and try again.", "公開状態を確認できません。更新して再試行してください。"],

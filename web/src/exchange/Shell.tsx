@@ -31,7 +31,7 @@ function Header({ onHelp }: { onHelp: () => void }) {
   const publicSignup = usePublicSignup();
   const nav = useMemo(() => directory(symbol, signedIn, canManage, trial === false), [symbol, signedIn, canManage, trial]);
   const from = ["/login", "/register", "/recover"].includes(pathname) ? "/" : pathname + search + hash;
-  return <header className={"site-header" + (signedIn ? " authenticated" : "")}>
+  return <header className={"site-header" + (signedIn ? " authenticated" : publicSignup ? " public-entry" : "")}>
     <Brand />
     <MainNavigation nav={nav} notices={portal.data?.announcements.length ?? 0} />
     <SiteSearch nav={nav} />

@@ -267,14 +267,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+          key: playwright-chromium-webkit-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
       - name: Install Playwright browsers
-        run: (cd web && npx playwright install --with-deps chromium)
+        run: (cd web && npx playwright install --with-deps chromium webkit)
       - name: Run Playwright e2e
         # webServer (web/e2e/run-backend.sh) starts the backend on :8001 against
         # SQLite + simulated market data, serving the built SPA.
         run: (cd web && npx playwright test)
-      - name: Check the exchange on desktop and mobile
+      - name: Check the exchange on desktop Chromium, mobile Chromium and mobile WebKit
         env:
+          FD_EXCHANGE_WEBKIT: "1"
           FD_EXCHANGE_TEST_URL: postgresql+asyncpg://postgres:ephemeral-test-only@127.0.0.1:${{ job.services.exchange-db.ports[5432] }}/paper_trading_local
         run: (cd web && npm run build:exchange && npx playwright test --config playwright.exchange.config.ts)

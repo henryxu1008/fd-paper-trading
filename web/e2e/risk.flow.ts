@@ -1,11 +1,8 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { registerForExchange } from "./exchangeRegistration";
 
 async function register(page: Page) {
-  await page.goto("/register");
-  await page.getByLabel("邮箱").fill("risk-" + crypto.randomUUID() + "@example.invalid");
-  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
-  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await registerForExchange(page, "/register", crypto.randomUUID());
   await expect(page.locator(".stream-on")).toHaveCount(1);
 }
 

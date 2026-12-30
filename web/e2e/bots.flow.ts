@@ -1,11 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { registerForExchange } from "./exchangeRegistration";
 
 test("preview, fund and control spot grid and recurring bots on the same wallet", async ({ page }, info) => {
-  await page.goto("/register");
-  await page.getByLabel("邮箱", { exact: true }).fill("bot-" + crypto.randomUUID() + "@example.invalid");
-  await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
-  await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+  await registerForExchange(page, "/register", crypto.randomUUID());
   await page.goto("/bots");
   const table = page.locator(".bot-ladder tbody tr");
   await expect(table).toHaveCount(6);

@@ -10,6 +10,7 @@ export function useKeyboardViewport() {
     const root = document.documentElement;
     const viewport = window.visualViewport;
     let frame = 0;
+    let pressing = false;
     function reset() {
       root.removeAttribute("data-editing");
       for (const key of ["--keyboard-inset", "--viewport-top", "--visible-height"])
@@ -19,7 +20,12 @@ export function useKeyboardViewport() {
       frame = 0;
       const input = document.activeElement;
       if (!(input instanceof HTMLElement) ||
-          !input.matches("input:read-write,textarea:read-write,[contenteditable=true]")) return reset();
+          !input.matches("input:read-write,textarea:read-write,[contenteditable=true]")) {
+        // WebKit may blur the field on pointerdown. Restoring the dock before
+        // pointerup would steal the tap from a button near the bottom edge.
+        if (!pressing) reset();
+        return;
+      }
       root.setAttribute("data-editing", "");
       if (!viewport || viewport.scale !== 1) {
         root.style.removeProperty("--keyboard-inset");
@@ -39,12 +45,28 @@ export function useKeyboardViewport() {
     function schedule() {
       if (!frame) frame = window.requestAnimationFrame(measure);
     }
+    function press(event: PointerEvent) {
+      if (event.isPrimary !== false && root.hasAttribute("data-editing")) pressing = true;
+    }
+    function release() {
+      if (!pressing) return;
+      pressing = false;
+      schedule();
+    }
+    document.addEventListener("pointerdown", press, true);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    window.addEventListener("blur", release);
     document.addEventListener("focusin", schedule);
     document.addEventListener("focusout", schedule);
     viewport?.addEventListener("resize", schedule);
     window.addEventListener("pageshow", schedule);
     schedule();
     return () => {
+      document.removeEventListener("pointerdown", press, true);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("blur", release);
       document.removeEventListener("focusin", schedule);
       document.removeEventListener("focusout", schedule);
       viewport?.removeEventListener("resize", schedule);

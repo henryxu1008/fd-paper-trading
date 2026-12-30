@@ -49,7 +49,7 @@ export function AssetIcon({ market, size = 32 }: { market: Pick<Market, "base">;
 
 export function Brand() {
   return <Link className="brand" to="/" aria-label="FD Paper">
-    <img src={brandMark} width={32} height={32} alt="" />FD Paper
+    <img src={brandMark} width={32} height={32} alt="" /><span>FD Paper</span>
   </Link>;
 }
 

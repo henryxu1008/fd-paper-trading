@@ -95,9 +95,11 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
     stop: conditional ? trigger : undefined, duration, rules, offset: ticks, execution: policy, protectiveSell: spotExit,
     levels: options ? undefined : positive ? snapshot.detail?.book.asks : snapshot.detail?.book.bids };
   const cashMode = byCash && (!spot || positive);
-  // A quick budget includes fees. The preview holds its exact base quantity
-  // across quote ticks, even when the same budget would now buy a different size.
-  const qty = !cashMode ? input : compact && preview ? preview.command.order.quantity :
+  const high = futures && leverage >= highLeverage;
+  const sizeInput = cashMode ? input : undefined;
+  // Keep an ordinary market preview open at its reviewed size between ticks.
+  // Premium caps and high leverage must instead reprice before confirmation.
+  const qty = !cashMode ? input : preview && !high && !options ? preview.command.order.quantity :
     validAmount(input) ? estimate(settings, "").sizeFor(input, 100, !compact && !options) : "";
   const calc = estimate(settings, qty);
   const capped = cashMode && validAmount(input) && calc.depthLimit != null &&
@@ -167,8 +169,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
     navigate({ search: next.toString(), hash }, { replace: true });
   };
 
-  function prepare(quoted_at: number): Prepared["command"] {
-    const common = { symbol: m.symbol, quantity: qty, quoted_at };
+  function prepare(quoted_at: number, quantity = qty): Prepared["command"] {
+    const common = { symbol: m.symbol, quantity, quoted_at };
     const execution = { ...(planned ? risk : {}), ...(conditional ? { stop_price: trigger } : {}),
       ...(limit !== undefined && !spotExit ? { limit_price: limit } : {}) };
     return { action: "place", order:
@@ -179,14 +181,14 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
           ...(cashMode ? { max_premium: input } : {}) } };
   }
 
-  // Quotes may advance during the review. Keep the original timestamp for
-  // expiry, but discard the review if any term or computed size changed.
-  const high = futures && leverage >= highLeverage;
+  // Keep the original expiry. A user edit or account change discards the
+  // review. A quote-driven recalculation offers an explicit refresh instead.
   const needsPreview = compact || swipe || quick || rejected || high || simple;
-  const terms = high ? [m.mark_price ?? m.price, calc.price, calc.cash, calc.filled, tier?.maintenance_rate,
+  const terms = high ? [m.mark_price ?? m.price, calc.price, calc.cash, calc.filled, calc.fee, dynamic, tier?.maintenance_rate,
     ratio?.toFixed(4), liquidation].join("|") : undefined;
   const reviewing = !!preview && needsPreview && !disabled && !checking && !invalid && preview.owner === wallet.user.id &&
-    JSON.stringify(prepare(preview.command.order.quoted_at)) === JSON.stringify(preview.command);
+    preview.sizeInput === sizeInput &&
+    JSON.stringify(prepare(preview.command.order.quoted_at, cashMode ? preview.command.order.quantity : qty)) === JSON.stringify(preview.command);
   useEffect(() => {
     if (!reviewing) setPreview(undefined);
   }, [reviewing]);
@@ -203,8 +205,11 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
   }
 
   function openPreview(command: Prepared["command"]) {
-    setPreview({ command, owner: wallet.user.id, price: m.mark_price ?? m.price, cash: amount(calc.cash.toFixed()),
-      reservedAsset: spotExit ? m.base : undefined, terms, ratio: ratio?.toFixed(4) });
+    setPreview({ command, sizeInput, owner: wallet.user.id, price: m.mark_price ?? m.price, cash: amount(calc.cash.toFixed()),
+      reservedAsset: spotExit ? m.base : undefined, terms, ratio: ratio?.toFixed(4),
+      fee: futures ? amount(calc.fee.toFixed()) : undefined, dynamic,
+      liquidation: liquidation == null ? liquidation : amount(liquidation) + " " + m.quote,
+      strike: options ? fmt(calc.strike.toFixed(), m.precision) + " " + m.quote : undefined });
   }
 
   async function submit(event?: FormEvent) {
@@ -408,7 +413,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
         <Link className="gold" to={"/orders?order_id=" + encodeURIComponent(syncingOrder.id)}>{t("订单详情", "Order details")}</Link>
       </p>}
       {reviewing && preview && <Preview key={preview.command.order.quoted_at} value={preview} now={snapshot.time}
-        refresh={terms !== preview.terms ? () => openPreview(prepare(snapshot.time)) : undefined}
+        refresh={terms !== preview.terms || qty !== preview.command.order.quantity
+          ? () => openPreview(prepare(snapshot.time)) : undefined}
         close={() => setPreview(undefined)} confirm={() => {
           setPreview(undefined);
           void dispatch(preview.command);

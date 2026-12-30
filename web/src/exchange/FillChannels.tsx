@@ -33,7 +33,7 @@ function Share({ owner, active, close }: { owner: string; active?: Channel; clos
   const [product, setProduct] = useState<Channel["product"]>("spot");
   const [symbol, setSymbol] = useState(snapshot?.markets[0]?.symbol ?? "");
   const [consent, setConsent] = useState(false);
-  const [request] = useState(() => crypto.randomUUID());
+  const [request, setRequest] = useState(() => crypto.randomUUID());
   const change = useSessionMutation({
     mutationFn: async () => active
       ? api.delete(base + "/" + active.id, { timeout: 10000 })
@@ -49,12 +49,12 @@ function Share({ owner, active, close }: { owner: string; active?: Channel; clos
         <p>{w("revokeText")}</p>
       </> : <>
         <label className="form-row">{t("品种", "Market")}
-          <select value={symbol} disabled={change.isPending} onChange={e => { setSymbol(e.target.value); setConsent(false); }}>
+          <select value={symbol} disabled={change.isPending} onChange={e => { setSymbol(e.target.value); setConsent(false); setRequest(crypto.randomUUID()); }}>
             {snapshot?.markets.map(m => <option key={m.symbol} value={m.symbol}>{pairName(m)}</option>)}
           </select>
         </label>
         <label className="form-row">{t("交易产品", "Product")}
-          <select value={product} disabled={change.isPending} onChange={e => { setProduct(e.target.value as Channel["product"]); setConsent(false); }}>
+          <select value={product} disabled={change.isPending} onChange={e => { setProduct(e.target.value as Channel["product"]); setConsent(false); setRequest(crypto.randomUUID()); }}>
             {(["spot", "futures"] as const).map(p => <option key={p} value={p}>{t(...productLabel[p])}</option>)}
           </select>
         </label>
@@ -110,12 +110,13 @@ function Follow({ owner, channel, max, close }: { owner: string; channel: Channe
       <span>{unit}</span>
     </label>;
   }
-  return <Dialog title={w("title") + " · " + channel.alias} close={close}>
+  return <Dialog title={w("title") + " · " + channel.alias} busy={busy} close={close}>
     <form className="money-form" onSubmit={submit}>
       <strong>{channel.symbol} · {t(...productLabel[channel.product])}</strong>
       {info.isError ? <p className="down" role="alert">{w("unavailable")}</p> : !info.data ? <Loading /> :
         <details className="channel-feed">
           <summary>{w("sample")} ({info.data.signals.length})</summary>
+          <p>{w("sampleScope")}</p>
           {info.data.signals.length ? info.data.signals.map((s, i) => <p key={i}>
             {utc(s.occurred_at, true)} · {t(...eventLabel[s.kind])} · {t(...sideLabel[s.side])} · {amount(s.price)}
           </p>) : <p>{w("waiting")}</p>}

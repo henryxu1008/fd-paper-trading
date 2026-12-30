@@ -198,10 +198,12 @@ button.depth-row:hover { background: #ffffff14; }
 .closed-banner svg { margin-top: 1px; }
 .options .closed-banner { border-radius: 6px; margin: 16px 16px 0; padding: 10px; }
 .option-tabs { gap: 8px; padding: 14px 16px 0; font-size: 15px; border: 0; }
-.option-tabs button { flex: 1; border-radius: 7px; border: 1px solid var(--line); background: var(--raised); padding: 12px 4px; }
-.option-tabs button[aria-pressed="true"] { color: #4ed2d0; border-color: #35babe; background: var(--panel); }
+.order-ticket .option-tabs button { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; border-radius: 7px; border: 1px solid var(--line); background: var(--raised); padding: 12px 4px; }
+.order-ticket .option-tabs button[aria-pressed="true"] { color: #4ed2d0; border-color: #35babe; background: var(--panel); }
 .points-help { font-size: 13px; padding: 15px 16px 0; }
-.order-ticket fieldset { display: grid; gap: 13px; }
+.order-ticket fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; }
+.order-ticket fieldset > * { min-width: 0; }
+.order-ticket .form-row:not(.spot-execution) { flex-wrap: wrap; }
 .direction { display: flex; padding: 3px; background: var(--bg); border-radius: 7px; }
 .direction button { padding: 7px 12px; flex: 1; font-weight: 600; color: var(--sub); border-radius: 5px; }
 .direction button[aria-pressed="true"] { background: #12352c; color: var(--green); }
