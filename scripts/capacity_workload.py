@@ -103,6 +103,7 @@ class Workload:
         self.client = client
         self.state = state
         self.samples = defaultdict(list)
+        self.flows = defaultdict(list)
         self.peak = self.in_flight = 0
 
     async def request(self, name, person, path, body=None):
@@ -132,6 +133,7 @@ class Workload:
                       quoted_at=now - now % self.state.exchange_tape.tick, quantity="0.001")
         if rest:
             intent.update(limit_price="100", post_only=True, quantity="0.02")
+        started = perf_counter()
         receipt = await self.request("place", person, "/orders", intent)
         person.record(intent, receipt, "HOLD" if rest else "BUY")
         replay = await self.request("replay", person, "/orders", intent)
@@ -148,10 +150,15 @@ class Workload:
         require(account["user"]["id"] == str(person.uid)
                 and account["sequence"] == len(person.effects) + 1, "wrong account projection")
 
+        # Faster lookups can move cancellations and reads into the placement
+        # queue sooner. Measure the complete path, never add percentiles.
+        self.flows["rest_cancel" if rest else "immediate"].append((perf_counter() - started) * 1000)
+
     def stats(self, seconds):
         count = sum(map(len, self.samples.values()))
         return dict(requests=count, requests_per_second=round(count / seconds, 2),
                     peak_clients=self.peak, errors=0,
+                    flows={k: distribution(v) for k, v in self.flows.items()},
                     latency={k: distribution(v) for k, v in sorted(self.samples.items())})
 
 

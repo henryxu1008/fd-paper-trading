@@ -287,6 +287,8 @@ def comparison(capacity, measurements, monkeypatch, tmp_path):
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.setenv("FD_EXCHANGE_BATCH", batch)
     sample = hundred_concurrent(capacity.PROFILES["burst"], measurements)
+    sample["http"]["flows"] = {name: dict(count=100, p50_ms=410, p95_ms=530, p99_ms=580)
+                               for name in ("immediate", "rest_cancel")}
     sample["sql"].update(peak_connections=26, new_connections=0)
     sample.update(process_cpu_seconds=2.3,
                   process=dict(gc_ms=20, half_bursts=[dict(cpu_ms=50, wall_ms=80)] * 2, process_peak_rss_kib=123456),
@@ -306,6 +308,8 @@ def test_adjacent_comparison_preserves_individual_goals_even_when_the_median_pas
     result = driver.compare(reports, revisions, batch)
     assert result["status"] == "passed"
     assert result["read_p95_increases_ms"] == {}
+    assert result["medians"]["rest_cancel.p95_ms"]["B"] == 530
+    assert result["medians"]["immediate.p50_ms"]["B"] == 410
     assert result["medians"]["peak_connections"]["B"] == 26
     assert result["medians"]["new_connections"]["B"] == 0
     assert result["medians"]["process_peak_rss_kib"]["B"] == 123456
@@ -357,6 +361,7 @@ def test_non_linux_burst_does_not_substitute_zero_for_unknown_peak_memory(compar
     ("http.round_peaks", [100, 99]), ("http.errors", 1), ("ledger.duplicates", 1), ("ledger.differences", 1),
     ("sql.statements", 20000), ("http.latency.lookup.count", 199), ("http.latency.place.p50_ms", 210),
     ("process.half_bursts", []), ("process_cpu_seconds", float("nan")),
+    ("http.flows.rest_cancel.count", 99), ("http.flows.immediate.p95_ms", 600),
     ("sql.peak_connections", 31), ("sql.peak_connections", 0), ("sql.new_connections", -1),
     ("process.process_peak_rss_kib", None), ("process.process_peak_rss_kib", 0),
 ])

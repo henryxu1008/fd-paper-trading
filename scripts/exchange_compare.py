@@ -64,6 +64,11 @@ def check(report, revision, batch):
             "incomplete server concurrency or missed cadence")
     metrics = {f"{op}.{key}": sample[key] for op, sample in http["latency"].items() for key in capacity.LATENCY_GOALS}
     metrics.update({f"{phase}.p95_ms": sample["p95_ms"] for phase, sample in http["phases"].items()})
+    for name in ("immediate", "rest_cancel"):
+        flow = http.get("flows", {}).get(name)
+        require(capacity._has_count(flow, BURST.active * BURST.rounds // 2), "incomplete order lifecycle")
+        for key, value in capacity._percentiles(flow, "order lifecycle").items():
+            metrics[f"{name}.{key}"] = value
     halves = report["process"]["half_bursts"]
     require(len(halves) == BURST.rounds, "missing half-burst timings")
     for i, half in enumerate(halves, 1):
@@ -149,7 +154,7 @@ def log_results(result):
     for key in ("A", "B", "delta"):
         values = {name: row[key] for name, row in result["medians"].items()}
         timings = []
-        for op in ("place", "replay", "lookup", "cancel", "portfolio"):
+        for op in ("place", "replay", "lookup", "cancel", "portfolio", "immediate", "rest_cancel"):
             points = (50, 95, 99) if op == "place" else (50, 95)
             timings.append(op + "=" + "/".join(str(values[f"{op}.p{p}_ms"]) for p in points))
         print(f"Median {key} " + " ".join(timings))
