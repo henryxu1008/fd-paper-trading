@@ -4,6 +4,7 @@ from decimal import InvalidOperation
 
 from ..errors import APIError
 from .catalogue import PAIRS
+from .day_window import EMPTY, reference_stats
 from .market import _book
 from .public_data import CRYPTO, positive
 from .recording import RecordedTape, executable, unpack
@@ -99,11 +100,13 @@ class TrialTape(RecordedTape):
         row = super()._summary(pair, now)
         if row["observed_at"]:
             row["age_seconds"] = max(row["age_seconds"], now - row["observed_at"])
+        if not row["observed_at"]:
+            row.update(EMPTY)
         if pair.symbol not in CRYPTO:
             if self.source_for(pair.symbol) == "unavailable":
                 row.update(source="unavailable", quality="unavailable", reference=None)
-            if not row["observed_at"]:
-                row.update(high=None, low=None, volume=None, change=None, change_pct=None)
+            elif pair.symbol not in self._mismatched and row["observed_at"]:
+                row.update(reference_stats(getattr(self.data, "windows", {}).get(pair.symbol), now))
         row["book_kind"] = self.book_kind(pair.symbol)
         return row
 

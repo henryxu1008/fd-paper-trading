@@ -6,9 +6,10 @@ import { useExchange } from "./data";
 import { categoryLabel, useT } from "./language";
 import { categories, type Category, type Market } from "./types";
 import { pairName, signed, tone } from "./format";
-import { initialFilters, MarketMap, ScannerTools, screenMarkets } from "./MarketScanner";
+import { initialFilters, MarketMap, rankedMove, ScannerTools, screenMarkets } from "./MarketScanner";
+import { trialHomeText } from "./locales/trialHome";
 import { AssetIcon, Change, Closed, Loading, Quote, Star } from "./ui";
-import { QuoteFeed } from "./QuoteFeed";
+import { QuoteFeed, WindowNote } from "./QuoteFeed";
 
 export function CategoryTabs({ value, onChange, trading = false, favorites = false, showAll }: {
   value: Category | "favorites" | "all";
@@ -40,6 +41,7 @@ function MarketRow({ market: m, home, sources, stale }: { market: Market; home: 
         <strong>{m.symbol === "USDJPY" ? "USDJPY" : m.base} <Closed market={m} /></strong>
         <small>{t(...categoryLabel[m.category])}{m.unit && " · " + (units[m.unit] ?? m.unit)}</small>
         {sources && <QuoteFeed market={m} stale={stale} />}
+        {sources && <WindowNote market={m} compact />}
       </div>
       {!home && <div className="asset-name">{t(m.name_zh, m.name)}</div>}
       <div className="market-price">
@@ -66,6 +68,7 @@ export function Markets({ home = false }: { home?: boolean }) {
   const scope = selected === "all" ? all :
     all.filter(m => selected === "favorites" ? watch.symbols.includes(m.symbol) : m.category === selected);
   const matches = screenMarkets(scope, term, filters, stale);
+  const w = trialHomeText(t);
 
   return <section className={"panel market-overview " + (home ? "home-markets" : "all-markets")}>
     <div className="market-title">
@@ -87,6 +90,10 @@ export function Markets({ home = false }: { home?: boolean }) {
     }} />
     {selected === "favorites" && <WatchGroups markets={all} value={watch.name} select={watch.select} />}
     {!home && snapshot && <ScannerTools filters={filters} set={setFilters} count={matches.length} stale={stale} />}
+    {!home && sources && <div className="ranking-note">
+      <strong>{w("scope")} {scope.filter(m => rankedMove(m, stale)).length}/{scope.length}</strong>
+      <span>{w("scopeHint")}</span>
+    </div>}
     {!snapshot ? <Loading retry={marketFailed ? refresh : undefined} /> :
       matches.length && filters.view !== "list" ? <MarketMap items={matches} movers={filters.view === "moves"} stale={stale} sources={sources} /> :
       matches.length ? matches.map(m => <MarketRow key={m.symbol} market={m} home={home} sources={sources} stale={stale} />) :
@@ -102,12 +109,13 @@ export function Markets({ home = false }: { home?: boolean }) {
 export function Trending() {
   const t = useT();
   const { snapshot, stale } = useExchange();
-  const sorted = screenMarkets(snapshot?.markets ?? [], "", { ...initialFilters, status: "open" }, stale)
-    .filter((m): m is Market & { change_pct: number } => m.change_pct != null)
+  const eligible = (snapshot?.markets ?? []).filter(m => rankedMove(m, stale));
+  const sorted = [...eligible]
     .sort((a, b) => b.change_pct - a.change_pct).slice(0, 5);
   if (!sorted.length && snapshot?.source === "trial_quotes") return null;
   return <section className="trending">
-    <div><h3>{t("热门交易对", "Trending pairs")}</h3><span>{t("24 小时涨幅领先", "Top 24h gainers")}</span></div>
+    <div><h3>{t("热门交易对", "Trending pairs")}</h3><span>{t("24 小时涨幅领先", "Top 24h gainers")}
+      {snapshot?.source === "trial_quotes" && " · " + trialHomeText(t)("scope") + " " + eligible.length + "/" + snapshot.markets.length}</span></div>
     <div className="trend-cards">
       {sorted.map(m => <Link className="panel trend-card" to={"/futures/" + m.symbol} key={m.symbol}>
         <AssetIcon market={m} size={30} />

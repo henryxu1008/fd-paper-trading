@@ -6,6 +6,10 @@ export type Product = "spot" | "futures" | "options";
 export type Side = "BUY" | "SELL" | "LONG" | "SHORT" | "CALL" | "PUT";
 
 export interface Market {
+  statistics?: {
+    status: "waiting" | "gap" | "delayed" | "ready"; interval: Interval;
+    through?: number; count: number; expected: number;
+  };
   last_price?: string | null;
   mark_price?: string | null;
   index_price?: string | null;

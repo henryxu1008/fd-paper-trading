@@ -16,12 +16,17 @@ export type Filters = {
 };
 export const initialFilters: Filters = { view: "list", status: "all", direction: "all", threshold: 0 };
 
+export function rankedMove(m: Market, stale: boolean): m is Market & { change_pct: number } {
+  return !stale && currentQuote(m) && m.change_pct != null && Number.isFinite(m.change_pct) &&
+    (!m.statistics || m.statistics.status === "ready");
+}
+
 // One projection of the existing quote stream for all three views. Unpriced
 // symbols have a zero placeholder which must never be treated as a flat quote.
 export function screenMarkets(markets: Market[], term: string, f: Filters, stale: boolean) {
   const items = findMarkets(markets, term).filter(m => {
     const current = currentQuote(m) && !stale;
-    if (f.view === "moves" && !current) return false;
+    if (f.view === "moves" && !rankedMove(m, stale)) return false;
     if (f.status !== "all" && (f.status === "open") !== current) return false;
     if (!m.observed_at || m.change_pct == null) return f.view !== "moves" && f.direction === "all" && !f.threshold;
     if (f.direction === "gainers" && m.change_pct <= 0) return false;

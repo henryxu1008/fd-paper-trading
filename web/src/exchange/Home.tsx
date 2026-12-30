@@ -13,7 +13,7 @@ import { Ticker } from "./Shell";
 import { InstallButton } from "./Install";
 import { FirstTrade } from "./FirstTrade";
 import { Markets, Trending } from "./Markets";
-import { currentQuote } from "./marketSnapshot";
+import { rankedMove } from "./MarketScanner";
 import { FAQ } from "./help";
 import hero from "./art/hero.webp";
 import shield from "./art/shield.webp";
@@ -23,7 +23,7 @@ function Distribution() {
   const t = useT();
   const { snapshot, stale } = useExchange();
   const rows = snapshot?.markets.flatMap(m =>
-    !stale && m.observed_at && m.change_pct != null && (snapshot.source !== "trial_quotes" || currentQuote(m)) ? [m.change_pct] : []) ?? [];
+    !stale && m.observed_at && m.change_pct != null && (snapshot.source !== "trial_quotes" || rankedMove(m, stale)) ? [m.change_pct] : []) ?? [];
   const groups = [
     { name: t("跌幅超过 1%", "Down over 1%"), color: "#9f8afa", count: rows.filter(pct => pct < -1).length },
     { name: t("涨跌在 1% 以内", "Within ±1%"), color: "#16c98a", count: rows.filter(pct => Math.abs(pct) <= 1).length },

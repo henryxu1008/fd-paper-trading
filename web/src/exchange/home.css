@@ -83,6 +83,10 @@
 .market-row .symbol-copy strong { font-size: 17px; }
 .market-row .symbol-copy small { font-size: 13px; }
 .market-row .asset-name { position: absolute; left: 35%; font-size: 14px; color: var(--sub); }
+.market-row .day-window { color: var(--sub); font-size: 11px; overflow-wrap: anywhere; max-width: 17ch; line-height: 1.3; }
+.ranking-note { padding: 9px 16px; font-size: 12px; line-height: 1.5; display: flex; flex-wrap: wrap;
+  align-items: baseline; gap: 3px 12px; color: var(--sub); background: var(--raised); }
+.ranking-note strong { color: var(--text); font-variant-numeric: tabular-nums; }
 .market-row .market-price strong { font-size: 17px; }
 .market-row .market-price .change { font-size: 14px; }
 .market-row .star { margin-left: 15px; }
