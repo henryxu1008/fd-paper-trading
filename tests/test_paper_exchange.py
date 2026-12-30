@@ -799,13 +799,15 @@ async def test_funded_copy_is_opt_in_isolated_idempotent_and_uses_shared_depth(v
     plan = state["copies"][0]
     assert Decimal(state["available"]) == Decimal(initial["available"]) - 1000
     assert state["holdings"] == initial["holdings"] and plan["fills"] == 1
+    assert plan["next_signal_at"] == plan["last_bar"] + 4 * 3600
     assert Decimal("800") <= Decimal(plan["cash"]) < Decimal("800.001")
     assert Decimal(plan["quantity"]) > 0
     await submit(v, order(symbol="LTCUSDT", side="SELL", quantity="2"), status=400)
     await command(v, "/copies", 409, **{**args, "request_id": str(uuid4())})
     await command(v, path, 404, auth=await user(v.client), operation="stop")
     await command(v, path, operation="pause")
-    assert (await wallet(v))["copies"][0]["status"] == "PAUSED"
+    paused = (await wallet(v))["copies"][0]
+    assert paused["status"] == "PAUSED" and "next_signal_at" not in paused
     await command(v, path, operation="resume")
     await command(v, path, operation="stop")
     state = await wallet(v)

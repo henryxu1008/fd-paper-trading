@@ -1,3 +1,4 @@
+import { fundedCopies } from "./CopyPerformance";
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -69,7 +70,7 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
       <Link to="/options/BTCUSDT">{t("期权交易", "Options")}</Link>
       <Link to="/strategies?tab=mine">{t("我的策略", "My strategies")} ({w.copies?.filter(p => p.origin === "strategy").length ?? 0})</Link>
       <Link to="/bots?tab=mine">{t("我的机器人", "My bots")} ({w.copies?.filter(p => p.origin === "bot").length ?? 0})</Link>
-      <Link to="/copy-trading?tab=mine">{t("我的跟单", "Following")} ({w.copies?.filter(p => p.origin !== "strategy" && p.origin !== "bot").length ?? 0})</Link>
+      <Link to="/copy-trading?tab=mine">{t("我的跟单", "Following")} ({fundedCopies(w.copies).length})</Link>
     </div>
   </section>;
 }

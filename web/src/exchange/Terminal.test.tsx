@@ -445,7 +445,10 @@ describe("local trading experience", () => {
     fireEvent.click(await screen.findByRole("button", { name: "关注 Atlas" }));
     await screen.findByRole("button", { name: "取消关注 Atlas" });
     expect(mock.put).toHaveBeenCalledWith("/exchange/following/atlas", { enabled: true }, expect.anything());
-    click("我的跟单 (1)");
+    click("我的跟单 (0)");
+    expect(screen.getByText(/还没有使用练习金/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "取消关注 Atlas" })).toBeNull();
+    click("我的关注 (1)");
     await waitFor(() => expect(button("取消关注 Atlas")).toBeEnabled());
     click("取消关注 Atlas");
     expect(await screen.findByText("你还没有关注演示交易员。")).toBeVisible();

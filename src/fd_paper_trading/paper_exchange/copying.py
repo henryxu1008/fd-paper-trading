@@ -62,6 +62,8 @@ def summary(plan: CopyPlan, frame: Frame) -> dict:
         settings = {"params": plan.spec["params"]}
         if strategies.origin(plan) == "strategy":
             settings.update(version=plan.spec.get("version", 1), release=str(decisions.release(plan)))
+    if strategies.origin(plan) in ("copy", "trader") and plan.status == "RUNNING":
+        settings["next_signal_at"] = plan.last_bar + STEP
     return {
         **strategies.metadata(plan), **settings,
         "id": str(plan.id), "leader": plan.leader, "symbol": plan.symbol, "status": plan.status,

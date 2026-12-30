@@ -257,6 +257,7 @@ export interface PlanDiagnostic {
   side?: "BUY" | "SELL"; quantity?: string; cash_change?: string; fee?: string;
 }
 export interface CopyPlan {
+  next_signal_at?: number;
   release?: string;
   version?: number;
   diagnostics?: PlanDiagnostic[];

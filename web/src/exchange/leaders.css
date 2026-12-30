@@ -33,6 +33,11 @@
   .demo-grid article { padding: 13px; }
 }
 
+.copy-counts { margin-bottom: 12px; }
+.copy-performance { grid-column: 1 / -1; min-width: 0; font-size: 13px; }
+.copy-performance summary { cursor: pointer; padding: 12px 0; color: var(--gold); }
+.copy-performance p { margin: 0 0 10px; overflow-wrap: anywhere; }
+.copy-performance dl { margin-bottom: 12px; }
 .copy-buttons { display: flex; align-items: stretch; gap: 8px; }
 .copy-buttons button { flex: 1; font-size: 13px; padding: 8px 6px; }
 .demo-leaders .leader-pos { margin: 0 0 12px; font-size: 13px; }

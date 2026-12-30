@@ -1,3 +1,4 @@
+import { fundedCopies } from "./CopyPerformance";
 import { useSiteText } from "./TrialProvider";
 import { strategyFeed } from "./historyData";
 import { useState } from "react";
@@ -47,11 +48,12 @@ export default function Leaders() {
   const [params, setParams] = useSearchParams();
   const mine = params.get("tab") === "mine";
   const traders = params.get("tab") === "traders";
+  const watching = params.get("tab") === "watching";
   const owner = portfolio?.user.id;
-  const plans = portfolio?.copies?.filter(p => p.origin !== "strategy" && p.origin !== "bot") ?? [];
+  const plans = fundedCopies(portfolio?.copies);
   const [setup, setSetup] = useState<Example>();
   const board = useQuery<Ranking>({
-    queryKey: ["exchange", "leaders"], enabled: !traders, staleTime: 60_000, refetchInterval: query => query.state.data?.waiting?.length ? 5000 : 60_000,
+    queryKey: ["exchange", "leaders"], enabled: !traders && !mine, staleTime: 60_000, refetchInterval: query => query.state.data?.waiting?.length ? 5000 : 60_000,
     queryFn: async ({ signal }) => (await api.get<Ranking>("/exchange/leaders", { signal, timeout: 10000 })).data,
   });
   const key = ["exchange", "portfolio", "following", owner];
@@ -64,17 +66,32 @@ export default function Leaders() {
       api.put("/exchange/following/" + id, { enabled }, { timeout: 10000 }),
     onSettled: () => client.invalidateQueries({ queryKey: key }),
   });
-  if ((mine || traders) && !signedIn) return <Navigate replace to="/login"
-    state={{ from: mine ? "/copy-trading?tab=mine" : "/copy-trading?tab=traders" }} />;
+  if ((mine || traders || watching) && !signedIn) return <Navigate replace to="/login"
+    state={{ from: mine ? "/copy-trading?tab=mine" : watching ? "/copy-trading?tab=watching" : "/copy-trading?tab=traders" }} />;
   const data = board.data;
   const tracked = follows.data ?? [];
-  const total = new Set([...tracked, ...plans.map(p => p.leader)]).size;
+  const running = plans.filter(p => p.status === "RUNNING").length;
   const tabs = <div className="category-tabs">
-    <button aria-pressed={!mine && !traders} onClick={() => setParams({})}>{t("交易员排行", "Leaderboard")}</button>
+    <button aria-pressed={!mine && !traders && !watching} onClick={() => setParams({})}>{t("交易员排行", "Leaderboard")}</button>
     <button aria-pressed={traders} onClick={() => setParams({ tab: "traders" })}>{t("社区交易员", "Community traders")}</button>
+    <button aria-pressed={watching} onClick={() => setParams({ tab: "watching" })}>{t("我的关注", "Watchlist")}
+      {owner && follows.data && " (" + tracked.length + ")"}</button>
     <button aria-pressed={mine} onClick={() => setParams({ tab: "mine" })}>{t("我的跟单", "Following")}
-      {owner && " (" + total + ")"}</button>
+      {owner && " (" + plans.length + ")"}</button>
   </div>;
+  if (mine) return <section className="demo-leaders">
+    <h1>{t("我的跟单", "Following")}</h1>
+    {tabs}
+    {!owner ? <Loading retry={walletFailed ? refresh : undefined} /> : plans.length ? <>
+      <p className="copy-counts">{t("运行中", "Running")} {running} · {t("已暂停", "Paused")} {plans.filter(p => p.status === "PAUSED").length}
+        {" · "}{t("卖出或结算中", "Selling or exiting")} {plans.filter(p => p.status === "SELLING" || p.status === "EXITING").length}</p>
+      <CopyPlans key={owner} plans={plans} />
+    </> : <div className="empty">
+      <p>{t("还没有使用练习金的跟单计划。关注交易员只会加入收藏。", "No funded copy plans. Watching a trader only adds a bookmark.")}</p>
+      <button className="primary" onClick={() => setParams({})}>{t("查看排行", "View leaderboard")}</button>
+    </div>}
+    <Link className="gold" to="/wallet?tab=history&section=copy">{t("跟单流水", "View fills")} →</Link>
+  </section>;
   if (traders) return <section className="demo-leaders">
     <h1>{t("社区交易员", "Community traders")}</h1>
     {tabs}
@@ -83,13 +100,13 @@ export default function Leaders() {
   </section>;
   if (!data || (signedIn && (!owner || !follows.data))) {
     const retry = board.isError || follows.isError || walletFailed;
-    return <section className="demo-leaders">{tabs}{plans.length > 0 && <CopyPlans plans={plans} />}<Loading retry={retry ? () => {
+    return <section className="demo-leaders">{tabs}{!watching && plans.length > 0 && <CopyPlans plans={plans} />}<Loading retry={retry ? () => {
       if (owner) void follows.refetch();
       void board.refetch();
       refresh();
     } : undefined} /></section>;
   }
-  const list = data.leaders.filter(row => !mine || tracked.includes(row.id));
+  const list = data.leaders.filter(row => !watching || tracked.includes(row.id));
   return <section className="demo-leaders">
     <h1>{t("模拟跟单", "Demo traders")}</h1>
     <p>{site?.("traders") ?? t("关注仅收藏交易员。启用自动跟单后，独立预算将跟随示例的现货成交信号。关闭浏览器后，本机服务仍会执行。",
@@ -97,10 +114,10 @@ export default function Leaders() {
     {tabs}
     {(change.isError || follows.isError || board.isError) && <p role="alert" className="down">
       {t("更新失败，请重试。", "Could not update. Please retry.")}</p>}
-    {plans.length > 0 && <CopyPlans plans={plans} />}
+    {!watching && plans.length > 0 && <CopyPlans plans={plans} />}
     {!!data.waiting?.length && <p role="status">{t("等待完整的收盘行情，暂不排行或开新计划", "Waiting for completed bars")} · {data.waiting.map(displayName).join(", ")}</p>}
     {setup && <CopySetup origin="copy" leader={setup.id} symbol={setup.symbol} position={setup.position} close={() => setSetup(undefined)} />}
-    {!list.length && !plans.length && !data.waiting?.length && <div className="empty">
+    {watching && !tracked.length && <div className="empty">
       <p>{t("你还没有关注演示交易员。", "You are not following any demo traders.")}</p>
       <button className="primary" onClick={() => setParams({})}>{t("查看排行", "View leaderboard")}</button>
     </div>}
@@ -117,7 +134,7 @@ export default function Leaders() {
           <Link to={"/trade/" + row.symbol}>{market ? pairName(market) : row.symbol}<IconArrowUpRight size={15} /></Link>
         </div>
         <div className="demo-performance">
-          <div><small>{t("21 日收益率", "21-day return")}</small>
+          <div><small>{t("21 日回测收益率", "21-day backtest")}</small>
             <strong className={tone(row.return_pct)}>{signed(row.return_pct)}%</strong></div>
           <EquityCurve values={row.equity} start={data.start} interval={data.interval} />
         </div>
@@ -127,6 +144,13 @@ export default function Leaders() {
           <div><dt>{t("每次买入", "Buy size")}</dt><dd>{amount(row.params.quantity)} {market?.base}</dd></div>
         </dl>
         <p className="leader-pos">{Number(row.position) > 0 ? t("示例持仓 ", "Leader holds ") + amount(row.position) + " " + market?.base : t("示例空仓", "Leader is flat")}</p>
+        <details className="copy-performance">
+          <summary>{t("交易员详情", "Trader details")}</summary>
+          <p>{t("策略回测", "Strategy backtest")} · {strategyFeed(data.source, t)}</p>
+          <p>{utc(data.start, true)} — {utc(data.end, true)} UTC</p>
+          <p>{t("初始资金", "Starting capital")} {amount(data.initial)} USDT · {t("手续费", "Fee")} {amount(Number(data.fee) * 100)}%</p>
+          <p>{t("下次信号检查", "Next signal check")} · {utc(data.end + data.interval, true)} UTC</p>
+        </details>
         {owner ? <div className="copy-buttons"><button className="outline" aria-pressed={active}
           disabled={change.isPending || follows.isFetching}
           onClick={() => change.mutate({ id: row.id, enabled: !active })}>
