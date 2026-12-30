@@ -14,7 +14,7 @@ from . import access, trial_progress
 from .deployment import verify_workspace
 from .models import VenueConfig
 from .trial_mail import MAX_SEATS, TrialSettings, address
-from .trial_models import TrialChallenge as Challenge
+from .trial_models import TrialChallenge as Challenge, retired
 
 INVITE_TTL = 24 * 3600
 RESET_TTL = 15 * 60
@@ -43,7 +43,7 @@ async def _lock_venue(db: AsyncSession) -> None:
 
 async def _registered(db: AsyncSession) -> int:
     # Disabled customers retain their ledger and occupy a seat.
-    return await db.scalar(select(func.count(User.id)))
+    return await db.scalar(select(func.count(User.id)).where(~retired(User.id)))
 
 
 def summary(row, at: int) -> dict:
@@ -104,7 +104,7 @@ async def invite(db: AsyncSession, settings: TrialSettings, recipient: str, *,
     await _lock_venue(db)
     count = await _registered(db)
     if admin is None:
-        if count:
+        if count or await db.scalar(select(User.id).limit(1)):
             raise APIError("trial_invitation_closed", "Bootstrap is only available before first signup", 409)
         # Exactly one bootstrap invitation may be active, even on an address change.
         await db.execute(update(Challenge).where(Challenge.purpose == "invite", *_pending(access.now()))

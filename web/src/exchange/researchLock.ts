@@ -2,6 +2,7 @@ import { hashKey } from "@tanstack/react-query";
 import { readPlan, toDraft, type Settings } from "./researchModel";
 import type { Catalog } from "./useStrategyCatalog";
 import type { Translate } from "./language";
+import { researchKey as key } from "./ownerStorage";
 
 export type Study = Settings & { request_id: string };
 export interface FrozenRun {
@@ -9,10 +10,6 @@ export interface FrozenRun {
   request_id: string;
   experiment_lock: string;
   submitted: boolean;
-}
-
-function key(owner: string) {
-  return "fd-exchange-research-v1:" + owner;
 }
 
 // Only explicitly locked experiments survive a reload, in this tab and

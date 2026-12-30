@@ -13,6 +13,12 @@ x-restricted: &restricted
   restart: unless-stopped
 
 services:
+  db:
+    # Keep SQL arguments, statements and error details out of trial container logs.
+    command: [postgres, -c, listen_addresses=127.0.0.1, -c, log_error_verbosity=terse,
+              -c, log_parameter_max_length=0, -c, log_parameter_max_length_on_error=0,
+              -c, log_min_error_statement=panic]
+
   gateway:
     ports: !reset []
     networks: [backend]

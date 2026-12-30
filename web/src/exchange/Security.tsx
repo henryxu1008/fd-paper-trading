@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDevices, IconHistory, IconKey, IconLock, IconRefresh } from "@tabler/icons-react";
 import { api } from "../api/client";
 import { Dialog } from "./Dialog";
@@ -11,6 +11,8 @@ import { Loading } from "./ui";
 import { AuthenticatorPanel } from "./Authenticator";
 import { useTrial } from "./TrialProvider";
 import { trialLabel, trialText } from "./locales/trial";
+import { PrivacyPanel, privacyKey } from "./Privacy";
+import { privacyLabel } from "./locales/privacy";
 
 type Session = {
   id: string; device: string; current: boolean; created_at: number; last_seen: number; expires_at: number;
@@ -24,6 +26,8 @@ type SecurityInfo = {
 };
 const labels: Record<string, [string, string]> = {
   trial_verified: trialLabel("verified"),
+  privacy_export: privacyLabel("exported"),
+  account_closed: privacyLabel("closed"),
   login: ["登录", "Log in"], logout: ["退出登录", "Log out"],
   password_changed: ["已修改密码", "Password changed"], password_recovered: ["已重置密码", "Password reset"],
   recovery_created: ["已生成恢复码", "Recovery code generated"], session_revoked: ["已退出设备", "Session revoked"],
@@ -101,13 +105,17 @@ function SecurityDialog({ op, email, close, refresh }: {
 function SecurityCenter({ id, email }: { id: string; email: string }) {
   const t = useT();
   const trial = useTrial();
+  const cache = useQueryClient();
   const [operation, setOperation] = useState<Operation | "password">();
   const info = useQuery({
     queryKey: ["exchange", "portfolio", "security", id],
     queryFn: async ({ signal }) => (await api.get<SecurityInfo>("/exchange/security", { signal, timeout: 10000 })).data,
     gcTime: 0, retry: false,
   });
-  const refresh = () => void info.refetch();
+  const refresh = () => {
+    void info.refetch();
+    if (trial) void cache.invalidateQueries({ queryKey: privacyKey(id) });
+  };
   const close = () => setOperation(undefined);
   if (!info.data) return <Loading retry={info.isError ? refresh : undefined} />;
   const { sessions, recovery_enabled, events } = info.data;
@@ -137,6 +145,7 @@ function SecurityCenter({ id, email }: { id: string; email: string }) {
     </div>
     <AuthenticatorPanel email={email} enabled={info.data.authenticator_enabled}
       count={info.data.backup_count} refresh={refresh} />
+    {trial && <PrivacyPanel id={id} email={email} onExport={() => void info.refetch()} />}
     <section className="panel">
       <div className="page-top">
         <h2><IconDevices />{t("登录设备", "Active sessions")} · {sessions.length}</h2>

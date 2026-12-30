@@ -52,6 +52,10 @@ async def directory(
     offset: int = Query(0, ge=0, le=2**31 - 1),
 ) -> dict:
     match = User.email.icontains(q.strip(), autoescape=True)
+    if getattr(request.app.state, "trial", None):
+        from ...paper_exchange.trial_models import retired
+
+        match &= ~retired(User.id)
     total, active = (await db.execute(select(
         func.count(User.id), func.count(User.id).filter(User.is_active),
     ).where(match))).one()

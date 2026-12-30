@@ -21,6 +21,17 @@
 }
 .authenticator-panel p { margin-top: 9px; }
 .authenticator-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.privacy-panel { scroll-margin-top: 84px; padding: 18px; font-size: 14px; overflow-wrap: anywhere; }
+.security-center > .privacy-panel > .page-top { flex-wrap: wrap; gap: 10px; padding: 0; margin: 0; }
+.privacy-panel p { margin-top: 10px; line-height: 1.6; }
+.privacy-requirements { padding-top: 12px; margin-top: 14px; border-top: 1px solid var(--line); }
+.privacy-requirements h3 { font-size: 14px; font-weight: 600; margin: 0 0 6px; }
+.privacy-requirements > div { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; }
+.privacy-requirements span { color: var(--sub); }
+.privacy-requirements a { color: var(--teal); display: inline-flex; align-items: center; min-height: 36px; }
+.privacy-requirements a:hover { text-decoration: underline; }
+.privacy-actions { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
+.privacy-panel .outline { white-space: normal; }
 .authenticator-qr { align-self: center; justify-self: center; max-width: 100%; height: auto; }
 .setup-key { padding: 10px; font-size: 14px; text-align: center; letter-spacing: 0.04em; }
 .backup-list {
@@ -73,6 +84,10 @@
 
 @media (max-width: 700px) {
   .security-center, .credential-settings { gap: 12px; }
+  .privacy-panel { padding: 16px; }
+  .privacy-actions { display: grid; gap: 8px; }
+  .privacy-panel .outline, .privacy-requirements a { min-height: 44px; }
+  .privacy-requirements span { width: 100%; }
   .credential-settings { grid-template-columns: minmax(0, 1fr); }
   .credential-settings section { padding: 16px; gap: 10px; }
   .security-center .records td:first-child, .operator-console .records td { max-width: none; }

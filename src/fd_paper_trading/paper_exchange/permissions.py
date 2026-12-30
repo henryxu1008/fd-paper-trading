@@ -81,8 +81,10 @@ async def managed_account(db, target_id):
     # again under that lock in case a concurrent CLI grant completed meanwhile.
     if await db.scalar(select(User.is_admin).where(User.id == target_id)):
         raise APIError("protected_admin", "Administrator accounts are protected", 403)
+    from .trial_models import retired
+
     target = await locked_user(db, target_id)
-    if not target:
+    if not target or (not target.is_active and await db.scalar(select(retired(target_id)))):
         raise APIError("not_found", "Unknown account", 404)
     if target.is_admin:
         raise APIError("protected_admin", "Administrator accounts are protected", 403)

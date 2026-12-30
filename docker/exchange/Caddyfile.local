@@ -1,5 +1,9 @@
 {
 	admin off
+	# Proxy errors may include the entire request, including query parameters.
+	log {
+		exclude http.log.access http.log.error
+	}
 	skip_install_trust
 	auto_https disable_redirects
 	servers {

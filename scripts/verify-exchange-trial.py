@@ -263,6 +263,30 @@ def rehearse(compose):
     assert request(USERS, token=admin_token)["active"] == 2
     print("Reset, revocation, CA, roles, durable order replay and customer deactivation verified.")
 
+    enable = dict(disable, action="enable", request_id=str(uuid4()))
+    account_path = USERS + "/" + member["id"]
+    request(account_path, enable, admin_token)
+    token = request(login, customer)["access_token"]
+    privacy = EXCHANGE + "/privacy"
+    verify = dict(current_password=customer["password"])
+    confirm = dict(verify, confirm_email=customer["email"])
+    assert request(privacy, token=token)["blockers"] == ["active_orders"]
+    data = request(privacy + "/export", verify, token)
+    assert data["user_id"] == member["id"] and data["orders"][0]["id"] == placed["id"]
+    assert data["tickets"] and data["ticket_messages"] and admin["email"] not in json.dumps(data)
+    request(privacy + "/close", confirm, token, expected=409)
+    request(EXCHANGE + "/orders/" + placed["id"] + "/cancel", dict(request_id=str(uuid4())), token)
+    request(privacy + "/close", confirm, token, expected=204)
+    request(privacy, token=token, expected=401)
+    request(account_path, dict(enable, request_id=str(uuid4())), admin_token, expected=404)
+    request(ticket_url + "?staff=true", token=admin_token, expected=404)
+    assert request(INVITE, token=admin_token)["registered"] == 2
+    marker = "trial-log-" + secrets.token_hex(12)
+    request(USERS + "?q=" + marker, token=admin_token)
+    logs = compose("logs", "--no-color", "api", "edge", "db", capture=True)
+    assert all(value not in logs for value in (marker, customer["email"], customer["password"], token))
+    print("Private export, closure, account retirement and log minimization verified.")
+
 
 def main():
     if not __debug__:

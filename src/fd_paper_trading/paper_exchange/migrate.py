@@ -26,6 +26,8 @@ HEALTHY_SCHEMA = """
                 AND attname='trial_mode' AND atttypid='boolean'::regtype AND attnotnull AND NOT attisdropped)
     AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_trial_challenges')
                 AND attname='batch' AND atttypid='varchar'::regtype AND atttypmod=44 AND attnotnull AND NOT attisdropped)
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('exchange_trial_challenges')
+                AND attname='retired_at' AND atttypid='int8'::regtype AND NOT attnotnull AND NOT attisdropped)
     AND 10 = (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('exchange_trial_challenges')
               AND attname IN ('id','email','purpose','digest','created_at','expires_at','consumed_at',
                               'revoked_at','user_id','issued_by') AND NOT attisdropped)

@@ -67,7 +67,7 @@ async def directory(db: AsyncSession, pending, batch: str | None, limit: int):
     # computed from this bounded page. Omit code digests from the result set.
     query = select(Invite.id, Invite.email, Invite.created_at, Invite.expires_at,
                    Invite.revoked_at, Invite.batch, Invite.issued_by, Invite.consumed_at, *_milestones()).where(
-        Invite.purpose == "invite")
+        Invite.purpose == "invite", Invite.retired_at.is_(None))
     if batch:
         query = query.where(Invite.issued_by.is_not(None), Invite.batch == batch)
     query = query.order_by(pending.desc(), Invite.created_at.desc(), Invite.id).limit(limit)

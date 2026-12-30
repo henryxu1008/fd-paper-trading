@@ -1,6 +1,6 @@
 # FD Paper 本机模拟交易
 
-[路线图与验收条件（至 V9.5）](./docs/paper-exchange/roadmap.md) · [V8.6 客户试用部署与离线演练](./docs/paper-exchange/customer-trial.md) · [V8.7 客户账户与运维边界](./docs/paper-exchange/trial-accounts.md) · [V8.8–V8.9 首单引导、试用批次与工单回访](./docs/paper-exchange/trial-experience.md)
+[路线图与验收条件（至 V9.5）](./docs/paper-exchange/roadmap.md) · [V8.6 客户试用部署与离线演练](./docs/paper-exchange/customer-trial.md) · [V8.7 客户账户与运维边界](./docs/paper-exchange/trial-accounts.md) · [V8.8–V8.9 首单引导、试用批次与工单回访](./docs/paper-exchange/trial-experience.md) · [V9.0 数据与隐私](./docs/paper-exchange/trial-privacy.md) · [V9.1 百并发对照](./docs/paper-exchange/capacity.md#v91-百并发首单对照)
 
 客户试用采用独立数据库、定向邀请与合成行情。普通本机实例保留开放注册，仅供个人练习。请勿把普通实例转发给外部客户。
 

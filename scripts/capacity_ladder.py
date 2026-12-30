@@ -65,6 +65,11 @@ def _resources(stage, profile):
             and 0 <= stage["market"]["private_drain_ms"] < 5000
             and stage["http"]["peak_clients"] <= stage["arrivals"]["peak_outstanding"],
             "inconsistent end-of-window observations")
+    validate_pool(stage)
+
+
+def validate_pool(stage):
+    """Verify the measured primary uses the configured connection budget."""
     env = stage["environment"]
     require(env["postgres"] == IMAGE and env["system"] and env["python"] and env["event_loop"]
             and all(type(n) is int and n > 0 for n in

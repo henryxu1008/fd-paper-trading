@@ -6,7 +6,7 @@ from uuid import UUID
 from async_batcher import AsyncBatcher
 from async_batcher.exceptions import QueueFullException
 from cachetools import TTLCache
-from sqlalchemy import ARRAY, Uuid, and_, any_, bindparam, func, null, select, true
+from sqlalchemy import ARRAY, String, Uuid, and_, any_, bindparam, func, null, select, true
 
 from ..errors import APIError
 from ..persistence.models import User
@@ -20,10 +20,20 @@ from .supervision import CHECK_LEASE
 from .tape import SYNTHETIC
 
 
-# Stable statement shapes keep asyncpg's prepared statements reusable even
-# when consecutive batches contain different numbers of owners and logins.
-_owners = bindparam("owners", type_=ARRAY(Uuid))
-_logins = bindparam("logins", type_=ARRAY(Uuid))
+def _uuid_list(name):
+    # Native array binds make asyncpg discover application types on the
+    # first receipt lookup on each pooled connection. Use one text bind
+    # per vector and restore the native uuid[] on PostgreSQL. Inputs are
+    # validated UUIDs, never arbitrary text or interpolated SQL.
+    return func.string_to_array(bindparam(name, type_=String), ",").cast(ARRAY(Uuid))
+
+
+def _pack(values):
+    return ",".join(map(str, values))
+
+
+_owners = _uuid_list("owners")
+_logins = _uuid_list("logins")
 _instance = bindparam("instance")
 _locked = (select(Wallet.user_id).where(Wallet.user_id == any_(_owners))
            .order_by(Wallet.user_id).with_for_update(read=True, skip_locked=True).cte())
@@ -35,7 +45,7 @@ _GRANTS = (
 _PENDING = select(Trade.user_id, Trade.status, Trade.product, Trade.checked_at, Trade.symbol,
                   Trade.side, Trade.limit_price, Trade.plan).where(
     Trade.user_id == any_(_owners), Trade.status.in_(ACTIVE))
-_keys = func.unnest(_owners, _logins, bindparam("commands", type_=ARRAY(Uuid))).table_valued(
+_keys = func.unnest(_owners, _logins, _uuid_list("commands")).table_valued(
     "owner", "sid", "command").render_derived()
 _RECEIPTS = (
     select(_keys.c.owner, _keys.c.sid, _keys.c.command, Login.expires_at, Entry.trade_id,
@@ -123,8 +133,9 @@ class OrderReads:
 
     async def _status(self, keys):
         state = self.state
-        async with state.workspace_limits.trading(), state.db.session_factory.begin() as db:
-            owners = list({k[0] for k in keys})
+        permit = state.workspace_limits.receipt_lookup(state.db.engine.pool)
+        async with permit, state.db.session_factory.begin() as db:
+            owners = _pack({k[0] for k in keys})
             held = set(await db.scalars(_OWNERS, dict(owners=owners)))
             eligible = {k for k in keys if k[0] in held}
             # A fresh statement after locking sees committed revocations and
@@ -168,7 +179,7 @@ class OrderReads:
         # Only the recent owner of a signed request can reach this query.
         # Never wait on a competing writer while holding another user's lock.
         # A missed lock must fall back to the regular, single-wallet path.
-        params = dict(owners=list({uid for uid, _, _ in keys}), logins=list({sid for _, sid, _ in keys}),
+        params = dict(owners=_pack({uid for uid, _, _ in keys}), logins=_pack({sid for _, sid, _ in keys}),
                       instance=state.exchange_instance)
         async with state.db.session_factory.begin() as db:
             rows = {(row.user_id, row.id): row for row in await db.execute(_GRANTS, params)}
@@ -203,7 +214,7 @@ class OrderReads:
 
 def _params(keys, instance):
     owners, logins, commands = zip(*keys, strict=True)
-    return dict(owners=owners, logins=logins, commands=commands, instance=instance)
+    return dict(owners=_pack(owners), logins=_pack(logins), commands=_pack(commands), instance=instance)
 
 
 class ReplicaReceipts:

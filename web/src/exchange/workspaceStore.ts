@@ -3,6 +3,7 @@ import { createStore, useStore } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { intervals, type Interval, type Product } from "./types";
 import { products } from "./routes";
+import { workspaceKey } from "./ownerStorage";
 
 export const initial = { count: 1, rail: true, tape: true, left: 0, right: 0, peers: [] as string[] };
 export type Layout = typeof initial;
@@ -55,7 +56,7 @@ export function workspaceStore(owner?: string) {
   let failed = false;
   let opening = true;
   // Only guests may hydrate the original unscoped display settings.
-  const name = owner ? "fd-paper-terminal-v2:" + owner : "fd-paper-terminal-v1";
+  const name = owner ? workspaceKey(owner) : "fd-paper-terminal-v1";
   const store = createStore<Store>()(persist((set, get) => ({
     current: initial, saved: [],
     patch(changes) {

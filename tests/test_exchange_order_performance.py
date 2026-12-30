@@ -78,6 +78,35 @@ async def test_new_wallet_uses_returned_row_without_a_second_locking_query(venue
     assert (await wallet(venue))["sequence"] == 2
 
 
+@pytest.mark.parametrize("enrolled", [False, True])
+async def test_trial_closure_while_authorized_order_waits_cannot_post_a_grant_or_trade(venue, enrolled):
+    from fd_paper_trading.paper_exchange.models import Entry, Wallet
+    from fd_paper_trading.persistence.models import User
+
+    factory = venue.app.state.db.session_factory
+    factory.configure(info={"trial": True})
+    if enrolled:
+        await wallet(venue)
+    async with factory() as db:
+        uid = await db.scalar(select(Login.user_id))
+        await db.scalar(select(User.id).where(User.id == uid).with_for_update())
+        await db.scalar(select(Wallet).where(Wallet.user_id == uid).with_for_update())
+        await db.execute(update(User).where(User.id == uid).values(is_active=False))
+        # Admission can still see the old account. Wait for either the
+        # existing wallet lock or the first-enrollment user FK lock.
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            pending = tasks.create_task(submit(venue, order(), status=401))
+            blocked = text("SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted "
+                           "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")
+            while not await db.scalar(blocked):
+                await asyncio.sleep(.01)
+            await db.commit()
+        assert pending.result()["error"]["code"] == "invalid_credentials"
+        assert await db.scalar(select(Wallet.sequence).where(Wallet.user_id == uid)) == (1 if enrolled else None)
+        events = await db.scalars(select(Entry.kind).where(Entry.user_id == uid))
+        assert events.all() == (["GRANT"] if enrolled else [])
+
+
 def test_synthetic_depth_reuses_tick_but_does_not_share_mutable_books():
     first = SYNTHETIC.frame("BTCUSDT", NOW)
     hits = _synthetic_depth.cache_info().hits
@@ -555,6 +584,35 @@ async def test_primary_batches_live_receipt_lookups_but_never_touches_a_wallet(v
     assert all("exchange_wallets" not in q and q.startswith("SELECT") for q in sql)
 
 
+@pytest.mark.parametrize("size,checked_out,independent", [(30, 25, True), (30, 26, False), (18, 12, False)])
+async def test_primary_lookup_uses_only_surplus_connections(venue, monkeypatch, size, checked_out, independent):
+    state = venue.app.state
+    cmd = order()
+    original = await submit(venue, cmd)
+    async with state.db.session_factory() as db:
+        grant = await db.scalar(select(Login))
+    pool = state.db.engine.pool
+    monkeypatch.setattr(pool, "size", lambda: size)
+    monkeypatch.setattr(pool, "checkedout", lambda: checked_out)
+    slots = state.workspace_limits.placements
+    holders = [object() for _ in range(slots.total_tokens)]
+    for holder in holders:
+        slots.acquire_on_behalf_of_nowait(holder)
+    async with asyncio.timeout(8), asyncio.TaskGroup() as tasks:
+        try:
+            pending = tasks.create_task(state.order_reads.lookup(grant.user_id, grant.id, UUID(cmd["request_id"])))
+            if independent:
+                assert (await pending).entry.sequence == original["sequence"]
+            else:
+                await _waiting(slots, 1)
+                assert not pending.done()
+        finally:
+            for holder in holders:
+                slots.release_on_behalf_of(holder)
+    assert str(pending.result().entry.trade_id) == original["id"]
+    assert not slots.borrowed_tokens
+
+
 async def test_old_or_busy_grant_is_rechecked_after_reader_lock(venue, monkeypatch):
     v = venue
     clock = v.clock.freeze_access(monkeypatch)
@@ -602,7 +660,8 @@ async def test_joined_spot_sell_and_partial_fallback_use_identical_ledger_rules(
     await reconciled(v)
 
 
-async def test_command_projection_keeps_mutable_positions_but_detaches_read_only_facts(venue):
+@pytest.mark.parametrize("isolated", [False, True])
+async def test_command_projection_keeps_mutable_positions_but_detaches_read_only_facts(venue, isolated):
     from fd_paper_trading.paper_exchange import command_receipts, command_state
     from fd_paper_trading.paper_exchange.models import Entry, Wallet
 
@@ -615,9 +674,14 @@ async def test_command_projection_keeps_mutable_positions_but_detaches_read_only
     async with v.app.state.db.session_factory.begin() as db:
         db.add(Discipline(user_id=owner, version=3, max_loss=Decimal("12.50"), max_orders=7, cooldown_until=NOW))
     async with v.app.state.db.session_factory.begin() as db:
-        await db.get(Wallet, owner, with_for_update=True)
+        locked = await db.get(Wallet, owner, with_for_update=True)
+        if isolated:
+            db.info["stage_spot_owner"] = None
         active, receipt, policy, inventory = await command_state.load(db, owner, UUID(original["request_id"]), BTC.symbol)
+        assert locked in db and not db.new and not db.dirty
         assert len(active) == 2 and all(row in db for row in active) and inventory in db
+        assert inventory.user_id == owner and inventory.quantity == Decimal(original["quantity"])
+        assert {row.limit_price for row in active} == {Decimal("101"), Decimal("102")}
         assert command_receipts.receipt(receipt, replayed=False) == bought
         assert receipt.intent["quantity"] == original["quantity"]
         assert not any(isinstance(row, (Entry, Discipline)) for row in db.identity_map.values())
