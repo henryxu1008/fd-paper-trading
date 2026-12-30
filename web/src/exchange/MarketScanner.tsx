@@ -1,8 +1,8 @@
 import { Link } from "react-router-dom";
 import { IconLayoutGrid, IconList, IconArrowsSort } from "@tabler/icons-react";
-import { findMarkets, pairName, signed, tone } from "./format";
+import { findMarkets, pairName, routeFor, signed, tone } from "./format";
 import { useT } from "./language";
-import type { Market } from "./types";
+import type { Market, Product } from "./types";
 import { AssetIcon, Closed, Quote } from "./ui";
 import { currentQuote } from "./marketSnapshot";
 import { QuoteFeed } from "./QuoteFeed";
@@ -82,7 +82,7 @@ export function ScannerTools({ filters: f, set, count, stale }: {
   </div>;
 }
 
-export function MarketMap({ items, movers, stale, sources }: { items: Market[]; movers: boolean; stale: boolean; sources?: boolean }) {
+export function MarketMap({ items, movers, stale, sources, product = "futures" }: { items: Market[]; product?: Product; movers: boolean; stale: boolean; sources?: boolean }) {
   const t = useT();
   return <div className={movers ? "move-board" : "heat-board"}>
     {items.map((m, index) => {
@@ -90,7 +90,7 @@ export function MarketMap({ items, movers, stale, sources }: { items: Market[]; 
       const move = m.change_pct;
       const color = !live || !move ? "var(--raised)" : move > 0 ? "#06744e" : "#a52740";
       const heat = Math.min(100, 16 + 13 * Math.abs(move ?? 0)) + "%";
-      return <Link to={"/futures/" + m.symbol} key={m.symbol}
+      return <Link to={routeFor(product, m.symbol)} key={m.symbol}
         style={!movers ? { background: "color-mix(in srgb, " + color + " " + heat + ", var(--panel))" } : undefined}>
         {movers && <span className="move-rank">{String(index + 1).padStart(2, "0")}</span>}
         <span className="scan-name"><AssetIcon market={m} size={22} />{pairName(m)}</span>

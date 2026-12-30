@@ -1,3 +1,4 @@
+.restore-tip { display: inline-flex; align-items: center; min-height: 44px; gap: 7px; padding: 0 14px; color: var(--gold); font-size: 13px; }
 .first-trade {
   min-width: 0;
   max-width: 460px;

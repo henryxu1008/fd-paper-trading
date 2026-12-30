@@ -54,6 +54,7 @@ it("keeps guest access read-only and defaults only trial visitors to the guided 
   expect(screen.getByRole("link", { name: "受邀注册" })).toHaveAttribute("href", "/register");
   expect(screen.getByRole("link", { name: "登录" })).toHaveAttribute("href", "/login");
   expect(screen.queryByText("试用进度")).toBeNull();
+  expect(screen.getByRole("link", { name: "先看模拟订单示例" })).toHaveAttribute("href", "/trade/BTCUSDT#order");
   expect(api.get).not.toHaveBeenCalled();
   expect(afterLogin(undefined, false)).toBe("/trade/BTCUSDT");
   expect(afterLogin(undefined, true)).toBe("/");

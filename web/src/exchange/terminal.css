@@ -178,6 +178,13 @@ button.depth-row:hover { background: #ffffff14; }
 .order-ticket form, .login-prompt { padding: 16px; }
 .login-prompt { display: grid; gap: 12px; }
 .login-prompt p { color: var(--text); font-size: 15px; }
+.guest-ticket { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.guest-ticket h3 { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.guest-ticket p { font-size: 13px; color: var(--sub); line-height: 1.5; }
+.guest-ticket .input-row { min-width: 0; }
+.example-details { display: grid; gap: 9px; font-size: 13px; }
+.example-details > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.example-details dd { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .login-prompt .gold { text-align: center; font-size: 13px; }
 .closed-banner {
   padding: 11px 14px;

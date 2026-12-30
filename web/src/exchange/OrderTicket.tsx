@@ -21,6 +21,7 @@ import { useDeviceSetting } from "./device";
 import { mobileText } from "./locales/mobile";
 import { workspaceText } from "./locales/workspace";
 import { shortcutBlocked, type ChartDraft } from "./ticketDraft";
+import { GuestTicket } from "./GuestTicket";
 import { FirstTrade } from "./FirstTrade";
 import { disciplineText } from "./locales/discipline";
 import type { Block } from "./disciplineState";
@@ -427,14 +428,13 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
 export default function OrderTicket(props: TicketProps) {
   const { product, market } = props;
   const t = useT();
-  const { pathname, search, hash } = useLocation();
+  const { search, hash } = useLocation();
   const side = ticketSide(product, search);
-  const { signedIn, portfolio, refresh, walletFailed } = useExchange();
+  const { signedIn, portfolio, refresh, walletFailed, stale } = useExchange();
   const [points, setPoints] = useState(false);
   const [simple, setSimple] = useState(false);
   useEffect(() => { if (props.chartDraft) setSimple(false); }, [props.chartDraft]);
   const options = product === "options";
-  const state = { from: pathname + search + hash };
   return <section className="order-ticket panel" id="order" tabIndex={-1}>
     {!currentQuote(market) && <div className="closed-banner"><IconClockPause size={17} />
       {market.source ? t("无有效报价，暂停撮合，可撤单。", "No current quote. Fills paused. Cancellation available.")
@@ -451,11 +451,7 @@ export default function OrderTicket(props: TicketProps) {
     {options && points && <p className="points-help">{t("向看涨或看跌方向偏移行权价，每点为一个最小价格单位。",
       "Move the strike up for calls or down for puts. One point equals one tick.")}</p>}
     {signedIn && product === "spot" && !props.quickAmounts && <FirstTrade market={market} />}
-    {!signedIn ? <div className="login-prompt">
-      <p>{t("登录后即可进行模拟交易", "Log in to practice trading")}</p>
-      <Link className="primary" state={state} to="/login">{t("登录", "Log in")}</Link>
-      <Link className="gold" state={state} to="/register">{t("没有账户？立即注册", "New here? Sign up")}</Link>
-    </div> : !market.observed_at ? null : portfolio ? <OrderForm key={[portfolio.user.id, portfolio.reset_at, product, market.symbol, side, hash, props.draftRevision].join(":")}
+    {!signedIn ? <GuestTicket product={product} market={market} snapshot={props.snapshot} stale={stale} points={points} /> : !market.observed_at ? null : portfolio ? <OrderForm key={[portfolio.user.id, portfolio.reset_at, product, market.symbol, side, hash, props.draftRevision].join(":")}
       {...props} wallet={portfolio} simple={simple && product === "futures"} setSimple={setSimple} points={points} positive={side === directions[product][0]} />
       : <Loading retry={walletFailed ? refresh : undefined} />}
   </section>;

@@ -410,6 +410,18 @@ describe("local trading experience", () => {
     expect(mock.post).not.toHaveBeenCalled();
   });
 
+  it.each(["spot", "futures", "options"] as const)("keeps a %s guest example read-only and account-free", async product => {
+    useAuth.getState().logout();
+    app(product);
+    const example = within(await screen.findByRole("region", { name: "模拟订单示例" }));
+    expect(example.getByRole("textbox", { name: /示例数量/ })).toHaveAttribute("readonly");
+    expect(example.queryByRole("button")).toBeNull();
+    expect(example.getByRole("link", { name: "登录" })).toHaveAttribute("href", "/login");
+    fireEvent.click(example.getByRole("link", { name: product === "spot" ? "卖出" : product === "futures" ? "开空" : "看跌" }));
+    expect(mock.post).not.toHaveBeenCalled();
+    expect(mock.get.mock.calls.map(([path]) => path)).not.toContain("/exchange/portfolio");
+  });
+
   it("returns from guest login directly to the personal following list", async () => {
     useAuth.getState().logout();
     mock.get.mockImplementation(async (url: string) => ({
