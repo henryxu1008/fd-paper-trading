@@ -13,6 +13,7 @@ import { Ticker } from "./Shell";
 import { InstallButton } from "./Install";
 import { FirstTrade } from "./FirstTrade";
 import { Markets, Trending } from "./Markets";
+import { currentQuote } from "./marketSnapshot";
 import { FAQ } from "./help";
 import hero from "./art/hero.webp";
 import shield from "./art/shield.webp";
@@ -20,17 +21,19 @@ import mobile from "./art/mobile.webp";
 
 function Distribution() {
   const t = useT();
-  const { snapshot } = useExchange();
-  const rows = snapshot?.markets.filter(m => m.observed_at) ?? [];
+  const { snapshot, stale } = useExchange();
+  const rows = snapshot?.markets.flatMap(m =>
+    !stale && m.observed_at && m.change_pct != null && (snapshot.source !== "trial_quotes" || currentQuote(m)) ? [m.change_pct] : []) ?? [];
   const groups = [
-    { name: t("跌幅超过 1%", "Down over 1%"), color: "#9f8afa", count: rows.filter(m => m.change_pct < -1).length },
-    { name: t("涨跌在 1% 以内", "Within ±1%"), color: "#16c98a", count: rows.filter(m => Math.abs(m.change_pct) <= 1).length },
-    { name: t("涨幅超过 1%", "Up over 1%"), color: "#f5a623", count: rows.filter(m => m.change_pct > 1).length },
+    { name: t("跌幅超过 1%", "Down over 1%"), color: "#9f8afa", count: rows.filter(pct => pct < -1).length },
+    { name: t("涨跌在 1% 以内", "Within ±1%"), color: "#16c98a", count: rows.filter(pct => Math.abs(pct) <= 1).length },
+    { name: t("涨幅超过 1%", "Up over 1%"), color: "#f5a623", count: rows.filter(pct => pct > 1).length },
   ];
   if (!rows.length) return null;
   return <section className="distribution">
     <h2>{t("24 小时市场涨跌分布", "24-hour market breadth")}</h2>
-    <p>{t("全部 {count} 个交易对", "All {count} pairs").replace("{count}", String(rows.length))}</p>
+    <p>{snapshot?.source === "trial_quotes" ? trialHomeText(t)("stats") + " · " + rows.length :
+      t("全部 {count} 个交易对", "All {count} pairs").replace("{count}", String(rows.length))}</p>
     <div>{groups.map(({ name, count, color }) => {
       const pct = Math.round(count / rows.length * 100);
       return <div key={name}>

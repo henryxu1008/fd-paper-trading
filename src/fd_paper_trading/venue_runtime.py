@@ -65,7 +65,8 @@ def read_runtime(argv: Sequence[str] | None = None, *, environ: Mapping[str, str
     if not 1 <= args.port <= 65535:
         parser.error("Port must be in the range 1..65535")
     ports = args.replica_port
-    if ports and (not args.exchange or args.public_quotes or len(ports) > 6 or args.port in ports
+    if ports and (not args.exchange or args.public_quotes or env.get("FD_TRIAL_LIVE_QUOTES") == "1"
+                  or len(ports) > 6 or args.port in ports
                   or len(set(ports)) != len(ports) or any(not 1 <= p <= 65535 for p in ports)):
         parser.error("Read replicas require --exchange, synthetic quotes and 1-6 distinct loopback ports")
 

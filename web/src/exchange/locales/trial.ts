@@ -2,7 +2,7 @@ import type { Translate } from "../language";
 
 const messages = {
   mode: ["客户试用 · 仅模拟交易", "Customer trial · Paper trading only", "お試し環境 · 模擬取引のみ"],
-  scope: ["仅使用虚拟资金，无法真实充提或接入交易所。", "Virtual funds only. No real deposits, withdrawals or exchange connections.", "仮想資金のみです。実際の入出金や取引所への接続はできません。"],
+  scope: ["仅使用虚拟资金，无法真实充提或连接交易所账户。", "Virtual funds only. No real deposits, withdrawals or exchange account connections.", "仮想資金のみです。実際の入出金や取引所口座との接続はできません。"],
   persistence: ["订单和流水由试用服务器保存。关闭浏览器不会撤销委托。", "The trial server stores orders and history. Closing your browser does not cancel orders.", "注文と履歴は試用サーバーに保存されます。ブラウザーを閉じても注文は取り消されません。"],
   signup: ["受邀注册", "Join by invitation", "招待で登録"],
   publicStart: ["用邮箱和密码注册，首次打开钱包可获得 10,000 USDT 练习金。", "Sign up with an email and password. Your wallet starts with 10,000 practice USDT.", "メールアドレスとパスワードで登録すると、初回のウォレット利用時に練習用の10,000 USDTが付与されます。"],

@@ -14,7 +14,7 @@ from .leaders import EXAMPLES, STEP, example
 from .matching import arrival, buy_size, fill_facts, settle_spot, template_buy, walk
 from .models import CopyPlan, Wallet
 from .rules import ZERO, cash, number
-from .tape import Frame, after_close, close_wait
+from .tape import Frame, after_close, close_wait, source_for
 
 
 class Opening(NamedTuple):
@@ -86,7 +86,7 @@ class Copier:
             facts.update(strategy_version=p.spec.get("version", 1), strategy_release=str(decisions.release(p)))
         entry = self.exchange._book(
             self.wallet, None, kind, change, self.now, leader=p.leader, copy_id=str(p.id),
-            symbol=p.symbol, product="spot", source=self.exchange.tape.name,
+            symbol=p.symbol, product="spot", source=source_for(self.exchange.tape, p.symbol),
             copy_cash=number(p.cash), copy_quantity=number(p.quantity), signal_at=p.last_bar,
             budget=number(p.budget), reason=p.reason, **(strategies.metadata(p) | facts),
         )

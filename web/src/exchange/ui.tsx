@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { currentQuote } from "./marketSnapshot";
 import {
   IconBarrel, IconBrandAmazon, IconBrandAppleFilled, IconBrandTesla, IconBrandWindowsFilled,
   IconChartBarPopular, IconCoin, IconCoins, IconCpu, IconCurrencyDollarAustralian,
@@ -53,9 +54,10 @@ export function Brand() {
 }
 
 export function Change({ market, full }: { market: Market; full?: boolean }) {
-  if (!market.observed_at) return <span className="change">—</span>;
+  if (!market.observed_at || market.change_pct == null) return <span className="change">—</span>;
+  const absolute = full && market.change != null ? signed(market.change, market.precision) : "";
   return <span className={"change " + tone(market.change_pct)}>
-    {full && signed(market.change, market.precision) + " ("}{signed(market.change_pct)}%{full && ")"}
+    {absolute && absolute + " ("}{signed(market.change_pct)}%{absolute && ")"}
   </span>;
 }
 
@@ -76,8 +78,9 @@ export function Quote({ market: m, currency = false }: { market: Market; currenc
 
 export function Closed({ market }: { market: Market }) {
   const t = useT();
-  return market.open ? null : <span className="closed">{market.source === "waiting" ? t("连接中", "Waiting") :
-    market.source === "unavailable" ? t("无报价", "Unavailable") : market.source ? t("暂停", "Paused") : t("休市", "Closed")}</span>;
+  return currentQuote(market) ? null : <span className="closed">{market.source === "waiting" ? t("连接中", "Waiting") :
+    market.source === "unavailable" ? t("无报价", "Unavailable") :
+      market.quality === "closed" || !market.source ? t("休市", "Closed") : t("暂停", "Paused")}</span>;
 }
 
 export const useFavorites = create<{

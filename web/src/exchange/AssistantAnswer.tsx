@@ -52,7 +52,7 @@ export function AssistantAnswer({ turn, owner, edit, repeat }: {
   return <article className="ai-answer">
     <header>
       <div><h2>{w(intent)}{symbol && " · " + symbol}</h2>
-        <small>{w(answer.source === "public" ? "publicData" : "synthetic")} · {utc(answer.at, true)} UTC</small></div>
+        <small>{w(answer.source === "local_synthetic" ? "synthetic" : "publicData")} · {utc(answer.at, true)} UTC</small></div>
       <span className="ai-engine">{w(engine === "ollama" ? engine : "local")}</span>
     </header>
     <blockquote>{question}

@@ -19,6 +19,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from . import supervision, vault_runtime as vault
 from .work_store import LEADER as _LEADER
 from .deployment import trial_enabled, verify_workspace
+from .tape import TRIAL_QUOTES
 from .writer_epoch import job_epoch
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,8 @@ class Runtime:
     def __init__(self, app):
         self.app = app
         self.state = app.state
+        self.trial_quotes = getattr(self.state.exchange_tape, "name", None) == TRIAL_QUOTES
+        self.recording = self.state.public_quotes or self.trial_quotes
         self.metrics = app.state.telemetry
         self.cycles = {"settlement": Cycle(self.state.exchange_tape.tick), "accounting": Cycle(2),
                        "queue_retention": Cycle(10),
@@ -73,8 +76,10 @@ class Runtime:
             self.cycles["privacy_retention"] = Cycle(3600)
         if vault.enabled() or os.getenv("FD_SANDBOX_OKX_OWNER"):
             self.cycles["demo_cleanup"] = Cycle(15)
+        if self.recording:
+            self.cycles.update(publish=Cycle(1), retention=Cycle(60))
         if self.state.public_quotes:
-            self.cycles.update(publish=Cycle(1), comparisons=Cycle(10), references=Cycle(60), retention=Cycle(60))
+            self.cycles.update(comparisons=Cycle(10), references=Cycle(60))
             if vault.enabled() or os.getenv("FD_VENUE_ACCOUNTS_FILE"):
                 self.cycles["venue"] = Cycle(10)
         self.streams = None
@@ -155,8 +160,12 @@ class Runtime:
                         INSERT INTO exchange_work.writer(singleton, lease) VALUES(TRUE, $1)
                         ON CONFLICT(singleton) DO UPDATE SET lease=EXCLUDED.lease
                     """, lease)
+                    if trial_enabled():
+                        from .trial_policy import ensure_trial_quotes
+
+                        await ensure_trial_quotes(conn, self.trial_quotes)
                     await supervision.elect(conn, lease, self.state.accounting_worker)
-                if self.scheduler and self.state.public_quotes:
+                if self.scheduler and self.recording:
                     await self.state.exchange_tape.restore(self.app)
                 conn.add_termination_listener(self._lost)
             except BaseException:
@@ -183,7 +192,7 @@ class Runtime:
             return
         await self._claim()
         try:
-            if self.state.public_quotes:
+            if self.recording:
                 await self.state.exchange_tape.start(self.app)
             self.started = self.state.exchange_clock()
             self._last_start.clear()
@@ -215,7 +224,7 @@ class Runtime:
             scheduler.shutdown(wait=False)
             await asyncio.sleep(0)
         try:
-            if self.state.public_quotes and (scheduler or self._connection):
+            if self.recording and (scheduler or self._connection):
                 await self.state.exchange_tape.stop()
         finally:
             if "credentials" in self.cycles:
@@ -350,8 +359,14 @@ class Runtime:
         alerts = [name for name, job in jobs.items() if job["status"] in ("delayed", "error")]
         if active and not self.leader:
             alerts.append("lease")
-        feed_observed = active and state.public_quotes and now - self.started > 15
-        if feed_observed:
+        feed_observed = active and self.recording and now - self.started > 15
+        feeds = {}
+        if active and self.trial_quotes:
+            feeds = state.exchange_tape.feed_health(now)
+            if feed_observed:
+                alerts.extend("feed:" + name for name, counts in feeds.items()
+                              if counts["expected"] and not counts["fresh"])
+        elif feed_observed:
             from .public_data import CRYPTO
             tape = state.exchange_tape
             if not any(s in tape.latest and tape.frame(s, now).tradable for s in CRYPTO):
@@ -361,4 +376,5 @@ class Runtime:
                   "assistant": state.exchange_assistant}
         compute = {name: {"busy": len(queue.pending), "capacity": queue.capacity} for name, queue in queues.items()}
         return dict(started=self.started, active=active, leader=self.leader, jobs=jobs,
-                    alerts=alerts, compute=compute, cache=state.exchange_feed.stats(), feed_observed=feed_observed)
+                    alerts=alerts, compute=compute, cache=state.exchange_feed.stats(), feed_observed=feed_observed,
+                    feeds=feeds)

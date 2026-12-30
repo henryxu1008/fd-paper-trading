@@ -6,6 +6,10 @@ import { IconBellPlus } from "@tabler/icons-react";
 import { useT, productLabel } from "./language";
 import { useTrial } from "./TrialProvider";
 import { fmt, pairName, routeFor, tone, utc } from "./format";
+import { provider } from "./historyData";
+import { currentQuote } from "./marketSnapshot";
+import { FeedNote, QuoteFeed } from "./QuoteFeed";
+import { trialHomeText } from "./locales/trialHome";
 import { AssetIcon, Change, Closed, Loading, Quote, Star } from "./ui";
 import TradeJourney from "./TradeJourney";
 import { Ticker } from "./Shell";
@@ -31,6 +35,7 @@ type Props = { product: Product; market: Market; snapshot: Snapshot; detail: Det
 
 function Sidebar({ product, market, snapshot, onChoose }: Props & { onChoose: () => void }) {
   const t = useT();
+  const { stale } = useExchange();
   const [category, setCategory] = useState<Category | "favorites">(market.category);
   const watch = useWatchGroup();
   const matching = snapshot.markets.filter(m =>
@@ -45,7 +50,8 @@ function Sidebar({ product, market, snapshot, onChoose }: Props & { onChoose: ()
           aria-current={m.symbol === market.symbol ? "page" : undefined}>
           <AssetIcon market={m} size={30} />
           <div className="symbol-copy"><b>{m.symbol === "USDJPY" ? "USDJPY" : m.base}</b>
-            <small>{m.category === "crypto" ? m.name : t(m.name_zh, m.name)}</small></div>
+            <small>{m.category === "crypto" ? m.name : t(m.name_zh, m.name)}</small>
+            {snapshot.source === "trial_quotes" && <QuoteFeed market={m} stale={stale} compact />}</div>
           <div className="market-price"><b><Quote market={m} /></b><Change market={m} /></div>
         </Link>)}
     </div>
@@ -69,7 +75,7 @@ function PairHeader({ market: m, product, choose }: { market: Market; product: P
         </Link>
       </h1>
       <div className="headline-price">
-        <strong className={tone(m.change_pct)}>{m.observed_at ? fmt(m.price, m.precision) : "—"}</strong>
+        <strong className={tone(m.change_pct ?? 0)}>{m.observed_at ? fmt(m.price, m.precision) : "—"}</strong>
         {m.quote} <Change market={m} />
       </div>
     </div>
@@ -79,8 +85,8 @@ function PairHeader({ market: m, product, choose }: { market: Market; product: P
       <div><dt>{t("24h 成交量", "24h volume")}</dt><dd>{m.observed_at ? fmt(m.volume, 0) : "—"}</dd></div>
     </dl>
     <div className="pair-related">
-      <span>{m.source === "binance_spot" ? "Binance Spot" : m.source === "yahoo_reference" ? m.reference :
-        m.source ? t("无报价", "No quote") : t("模拟行情", "Synthetic")}
+      <span>{m.source === "yahoo_reference" ? m.reference :
+        !m.source ? t("模拟行情", "Synthetic") : m.observed_at ? provider(m.source, t) : t("无报价", "No quote")}
         {!!m.observed_at && " · " + utc(m.observed_at) + " UTC"}</span>
       <Link to={routeFor(next, m.symbol)}>{t(...productLabel[next])} <IconArrowRight size={14} /></Link>
     </div>
@@ -106,7 +112,7 @@ function Workspace(props: Props & { directory: Directory }) {
   const matching = paper && signedIn && !options && !walletFailed && portfolio?.source === snapshot.source
     ? portfolio.matching?.[market.symbol] : undefined;
   const executable = remainingDetail(detail, market, matching);
-  const canPick = paper && signedIn && !options && market.open && !busy && !checking && !stale && !unavailable;
+  const canPick = paper && signedIn && !options && currentQuote(market) && !busy && !checking && !stale && !unavailable;
   const side = ticketSide(product, search);
   useLayoutEffect(() => {
     resetDraft();
@@ -153,7 +159,8 @@ function Workspace(props: Props & { directory: Directory }) {
           requestAnimationFrame(() => document.getElementById("order")?.focus({ preventScroll: true }));
         }} />}
         <TerminalTools desk={desk} options={options} />
-        {market.source === "binance_spot" && <p className="feed-note" role="status">
+        {snapshot.source === "trial_quotes" ? <FeedNote market={market} detail={detail} stale={stale} /> :
+          market.source === "binance_spot" && <p className="feed-note" role="status">
           Binance Spot · {market.transport === "secondary" ? t("备用线路", "Backup feed") : t("主线路", "Primary feed")}
           {" · "}{utc(market.observed_at, true)} UTC
           {market.open && !market.depth_event_at && <b> · {t("盘口时间未核实，收盘策略等待新盘口",
@@ -162,8 +169,9 @@ function Workspace(props: Props & { directory: Directory }) {
         </p>}
         {market.source === "yahoo_reference" && <p className="feed-note">{market.reference} · {t("延迟参考价，模拟盘口", "Delayed reference, simulated depth")} · {utc(market.observed_at, true)} UTC</p>}
         <div className="chart-board">
-        {snapshot.source === "public" && !detail.candles.length ? <p className="empty">
-          {market.source === "unavailable" ? t("此指数仅在离线练习场提供。", "Index available in offline mode only.") :
+        {snapshot.source !== "local_synthetic" && !detail.candles.length ? <p className="empty">
+          {snapshot.source === "trial_quotes" ? trialHomeText(t)("noBars") :
+            market.source === "unavailable" ? t("此指数仅在离线练习场提供。", "Index available in offline mode only.") :
             t("等待外部行情，暂不显示 K 线。", "Waiting for public candles.")}
         </p> : <TradingChart draftRevision={revision} detail={detail} market={market} option={options} product={product}
           group={group} paper={paper} choose={canPick ? (price, mode) => {

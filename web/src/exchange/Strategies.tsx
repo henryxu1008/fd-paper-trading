@@ -1,3 +1,4 @@
+import { strategyFeed } from "./historyData";
 import { useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { hashKey, useQuery } from "@tanstack/react-query";
@@ -70,7 +71,7 @@ function Preview({ result, spec, start, disabled, candidate }: {
       <div className="form-row"><time>{utc(result.start, true).slice(0, 16)}</time>
         <time>{utc(result.end, true).slice(0, 16)} UTC</time></div>
     </div>
-    <p>{result.source === "public" ? "Binance Spot" : t("模拟行情", "Synthetic")} · {t(
+    <p>{strategyFeed(result.source, t)} · {t(
       "回测按收盘价撮合，不计滑点。自动交易使用实时模拟盘口，成交价与回测可能不同。",
       "The backtest fills at closing prices without slippage. Automatic orders use the current practice book and may fill at different prices.")}</p>
     {disabled ? <p role="status">{t("参数已更改，请重新回测后启动。", "Settings changed. Backtest again before starting.")}</p>

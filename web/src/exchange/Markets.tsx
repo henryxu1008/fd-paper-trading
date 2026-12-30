@@ -8,6 +8,7 @@ import { categories, type Category, type Market } from "./types";
 import { pairName, signed, tone } from "./format";
 import { initialFilters, MarketMap, ScannerTools, screenMarkets } from "./MarketScanner";
 import { AssetIcon, Change, Closed, Loading, Quote, Star } from "./ui";
+import { QuoteFeed } from "./QuoteFeed";
 
 export function CategoryTabs({ value, onChange, trading = false, favorites = false, showAll }: {
   value: Category | "favorites" | "all";
@@ -29,7 +30,7 @@ export function CategoryTabs({ value, onChange, trading = false, favorites = fal
   </div>;
 }
 
-function MarketRow({ market: m, home }: { market: Market; home: boolean }) {
+function MarketRow({ market: m, home, sources, stale }: { market: Market; home: boolean; sources: boolean; stale: boolean }) {
   const t = useT();
   const units: Record<string, string> = { oz: t("盎司", "oz"), barrel: t("桶", "barrel"), lb: t("磅", "lb"), share: t("股", "share") };
   return <div className="market-row">
@@ -38,6 +39,7 @@ function MarketRow({ market: m, home }: { market: Market; home: boolean }) {
       <div className="symbol-copy">
         <strong>{m.symbol === "USDJPY" ? "USDJPY" : m.base} <Closed market={m} /></strong>
         <small>{t(...categoryLabel[m.category])}{m.unit && " · " + (units[m.unit] ?? m.unit)}</small>
+        {sources && <QuoteFeed market={m} stale={stale} />}
       </div>
       {!home && <div className="asset-name">{t(m.name_zh, m.name)}</div>}
       <div className="market-price">
@@ -60,6 +62,7 @@ export function Markets({ home = false }: { home?: boolean }) {
   const cat = params.get("cat");
   const selected = !home && cat === "favorites" ? cat : categories.find(c => c === cat) ?? (home ? "commodities" : "all");
   const all = snapshot?.markets ?? [];
+  const sources = snapshot?.source === "trial_quotes";
   const scope = selected === "all" ? all :
     all.filter(m => selected === "favorites" ? watch.symbols.includes(m.symbol) : m.category === selected);
   const matches = screenMarkets(scope, term, filters, stale);
@@ -85,12 +88,12 @@ export function Markets({ home = false }: { home?: boolean }) {
     {selected === "favorites" && <WatchGroups markets={all} value={watch.name} select={watch.select} />}
     {!home && snapshot && <ScannerTools filters={filters} set={setFilters} count={matches.length} stale={stale} />}
     {!snapshot ? <Loading retry={marketFailed ? refresh : undefined} /> :
-      matches.length && filters.view !== "list" ? <MarketMap items={matches} movers={filters.view === "moves"} stale={stale} /> :
-      matches.length ? matches.map(m => <MarketRow key={m.symbol} market={m} home={home} />) :
+      matches.length && filters.view !== "list" ? <MarketMap items={matches} movers={filters.view === "moves"} stale={stale} sources={sources} /> :
+      matches.length ? matches.map(m => <MarketRow key={m.symbol} market={m} home={home} sources={sources} stale={stale} />) :
       <p className="empty">{selected === "favorites" && !scope.length ? t("点击交易对旁的星标加入自选。", "Star a pair to add it here.") : t("没有匹配的交易对", "No matches")}</p>}
     {home ? <div className="view-all"><Link to={"/markets?cat=" + selected} className="outline">
       {t("查看全部行情", "View all markets")} <IconArrowRight size={15} /></Link></div> :
-      <div className="market-note">{snapshot?.source === "public"
+      <div className="market-note">{sources || snapshot?.source === "public"
         ? t("开市时间依交易日历而定，报价异常或过期时暂停交易。", "Sessions follow market calendars. Stale or anomalous quotes pause trading.")
         : t("UTC 周末仅加密货币开放新仓", "Only crypto accepts new weekend positions (UTC)")}</div>}
   </section>;
@@ -100,15 +103,18 @@ export function Trending() {
   const t = useT();
   const { snapshot, stale } = useExchange();
   const sorted = screenMarkets(snapshot?.markets ?? [], "", { ...initialFilters, status: "open" }, stale)
+    .filter((m): m is Market & { change_pct: number } => m.change_pct != null)
     .sort((a, b) => b.change_pct - a.change_pct).slice(0, 5);
+  if (!sorted.length && snapshot?.source === "trial_quotes") return null;
   return <section className="trending">
     <div><h3>{t("热门交易对", "Trending pairs")}</h3><span>{t("24 小时涨幅领先", "Top 24h gainers")}</span></div>
     <div className="trend-cards">
       {sorted.map(m => <Link className="panel trend-card" to={"/futures/" + m.symbol} key={m.symbol}>
         <AssetIcon market={m} size={30} />
-        <div className="symbol-copy"><b>{pairName(m)}</b><small>{m.category === "crypto" ? m.name : t(m.name_zh, m.name)}</small></div>
+        <div className="symbol-copy"><b>{pairName(m)}</b><small>{m.category === "crypto" ? m.name : t(m.name_zh, m.name)}</small>
+          {snapshot?.source === "trial_quotes" && <QuoteFeed market={m} stale={stale} compact />}</div>
         <div className="market-price"><b><Quote market={m} currency /></b>
-          <span className={"price-diff " + tone(m.change_pct)}>{signed(m.change, m.precision)}</span>
+          {m.change != null && <span className={"price-diff " + tone(m.change_pct)}>{signed(m.change, m.precision)}</span>}
           <Change market={m} />
         </div>
       </Link>)}

@@ -1,3 +1,4 @@
+import { strategyFeed } from "./historyData";
 import { useRef, useState } from "react";
 import { hashKey, useQuery } from "@tanstack/react-query";
 import { IconChartLine } from "@tabler/icons-react";
@@ -58,7 +59,7 @@ function Matrix({ data, grid, apply }: {
   return <>
     <div className="strategy-market">
       <strong>{data.symbol}</strong>
-      <small>{data.source === "public" ? "Binance Spot" : t("模拟行情", "Synthetic")}</small>
+      <small>{strategyFeed(data.source, t)}</small>
       <select aria-label={t("排序依据", "Sort by")} value={sort} onChange={e => setSort(e.target.value)}>
         <option value="return_pct">{returnLabel} ↓</option>
         <option value="drawdown_pct">{drawdown} ↑</option>

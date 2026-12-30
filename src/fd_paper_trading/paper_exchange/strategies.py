@@ -19,7 +19,7 @@ from .rankings import active_listing, assessment, with_performance
 from .rules import ZERO, number
 from .social_models import Item, Profile
 from .strategy_parameters import PARAM_LIMITS, SCAN_LIMIT, SYMBOLS, validate
-from .tape import Tape
+from .tape import Tape, source_for
 
 MAX_FUNDED_PLANS = 10
 
@@ -54,7 +54,7 @@ async def backtests(tape: Tape, specs: list[TemplateSpec], budget: Decimal, end:
 
     rows = await asyncio.to_thread(lambda: asyncio.run(run()))
     return {"rows": rows, "start": end - WINDOW, "end": end, "interval": STEP,
-            "initial": number(budget), "fee": number(SPOT_FEE), "source": tape.name}
+            "initial": number(budget), "fee": number(SPOT_FEE), "source": source_for(tape, longest.symbol)}
 
 
 async def backtest(tape: Tape, intent: dict, end: int) -> dict:

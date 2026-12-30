@@ -29,7 +29,7 @@ from .rules import (
     option_payout, option_terms, order_reserve, spot_amount,
 )
 from .settlement_due import CHECKPOINT_SECONDS
-from .tape import SYNTHETIC, Frame, Tape, session_open
+from .tape import SYNTHETIC, Frame, Tape, session_open, source_for
 
 MAX_ACTIVE = 100
 _LOCK = (select(Wallet).where(Wallet.user_id == bindparam("owner")).with_for_update()
@@ -200,7 +200,7 @@ class Exchange:
             facts.setdefault("entry_price", number(trade.entry_price))
             facts.setdefault("collateral", number(trade.collateral) if trade.product != "spot" else None)
             facts["plan"] = trade.plan
-            facts["source"] = self.tape.name
+            facts["source"] = source_for(self.tape, trade.symbol)
         entry = Entry(
             user_id=self.user_id, sequence=wallet.sequence, trade_id=trade.id if trade else None, trade=trade,
             kind=kind, amount=amount, balance=wallet.available, occurred_at=ts, fee=fee, detail=facts,

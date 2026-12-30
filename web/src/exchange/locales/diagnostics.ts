@@ -74,6 +74,8 @@ const labels = {
   source: ["行情来源", "Market feed", "相場配信元"],
   public: ["公开行情", "Public feed", "公開相場"],
   binance_spot: ["Binance 现货", "Binance spot", "Binance 現物"],
+  hyperliquid_xyz: ["Hyperliquid xyz 永续", "Hyperliquid xyz perps", "Hyperliquid xyz 無期限"],
+  gtrade_fx: ["gTrade 外汇合约", "gTrade FX contracts", "gTrade 為替契約"],
   local_synthetic: ["本机合成", "Local simulation", "合成データ"],
   cash: ["计划现金变动", "Plan cash change", "プラン現金増減"],
   shadowCash: ["影子现金变动", "Shadow cash change", "シャドー現金増減"],
@@ -89,5 +91,7 @@ export const diagnosticText = (t: Translate) => (key: keyof typeof labels) => {
 export const diagnosticReason = (key: string, t: Translate) => Object.hasOwn(labels, key)
   ? diagnosticText(t)(key as keyof typeof labels) : diagnosticText(t)("unknown");
 export const diagnosticSource = (source: string | null, t: Translate) => diagnosticText(t)(
-  source === "public" || source === "local_synthetic" || source === "binance_spot" ? source : "unverified"
+  source === "trial_quotes" ? "public" :
+    source === "public" || source === "local_synthetic" || source === "binance_spot" ||
+    source === "hyperliquid_xyz" || source === "gtrade_fx" ? source : "unverified"
 );

@@ -1,4 +1,4 @@
-import type { Market, PlanDiagnostic, Product, Side, StrategySpec, Template } from "./types";
+import type { Market, PlanDiagnostic, Product, Side, Snapshot, StrategySpec, Template } from "./types";
 
 export type Fact = { key: string; value: string; unit: string };
 type Fields = { at: number; symbol: string | null; reference: string; reason: string; facts: Fact[] };
@@ -30,7 +30,7 @@ export type Answer = {
   owner_id: string;
   intent: "diagnosis" | "compare" | "behavior" | "market" | "portfolio" | "review" | "strategy" | "orders" | "explain" | "anomalies" | "report" | "unknown";
   at: number; symbol: string | null; engine: "local" | "ollama" | "fallback";
-  source: "local_synthetic" | "public"; facts: Fact[]; findings: string[];
+  source: Snapshot["source"]; facts: Fact[]; findings: string[];
   draft: StrategySpec | null; research?: Research; citations: Citation[]; records?: Evidence[];
 };
 export type Focus = { kind: "order" | "strategy"; reference: string } | { kind: "pair"; ids: [string, string] };

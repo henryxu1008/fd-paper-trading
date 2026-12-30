@@ -12,6 +12,7 @@ import { useExchange } from "./data";
 import { amount, fmt, period } from "./format";
 import { useT, productLabel } from "./language";
 import { estimate, liquidationLevel, marketAllows, riskTier, validAmount } from "./estimate";
+import { currentQuote } from "./marketSnapshot";
 import { Loading } from "./ui";
 import { Preview, SellReservation, SwipeRail, type Prepared } from "./SwipePreview";
 import { useDeviceSetting } from "./device";
@@ -394,7 +395,7 @@ export default function OrderTicket(props: TicketProps) {
   const options = product === "options";
   const state = { from: pathname + search + hash };
   return <section className="order-ticket panel" id="order" tabIndex={-1}>
-    {!market.open && <div className="closed-banner"><IconClockPause size={17} />
+    {!currentQuote(market) && <div className="closed-banner"><IconClockPause size={17} />
       {market.source ? t("无有效报价，暂停撮合，可撤单。", "No current quote. Fills paused. Cancellation available.")
         : options ? t("周末休市，可切换至加密货币。", "Weekend break. Crypto is open.")
         : t("周末休市，仅可卖出现货或平仓。", "Weekend break. Sales and closes only.")}</div>}
@@ -413,7 +414,7 @@ export default function OrderTicket(props: TicketProps) {
       <p>{t("登录后即可进行模拟交易", "Log in to practice trading")}</p>
       <Link className="primary" state={state} to="/login">{t("登录", "Log in")}</Link>
       <Link className="gold" state={state} to="/register">{t("没有账户？立即注册", "New here? Sign up")}</Link>
-    </div> : portfolio ? <OrderForm key={[portfolio.user.id, portfolio.reset_at, product, market.symbol, side, hash, props.draftRevision].join(":")}
+    </div> : !market.observed_at ? null : portfolio ? <OrderForm key={[portfolio.user.id, portfolio.reset_at, product, market.symbol, side, hash, props.draftRevision].join(":")}
       {...props} wallet={portfolio} points={points} positive={side === directions[product][0]} />
       : <Loading retry={walletFailed ? refresh : undefined} />}
   </section>;

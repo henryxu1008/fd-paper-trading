@@ -368,10 +368,24 @@ body:has(dialog[open]) { overflow: hidden; }
 }
 .source-banner > :first-child, .source-banner b { white-space: nowrap; }
 .source-banner b { color: var(--gold); font-weight: 500; }
+.source-banner.mixed { flex-wrap: wrap; text-align: center; row-gap: 3px; }
+.source-banner.mixed a { color: var(--text); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
+.source-banner .feed-license { order: 2; flex-basis: 100%; text-wrap: pretty; }
+.quote-feed { font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.quote-feed:not(.down) { color: var(--sub); }
+@media (max-width: 760px) {
+  .source-banner.mixed > :nth-child(2) { order: 1; flex: 0 0 100%; }
+}
 .stream-on { color: var(--green); }
 .stream-off { color: var(--sub); }
 .source-banner > :first-child::before { content: ""; display: inline-block; width: 6px; height: 6px; background: currentColor; margin-right: 6px; border-radius: 50%; }
 .feed-note { color: var(--gold); font-size: 12px; padding: 6px 14px; }
+.feed-note .contract-reference, .feed-note .candle-comparison { display: block; margin-top: 3px; }
+.feed-note .candle-comparison { color: var(--sub); }
+.feed-note .candle-comparison b { color: var(--text); font-variant-numeric: tabular-nums; }
+.market-row .quote-feed { line-height: 1.15; overflow-wrap: anywhere; }
+.pair-list .quote-feed { overflow-wrap: anywhere; }
+.heat-board .quote-feed:not(.down) { color: inherit; }
 .position-actions { display: flex; align-items: center; gap: 12px; }
 .position-dialog form { display: grid; gap: 14px; margin-top: 12px; }
 .position-dialog .primary { width: 100%; min-height: 42px; margin-top: 4px; }

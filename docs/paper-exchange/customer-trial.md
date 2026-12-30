@@ -2,7 +2,7 @@
 
 试用账户的数据导出、永久注销、工单清理、日志和恢复边界见[数据与隐私](./trial-privacy.md)。
 
-客户试用使用独立模拟盘、合成行情和练习资金。域名、正式邮件、外网访问、恢复机和客户现场验证均待验收。交易所联调继续暂停，试用环境不接受交易所密钥、外部账户连接、真实委托或出入金。
+客户试用使用独立模拟盘和练习资金。离线演练默认使用合成行情，免费教学站可单独启用[只读公开行情](./trial-quotes.md)。交易所账户联调继续暂停，试用环境不接受交易所密钥、外部账户连接、真实委托或出入金。正式发信、异机恢复和客户现场验证需单独验收。
 
 ## 先跑离线验收
 
@@ -43,7 +43,7 @@ rehearsal down
 
 只发布 `127.0.0.1:39443`，可用 `FD_TRIAL_HTTPS_PORT` 换端口。使用 `localhost` 验证站点名称。Caddy 通过 [反向代理](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)把 HTTPS 和 WSS 送入 HAProxy。内部 API、数据库、指标与 Mailpit 保持回环监听，后端网络禁止外连。Mailpit 邮件随容器销毁，不向试用者开放收件箱。仅在本地验证时读取演练 CA 的公钥证书，保留私钥在 `edge-data` 卷内。
 
-每个试用项目使用独立的数据库、登录、验证器和证书卷。API、worker 和 observer 均启用 `FD_TRIAL_ENABLED=1` 且固定合成行情。不可复用个人盘数据库、拼接读副本配置、共享凭据卷或只对部分服务切换模式。原有个人盘继续使用 `compose.exchange.yaml`。
+每个试用项目使用独立的数据库、登录、验证器和证书卷。API、worker 和 observer 均启用 `FD_TRIAL_ENABLED=1`，保持模拟账本身份 `EXCHANGE_QUOTE_SOURCE=synthetic`。公开行情由 API 主节点独立绑定。不可复用个人盘数据库、拼接读副本配置、共享凭据卷或只对部分服务切换账本模式。原有个人盘继续使用 `compose.exchange.yaml`。
 
 ## 专用域名部署，待现场执行
 

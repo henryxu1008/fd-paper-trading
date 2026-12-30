@@ -30,7 +30,7 @@ from .routes import (
 )
 
 
-def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False) -> None:
+def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False, trial_quotes: bool = False) -> None:
     state = app.state
     if trial:
         from ..paper_exchange.trial_mail import TrialSettings
@@ -46,7 +46,16 @@ def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False) -> N
     state.exchange_clock = lambda: int(state.paper_market_clock().timestamp())
     state.public_quotes = public_quotes
     state.exchange_tape = SYNTHETIC
-    if public_quotes:
+    if trial_quotes:
+        from ..paper_exchange.trial_quotes import TrialPublicData
+        from ..paper_exchange.trial_tape import TrialTape
+
+        if not trial or public_quotes:
+            raise ValueError("Live trial quotes require an isolated trial")
+        # Preserve the trial ledger's identity. Only the elected writer can pin
+        # the separate quote policy, after checking for outstanding exposure.
+        state.exchange_tape = TrialTape(data=TrialPublicData())
+    elif public_quotes:
         from ..paper_exchange.recording import RecordedTape
 
         state.exchange_tape = RecordedTape()

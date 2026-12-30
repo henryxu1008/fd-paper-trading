@@ -36,7 +36,7 @@ async def test_trial_binding_survives_restarts_and_refuses_unsafe_rollback(datab
     async with db.engine.begin() as conn:
         workspace = await conn.scalar(text("SELECT workspace_id FROM exchange_venue WHERE trial_mode"))
         assert workspace
-        for target in ("venue_92_manual", "venue_90_privacy", "venue_89_feedback",
+        for target in ("venue_93_public", "venue_92_manual", "venue_90_privacy", "venue_89_feedback",
                        "venue_87_customer", "venue_84_mobile", migrate.BASE):
             with pytest.raises(RuntimeError, match="open registration"):
                 await migrate.rollback_plan(conn, source, target)

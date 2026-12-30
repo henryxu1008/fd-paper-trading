@@ -129,7 +129,7 @@ export function TrialHome() {
       <div>
         <strong className="trial-brand">{w(publicSignup ? "publicBrand" : "brand")}</strong>
         <h1>{w("welcome")}</h1>
-        <p>{w("description")}</p>
+        <p>{w(snapshot?.source === "trial_quotes" ? "quotesIntro" : "description")}</p>
         <div className="hero-actions">
           <Link className="primary" to="/register">{publicSignup ? t("注册", "Sign up") : trialText(t)("signup")}<IconArrowRight size={18} /></Link>
           <Link className="outline" to="/login">{t("登录", "Log in")}</Link>

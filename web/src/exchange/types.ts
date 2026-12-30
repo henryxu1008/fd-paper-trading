@@ -17,7 +17,7 @@ export interface Market {
   quality?: "ok" | "closed" | "waiting" | "stale" | "unavailable" | "anomaly";
   session?: { calendar: string; open: boolean; next_open: number | null; close: number | null };
   transport?: "primary" | "secondary" | null;
-  source?: "binance_spot" | "yahoo_reference" | "waiting" | "unavailable";
+  source?: "binance_spot" | "hyperliquid_xyz" | "gtrade_fx" | "yahoo_reference" | "waiting" | "unavailable";
   reference?: string;
   sample?: number;
   depth_event_at?: number | null;
@@ -35,11 +35,11 @@ export interface Market {
   price: string;
   bid: string;
   ask: string;
-  high: string;
-  low: string;
-  volume: number;
-  change: string;
-  change_pct: number;
+  high: string | null;
+  low: string | null;
+  volume: number | null;
+  change: string | null;
+  change_pct: number | null;
   open: boolean;
   observed_at: number;
 }
@@ -75,7 +75,7 @@ export interface Candle {
   high: string;
   low: string;
   close: string;
-  volume: number;
+  volume: number | null;
 }
 
 export interface Level { price: string; quantity: number; total: number }
@@ -90,6 +90,7 @@ export interface MatchingBook {
 }
 export interface Print { price: string; quantity: number; side: "BUY" | "SELL"; time: number; serial?: number }
 export interface Detail {
+  book_kind?: "simulated" | "public";
   symbol: string;
   timeframe: Interval;
   candles: Candle[];
@@ -100,7 +101,7 @@ export interface Detail {
 export interface Snapshot {
   time: number;
   revision?: number;
-  source: "local_synthetic" | "public";
+  source: "local_synthetic" | "public" | "trial_quotes";
   markets: Market[];
   detail?: Detail;
   rules: Rules;

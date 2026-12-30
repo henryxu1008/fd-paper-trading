@@ -4,6 +4,8 @@ import { findMarkets, pairName, signed, tone } from "./format";
 import { useT } from "./language";
 import type { Market } from "./types";
 import { AssetIcon, Closed, Quote } from "./ui";
+import { currentQuote } from "./marketSnapshot";
+import { QuoteFeed } from "./QuoteFeed";
 import "./scanner.css";
 
 export type Filters = {
@@ -18,17 +20,18 @@ export const initialFilters: Filters = { view: "list", status: "all", direction:
 // symbols have a zero placeholder which must never be treated as a flat quote.
 export function screenMarkets(markets: Market[], term: string, f: Filters, stale: boolean) {
   const items = findMarkets(markets, term).filter(m => {
-    const current = !!m.observed_at && m.open && !stale;
+    const current = currentQuote(m) && !stale;
     if (f.view === "moves" && !current) return false;
     if (f.status !== "all" && (f.status === "open") !== current) return false;
-    if (!m.observed_at) return f.direction === "all" && !f.threshold;
+    if (!m.observed_at || m.change_pct == null) return f.view !== "moves" && f.direction === "all" && !f.threshold;
     if (f.direction === "gainers" && m.change_pct <= 0) return false;
     if (f.direction === "losers" && m.change_pct >= 0) return false;
     return Math.abs(m.change_pct) >= f.threshold;
   });
   if (f.view !== "list") items.sort((a, b) =>
     Number(!!b.observed_at) - Number(!!a.observed_at)
-    || Math.abs(b.change_pct) - Math.abs(a.change_pct) || a.symbol.localeCompare(b.symbol));
+    || Number(b.change_pct != null) - Number(a.change_pct != null)
+    || Math.abs(b.change_pct ?? 0) - Math.abs(a.change_pct ?? 0) || a.symbol.localeCompare(b.symbol));
   return items;
 }
 
@@ -74,22 +77,23 @@ export function ScannerTools({ filters: f, set, count, stale }: {
   </div>;
 }
 
-export function MarketMap({ items, movers, stale }: { items: Market[]; movers: boolean; stale: boolean }) {
+export function MarketMap({ items, movers, stale, sources }: { items: Market[]; movers: boolean; stale: boolean; sources?: boolean }) {
   const t = useT();
   return <div className={movers ? "move-board" : "heat-board"}>
     {items.map((m, index) => {
-      const live = m.observed_at && m.open && !stale;
+      const live = currentQuote(m) && !stale;
       const move = m.change_pct;
       const color = !live || !move ? "var(--raised)" : move > 0 ? "#06744e" : "#a52740";
-      const heat = Math.min(100, 16 + 13 * Math.abs(move)) + "%";
+      const heat = Math.min(100, 16 + 13 * Math.abs(move ?? 0)) + "%";
       return <Link to={"/futures/" + m.symbol} key={m.symbol}
         style={!movers ? { background: "color-mix(in srgb, " + color + " " + heat + ", var(--panel))" } : undefined}>
         {movers && <span className="move-rank">{String(index + 1).padStart(2, "0")}</span>}
         <span className="scan-name"><AssetIcon market={m} size={22} />{pairName(m)}</span>
-        <small><Quote market={m} /> {!m.open ? <Closed market={m} /> : stale && t("暂停", "Paused")}</small>
-        {movers && <i><span style={{ width: Math.abs(move) / (Math.abs(items[0].change_pct) || 1) * 100 + "%",
+        <small><Quote market={m} /> {sources ? <QuoteFeed market={m} stale={stale} compact /> :
+          !m.open ? <Closed market={m} /> : stale && t("暂停", "Paused")}</small>
+        {movers && move != null && <i><span style={{ width: Math.abs(move) / (Math.abs(items[0].change_pct ?? 0) || 1) * 100 + "%",
           background: color }} /></i>}
-        <strong className={movers ? tone(move) : ""}>{m.observed_at ? signed(move) + "%" : "—"}</strong>
+        <strong className={movers && move != null ? tone(move) : ""}>{m.observed_at && move != null ? signed(move) + "%" : "—"}</strong>
       </Link>;
     })}
   </div>;
