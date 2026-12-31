@@ -8,6 +8,7 @@ import { utc } from "./format";
 import { errorCode, localError, useT } from "./language";
 import { feedbackText } from "./locales/feedback";
 import { fundingText } from "./locales/funding";
+import { realFundingText } from "./locales/realFunding";
 import { ModeRoute, useTrial } from "./TrialProvider";
 import { pages } from "./routes";
 import { AssignmentControls, FeedbackTimeline, Survey, type Agent, type Assignment, type Feedback } from "./SupportFeedback";
@@ -77,7 +78,7 @@ function Desk({ uid, staff, admin, allowed, floating = false, paused = false, co
   const [selected, setSelected] = useState<number | "new" | undefined>(() => {
     if (!depositChat && trial && !staff && params.get("feedback") === "1") return "new";
     const id = (floating ? conversationId : params.get("ticket")) ?? "";
-    return !staff && /^[1-9]\d{0,9}$/.test(id) && Number(id) <= 2147483647 ? Number(id) : undefined;
+    return (!staff || admin) && /^[1-9]\d{0,9}$/.test(id) && Number(id) <= 2147483647 ? Number(id) : undefined;
   });
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -326,6 +327,8 @@ function Desk({ uid, staff, admin, allowed, floating = false, paused = false, co
               ? t("我接手的", "Assigned to me") : ticket.assigned ? t("已接单", "Assigned") : t("待接单", "Unassigned")}</small>
             {ticket.overdue && <strong className="down">{w("late")}</strong>}
             {trial && <FeedbackTimeline data={ticket} />}
+            {staff && admin && ticket.category === "assets" && ticket.title === depositChatSubject &&
+              <Link className="outline" to={pages.adminRealFunding + "?ticket=" + ticket.id}>{realFundingText(t)("begin")}</Link>}
           </div>
           {trial && staff && admin && ticket.state !== "closed" && <AssignmentControls
             key={ticket.id + "/" + ticket.assignee_id} agents={directory?.agents ?? []} owner={ticket.assignee_id}

@@ -7,6 +7,7 @@ import { Protected } from "./Wallet";
 import { IdentityStatus } from "./IdentityStatus";
 import { NileDeposits } from "./NileDeposits";
 import { NileWithdrawals } from "./NileWithdrawals";
+import { RealFundingCustomer } from "./RealFunding";
 import "./funding.css";
 
 const services = [
@@ -59,8 +60,10 @@ export default function FundingCenter() {
           {current.hint && <p>{w(current.hint)}</p>}
         </div>
         {current.id === "identity" ? <IdentityStatus owner={wallet.user.id} portuguese={portuguese} canSubmit={!wallet.user.is_admin} /> :
-        current.id === "deposit" ? <NileDeposits owner={wallet.user.id} portuguese={portuguese} /> :
-        <NileWithdrawals key={wallet.user.id} owner={wallet.user.id} portuguese={portuguese} />}
+          <RealFundingCustomer key={wallet.user.id + ":" + current.id} owner={wallet.user.id} portuguese={portuguese}
+            service={current.id} fallback={current.id === "deposit" ?
+              <NileDeposits owner={wallet.user.id} portuguese={portuguese} /> :
+              <NileWithdrawals owner={wallet.user.id} portuguese={portuguese} />} />}
       </section>
       {current.id === "identity" && <section className="panel funding-records">
         <div className="funding-secondary-icon" aria-hidden="true"><IconHistory size={20} /></div>

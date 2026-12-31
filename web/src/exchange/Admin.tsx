@@ -21,6 +21,7 @@ import { useTrial } from "./TrialProvider";
 import { trialLabel } from "./locales/trial";
 import { identityText, isIdentityReason } from "./locales/identityReview";
 import { nileText } from "./locales/nile";
+import { realFundingText } from "./locales/realFunding";
 import { optionText } from "./locales/timedOptions";
 import { TimedOptionSettings } from "./TimedOptions";
 import { pages as routes } from "./routes";
@@ -175,6 +176,7 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
       {admin.is_admin && <Link className="outline" to={routes.adminIdentity}>{identityText(t)("console")}</Link>}
       {admin.is_admin && <Link className="outline" to={routes.adminNile}>{nileText(t)("admin")}</Link>}
       {admin.is_admin && <Link className="outline" to={routes.adminNile + "?view=withdrawals"}>{nileText(t)("withdrawTitle")}</Link>}
+      {admin.is_admin && <Link className="outline" to={routes.adminRealFunding}>{realFundingText(t)("title")}</Link>}
       {trialAdmin && <button className="outline" aria-expanded={optionSettings}
         onClick={() => showOptionSettings(open => !open)}>{optionText(t)("settings")}</button>}
       {can("support") && <a className="outline" href="/support?staff=1">{t("客服工作台", "Support desk")}</a>}
