@@ -200,14 +200,19 @@ async def test_identity_review_permissions_resubmission_and_idempotency(customer
     assert latest["status"] == "needs_documents" and latest["reason"] == "document_missing"
     assert "reviewer" not in latest and latest["materials_available"] is False
     assert (await site.client.post(owner, **headers, json={**upload, "revision": revision})).status_code == 409
-    resubmitted = (await site.client.post(owner, **headers, json={**upload, "revision": latest["revision"]})).json()
+    revised = {"revision": latest["revision"], "front": upload["front"], "legal_name": "João Exemplo",
+               "document_type": "passport", "document_number": "EXAMPLE123", "selfie": upload["front"]}
+    assert (await site.client.post(owner, **headers, json={**revised, "document_type": "identity_card"})).status_code == 422
+    resubmitted = (await site.client.post(owner, **headers, json=revised)).json()
     assert resubmitted["status"] == "pending" and resubmitted["reason"] is None
+    assert revised["legal_name"] not in str(resubmitted)
     command = dict(decision=decision, reason=reason, revision=resubmitted["revision"],
                    request_id=str(uuid4()))
     assert (await site.client.post(target, **admin, json={**command, "revision": revision})).status_code == 409
     if decision == "approved":
         assert (await site.client.post(target, **admin, json=command)).status_code == 409
-        assert (await site.client.get(materials, **admin, params={"revision": resubmitted["revision"]})).status_code == 200
+    view = await site.client.get(materials, **admin, params={"revision": resubmitted["revision"]})
+    assert view.status_code == 200 and view.json() == {k: v for k, v in revised.items() if k != "revision"} | {"back": None}
     saved = (await site.client.post(target, **admin, json=command)).json()
     assert saved["replayed"] is False
     assert (await site.client.post(target, **admin, json=command)).json() == {**saved, "replayed": True}

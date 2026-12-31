@@ -107,7 +107,10 @@
 }
 .identity-upload fieldset { padding: 0; margin: 0; border: 0; }
 .identity-upload label { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
-.identity-upload input { width: 100%; min-width: 0; }
+.identity-upload :is(input, select) { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; font-size: 16px; }
+.identity-upload ::file-selector-button { margin-inline-end: 8px; }
+.identity-status [role="status"] > span { color: var(--sub); }
+.identity-materials { overflow-wrap: anywhere; }
 .identity-upload > button { justify-self: start; }
 .nile-deposit, .nile-addresses, .nile-history ul { display: grid; gap: 12px; min-width: 0; }
 .nile-deposit > button { justify-self: start; }
