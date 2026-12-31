@@ -20,6 +20,7 @@ import { invitationsKey, TrialInvitations } from "./TrialInvitations";
 import { useTrial } from "./TrialProvider";
 import { trialLabel } from "./locales/trial";
 import { identityText, isIdentityReason } from "./locales/identityReview";
+import { nileText } from "./locales/nile";
 import { pages as routes } from "./routes";
 
 type User = {
@@ -168,6 +169,8 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
     <div className="page-top"><h1>{t("管理后台", "Administration")}</h1>
       <span className="gov-role" title={t(...rights[portal.role])}>{t(...roleLabels[portal.role])}</span>
       {admin.is_admin && <Link className="outline" to={routes.adminIdentity}>{identityText(t)("console")}</Link>}
+      {admin.is_admin && <Link className="outline" to={routes.adminNile}>{nileText(t)("admin")}</Link>}
+      {admin.is_admin && <Link className="outline" to={routes.adminNile + "?view=withdrawals"}>{nileText(t)("withdrawTitle")}</Link>}
       {can("support") && <a className="outline" href="/support?staff=1">{t("客服工作台", "Support desk")}</a>}
       {can("moderation") && <a className="outline" href="/social?tab=reports">{t("社区举报", "Community reports")}</a>}
       <button className="outline" onClick={refresh} disabled={page.isFetching}>

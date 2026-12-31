@@ -109,6 +109,26 @@
 .identity-upload label { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
 .identity-upload input { width: 100%; min-width: 0; }
 .identity-upload > button { justify-self: start; }
+.nile-deposit, .nile-addresses, .nile-history ul { display: grid; gap: 12px; min-width: 0; }
+.nile-deposit > button { justify-self: start; }
+.nile-addresses { margin: 0; }
+.nile-addresses dt { color: var(--sub); font-size: 13px; }
+.nile-addresses dd { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 4px 0 0; }
+.nile-addresses code, .nile-break { overflow-wrap: anywhere; }
+.nile-check { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; }
+.nile-check label { display: grid; gap: 6px; flex: 1 1 180px; min-width: 0; }
+.nile-check input { min-width: 0; width: 100%; }
+.nile-history ul { list-style: none; padding: 0; margin: 8px 0 0; }
+.nile-history li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.nile-history a { color: var(--gold); }
+.nile-withdrawal-form, .nile-withdrawal-item, .nile-withdrawal-queue { display: grid; gap: 10px; min-width: 0; }
+.nile-withdrawal-form label, .nile-withdrawal-queue > label { display: grid; gap: 6px; min-width: 0; }
+.nile-withdrawal-form input { width: 100%; min-width: 0; }
+.nile-withdrawal-form button, .nile-withdrawal-queue > label { justify-self: start; }
+.nile-withdrawal-item { padding: 14px 0; border-top: 1px solid var(--line); }
+.nile-withdrawal-queue { padding: 16px; }
+.nile-admin-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.nile-admin-tabs [aria-current="page"] { border-color: var(--gold); }
 
 .funding-records, .funding-practice {
   display: flex;
