@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 import { localError, useT } from "./language";
-import { identityText, type IdentityReason, type IdentityStatus as Status } from "./locales/identityReview";
+import { documentTypes, identityText, type DocumentType, type IdentityReason, type IdentityStatus as Status } from "./locales/identityReview";
 import { Loading } from "./ui";
 
 export type IdentityReview = {
@@ -18,9 +18,11 @@ export type IdentityReview = {
 
 const originalLimit = 12 * 1024 * 1024;
 const sentLimit = 650 * 1024;
+const threePhotoLimit = 425 * 1024;
+const photoTypes = ["image/jpeg", "image/png", "image/webp"];
 
-async function preparePhoto(file: File) {
-  if (!["image/jpeg", "image/png"].includes(file.type) || file.size > originalLimit) throw new Error("photo");
+async function preparePhoto(file: File, limit: number) {
+  if (!photoTypes.includes(file.type) || file.size > originalLimit) throw new Error("photo");
   const bitmap = await createImageBitmap(file);
   const canvas = document.createElement("canvas");
   try {
@@ -34,7 +36,7 @@ async function preparePhoto(file: File) {
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     for (const quality of [0.88, 0.75, 0.60]) {
       const jpeg = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
-      if (jpeg && jpeg.size <= sentLimit) {
+      if (jpeg && jpeg.size <= limit) {
         return await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onerror = reject;
@@ -54,33 +56,43 @@ function Intake({ review, portuguese, onSave }: { review: IdentityReview; portug
   const t = useT(), w = identityText(t, portuguese);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [documentType, setDocumentType] = useState<DocumentType>("identity_card");
+  const passport = documentType === "passport";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     const token = useAuth.getState().token;
     const fields = new FormData(event.currentTarget);
-    const frontFile = fields.get("front"), backFile = fields.get("back");
+    const frontFile = fields.get("front"), backFile = fields.get("back"), selfieFile = fields.get("selfie");
     if (!(frontFile instanceof File) || !frontFile.size) return setError(w("photoError"));
+    const legalName = String(fields.get("legal_name")).trim();
+    const documentNumber = String(fields.get("document_number")).trim();
+    if (!legalName || !documentNumber) return setError(w("detailsError"));
     setBusy(true);
     setError("");
     try {
-      let front: string, back: string | null;
+      let front: string, back: string | null, selfie: string | null;
       try {
-        front = await preparePhoto(frontFile);
-        back = backFile instanceof File && backFile.size ? await preparePhoto(backFile) : null;
+        const hasBack = backFile instanceof File && backFile.size > 0;
+        const hasSelfie = selfieFile instanceof File && selfieFile.size > 0;
+        const photoLimit = hasBack && hasSelfie ? threePhotoLimit : sentLimit;
+        front = await preparePhoto(frontFile, photoLimit);
+        back = hasBack ? await preparePhoto(backFile, photoLimit) : null;
+        selfie = hasSelfie ? await preparePhoto(selfieFile, photoLimit) : null;
       } catch {
         setError(w("photoError"));
         return;
       }
       if (!token || useAuth.getState().token !== token) return;
       const { data } = await api.post<IdentityReview>("/exchange/identity-review", {
-        cpf: String(fields.get("cpf")).trim(), front, back, revision: review.revision,
+        legal_name: legalName, document_type: documentType, document_number: documentNumber,
+        front, back, selfie, revision: review.revision,
       }, { timeout: 20000 });
       onSave(data);
     } catch (err) {
       const code = (err as { response?: { data?: { error?: { code?: string } } } }).response?.data?.error?.code;
-      setError(code === "invalid_cpf" ? w("invalidCpf") :
+      setError(code === "invalid_identity_upload" ? w("detailsError") :
         code === "invalid_identity_photo" ? w("photoError") : localError(err, t));
     } finally {
       setBusy(false);
@@ -89,14 +101,20 @@ function Intake({ review, portuguese, onSave }: { review: IdentityReview; portug
 
   return <form className="identity-upload" onSubmit={submit} aria-busy={busy}>
     <fieldset disabled={busy}>
-      <label>CPF
-        <input name="cpf" inputMode="numeric" maxLength={14} autoComplete="off" spellCheck={false}
-          placeholder="000.000.000-00" required />
+      <label>{w("legalName")}<input name="legal_name" autoComplete="name" maxLength={120} required /></label>
+      <label>{w("documentType")}
+        <select value={documentType} onChange={event => setDocumentType(event.target.value as DocumentType)}>
+          {documentTypes.map(type => <option key={type} value={type}>{w(type)}</option>)}
+        </select>
       </label>
-      <label>{w("front")}<input name="front" type="file" accept="image/jpeg,image/png" required /></label>
-      <label>{w("back")}<input name="back" type="file" accept="image/jpeg,image/png" /></label>
+      <label>{w("documentNumber")}
+        <input name="document_number" autoComplete="off" spellCheck={false} maxLength={40} required />
+      </label>
+      <p>{w("photoHint")}</p>
+      <label>{w(passport ? "passportPage" : "front")}<input name="front" type="file" accept={photoTypes.join(",")} required /></label>
+      {!passport && <label>{w("back")}<input name="back" type="file" accept={photoTypes.join(",")} required /></label>}
+      <label>{w("selfieOptional")}<input name="selfie" type="file" accept={photoTypes.join(",")} /></label>
     </fieldset>
-    <p>{w("photoHint")}</p>
     <p>{w("retention")}</p>
     <button className="primary" disabled={busy}>{w(review.status === "not_requested" ? "submit" : "resubmit")}</button>
     {error && <p className="down" role="alert">{error}</p>}
@@ -118,7 +136,7 @@ export function IdentityStatus({ owner, portuguese, canSubmit }: { owner: string
   const needsSubmission = canSubmit && (status === "not_requested" || status === "needs_documents" || expired);
   return <div className="identity-status">
     <div role="status">
-      <strong>{w(status)}</strong>
+      <span>{w("reviewStatus")}</span> <strong>{w(status)}</strong>
       {reason && <p>{w(reason)}</p>}
     </div>
     <p>{w("manualOnly")}</p>

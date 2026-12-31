@@ -6,7 +6,7 @@ import { Dialog } from "./Dialog";
 import { utc } from "./format";
 import type { IdentityReview } from "./IdentityStatus";
 import { localError, useT } from "./language";
-import { decisions, identityText, type IdentityDecision, type IdentityReason } from "./locales/identityReview";
+import { decisions, identityText, type DocumentType, type IdentityDecision, type IdentityReason } from "./locales/identityReview";
 import { pages } from "./routes";
 import { Loading } from "./ui";
 import { Protected, Table } from "./Wallet";
@@ -17,7 +17,15 @@ const filters: Filter[] = ["pending", "needs_documents", "approved", "rejected",
 const actions = Object.keys(decisions) as IdentityDecision[];
 const queueKey = ["exchange", "admin", "identity-reviews"];
 
-type Materials = { cpf: string; front: string; back: string | null };
+type Materials = {
+  cpf?: string;
+  legal_name?: string;
+  document_type?: DocumentType;
+  document_number?: string;
+  front: string;
+  back: string | null;
+  selfie?: string | null;
+};
 type ReviewCommand = { decision: IdentityDecision; reason: IdentityReason; revision: number; request_id: string };
 
 function ReviewDialog({ review, close, saved }: { review: Review; close: () => void; saved: () => void }) {
@@ -74,10 +82,14 @@ function ReviewDialog({ review, close, saved }: { review: Review; close: () => v
     <form className="money-form" onSubmit={submit} aria-busy={busy}>
       <strong>{review.email}</strong>
       {loading ? <Loading /> : materials ? <section className="identity-materials">
-        <div><strong>CPF</strong> <span>{materials.cpf}</span></div>
+        {materials.cpf && <div><strong>CPF</strong> <span>{materials.cpf}</span></div>}
+        {materials.legal_name && <div><strong>{w("legalName")}</strong> <span>{materials.legal_name}</span></div>}
+        {materials.document_type && <div><strong>{w("documentType")}</strong> <span>{w(materials.document_type)}</span></div>}
+        {materials.document_number && <div><strong>{w("documentNumber")}</strong> <span>{materials.document_number}</span></div>}
         <div className="identity-photo-grid">
           <figure><figcaption>{w("front")}</figcaption><img alt={w("front")} src={"data:image/jpeg;base64," + materials.front} /></figure>
           {materials.back && <figure><figcaption>{w("back")}</figcaption><img alt={w("back")} src={"data:image/jpeg;base64," + materials.back} /></figure>}
+          {materials.selfie && <figure><figcaption>{w("selfie")}</figcaption><img alt={w("selfie")} src={"data:image/jpeg;base64," + materials.selfie} /></figure>}
         </div>
       </section> : <p role="status">{materialError || w("expired")}</p>}
       <fieldset className="money-form" disabled={busy || !!retry}>

@@ -59,9 +59,16 @@ def valid_jpeg_frame(raw: bytes) -> bool:
     return False
 
 
-def seal(key: str, user_id, cpf: str, front: str, back: str | None) -> bytes:
-    payload = {"cpf": cpf_digits(cpf), "front": photo(front), "back": photo(back) if back is not None else None}
-    return Fernet(key).encrypt(user_id.bytes + json.dumps(payload, separators=(",", ":")).encode("ascii"))
+def seal(key: str, user_id, cpf: str | None, front: str, back: str | None, *,
+         legal_name: str | None = None, document_type: str | None = None,
+         document_number: str | None = None, selfie: str | None = None) -> bytes:
+    payload = {"front": photo(front), "back": photo(back) if back is not None else None}
+    if cpf is not None:
+        payload["cpf"] = cpf_digits(cpf)
+    if legal_name is not None:
+        payload.update(legal_name=legal_name, document_type=document_type, document_number=document_number,
+                       selfie=photo(selfie) if selfie is not None else None)
+    return Fernet(key).encrypt(user_id.bytes + json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
 
 
 def unseal(key: str, user_id, sealed: bytes) -> dict:
