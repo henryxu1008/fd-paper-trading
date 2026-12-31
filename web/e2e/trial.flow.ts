@@ -124,11 +124,16 @@ test("public trial quotes keep provider times, contract prices and paper executi
   await expect(page.locator(".trending")).toContainText("可排名 2/5");
   await expect(page.locator("#faq")).toContainText("96 根已收盘");
   await expect(page.locator("#faq")).not.toContainText("本机");
-  await expect(page.locator(".home-markets .quote-feed")).toContainText("永续参考");
+  const homeGold = page.locator('.home-markets .market-row a[href="/futures/XAUUSD"] .quote-feed');
+  await expect(homeGold).toContainText(/\b\d+s$/);
+  await expect(homeGold).not.toContainText("xyz 永续参考");
+  await expect(homeGold).toHaveAttribute("title", /xyz:GOLD.*UTC/);
+  await expect(page.locator(".trend-cards")).not.toContainText("xyz 永续参考");
   await fits(page);
   await page.goto("/markets");
   const row = (symbol: string) => page.locator('.market-row a[href="/futures/' + symbol + '"]');
   await expect(row(coin.symbol)).toContainText("Binance Spot");
+  await expect(row(gold.symbol)).toContainText("xyz 永续参考");
   await expect(row(fx.symbol)).toContainText("gTrade 合约标记价");
   await expect(row(fx.symbol).locator(".change")).toHaveText("—");
   await expect(row(fx.symbol)).toContainText("95/96");

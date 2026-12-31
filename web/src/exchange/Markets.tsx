@@ -40,7 +40,7 @@ function MarketRow({ market: m, home, sources, stale, product }: { market: Marke
       <div className="symbol-copy">
         <strong>{m.symbol === "USDJPY" ? "USDJPY" : m.base} <Closed market={m} /></strong>
         <small>{t(...categoryLabel[m.category])}{m.unit && " · " + (units[m.unit] ?? m.unit)}</small>
-        {sources && <QuoteFeed market={m} stale={stale} />}
+        {sources && <QuoteFeed market={m} stale={stale} hidePerpLabel={home} />}
         {sources && <WindowNote market={m} compact />}
       </div>
       {!home && <div className="asset-name">{t(m.name_zh, m.name)}</div>}
@@ -132,7 +132,7 @@ export function Trending() {
       {sorted.map(m => <Link className="panel trend-card" to={"/futures/" + m.symbol} key={m.symbol}>
         <AssetIcon market={m} size={30} />
         <div className="symbol-copy"><b>{pairName(m)}</b><small>{m.category === "crypto" ? m.name : t(m.name_zh, m.name)}</small>
-          {snapshot?.source === "trial_quotes" && <QuoteFeed market={m} stale={stale} compact />}</div>
+          {snapshot?.source === "trial_quotes" && <QuoteFeed market={m} stale={stale} compact hidePerpLabel />}</div>
         <div className="market-price"><b><Quote market={m} currency /></b>
           {m.change != null && <span className={"price-diff " + tone(m.change_pct)}>{signed(m.change, m.precision)}</span>}
           <Change market={m} />

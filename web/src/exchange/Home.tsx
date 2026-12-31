@@ -79,7 +79,7 @@ export default function Home() {
   const t = useT();
   const trial = useTrial();
   return <div className="homepage">
-    <Ticker />
+    <Ticker hidePerpLabel />
     <ModeRoute>{trial ? <TrialHome /> : <PracticeHero />}</ModeRoute>
     <Trending />
     <Markets home />

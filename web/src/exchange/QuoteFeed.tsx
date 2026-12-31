@@ -16,7 +16,9 @@ export function PublicFeedInfo() {
 }
 
 // Read age from the sampled feed. A fresh HTTP/WS frame can carry an old quote.
-export function QuoteFeed({ market: m, stale, compact }: { market: Market; stale: boolean; compact?: boolean }) {
+export function QuoteFeed({ market: m, stale, compact, hidePerpLabel }: {
+  market: Market; stale: boolean; compact?: boolean; hidePerpLabel?: boolean;
+}) {
   const t = useT();
   const name = provider(m.source, t);
   const perp = m.source === "hyperliquid_xyz";
@@ -24,7 +26,7 @@ export function QuoteFeed({ market: m, stale, compact }: { market: Market; stale
   const paused = stale || !currentQuote(m);
   const status = paused ? health(m, stale, t) : "";
   const age = m.age_seconds == null ? "" : m.age_seconds + "s";
-  const source = perp ? "xyz " + trialHomeText(t)("perp") : compact ? name.split(" ")[0] :
+  const source = perp ? (hidePerpLabel ? "" : "xyz " + trialHomeText(t)("perp")) : compact ? name.split(" ")[0] :
     m.source === "gtrade_fx" ? "gTrade " + trialHomeText(t)("fx") : name;
   return <span className={"quote-feed" + (paused ? " down" : "")}
     title={[name, m.reference, status, m.observed_at ? utc(m.observed_at, true) + " UTC" : ""].filter(Boolean).join(" · ")}>
