@@ -118,8 +118,7 @@ test("public trial quotes keep provider times, contract prices and paper executi
   } }));
   await page.goto("/");
   const banner = page.locator(".source-banner");
-  await expect(banner).toContainText("仅模拟交易");
-  await expect(banner).toContainText("CC BY-NC-SA 4.0");
+  await expect(banner).toHaveCount(0);
   await expect(page.locator(".trial-home")).toContainText("公开市场行情");
   await expect(page.locator(".trend-card")).toHaveCount(2);
   await expect(page.locator(".trending")).toContainText("可排名 2/5");
