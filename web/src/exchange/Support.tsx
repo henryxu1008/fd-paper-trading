@@ -55,8 +55,8 @@ function append(current: Thread | undefined, page: Thread): Thread {
     messages: incoming.length ? [...current.messages, ...incoming] : current.messages };
 }
 
-function Desk({ uid, staff, admin, allowed, floating = false, paused = false }: {
-  uid: string; staff: boolean; admin: boolean; allowed: boolean; floating?: boolean; paused?: boolean;
+function Desk({ uid, staff, admin, allowed, floating = false, paused = false, conversationId }: {
+  uid: string; staff: boolean; admin: boolean; allowed: boolean; floating?: boolean; paused?: boolean; conversationId?: string;
 }) {
   const t = useT(), w = feedbackText(t), trial = useTrial();
   const [batch, setBatch] = useState("");
@@ -75,9 +75,8 @@ function Desk({ uid, staff, admin, allowed, floating = false, paused = false }: 
   const depositChat = floating || (!staff && params.get("chat") === "deposit");
   const funding = fundingText(t, false);
   const [selected, setSelected] = useState<number | "new" | undefined>(() => {
-    if (floating) return undefined;
     if (!depositChat && trial && !staff && params.get("feedback") === "1") return "new";
-    const id = params.get("ticket") ?? "";
+    const id = (floating ? conversationId : params.get("ticket")) ?? "";
     return !staff && /^[1-9]\d{0,9}$/.test(id) && Number(id) <= 2147483647 ? Number(id) : undefined;
   });
   const [draft, setDraft] = useState("");
@@ -376,7 +375,7 @@ export default function Support() {
   return <ModeRoute><Protected>{({ user }) => <SupportDesk uid={user.id} admin={!!user.is_admin} />}</Protected></ModeRoute>;
 }
 
-export function FloatingDepositConversation({ paused }: { paused: boolean }) {
+export function FloatingDepositConversation({ paused, conversationId }: { paused: boolean; conversationId?: string }) {
   return <Protected>{({ user }) => <Desk key={user.id} uid={user.id} admin={!!user.is_admin}
-    floating paused={paused} staff={false} allowed={false} />}</Protected>;
+    floating paused={paused} staff={false} allowed={false} conversationId={conversationId} />}</Protected>;
 }

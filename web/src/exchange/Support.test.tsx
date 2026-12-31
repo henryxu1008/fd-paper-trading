@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { wallet } from "./fixtures.testdata";
 import { FloatingSupport } from "./FloatingSupport";
 import FundingCenter from "./FundingCenter";
@@ -60,7 +60,10 @@ it("opens deposit chat over the funding page and retains the conversation when c
   api.post.mockResolvedValue({ data: { ...ticket, title, more: false, messages: [own] } });
   render(<QueryClientProvider client={cache}>
     <MemoryRouter initialEntries={["/funding?service=deposit"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <FloatingSupport><Routes><Route path="/funding" element={<FundingCenter />} /></Routes></FloatingSupport>
+      <FloatingSupport>
+        <Link to="/markets">测试行情页</Link>
+        <Routes><Route path="/funding" element={<FundingCenter />} /><Route path="/markets" element={<h1>市场行情</h1>} /></Routes>
+      </FloatingSupport>
     </MemoryRouter>
   </QueryClientProvider>);
   expect(await screen.findByText(/充值尚未开通/)).toBeVisible();
@@ -79,6 +82,9 @@ it("opens deposit chat over the funding page and retains the conversation when c
   replied = true;
   await poll();
   expect(await screen.findByText(reply.text)).toBeVisible();
+  fireEvent.click(screen.getByRole("link", { name: "测试行情页" }));
+  expect(screen.getByRole("heading", { name: "市场行情" })).toBeVisible();
+  expect(within(screen.getByRole("dialog", { name: "在线客服" })).getByText(reply.text)).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "关闭客服" }));
   expect(screen.queryByRole("dialog", { name: "在线客服" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "在线客服" }));
