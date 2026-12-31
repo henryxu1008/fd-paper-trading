@@ -18,7 +18,7 @@ test("backtest an edit, shadow and replay a closed bar, then promote and roll ba
   await expect(page.locator("#order")).toBeVisible();
   await page.goto("/strategies");
   const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
-  const start = page.getByRole("button", { name: "启动模拟交易" });
+  const start = page.getByRole("button", { name: "启动交易练习" });
   await expect(start).toBeEnabled({ timeout: 12000 });
   await page.getByLabel("策略模板").selectOption("dca");
   await page.getByLabel(/买入间隔/).fill("1");
@@ -28,7 +28,7 @@ test("backtest an edit, shadow and replay a closed bar, then promote and roll ba
   await start.click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel(/同步已有持仓/).check();
-  await dialog.getByRole("button", { name: "启用并模拟买入" }).click();
+  await dialog.getByRole("button", { name: "启用并练习买入" }).click();
   await page.locator(".copy-row").getByRole("link", { name: /策略版本/ }).click();
   await click("新建版本");
   await expect(page.getByLabel(/策略预算/)).toBeDisabled();
@@ -42,29 +42,29 @@ test("backtest an edit, shadow and replay a closed bar, then promote and roll ba
   await click("确认 · 开始影子运行");
   const shadow = page.locator(".signal-observation").filter({ hasText: "影子运行 · v2" });
   await expect(shadow).toContainText("收盘至首次决策");
-  await expect(shadow).toContainText("影子相对模拟滑点");
-  await expect(shadow).toContainText("影子量 − 模拟量");
+  await expect(shadow).toContainText("影子相对练习滑点");
+  await expect(shadow).toContainText("影子量 − 练习量");
   await shadow.getByRole("button", { name: "复算信号" }).click();
   await expect(shadow).toContainText("复算一致");
   await page.getByText("执行诊断").click();
   const evidence = page.locator(".execution-evidence");
   await expect(evidence).toContainText("影子运行 v2");
-  await expect(evidence.getByRole("link", { name: /查看模拟单/ }).first()).toHaveAttribute("href", /environment=paper&q=copy-\d+$/);
+  await expect(evidence.getByRole("link", { name: /查看练习订单/ }).first()).toHaveAttribute("href", /environment=paper&q=copy-\d+$/);
   const width = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(info.project.use.viewport!.width);
   await width();
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("versions.png"), fullPage: true });
-  for (const [operation, version] of [["升级模拟策略", "v2"], ["回退模拟策略", "v1"]]) {
+  for (const [operation, version] of [["升级练习策略", "v2"], ["回退练习策略", "v1"]]) {
     await click(operation);
     await expect(dialog).toContainText("关联的外部自动计划");
     await dialog.getByLabel("当前密码").fill(password);
     await click("确认 · " + operation);
-    await expect(page.locator(".strategy-release").filter({ hasText: "当前模拟版本" })).toContainText(version);
+    await expect(page.locator(".strategy-release").filter({ hasText: "当前练习版本" })).toContainText(version);
     await expect(page.getByRole("button", { name: "结束影子运行" })).toHaveCount(0);
     await width();
   }
   await page.reload();
-  await expect(page.locator(".strategy-release").filter({ hasText: "当前模拟版本" })).toContainText("v1");
+  await expect(page.locator(".strategy-release").filter({ hasText: "当前练习版本" })).toContainText("v1");
   await expect(shadow).toHaveCount(1);
   await click("我的策略 (1)");
   await click("结束策略");
@@ -75,7 +75,7 @@ test("backtest an edit, shadow and replay a closed bar, then promote and roll ba
   await expect(page.locator(".strategy-release").filter({ hasText: "结束时版本" })).toContainText("v1");
   await page.reload();
   await expect(page.locator(".strategy-versions")).toContainText("策略已结束");
-  await expect(page.getByRole("button", { name: /新建版本|影子运行|升级模拟策略|回退模拟策略/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /新建版本|影子运行|升级练习策略|回退练习策略/ })).toHaveCount(0);
   await shadow.getByRole("button", { name: "复算信号" }).click();
   await expect(shadow).toContainText("复算一致");
   // Analysis must explain the archived funded version, not its former shadow.
@@ -97,7 +97,7 @@ test("backtest an edit, shadow and replay a closed bar, then promote and roll ba
   await expect(page.getByLabel("选择个人策略")).toHaveValue(strategy);
   // The original purchase remains independently reviewable after archival.
   await page.getByText("执行诊断").click();
-  const paper = evidence.getByRole("link", { name: /查看模拟单/ }).last();
+  const paper = evidence.getByRole("link", { name: /查看练习订单/ }).last();
   const reference = (await paper.getAttribute("href"))!.split("q=")[1];
   await paper.click();
   await expect(page.locator(".oc-row")).toHaveCount(1);

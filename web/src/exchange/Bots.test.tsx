@@ -101,7 +101,7 @@ it("shows the missing depth timestamp for a waiting DCA period and links only fi
   expect(screen.getByText("未核实")).toBeVisible();
   expect(screen.getByText("Binance 现货")).toBeVisible();
   expect(screen.getByText("-10 USDT")).toBeVisible();
-  expect(screen.getByRole("link", { name: /查看模拟单/ })).toHaveAttribute("href", "/order-center?environment=paper&q=copy-109");
+  expect(screen.getByRole("link", { name: /查看练习订单/ })).toHaveAttribute("href", "/order-center?environment=paper&q=copy-109");
   expect(screen.queryByText(/copy-110/)).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });

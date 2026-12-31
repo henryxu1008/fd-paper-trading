@@ -65,7 +65,7 @@ it("keeps high-frequency routes on top and groups the remaining tools, including
   expect(more).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
   expect(screen.queryByRole("link", { name: "管理后台" })).toBeNull();
-  expect(screen.getByRole("link", { name: "交易所模拟盘" })).toHaveAttribute("href", pages.connections);
+  expect(screen.getByRole("link", { name: "交易所测试账户" })).toHaveAttribute("href", pages.connections);
 });
 
 it("never treats IME acceptance as navigation and handles keyboard activation across groups", () => {

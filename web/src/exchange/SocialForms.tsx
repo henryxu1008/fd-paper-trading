@@ -69,7 +69,7 @@ export function Composer({ owner, me, close, submitted, draft }: Props & {
           "If reported, the original text remains available to moderators after withdrawal.")}</p>
         <label className="mirror">
           <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />
-          {site?.("consent") ?? t("确认向本机模拟盘的所有登录用户公开以上内容和社区身份。",
+          {site?.("consent") ?? t("确认向本机测试账户的所有登录用户公开以上内容和社区身份。",
             "Share this content and my community name with all signed-in users of this practice venue.")}
         </label>
       </fieldset>

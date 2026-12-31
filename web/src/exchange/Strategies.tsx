@@ -66,14 +66,14 @@ function Preview({ result, spec, start, disabled, candidate }: {
       <div><dt>{t("期末持仓", "Ending position")}</dt><dd>{amount(result.position)} {market?.base}</dd></div>
     </dl>
     <div className="strategy-equity">
-      <div className="form-row"><span>{t("模拟权益曲线", "Practice equity")} · USDT</span>
+      <div className="form-row"><span>{t("练习权益曲线", "Practice equity")} · USDT</span>
         <b>{amount(result.initial)} → {fmt(result.equity[result.equity.length - 1], 4)}</b></div>
       <EquityCurve values={result.equity} start={result.start} interval={result.interval} />
       <div className="form-row"><time>{utc(result.start, true).slice(0, 16)}</time>
         <time>{utc(result.end, true).slice(0, 16)} UTC</time></div>
     </div>
     <p>{strategyFeed(result.source, t)} · {t(
-      "回测按收盘价撮合，不计滑点。自动交易使用实时模拟盘口，成交价与回测可能不同。",
+      "回测按收盘价撮合，不计滑点。自动交易使用实时估算盘口，成交价与回测可能不同。",
       "The backtest fills at closing prices without slippage. Automatic orders use the current practice book and may fill at different prices.")}</p>
     {disabled ? <p role="status">{t("参数已更改，请重新回测后启动。", "Settings changed. Backtest again before starting.")}</p>
       : expired ? <p role="status">{t("已有新收盘价，请重新回测。", "A new bar has closed. Run the backtest again.")}</p>
@@ -84,7 +84,7 @@ function Preview({ result, spec, start, disabled, candidate }: {
         (spec.template === candidate.base.template && hashKey([spec.params]) === hashKey([candidate.base.params]))}>
       {automationText(t)("save")}</button> :
       <button className="primary" onClick={start} disabled={disabled || insufficient || expired || !market?.open || stale || busy || unavailable}>
-        <IconPlayerPlay size={17} />{t("启动模拟交易", "Start paper trading")}
+        <IconPlayerPlay size={17} />{t("启动交易练习", "Start paper trading")}
       </button>}
   </>;
 }

@@ -405,7 +405,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
           busy ? t("正在提交…", "Submitting…") :
           restricted && verifying ? t("正在核对交易纪律…", "Checking trading limits…") :
           needsPreview ? mobileText(t)("preview") :
-          spotExit ? t("提交保护卖单", "Place protective sell") : t("模拟", "Practice ") + (oco ? "OCO " : "") + (positive ? labelUp : labelDown) + " " + m.base}
+          spotExit ? t("提交保护卖单", "Place protective sell") : t("练习", "Practice ") + (oco ? "OCO " : "") + (positive ? labelUp : labelDown) + " " + m.base}
       </button>
       {syncingOrder && <p className="ticket-hint" role="status">
         {syncingOrder.event === "HOLD" ? t("已挂单", "Order placed") :
@@ -422,10 +422,10 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
       <p className="ticket-hint"><IconInfoCircle size={15} />
         {compact ? t("按预览数量提交市价单，实际金额随成交价变化。", "Market orders use the reviewed quantity. The actual amount depends on fills.") :
           spotExit ? mobileText(t)("protective") : policy ? <SpotHint draft={draft} limit={limit !== undefined} /> : spot ? t("逐档撮合。市价余量取消，挂单冻结资金或持仓。", "Depth fills. Market remainders cancel. Resting orders reserve funds or holdings.")
-          : options ? t("模拟欧式期权，到期自动结算，最多损失权利金。练习费率不代表市场定价。",
+          : options ? t("欧式期权到期自动结算，最多损失权利金。练习费率不代表市场定价。",
             "European practice options settle at expiry. The preset premium is the maximum loss.")
-          : t("模拟资金费率动态变化，正值多付空收，负值空付多收。限价单预留保证金和手续费。",
-            "Simulated funding varies. Longs pay when positive and shorts pay when negative. Limits reserve margin and fees.")}
+          : t("练习资金费率动态变化，正值多付空收，负值空付多收。限价单预留保证金和手续费。",
+            "Practice funding rates vary. Longs pay when positive and shorts pay when negative. Limits reserve margin and fees.")}
       </p>
     </fieldset>
   </form>;
@@ -453,7 +453,8 @@ export default function OrderTicket(props: TicketProps) {
     {options ? <div className="category-tabs option-tabs">
       <button aria-pressed={!points} onClick={() => setPoints(false)}>{t("平值", "At the money")}</button>
       <button aria-pressed={points} onClick={() => setPoints(true)}>{t("行权价偏移", "Strike offset")}</button>
-    </div> : signedIn && !props.accountSwitch && !props.quickAmounts && <h3>{t(...productLabel[product])}<span>{t("模拟交易", "Paper trading")}</span></h3>}
+    </div> : signedIn && !props.accountSwitch && !props.quickAmounts && <h3>{t(...productLabel[product])}</h3>}
+    {signedIn && <p className="ticket-hint">{t("练习账户 · 委托仅在站内撮合", "Practice account · Orders fill only within this site")}</p>}
     {options && points && <p className="points-help">{t("向看涨或看跌方向偏移行权价，每点为一个最小价格单位。",
       "Move the strike up for calls or down for puts. One point equals one tick.")}</p>}
     {signedIn && product === "spot" && !props.quickAmounts && <FirstTrade market={market} />}

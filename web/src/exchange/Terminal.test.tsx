@@ -95,22 +95,22 @@ describe("local trading experience", () => {
     HTMLDialogElement.prototype.showModal = function () { this.open = true; };
     try {
       app();
-      await screen.findByRole("button", { name: "模拟买入 BTC" });
+      await screen.findByRole("button", { name: "练习买入 BTC" });
       mock.post.mockRejectedValueOnce({ isAxiosError: true, response: { status } });
       click("限价单");
       enter("委托价格 USDT", "45000");
       enter("数量 BTC", "0.001");
-      click("模拟买入 BTC");
-      const preview = await screen.findByRole("button", { name: "预览模拟订单" });
+      click("练习买入 BTC");
+      const preview = await screen.findByRole("button", { name: "预览练习订单" });
       expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("0.001");
       expect(screen.getByRole("textbox", { name: "委托价格 USDT" })).toHaveValue("45000");
       enter("数量 BTC", "0.002");
       fireEvent.click(preview);
       expect(screen.getByRole("dialog")).toHaveTextContent("0.002");
       expect(mock.post).toHaveBeenCalledTimes(1);
-      click("确认模拟下单");
+      click("确认练习下单");
       await waitFor(() => expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue(""));
-      expect(button("模拟买入 BTC")).toBeEnabled();
+      expect(button("练习买入 BTC")).toBeEnabled();
       expect(mock.post).toHaveBeenCalledTimes(2);
       expect(mock.post.mock.calls[1][1].request_id).not.toBe(mock.post.mock.calls[0][1].request_id);
     } finally { HTMLDialogElement.prototype.showModal = original; }
@@ -118,11 +118,11 @@ describe("local trading experience", () => {
 
   it.each(["BUY", "HOLD"])("distinguishes a %s receipt from a delayed wallet and never resends", async event => {
     app();
-    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    await screen.findByRole("button", { name: "练习买入 BTC" });
     mock.post.mockResolvedValueOnce({ data: { event, id: "original", replayed: false, sequence: 33,
       execution: { product: "spot", symbol: "BTCUSDT" } } });
     enter("数量 BTC", "0.001");
-    click("模拟买入 BTC");
+    click("练习买入 BTC");
     const sync = await screen.findByRole("button", { name: "正在同步账户…" });
     expect(sync).toBeDisabled();
     expect(screen.queryByRole("button", { name: "正在提交…" })).toBeNull();
@@ -131,7 +131,7 @@ describe("local trading experience", () => {
     fireEvent.click(sync);
     expect(mock.post).toHaveBeenCalledTimes(1);
     act(() => { cache.setQueryData(["exchange", "portfolio"], { ...wallet, sequence: 33 }); });
-    expect(await screen.findByRole("button", { name: "模拟买入 BTC" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "练习买入 BTC" })).toBeEnabled();
     expect(screen.queryByRole("link", { name: "订单详情" })).toBeNull();
   });
 
@@ -145,16 +145,16 @@ describe("local trading experience", () => {
     });
     account = { ...wallet, sequence: 33 };
     app();
-    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    await screen.findByRole("button", { name: "练习买入 BTC" });
     mock.post.mockResolvedValueOnce({ data: { event: "BUY", id: "original", replayed: true, sequence: 33,
       execution: { product: "spot", symbol: "BTCUSDT", remaining: "0.001" } } });
     enter("数量 BTC", "0.002");
-    click("模拟买入 BTC");
+    click("练习买入 BTC");
     expect(await screen.findByRole("button", { name: "正在同步账户…" })).toBeDisabled();
     expect(screen.getByText("部分成交")).toBeVisible();
     expect(screen.queryByRole("button", { name: "正在提交…" })).toBeNull();
     await act(async () => release());
-    expect(await screen.findByRole("button", { name: "模拟买入 BTC" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "练习买入 BTC" })).toBeEnabled();
     expect(mock.post).toHaveBeenCalledTimes(1);
   });
 
@@ -164,14 +164,14 @@ describe("local trading experience", () => {
     localStorage.setItem("fd-practice:" + wallet.user.id + ":swipe", "1");
     try {
       app("spot", "/trade/BTCUSDT?side=sell");
-      await screen.findByRole("button", { name: "预览模拟订单" });
+      await screen.findByRole("button", { name: "预览练习订单" });
       expect(screen.getByText("预计到账")).toBeVisible();
       click("止盈止损");
       enter(field, value);
       enter("数量 BTC", "0.01");
       expect(screen.getByText("冻结数量").parentElement).toHaveTextContent("0.01 BTC");
       expect(screen.getByText("提交时到账").parentElement).toHaveTextContent("0 USDT");
-      click("预览模拟订单");
+      click("预览练习订单");
       const dialog = screen.getByRole("dialog");
       expect(dialog).toHaveTextContent("等待触发");
       expect(dialog).toHaveTextContent("触发后按当时盘口撮合");
@@ -188,14 +188,14 @@ describe("local trading experience", () => {
       ? Promise.reject(new Error("offline")) : healthy(url));
     app();
     await screen.findByRole("button", { name: "重新检查" });
-    expect(button("模拟买入 BTC")).toBeDisabled();
+    expect(button("练习买入 BTC")).toBeDisabled();
     expect(screen.getByRole("button", { name: /^买一/ })).toBeDisabled();
     click("卖出");
-    expect(await screen.findByRole("button", { name: "模拟卖出 BTC" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "练习卖出 BTC" })).toBeEnabled();
     click("买入");
     mock.get.mockImplementation(healthy);
     fireEvent.click(await screen.findByRole("button", { name: "重新检查" }));
-    await waitFor(() => expect(button("模拟买入 BTC")).toBeEnabled());
+    await waitFor(() => expect(button("练习买入 BTC")).toBeEnabled());
     expect(mock.post).not.toHaveBeenCalled();
   });
 
@@ -204,11 +204,11 @@ describe("local trading experience", () => {
     proto.showModal = function () { this.open = true; };
     try {
       app();
-      await screen.findByRole("button", { name: "模拟买入 BTC" });
+      await screen.findByRole("button", { name: "练习买入 BTC" });
       enter("数量 BTC", "0.002");
       fireEvent.click(screen.getByRole("button", { name: /^卖一/ }));
       expect(screen.getByRole("textbox", { name: "委托价格 USDT" })).toHaveValue("50001.25");
-      click("预览模拟订单");
+      click("预览练习订单");
       expect(await screen.findByRole("dialog")).toBeVisible();
       act(() => { cache.setQueryData(["exchange", "portfolio"], { ...account, reset_at: quotes.time }); });
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -226,14 +226,14 @@ describe("local trading experience", () => {
       return grant!({ name, mode: "exclusive" });
     });
     app("spot", "/trade/BTCUSDT", "/trade/BTCUSDT?side=sell");
-    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    await screen.findByRole("button", { name: "练习买入 BTC" });
     enter("数量 BTC", "0.001");
-    click("模拟买入 BTC");
+    click("练习买入 BTC");
     expect(lock).toHaveBeenCalledTimes(1);
     click("Back");
     await waitFor(() => expect(button("卖出")).toHaveAttribute("aria-pressed", "true"));
     await act(async () => release());
-    expect(await screen.findByRole("button", { name: "模拟卖出 BTC" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "练习卖出 BTC" })).toBeEnabled();
     expect(mock.post).not.toHaveBeenCalled();
     expect(localStorage.getItem("fd-exchange-pending-v2:" + wallet.user.id)).toBeNull();
   });
@@ -257,7 +257,7 @@ describe("local trading experience", () => {
 
   it("does not erase an unsent ticket when a different tab checks a cancellation", async () => {
     app();
-    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    await screen.findByRole("button", { name: "练习买入 BTC" });
     enter("数量 BTC", "0.002");
     const key = "fd-exchange-pending-v2:" + wallet.user.id;
     localStorage.setItem(key, JSON.stringify({ owner: wallet.user.id, request_id: crypto.randomUUID(), kind: "cancel" }));
@@ -266,7 +266,7 @@ describe("local trading experience", () => {
     expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("0.002");
     localStorage.removeItem(key);
     fireEvent(window, new Event("storage"));
-    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    await screen.findByRole("button", { name: "练习买入 BTC" });
     expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("0.002");
     expect(mock.post).not.toHaveBeenCalled();
   });
@@ -286,7 +286,7 @@ describe("local trading experience", () => {
       : path === "/exchange/connections" ? { data: demo } : previous(path));
     try {
       app();
-      await screen.findByRole("button", { name: "模拟买入 BTC" });
+      await screen.findByRole("button", { name: "练习买入 BTC" });
       expect(mock.get.mock.calls.some(([path]) => path === "/exchange/venues")).toBe(false);
       enter("数量 BTC", "0.001");
       click("切换交易账户");
@@ -307,9 +307,9 @@ describe("local trading experience", () => {
       await cache.invalidateQueries({ queryKey: ["exchange", "portfolio", "venues"] });
       await waitFor(() => expect(screen.queryByRole("link", { name: /打开账户委托页/ })).toBeNull());
       expect(screen.queryByText("0.002 BTC")).toBeNull();
-      expect(screen.queryByRole("button", { name: "模拟买入 BTC" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "练习买入 BTC" })).toBeNull();
       click("切换交易账户");
-      fireEvent.click(await screen.findByRole("button", { name: /本机模拟账户/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /本机练习账户/ }));
       expect(screen.queryByRole("textbox", { name: "数量 BTC" })).toBeNull();
       expect(await screen.findByRole("textbox", { name: "数量 BTC" })).toHaveValue("");
       expect(mock.post).not.toHaveBeenCalled();
@@ -362,7 +362,7 @@ describe("local trading experience", () => {
     expect(quantity()).toHaveValue("0.001");
     expect(mock.post).not.toHaveBeenCalled();
     if (product !== "spot") {
-      click("模拟" + down + " BTC");
+      click("练习" + down + " BTC");
       await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
       expect(mock.post.mock.calls[0][1]).toMatchObject({ product, side: side.toUpperCase(), quantity: "0.001" });
     }
@@ -376,9 +376,9 @@ describe("local trading experience", () => {
     localStorage.setItem(key, "1");
     try {
       app("futures", "/futures/BTCUSDT?side=short", "/futures/BTCUSDT?side=long");
-      await screen.findByRole("button", { name: "预览模拟订单" });
+      await screen.findByRole("button", { name: "预览练习订单" });
       enter("数量 BTC", "0.001");
-      click("预览模拟订单");
+      click("预览练习订单");
       expect(await screen.findByRole("dialog")).toBeVisible();
       click("Back");
       await waitFor(() => expect(button("开多")).toHaveAttribute("aria-pressed", "true"));
@@ -396,7 +396,7 @@ describe("local trading experience", () => {
       source: "binance_spot", depth_event_at: null }] };
     app();
     expect(await screen.findByText(/盘口时间未核实/)).toBeVisible();
-    await waitFor(() => expect(button("模拟买入 BTC")).toBeEnabled());
+    await waitFor(() => expect(button("练习买入 BTC")).toBeEnabled());
   });
 
   it("disables both directions of a futures opening during a break", async () => {
@@ -404,16 +404,16 @@ describe("local trading experience", () => {
     app("futures");
     const link = await screen.findByRole("link", { name: /交易纪律/ });
     expect(link).toHaveAttribute("href", "/discipline");
-    expect(button("模拟开多 BTC")).toBeDisabled();
+    expect(button("练习开多 BTC")).toBeDisabled();
     click("开空");
-    expect(button("模拟开空 BTC")).toBeDisabled();
+    expect(button("练习开空 BTC")).toBeDisabled();
     expect(mock.post).not.toHaveBeenCalled();
   });
 
   it.each(["spot", "futures", "options"] as const)("keeps a %s guest example read-only and account-free", async product => {
     useAuth.getState().logout();
     app(product);
-    const example = within(await screen.findByRole("region", { name: "模拟订单示例" }));
+    const example = within(await screen.findByRole("region", { name: "练习订单示例" }));
     expect(example.getByRole("textbox", { name: /示例数量/ })).toHaveAttribute("readonly");
     expect(example.queryByRole("button")).toBeNull();
     expect(example.getByRole("link", { name: "登录" })).toHaveAttribute("href", "/login");
@@ -503,20 +503,20 @@ describe("local trading experience", () => {
   });
   it("prevents invalid orders and removes stale buy details when selling a holding", async () => {
     app();
-    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    await screen.findByRole("button", { name: "练习买入 BTC" });
     enter("数量 BTC", "0.0000001");
-    click("模拟买入 BTC");
+    click("练习买入 BTC");
     expect(screen.getByRole("alert")).toHaveTextContent("位小数");
     expect(mock.post).not.toHaveBeenCalled();
     click("限价单");
     enter("委托价格 USDT", "20000");
     enter("数量 BTC", "0.1");
     fireEvent.click(screen.getByRole("link", { name: "卖出" }));
-    await screen.findByRole("button", { name: "模拟卖出 BTC" });
+    await screen.findByRole("button", { name: "练习卖出 BTC" });
     expect(button("市价单")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("textbox", { name: "数量 BTC" })).toHaveValue("");
     click("100%");
-    click("模拟卖出 BTC");
+    click("练习卖出 BTC");
     await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
     expect(mock.post.mock.calls[0][1]).toEqual({
       request_id: expect.any(String), product: "spot", side: "SELL", symbol: "BTCUSDT",
@@ -525,7 +525,7 @@ describe("local trading experience", () => {
   });
   it("retains the newest price, estimate and quoted time through a late refresh", async () => {
     app();
-    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    await screen.findByRole("button", { name: "练习买入 BTC" });
     enter("数量 BTC", "0.01");
     const key = cache.getQueryCache().find({ exact: false, queryKey: ["exchange", "markets", "BTCUSDT", "1m"] })!.queryKey;
     const newest = { ...quotes, time: quotes.time + 8, revision: 12,
@@ -539,32 +539,32 @@ describe("local trading experience", () => {
     expect(cache.getQueryData(key)).toEqual(newest);
     expect(screen.getByText("51,001.25 USDT")).toBeVisible();
     expect(screen.getByText("510.5225125 USDT")).toBeVisible();
-    click("模拟买入 BTC");
+    click("练习买入 BTC");
     await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
     expect(mock.post.mock.calls[0][1]).toMatchObject({ quantity: "0.01", quoted_at: newest.time });
   });
   it("shows price improvement without replacing the submitted limit or bypassing the minimum", async () => {
     app();
-    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    await screen.findByRole("button", { name: "练习买入 BTC" });
     click("限价单");
     enter("委托价格 USDT", "2000000");
     enter("数量 BTC", "0.000001");
-    click("模拟买入 BTC");
+    click("练习买入 BTC");
     expect(screen.getByRole("alert")).toHaveTextContent("至少为 1 USDT");
     expect(mock.post).not.toHaveBeenCalled();
     enter("数量 BTC", "0.01");
     expect(screen.getByText("50,001.25 USDT")).toBeVisible();
     expect(screen.getByText("500.5125125 USDT")).toBeVisible();
-    click("模拟买入 BTC");
+    click("练习买入 BTC");
     await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
     expect(mock.post.mock.calls[0][1]).toMatchObject({ quantity: "0.01", limit_price: "2000000", time_in_force: "GTC" });
   });
   it("rejects crossing Post Only, tracks queue opt-in and resets policy on switching kinds", async () => {
     app();
-    const buy = await screen.findByRole("button", { name: "模拟买入 BTC" });
+    const buy = await screen.findByRole("button", { name: "练习买入 BTC" });
     click("限价单");
     fireEvent.change(screen.getByRole("combobox", { name: "执行方式" }), { target: { value: "post_only" } });
-    fireEvent.click(screen.getByRole("checkbox", { name: "模拟盘口排队" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "估算盘口排队" }));
     enter("数量 BTC", "0.01");
     enter("委托价格 USDT", "50001.25");
     fireEvent.click(buy);
@@ -581,11 +581,11 @@ describe("local trading experience", () => {
     expect(screen.queryByRole("combobox", { name: "执行方式" })).toBeNull();
     click("市价单");
     expect(screen.getByRole("combobox", { name: "执行方式" })).toHaveValue("IOC");
-    expect(screen.queryByRole("checkbox", { name: "模拟盘口排队" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "估算盘口排队" })).toBeNull();
   });
   it("requires valid suborders and sends only the selected execution policy", async () => {
     app();
-    const buy = await screen.findByRole("button", { name: "模拟买入 BTC" });
+    const buy = await screen.findByRole("button", { name: "练习买入 BTC" });
     click("限价单");
     const mode = screen.getByRole("combobox", { name: "执行方式" });
     enter("数量 BTC", "0.01");
@@ -624,11 +624,11 @@ describe("local trading experience", () => {
       queue: [{ id: "first", side: "BUY", price: "49000", visible: "0.02", ahead: "0", external: "0.07" }],
     } } };
     app();
-    const buy = await screen.findByRole("button", { name: "模拟买入 BTC" });
+    const buy = await screen.findByRole("button", { name: "练习买入 BTC" });
     const book = screen.getByText("已扣除本账户用量").closest("section")!;
     expect(book.querySelector(".ask-levels")).toHaveTextContent("0.000001");
     fireEvent.click(within(book).getByText("我的排队 · 1"));
-    expect(within(book).getByText("模拟市场排队量 · 0.07 BTC")).toBeVisible();
+    expect(within(book).getByText("练习市场排队量 · 0.07 BTC")).toBeVisible();
     expect(within(book).getByRole("link", { name: /买入/ })).toHaveAttribute("href", "/orders?order_id=first");
     fireEvent.change(screen.getByRole("combobox", { name: "执行方式" }), { target: { value: "FOK" } });
     enter("数量 BTC", "0.01");
@@ -638,7 +638,7 @@ describe("local trading experience", () => {
   });
   it("submits market FOK explicitly, hides split controls and shows IOC cancellation", async () => {
     app();
-    const buy = await screen.findByRole("button", { name: "模拟买入 BTC" });
+    const buy = await screen.findByRole("button", { name: "练习买入 BTC" });
     fireEvent.change(screen.getByRole("combobox", { name: "执行方式" }), { target: { value: "FOK" } });
     expect(screen.queryByRole("option", { name: "冰山委托" })).toBeNull();
     enter("数量 BTC", "2");
@@ -661,11 +661,11 @@ describe("local trading experience", () => {
   it("verifies the original command after a lost response without ever repeating the POST", async () => {
     mock.post.mockRejectedValueOnce(new Error("connection lost"));
     const view = app();
-    await screen.findByRole("button", { name: "模拟买入 BTC" });
+    await screen.findByRole("button", { name: "练习买入 BTC" });
     click("限价单");
     enter("委托价格 USDT", "24000");
     enter("数量 BTC", "0.02");
-    const first = button("模拟买入 BTC");
+    const first = button("练习买入 BTC");
     fireEvent.click(first);
     fireEvent.click(first);
     const recovery = await screen.findByRole("region", { name: "原请求核对" });
@@ -691,9 +691,9 @@ describe("local trading experience", () => {
   it("blocks a new order when the market closes but allows a sale", async () => {
     market = { ...quotes, markets: [{ ...quotes.markets[0], open: false }] };
     app();
-    expect(await screen.findByRole("button", { name: "模拟买入 BTC" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "练习买入 BTC" })).toBeDisabled();
     click("卖出");
-    await waitFor(() => expect(button("模拟卖出 BTC")).toBeEnabled());
+    await waitFor(() => expect(button("练习卖出 BTC")).toBeEnabled());
   });
   it("keeps simple entry on side change and requires a second action for high leverage", async () => {
     const original = HTMLDialogElement.prototype.showModal;
@@ -710,12 +710,12 @@ describe("local trading experience", () => {
       click("按数量");
       fireEvent.change(screen.getByRole("combobox", { name: "逐仓杠杆" }), { target: { value: "100" } });
       enter("数量 BTC", "0.01");
-      click("预览模拟订单");
+      click("预览练习订单");
       expect(screen.getByRole("dialog")).toHaveTextContent("高杠杆");
       expect(screen.getByRole("dialog")).toHaveTextContent("100× · 逐仓 · 双向");
       expect(screen.getByRole("dialog")).toHaveTextContent("预计手续费");
       expect(mock.post).not.toHaveBeenCalled();
-      click("确认模拟下单");
+      click("确认练习下单");
       await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
       expect(mock.post.mock.calls[0][1]).toMatchObject({ product: "futures", side: "SHORT", leverage: 100 });
     } finally { HTMLDialogElement.prototype.showModal = original; }
@@ -728,7 +728,7 @@ describe("local trading experience", () => {
       fireEvent.click(await screen.findByRole("button", { name: "简洁" }));
       fireEvent.change(screen.getByRole("combobox", { name: "逐仓杠杆" }), { target: { value: String(leverage) } });
       enter("保证金 USDT", "20");
-      click("预览模拟订单");
+      click("预览练习订单");
       const first = within(screen.getByRole("dialog")).getByText("数量").nextElementSibling!.textContent;
       const key = cache.getQueryCache().find({ exact: false, queryKey: ["exchange", "markets", "BTCUSDT", "1m"] })!.queryKey;
       market = { ...quotes, time: quotes.time + 2, revision: 12,
@@ -740,13 +740,13 @@ describe("local trading experience", () => {
       await screen.findByText("51,001.25 USDT");
       expect(screen.getByRole("dialog")).toHaveTextContent(first!);
       if (leverage === 100) {
-        expect(screen.queryByRole("button", { name: "确认模拟下单" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "确认练习下单" })).toBeNull();
         click("行情已变动，重新预览");
       }
       const reviewed = within(screen.getByRole("dialog")).getByText("数量").nextElementSibling!.textContent;
       expect(reviewed === first).toBe(leverage === 5);
       expect(mock.post).not.toHaveBeenCalled();
-      click("确认模拟下单");
+      click("确认练习下单");
       await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
       expect(mock.post.mock.calls[0][1]).toMatchObject({ quantity: reviewed, leverage,
         quoted_at: leverage === 100 ? market.time : quotes.time });
@@ -757,20 +757,20 @@ describe("local trading experience", () => {
       ...quotes.detail!, liquidation: { LONG: { 5: "40201.25" }, SHORT: { 10: "54725.35" } },
     } };
     app("futures");
-    await screen.findByRole("button", { name: "模拟开多 BTC" });
+    await screen.findByRole("button", { name: "练习开多 BTC" });
     expect(screen.getByText("40,201.25 USDT")).toBeVisible();
     click("开空");
     fireEvent.change(screen.getByRole("combobox", { name: "逐仓杠杆" }), { target: { value: "10" } });
     expect(await screen.findByText("54,725.35 USDT")).toBeVisible();
     enter("数量 BTC", "0.015");
-    click("模拟开空 BTC");
+    click("练习开空 BTC");
     await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
     expect(mock.post.mock.calls[0][0]).toBe("/exchange/orders");
     expect(mock.post.mock.calls[0][1]).toMatchObject({ product: "futures", side: "SHORT", quantity: "0.015", leverage: 10 });
   });
   it("constrains premium spending and previews an expiry scenario without placing it", async () => {
     app("options");
-    await screen.findByRole("button", { name: "模拟看涨 BTC" });
+    await screen.findByRole("button", { name: "练习看涨 BTC" });
     click("按权利金");
     enter("权利金预算 USDT", "50");
     expect(screen.getByText("50,050.00 USDT")).toBeVisible();
@@ -778,24 +778,24 @@ describe("local trading experience", () => {
     enter("假设结算价 USDT", "50030");
     expect(screen.getByText("-20 USDT")).toBeVisible();
     expect(mock.post).not.toHaveBeenCalled();
-    click("模拟看涨 BTC");
+    click("练习看涨 BTC");
     await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
     expect(mock.post.mock.calls[0][1]).toMatchObject({ product: "options", quantity: "1", max_premium: "50" });
   });
   it("limits the strike offset to 100 ticks and sends the selected expiry", async () => {
     app("options");
-    await screen.findByRole("button", { name: "模拟看涨 BTC" });
+    await screen.findByRole("button", { name: "练习看涨 BTC" });
     click("看跌");
     click("行权价偏移");
     click("1m");
     const offset = screen.getByRole("textbox", { name: /偏移点数/ });
     fireEvent.change(offset, { target: { value: "101" } });
     enter("数量 BTC", "0.05");
-    click("模拟看跌 BTC");
+    click("练习看跌 BTC");
     expect(within(screen.getByRole("alert")).getByText(/100/)).toBeVisible();
     expect(mock.post).not.toHaveBeenCalled();
     fireEvent.change(offset, { target: { value: "36" } });
-    click("模拟看跌 BTC");
+    click("练习看跌 BTC");
     await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
     expect(mock.post.mock.calls[0][1]).toMatchObject({
       product: "options", side: "PUT", duration: 60, offset_ticks: 36, quoted_at: quotes.time,

@@ -169,7 +169,7 @@ function OrderList({ wallet, params, write, controls }: {
       ],
     }))} />
     <div className="ledger-nav">
-      <small>{t("手续费与损益以模拟 USDT 计。点击详情查看逐笔流水。", "Fees and P&L in practice USDT. Open details for individual events.")}</small>
+      <small>{t("手续费与损益以练习 USDT 计。点击详情查看逐笔流水。", "Fees and P&L in practice USDT. Open details for individual events.")}</small>
       {pages.length > 0 && <button className="outline" onClick={() => setPages(pages.slice(0, -1))}>
         <IconChevronLeft size={15} />{t("上一页", "Newer")}</button>}
       {before != null && <button className="outline" onClick={() => setPages([...pages, before])}>

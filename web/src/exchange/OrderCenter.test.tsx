@@ -96,7 +96,7 @@ it("keeps cross-page quality scoped to the applied filters, window and account, 
   expect(group.getByText("首笔成交用时").nextElementSibling).toHaveTextContent("0 s n = 21");
   expect(group.getByText("撤单成功率").nextElementSibling).toHaveTextContent("50% n = 4");
   expect(group.getByText(/成交滑点 · 信号收盘价/).nextElementSibling).toHaveTextContent("+2.3000 bp n = 7");
-  expect(group.getByText(/成交滑点 · 来源模拟单成交价/).nextElementSibling).toHaveTextContent("-0.2500 bp n = 5");
+  expect(group.getByText(/成交滑点 · 来源练习单成交价/).nextElementSibling).toHaveTextContent("-0.2500 bp n = 5");
   expect(reads()[0][1].params).toEqual({ account: "desk", environment: "live" });
   expect(reads()[0][1].params).not.toHaveProperty("before");
   fireEvent.click(screen.getByRole("button", { name: "上一页" }));
@@ -147,7 +147,7 @@ it("shows a partial order's price evidence in its own quote asset, including unk
   fireEvent.click(title);
   const metrics = within(title.closest("details")!);
   expect(metrics.getByText("成交均价").nextElementSibling).toHaveTextContent("49999.75 JPY");
-  expect(metrics.getByText("来源模拟单成交价").nextElementSibling).toHaveTextContent("50000 JPY");
+  expect(metrics.getByText("来源练习单成交价").nextElementSibling).toHaveTextContent("50000 JPY");
   expect(metrics.getByText("撤单成功")).toBeVisible();
   expect(metrics.getByText("下单确认用时").nextElementSibling).toHaveTextContent("0 s");
   expect(metrics.getByText("撤单确认用时").nextElementSibling).toHaveTextContent("—");
@@ -171,7 +171,7 @@ it("distinguishes an initial risk check and local intent from missing execution 
   const trace = within(toggle.closest("details")!);
   expect(trace.getByText(/预留额度时已通过初审/)).toBeVisible();
   expect(trace.getByText(/grant-2/)).toBeVisible();
-  expect(trace.getByRole("link", { name: /来源模拟单/ })).toHaveAttribute("href", "/order-center?environment=paper&q=copy-52");
+  expect(trace.getByRole("link", { name: /来源练习单/ })).toHaveAttribute("href", "/order-center?environment=paper&q=copy-52");
   expect(trace.getAllByRole("listitem").map(item => item.dataset.state)).toEqual(["recorded", "recorded", "waiting", "missing"]);
   expect(trace.getByText("无记录")).toBeVisible();
   expect(trace.getByText("等待中")).toBeVisible();
@@ -195,7 +195,7 @@ it.each([
   if (reason === "risk") expect(toggle.closest("summary")).toHaveTextContent("还原核验未完成 · 组合已熔断 · 自动计划每日共享额度");
   fireEvent.click(toggle);
   expect(screen.queryByText(/unknown_transport_message/)).toBeNull();
-  expect(screen.queryByRole("link", { name: /来源模拟单/ })).toBeNull();
+  expect(screen.queryByRole("link", { name: /来源练习单/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "核验原单" })).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });

@@ -113,7 +113,7 @@ function LedgerTable({ wallet, fixed }: { wallet: Portfolio; fixed?: string }) {
         amount(e.fee), pnl(e.realized_pnl), <span className={tone(e.amount)}>{amount(e.amount)}</span>, amount(e.balance)],
     }))} /> : <Loading retry={page.isError ? () => void page.refetch() : undefined} />}
     {selected && <EntryDetail entry={selected} onClose={() => setSelected(undefined)} />}
-    <div className="ledger-nav"><small>{t("点击事件查看详情。金额为模拟 USDT，价格以交易对报价币计。", "Select an event for details. Cash in practice USDT, prices in quote currency.")}</small>
+    <div className="ledger-nav"><small>{t("点击事件查看详情。金额为练习 USDT，价格以交易对报价币计。", "Select an event for details. Cash in practice USDT, prices in quote currency.")}</small>
       {!!cursor && <button className="outline" onClick={() => setPages(pages.slice(0, -1))}>
         <IconChevronLeft size={15} />{t("上一页", "Newer")}</button>}
       {!!before && <button className="outline" onClick={() => setPages([...pages, before])}>
@@ -284,6 +284,7 @@ export function Wallet() {
   return <Protected>{wallet => <div className="wallet">
     <div className="page-top"><h1>{t("我的钱包", "My wallet")}</h1>
       <div className="wallet-links">
+        <Link className="outline" to="/funding">{t("资金中心", "Funding center")}</Link>
         <Link className="outline" to="/orders">{t("订单中心", "Order center")}</Link>
         <Link className="outline" to="/review">{t("交易复盘", "Trade review")}</Link>
         <Link className="outline" to="/account">{t("账户中心", "Account")}<IconArrowRight size={15} /></Link>
@@ -305,12 +306,13 @@ export function ProfilePage() {
     <h1>{t("账户中心", "Account")}</h1>
     <dl><div><dt>{t("邮箱", "Email")}</dt><dd>{wallet.user.email}</dd></div>
       <div><dt>{t("注册日期", "Registered")}</dt><dd>{wallet.user.created_at.slice(0, 10)}</dd></div>
-      <div><dt>{t("模式", "Mode")}</dt><dd>{trial ? trialText(t)("mode") : t("本机模拟交易", "Local simulation")}</dd></div>
+      <div><dt>{t("模式", "Mode")}</dt><dd>{trial ? trialText(t)("mode") : t("本机交易练习", "Local practice account")}</dd></div>
       <div><dt>{t("显示语言", "Language")}</dt><dd><LanguageSelect label={t("显示语言", "Display language")} /></dd></div>
     </dl>
     <PersonalSpace owner={wallet.user.id} />
     <Link className="primary" to="/wallet">{t("我的钱包", "Wallet")}</Link>
     <div className="profile-links">
+      <Link className="outline" to="/funding">{t("资金中心", "Funding center")}</Link>
       <Link className="outline" to="/orders">{t("订单中心", "Order center")}</Link>
       <Link className="outline" to="/review">{t("交易复盘", "Trade review")}</Link>
       <Link className="outline" to="/journal">{t("交易日志", "Trading journal")}</Link>
@@ -320,7 +322,7 @@ export function ProfilePage() {
       <Link className="outline" to="/mobile">{t("移动设置", "Mobile settings")}</Link>
       {trial === false && <>
         <Link className="outline" to="/developer">{t("开放平台", "Developer platform")}</Link>
-        <Link className="outline" to="/connections">{t("交易所模拟盘", "Exchange test trading")}</Link>
+        <Link className="outline" to="/connections">{t("交易所测试账户", "Exchange test trading")}</Link>
         <Link className="outline down" to="/venues">{t("交易所实盘", "Live accounts")}</Link>
       </>}
       {(wallet.user.is_admin || permissions.length > 0) && <Link className="outline" to="/admin">{t("管理后台", "Administration")}</Link>}

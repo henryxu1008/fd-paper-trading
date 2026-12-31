@@ -86,8 +86,8 @@ describe("paper margin controls and estimates", () => {
     change("逐仓杠杆", "100");
     expect(screen.getByText("50,490 USDT")).toBeVisible();
     expect(screen.getByText("1%")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "模拟开多 BTC" })).not.toBeInTheDocument();
-    click("预览模拟订单");
+    expect(screen.queryByRole("button", { name: "练习开多 BTC" })).not.toBeInTheDocument();
+    click("预览练习订单");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("50×");
     expect(run).not.toHaveBeenCalled();
@@ -114,7 +114,7 @@ describe("paper margin controls and estimates", () => {
     change("持仓模式", "one_way");
     change("全仓杠杆", "10");
     change("数量 BTC", "0.02");
-    await act(async () => { click("模拟开多 BTC"); });
+    await act(async () => { click("练习开多 BTC"); });
     expect(run).toHaveBeenCalledWith({ action: "place", order: expect.objectContaining({
       margin_mode: "cross", position_mode: "one_way", side: "LONG", quantity: "0.02", leverage: 10,
     }) });
@@ -127,11 +127,11 @@ describe("paper margin controls and estimates", () => {
     expect(screen.getByLabelText("持仓模式")).toBeDisabled();
     expect(screen.getByText("随全仓风险变化")).toBeVisible();
     change("数量 BTC", "0.2");
-    click("模拟开多 BTC");
+    click("练习开多 BTC");
     expect(screen.getByRole("alert")).toHaveTextContent("50×");
     click("开空");
     change("数量 BTC", "0.002");
-    click("模拟开空 BTC");
+    click("练习开空 BTC");
     expect(screen.getByRole("alert")).toHaveTextContent("反向");
     expect(run).not.toHaveBeenCalled();
   });
@@ -140,7 +140,7 @@ describe("paper margin controls and estimates", () => {
     account = { ...account, risk: { ...risk, spendable: "20" } };
     app("spot");
     change("数量 BTC", "0.02");
-    click("模拟买入 BTC");
+    click("练习买入 BTC");
     expect(screen.getByRole("alert")).toHaveTextContent("可用练习金不足");
     cleanup();
     account = { ...account, risk: { ...risk, stale: true, spendable: "0" } };
@@ -224,12 +224,12 @@ describe("spot OCO", () => {
     change("数量 BTC", "0.01");
     change("触发价格 USDT", "52000");
     change("委托价格 USDT", "51000");
-    click("模拟OCO 买入 BTC");
+    click("练习OCO 买入 BTC");
     expect(screen.getByRole("alert")).toHaveTextContent("OCO 买入限价");
     expect(run).not.toHaveBeenCalled();
     change("委托价格 USDT", "45000");
     expect(screen.getByText("520.52 USDT")).toBeVisible();
-    await act(async () => { click("模拟OCO 买入 BTC"); });
+    await act(async () => { click("练习OCO 买入 BTC"); });
     expect(run).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledWith({ action: "place", order: expect.objectContaining({
       oco: true, side: "BUY", quantity: "0.01", limit_price: "45000", stop_price: "52000",
@@ -244,12 +244,12 @@ describe("spot OCO", () => {
     change("触发价格 USDT", "45000");
     change("委托价格 USDT", "52000");
     click("100%");
-    await act(async () => { click("模拟OCO 卖出 BTC"); });
+    await act(async () => { click("练习OCO 卖出 BTC"); });
     expect(run.mock.calls[0][0].order).toMatchObject({ side: "SELL", quantity: "0.01", oco: true });
     expect(run.mock.calls[0][0].order).not.toHaveProperty("time_in_force");
     click("市价单");
     click("100%");
-    await act(async () => { click("模拟卖出 BTC"); });
+    await act(async () => { click("练习卖出 BTC"); });
     expect(run.mock.calls[1][0].order).toEqual({
       side: "SELL", symbol: btc.symbol, product: "spot", quantity: "0.01", quoted_at: snapshot.time, time_in_force: "IOC",
     });

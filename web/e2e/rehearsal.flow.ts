@@ -69,7 +69,7 @@ test("separates public OKX preview, demo confirmation, recovery and release evid
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("SOL/USDT · Post Only");
   await expect(dialog).toContainText("US / AU · us.okx.com");
-  const submit = dialog.getByRole("button", { name: "确认模拟演练" });
+  const submit = dialog.getByRole("button", { name: "确认提交测试委托" });
   await dialog.getByLabel("当前密码").fill(password);
   await dialog.getByLabel(/手动输入/).fill("OKX DEMO ");
   await expect(submit).toBeDisabled();

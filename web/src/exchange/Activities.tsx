@@ -59,7 +59,7 @@ function Contest({ uid, enrollment }: { uid: string; enrollment: boolean }) {
             <IconFlag size={16}/>{t("报名参赛", "Enter contest")}</button>}
       </div>
       {enroll.isError && !previous && <p className="down" role="alert">{localError(enroll.error, t)}</p>}
-      <h3>{t("模拟排行榜", "Practice leaderboard")} · Top 30</h3>
+      <h3>{t("练习排行榜", "Practice leaderboard")} · Top 30</h3>
       <Table columns={[t("排名", "Rank"), t("参赛编号", "Contest ID"), t("结算笔数", "Exits"), t("得分", "Score")]}
         rows={board.leaders.map(player => ({ key: player.nickname, cells: [
           <b>#{player.rank}</b>, <span className={player.mine ? "my-rank" : ""}>{player.nickname}{player.mine ? " · " + t("我", "Me") : ""}</span>,
@@ -96,7 +96,7 @@ function Rewards({ invites, uid, claims }: { invites: boolean; uid: string; clai
       <div className="invite-overview">
         <h2><IconUsers />{t("我的邀请码", "My invitation code")}</h2>
         <strong className="invite-code">{data.code}</strong>
-        <p>{t("好友注册时填写邀请码。好友成交后，你可领取其实际模拟手续费的",
+        <p>{t("好友注册时填写邀请码。好友成交后，你可领取其实际练习手续费的",
           "When a friend registers with your code, you can claim this share of their simulated trading fees")} {Number(data.rate) * 100}%</p>
         <div className="invite-address">
           <input readOnly value={link} aria-label={t("邀请链接", "Invitation link")} onFocus={e => e.target.select()} />
@@ -122,7 +122,7 @@ function Rewards({ invites, uid, claims }: { invites: boolean; uid: string; clai
       {data.tasks.map(task => <section className="panel milestone" key={task.id}>
         <h2>{task.id === "first_fill" ? <IconGift /> : <IconAward />}
           {task.id === "first_fill" ? t("首笔成交奖励", "First fill bonus") : t("三日交易奖励", "Three-day bonus")}</h2>
-        <p>{task.id === "first_fill" ? t("完成首笔模拟成交", "Complete your first fill") :
+        <p>{task.id === "first_fill" ? t("完成首笔站内成交", "Complete your first fill") :
           t("累计 3 个 UTC 日期有成交", "Trade on three distinct UTC days")}</p>
         <div><b>+{amount(task.reward)} USDT</b>
           <button className={task.available ? "primary" : "outline"} disabled={!claims || !task.available || claim.isPending}
@@ -136,7 +136,7 @@ function Rewards({ invites, uid, claims }: { invites: boolean; uid: string; clai
     {claim.isError && <p role="alert" className="down">{localError(claim.error, t)}</p>}
     {claim.data && <p role="status" className="up">{t("已存入资金账户", "Added to funding")} +{amount(claim.data.execution.funding_change)} USDT</p>}
     <div className="activity-note">
-      <small>{t("模拟奖励无现金价值，不计入交易损益。每个任务仅限领取一次。", "Rewards have no cash value and do not affect trading P&L. Each milestone pays once.")}</small>
+      <small>{t("练习奖励无现金价值，不计入交易损益。每个任务仅限领取一次。", "Rewards have no cash value and do not affect trading P&L. Each milestone pays once.")}</small>
       <Link to="/wallet?tab=history&section=assets">{t("资金流水", "Ledger")} →</Link>
     </div>
   </>;

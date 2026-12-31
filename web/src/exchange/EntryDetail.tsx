@@ -12,7 +12,7 @@ import { automationEvent, templateName } from "./strategyLabels";
 import type { Entry } from "./types";
 
 export function entryLabel(e: Entry, t: Translate) {
-  if (e.reward === "referral") return t("模拟返佣", "Practice rebate");
+  if (e.reward === "referral") return t("练习返佣", "Practice rebate");
   if (e.reward === "first_fill") return t("首笔成交奖励", "First fill bonus");
   if (e.reward === "three_days") return t("三日交易奖励", "Three-day bonus");
   return automationEvent(e.kind, e.origin, t);

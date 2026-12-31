@@ -196,8 +196,8 @@ it("does not reuse an old owner's fills when an in-flight request completes late
   click("查看收益归因");
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
   view.rerender(performance({ ...scope, owner: "another" }));
-  await screen.findByText("这个策略尚无模拟成交。");
+  await screen.findByText("这个策略尚无站内成交。");
   await act(async () => finish({ data: report }));
   expect(screen.queryByRole("link")).toBeNull();
-  expect(screen.getByText("这个策略尚无模拟成交。")).toBeVisible();
+  expect(screen.getByText("这个策略尚无站内成交。")).toBeVisible();
 });

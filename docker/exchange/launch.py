@@ -67,6 +67,9 @@ def main():
     key = Path("/venue-keys/totp.key")
     asyncio.run(initialize_key(key, dsn))
     os.environ["PAPER_TOTP_KEY_FILE"] = str(key)
+    identity_key = Path("/venue-keys/identity-review.key")
+    if identity_key.exists() and not (os.getenv("PAPER_IDENTITY_KEY") or os.getenv("PAPER_IDENTITY_KEY_FILE")):
+        os.environ["PAPER_IDENTITY_KEY_FILE"] = str(identity_key)
     sys.argv.append("--exchange")
     local_paper.main()
 

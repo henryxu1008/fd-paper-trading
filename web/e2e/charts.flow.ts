@@ -44,7 +44,7 @@ test("keep sketches across reloads, pick a limit and review a dragged protective
   await expect(activity.getByRole("button", { name: "平仓", exact: true })).toHaveCount(0);
   await order.getByRole("button", { name: "市价单" }).click();
   await order.getByPlaceholder("0.00").fill("0.002");
-  await order.getByRole("button", { name: "模拟开多 BTC" }).click();
+  await order.getByRole("button", { name: "练习开多 BTC" }).click();
   await activity.getByRole("button", { name: "止盈止损", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel(/止盈价/).fill("900000");

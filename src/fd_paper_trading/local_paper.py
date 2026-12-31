@@ -49,6 +49,7 @@ def main() -> None:
                      paper_exchange=runtime.exchange, public_quotes=runtime.public_quotes)
     if runtime.exchange:
         app.state.exchange_factor_key = runtime.factor_key
+        app.state.exchange_identity_key = runtime.identity_key
         app.state.accounting_worker = runtime.accounting_worker
         app.state.replica_ports = runtime.replica_ports
 

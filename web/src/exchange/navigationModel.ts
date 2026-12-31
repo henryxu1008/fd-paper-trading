@@ -8,13 +8,15 @@ const labels: Record<keyof typeof pages, Label> = {
   quick: ["快捷交易", "Quick trade"], markets: ["行情", "Markets"], orders: ["订单中心", "Order center"], orderCenter: ["统一订单", "Unified orders"],
   review: ["交易复盘", "Trade review"], journal: ["交易日志", "Trading journal"], discipline: ["交易纪律", "Trading discipline"],
   accounting: ["资金对账", "Reconciliation"], stress: ["组合分析", "Portfolio analysis"],
+  funding: ["资金中心", "Funding center"],
   strategies: ["策略中心", "Strategies"], research: ["量化回测", "Research"], data: ["数据中心", "Data center"],
-  leaders: ["模拟跟单", "Demo traders"], bots: ["网格与定投", "Grid & DCA"], assistant: ["AI 交易助手", "AI assistant"],
+  leaders: ["跟单练习", "Demo traders"], bots: ["网格与定投", "Grid & DCA"], assistant: ["AI 交易助手", "AI assistant"],
   social: ["交易社区", "Community"], activities: ["活动与大赛", "Activities & contests"], invites: ["邀请返佣", "Invitations"],
   messages: ["消息中心", "Messages"], support: ["在线客服", "Support"], wallet: ["我的钱包", "Wallet"],
   account: ["账户中心", "Account"], security: ["安全中心", "Security"], mobile: ["移动设置", "Mobile settings"],
   developer: ["开放平台", "Developer platform"], admin: ["管理后台", "Administration"],
-  connections: ["交易所模拟盘", "Exchange test trading"], venues: ["交易所实盘", "Live accounts"],
+  adminIdentity: ["实名认证审核", "Identity review"],
+  connections: ["交易所测试账户", "Exchange test trading"], venues: ["交易所实盘", "Live accounts"],
 };
 
 export type Destination = { to: string; label: Label; keywords?: Label[] };
@@ -37,6 +39,8 @@ export function directory(symbol: string | undefined, signedIn: boolean, canMana
       page("quick"), page("orderCenter"), page("review"), page("journal"),
     ] },
     { title: ["资金与风险", "Assets & risk"], icon: "capital", links: [
+      ...(signedIn ? [{ ...page("funding"), keywords: [["实名认证", "Identity verification"],
+        ["充值", "Deposit"], ["提现", "Withdrawal"]] as Label[] }] : []),
       { to: pages.wallet + "?tab=history", label: ["资金流水", "Ledger"] },
       page("accounting"), page("stress"), page("discipline"),
     ] },
@@ -63,7 +67,8 @@ export function directory(symbol: string | undefined, signedIn: boolean, canMana
       { to: pages.leaders + "?tab=mine", label: ["我的跟单", "Following"] }, page("messages"),
     ] },
     { title: ["账户与安全", "Account & security"], links: [
-      page("account"), page("security"), page("mobile"), ...(signedIn && canManage ? [page("admin")] : []),
+      page("account"), page("security"), page("mobile"), ...(signedIn ? [page("funding")] : []),
+      ...(signedIn && canManage ? [page("admin")] : []),
     ] },
   ];
   if (local) profile.push({ title: ["账户服务", "Account services"], links: [page("connections"), page("venues")] });

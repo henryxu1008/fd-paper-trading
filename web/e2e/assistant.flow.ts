@@ -48,7 +48,7 @@ test("trace a paper fill to its evidence and review without issuing commands", a
   const ticket = page.locator("#order");
   await ticket.getByRole("combobox", { name: "执行方式" }).selectOption("FOK");
   await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.0001");
-  await ticket.getByRole("button", { name: "模拟买入 BTC" }).click();
+  await ticket.getByRole("button", { name: "练习买入 BTC" }).click();
   await expect(page.locator(".activity tbody")).toContainText("0.0001");
   const posts: string[] = [];
   page.on("request", req => {

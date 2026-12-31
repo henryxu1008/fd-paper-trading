@@ -23,6 +23,7 @@ class VenueRuntime:
     standby: bool = False
     accounting_worker: bool = False
     replica_ports: tuple[int, ...] = ()
+    identity_key: str | None = field(default=None, repr=False)
 
 
 def _file_key(path: Path, dist: Path) -> str:
@@ -96,5 +97,23 @@ def read_runtime(argv: Sequence[str] | None = None, *, environ: Mapping[str, str
             key = _file_key(Path(key_file), dist)
         except (OSError, ValueError, RuntimeError):
             parser.error("PAPER_TOTP_KEY_FILE must be a private, owned 0400 or 0600 Fernet file outside web assets")
+    identity = env.get("PAPER_IDENTITY_KEY") if args.exchange else None
+    identity_file = env.get("PAPER_IDENTITY_KEY_FILE") if args.exchange else None
+    if identity_file is not None:
+        if identity or os.name != "posix" or not hasattr(os, "O_NOFOLLOW"):
+            parser.error("Configure one identity key. Use PAPER_IDENTITY_KEY on Windows.")
+        try:
+            identity = _file_key(Path(identity_file), dist)
+        except (OSError, ValueError, RuntimeError):
+            parser.error("PAPER_IDENTITY_KEY_FILE must be a private, owned 0400 or 0600 Fernet file outside web assets")
+    if identity:
+        from cryptography.fernet import Fernet
+
+        try:
+            Fernet(identity)
+        except ValueError:
+            parser.error("PAPER_IDENTITY_KEY must be a valid Fernet key")
+        if identity == key:
+            parser.error("Configure a separate identity document encryption key")
     return VenueRuntime(dsn, dist, args.port, args.exchange, args.public_quotes, key,
-                        args.standby, args.accounting_worker, tuple(ports))
+                        args.standby, args.accounting_worker, tuple(ports), identity)

@@ -90,7 +90,7 @@ export function Preview({ value, now, close, confirm, refresh }: {
       order.margin_mode === "cross" ? t("全仓", "Cross") : t("逐仓", "Isolated"),
       order.position_mode === "one_way" ? t("单向", "One-way") : t("双向", "Hedge")] : [
       order.oco && "OCO", order.time_in_force, order.post_only && "Post Only",
-      order.queue && t("模拟盘口排队", "Simulate queue"), order.display_quantity && t("冰山委托", "Iceberg") + " " + order.display_quantity,
+      order.queue && t("估算盘口排队", "Simulate queue"), order.display_quantity && t("冰山委托", "Iceberg") + " " + order.display_quantity,
       order.twap_slices && "TWAP " + order.twap_slices + " × " + order.twap_interval + " s",
     ]),
   ];

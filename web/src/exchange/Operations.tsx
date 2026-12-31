@@ -46,14 +46,14 @@ export function Monitor({ value, admin, access }: { value: Overview; admin: stri
       [t("卖出或退出中", "Selling or exiting"), c.selling],
       [t("价格预警", "Price alerts"), c.alerts],
     ] },
-    { title: t("模拟盘账户", "Practice accounts"), rows: [
+    { title: t("测试账户账户", "Practice accounts"), rows: [
       [t("账户总数", "Accounts"), c.accounts], [t("已启用", "Enabled"), c.enabled],
       [t("活跃会话", "Sessions"), c.sessions], [t("公开策略", "Public strategies"), c.publications],
     ] },
   ];
   return <section className="ops-monitor">
     <div><b className={worker.status === "ok" ? "up" : "down"}>{status[worker.status]}</b>
-      {value.source === "public" || value.source === "trial_quotes" ? t("公开行情", "Public quotes") : t("模拟行情", "Synthetic")}
+      {value.source === "public" || value.source === "trial_quotes" ? t("公开行情", "Public quotes") : t("合成行情", "Synthetic")}
       <small>{utc(value.time, true)} UTC · {t("每 10 秒更新", "Updates every 10s")}</small>
     </div>
     <div className="ops-groups">{groups.map(group => <section key={group.title}>

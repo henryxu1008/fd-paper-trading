@@ -88,7 +88,7 @@ function PairHeader({ market: m, product, choose }: { market: Market; product: P
     </dl>
     <div className="pair-related">
       <span>{m.source === "yahoo_reference" ? m.reference :
-        !m.source ? t("模拟行情", "Synthetic") : m.observed_at ? provider(m.source, t) : t("无报价", "No quote")}
+        !m.source ? t("合成行情", "Synthetic") : m.observed_at ? provider(m.source, t) : t("无报价", "No quote")}
         {!!m.observed_at && " · " + utc(m.observed_at) + " UTC"}</span>
       <Link to={routeFor(next, m.symbol)}>{t(...productLabel[next])} <IconArrowRight size={14} /></Link>
     </div>
@@ -184,7 +184,7 @@ function Workspace(props: Props & { directory: Directory }) {
             "Depth time unverified. Closed-bar strategies are waiting for a new book.")}</b>}
           {!market.open && <b className="down"> · {t("报价过期，暂停撮合", "Stale quote, matching paused")}</b>}
         </p>}
-        {market.source === "yahoo_reference" && <p className="feed-note">{market.reference} · {t("延迟参考价，模拟盘口", "Delayed reference, simulated depth")} · {utc(market.observed_at, true)} UTC</p>}
+        {market.source === "yahoo_reference" && <p className="feed-note">{market.reference} · {t("延迟参考价，盘口为估算值", "Delayed reference, simulated depth")} · {utc(market.observed_at, true)} UTC</p>}
         <div className="chart-board">
         {snapshot.source !== "local_synthetic" && !detail.candles.length ? <p className="empty">
           {snapshot.source === "trial_quotes" ? trialHomeText(t)("noBars") :

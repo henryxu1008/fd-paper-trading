@@ -101,7 +101,7 @@ export function DeviationTable({ id, owner }: { id: string; owner: string }) {
   </div>;
   const data = query.isPaused ? undefined : query.data;
   return <>
-    <p>{t("对比本账户在报告区间内这些交易对的模拟成交价与对应 K 线开盘价，包含手动成交。正数表示成交不利。",
+    <p>{t("对比本账户在报告区间内这些交易对的站内成交价与对应 K 线开盘价，包含手动成交。正数表示成交不利。",
       "Compares this account’s paper fills for these markets and dates with the corresponding bar opens. Includes manual fills. Positive means worse execution.")}</p>
     {data ? <>
       <dl className="strategy-stats">

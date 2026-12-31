@@ -4,11 +4,12 @@ import json
 from sqlalchemy import select
 
 from . import privacy_support
-from .access import SecurityEvent
+from .access import AdminAudit, SecurityEvent
 from .activity_models import Participation
 from .community import Contestant
 from .discipline import Discipline
 from .journal import Journal
+from .identity_review import IdentityReview
 from .models import (
     Balance, CopyPlan, Entry, EquityPoint, FillChannel, Following, Holding, Message, MobileQuickPreference,
     NotificationPreference, PriceAlert, ResearchReport, Trade, Wallet,
@@ -51,6 +52,9 @@ def projections(uid):
         "activities": own(Participation, "activity_id joined"),
         "contests": own(Contestant, "week nickname joined"),
         "security_events": own(SecurityEvent, "action device time"),
+        "identity_review": select(IdentityReview.status, IdentityReview.submitted_at, AdminAudit.reason,
+                                  AdminAudit.time.label("reviewed_at"))
+        .outerjoin(AdminAudit, AdminAudit.id == IdentityReview.review_id).where(IdentityReview.user_id == uid),
     }
 
 

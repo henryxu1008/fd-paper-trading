@@ -137,7 +137,7 @@ export function ContractControls(props: Scenario & ModeProps & { time: number; e
       <button type="button" onClick={() => setPanel("calculate")}><IconCalculator size={15}/>{calculate}</button>
     </div> : null}
     {!props.simple && rate !== undefined && interval && <div className="contract-funding">
-      <span>{t("模拟资金费率", "Sim. funding")} · {interval / 3600}h</span>
+      <span>{t("练习资金费率", "Sim. funding")} · {interval / 3600}h</span>
       <b>{percent(rate)}</b>
       <span>{t("下次结算", "Next funding")}</span>
       <b>{utc(time - time % interval + interval).slice(0, 5)} UTC</b>

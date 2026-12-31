@@ -10,7 +10,7 @@ test("reconcile practice funding, inspect a posting and export the daily stateme
   await page.goto("/wallet");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const dialog = page.getByRole("dialog");
-  for (const [name, value] of [["模拟充值", "300"], ["划转", "125"]]) {
+  for (const [name, value] of [["补充练习金", "300"], ["划转", "125"]]) {
     await button(name).click();
     await dialog.getByLabel(/金额/).fill(value);
     await dialog.getByRole("button", { name: "确认" + name }).click();

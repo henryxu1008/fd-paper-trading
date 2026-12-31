@@ -203,7 +203,7 @@ it("compares only explicitly chosen personal releases, preserves the pair on ret
   fireEvent.click(screen.getByRole("checkbox", { name: /BTCUSDT/ }));
   fireEvent.click(compare);
   expect(await screen.findByRole("table")).toHaveTextContent("—-1.2 USDT");
-  expect(screen.getByRole("link", { name: "回查模拟成交" })).toHaveAttribute("href", "/orders?order_id=copy-31");
+  expect(screen.getByRole("link", { name: "回查站内成交" })).toHaveAttribute("href", "/orders?order_id=copy-31");
   expect(screen.getByText(/样本不足以排名/)).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "重新分析" }));
   await screen.findByRole("table");
@@ -318,6 +318,6 @@ it("explains the current release with bounded decision history and a direct pape
   expect(await screen.findByText(/本批次尚无平仓/)).toBeVisible();
   fireEvent.click(screen.getByText("执行诊断"));
   expect(screen.getByText(/已回退策略版本/)).toBeVisible();
-  expect(screen.getByRole("link", { name: "回查模拟成交" })).toHaveAttribute("href", "/orders?order_id=copy-26");
+  expect(screen.getByRole("link", { name: "回查站内成交" })).toHaveAttribute("href", "/orders?order_id=copy-26");
   expect(screen.queryByText("带入策略中心回测")).toBeNull();
 });

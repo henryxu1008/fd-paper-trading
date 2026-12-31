@@ -47,7 +47,7 @@ test("delegate event publishing, enroll a member and inspect aggregate analytics
   await operator.getByRole("link", { name: "管理后台" }).click();
   await operator.getByRole("button", { name: "新建活动" }).click();
   await expect(operator.getByRole("button", { name: "用户管理" })).toHaveCount(0);
-  const title = "模拟交易练习 " + crypto.randomUUID().slice(0, 8);
+  const title = "交易练习练习 " + crypto.randomUUID().slice(0, 8);
   const dialog = operator.getByRole("dialog");
   await dialog.getByLabel("标题").fill(title);
   await dialog.getByLabel("正文").fill("报名参加，独立练习。");
@@ -92,7 +92,7 @@ test("delegate event publishing, enroll a member and inspect aggregate analytics
   const release = page.locator(".site-release");
   await release.locator("summary").first().click();
   await expect(release.getByText("仍需现场核验", { exact: true })).toBeVisible();
-  await expect(release.getByText(/模拟器记录/)).toContainText("缺少记录");
+  await expect(release.getByText(/仿真设备记录/)).toContainText("缺少记录");
   await expect(release.locator(".live-line").filter({ hasText: /^真机验收/ })).toContainText("缺少记录");
   await release.locator("summary").first().click();
   const quality = page.getByRole("region", { name: "服务质量" });

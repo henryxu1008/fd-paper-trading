@@ -11,7 +11,7 @@ export function SpotProgress({ plan, active = true }: { plan?: TradePlan; active
       {plan.twap_slices && <> · {plan.released_slices ?? 0}/{plan.twap_slices} · {plan.twap_interval}s</>}
       {active && plan.display_quantity && <> · {t("展示量", "Visible")} {amount(plan.visible_quantity)}</>}
     </small>
-    {plan.queue && <small>{active ? <>{t("前方排队量", "Ahead")} {amount(plan.queue_ahead)}</> : t("模拟盘口排队", "Simulate queue priority")}</small>}
+    {plan.queue && <small>{active ? <>{t("前方排队量", "Ahead")} {amount(plan.queue_ahead)}</> : t("估算盘口排队", "Simulate queue priority")}</small>}
     {active && plan.next_at != null && <small>{t("下次释放", "Next slice")} {utc(plan.next_at)} UTC</small>}
   </>;
 }

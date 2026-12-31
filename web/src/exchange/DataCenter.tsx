@@ -190,7 +190,7 @@ function Metrics({ m, mode, stale }: { m: Market; mode: Snapshot["source"]; stal
     </dl>
     <p>{mode === "trial_quotes" ? trialHomeText(t)(m.source === "hyperliquid_xyz" ? "contract" : m.source === "gtrade_fx" ? "reference" : "feedData") : live && m.category === "crypto"
       ? t("指数取 Binance 标记价与 OKX 参考价的均值，仅供比较。偏差超过 3% 时暂停成交。", "The index averages the Binance mark and OKX reference for comparison. Spreads above 3% pause fills.")
-      : live ? t("参考行情仅用于本机模拟，可能存在延迟。", "Reference quotes are for simulation and may be delayed.")
+      : live ? t("参考行情仅用于本机练习，可能存在延迟。", "Reference quotes are for simulation and may be delayed.")
         : t("按本机逐笔行情生成，未接入外部指数。", "Generated from simulated trades. No external index.")}</p>
   </section>;
 }

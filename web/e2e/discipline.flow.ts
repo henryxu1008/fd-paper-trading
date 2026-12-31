@@ -24,7 +24,7 @@ test("enforce a daily limit in the ticket, allow selling, and keep an active bre
   const ticket = page.locator("#order");
   const qty = ticket.getByPlaceholder("0.00", { exact: true });
   await qty.fill("0.002");
-  const buy = ticket.getByRole("button", { name: "模拟买入 BTC" });
+  const buy = ticket.getByRole("button", { name: "练习买入 BTC" });
   await buy.click();
   await expect(ticket.getByText("今日新增风险指令已达上限。")).toBeVisible();
   await expect(buy).toBeDisabled();
@@ -34,7 +34,7 @@ test("enforce a daily limit in the ticket, allow selling, and keep an active bre
   await side.click();
   await expect(side).toHaveAttribute("aria-pressed", "true");
   await expect(ticket.getByRole("link", { name: "0.002 BTC", exact: true })).toBeVisible();
-  const sell = ticket.getByRole("button", { name: "模拟卖出 BTC" });
+  const sell = ticket.getByRole("button", { name: "练习卖出 BTC" });
   await expect(sell).toBeEnabled();
   await qty.fill("0.001");
   await expect(qty).toHaveValue("0.001");
@@ -64,5 +64,5 @@ test("enforce a daily limit in the ticket, allow selling, and keep an active bre
   await expect(start).toBeDisabled();
   await page.goto("/futures/BTCUSDT#order");
   await expect(ticket.getByText("冷静期内暂停新增风险。")).toBeVisible();
-  await expect(ticket.getByRole("button", { name: "模拟开多 BTC" })).toBeDisabled();
+  await expect(ticket.getByRole("button", { name: "练习开多 BTC" })).toBeDisabled();
 });

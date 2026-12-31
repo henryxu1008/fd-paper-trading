@@ -39,7 +39,7 @@ test("guide, limit, replace, cancel and follow the linked orders", async ({ page
   await expect(quantity).toBeFocused();
   await quantity.fill("0.001");
   const placement = posted(path);
-  await ticket.getByRole("button", { name: "模拟买入 BTC", exact: true }).click();
+  await ticket.getByRole("button", { name: "练习买入 BTC", exact: true }).click();
   const original = await (await placement).json();
   expect(original.event).toBe("HOLD");
   const jump = nav.getByRole("button", { name: /当前挂单.*1/ });
@@ -72,7 +72,7 @@ test("guide, limit, replace, cancel and follow the linked orders", async ({ page
   expect(posts).toEqual([path]);
   const replacePath = path + "/" + original.id + "/replace";
   const replaced = posted(replacePath);
-  await dialog.getByRole("button", { name: "确认模拟改单" }).click();
+  await dialog.getByRole("button", { name: "确认修改委托" }).click();
   const receipt = await replaced;
   expect(receipt.ok()).toBe(true);
   const payload = receipt.request().postDataJSON();
@@ -138,7 +138,7 @@ test("read field errors, review the fill day, and keep shortcuts usable across l
   if (info.project.use.isMobile) await page.setViewportSize({ width: 320, height: 740 });
   await registerForExchange(page, "/register", crypto.randomUUID());
   const quantity = page.getByRole("textbox", { name: "数量 BTC" });
-  const trade = page.getByRole("button", { name: "模拟买入 BTC", exact: true });
+  const trade = page.getByRole("button", { name: "练习买入 BTC", exact: true });
   await expect(trade).toBeEnabled();
   const language = page.getByLabel("Language", { exact: true });
   for (const locale of ["ja", "zh-TW", "en", "zh"]) {

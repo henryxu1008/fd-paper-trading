@@ -23,6 +23,7 @@ const Activities = lazy(() => import("./Activities"));
 // Keep paths shared with the safe login return list. Each screen still has
 // its own lazy chunk and suspense boundary.
 const screens = [
+  [pages.funding, lazy(() => import("./FundingCenter"))],
   [pages.data, lazy(() => import("./DataCenter"))],
   [pages.accounting, lazy(() => import("./Accounting"))],
   [pages.social, lazy(() => import("./Social").then(mod => ({ default: mod.Social })))],
@@ -39,6 +40,7 @@ const screens = [
   [pages.review, lazy(() => import("./Review"))],
   [pages.security, lazy(() => import("./Security"))],
   [pages.admin, lazy(() => import("./Admin"))],
+  [pages.adminIdentity, lazy(() => import("./AdminIdentityReviews"))],
   [pages.assistant, lazy(() => import("./Assistant"))],
   [pages.quick, Quick],
   [pages.quick + "/:symbol", Quick],

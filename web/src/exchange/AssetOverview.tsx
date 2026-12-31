@@ -36,9 +36,10 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
   return <section className="panel asset-overview">
     <div className="asset-top">
       <div>
-        <p>{t("账户总权益", "Total equity")} · {t("模拟 USDT", "Practice USDT")}</p>
+        <p>{t("账户总权益", "Total equity")} · {t("练习 USDT", "Practice USDT")}</p>
         <strong>{fmt(w.equity, 4)}</strong>
         {w.risk?.cross_ratio != null && <p>{t("可动用资金", "Spendable")} · {amount(w.risk.spendable)} USDT</p>}
+        <p>{t("余额为虚拟资金，无法充值或提现真实资金。", "Your balance is virtual. Real deposits and withdrawals are unavailable.")}</p>
       </div>
       <AssetActions key={w.user.id} wallet={w} />
     </div>

@@ -62,7 +62,7 @@ const button = (name: string) => screen.getByRole("button", { name });
 
 it("compares one verified request, selects curves, and retests even the same parameters before starting", async () => {
   renderPage("");
-  await screen.findByRole("button", { name: "启动模拟交易" });
+  await screen.findByRole("button", { name: "启动交易练习" });
   fireEvent.click(button("策略工坊"));
   expect(screen.getByRole("link", { name: /网格与定投/ })).toHaveAttribute("href", "/bots");
   expect(screen.getByText("样本内结果")).toBeVisible();
@@ -80,7 +80,7 @@ it("compares one verified request, selects curves, and retests even the same par
   fireEvent.click(within(second).getByRole("button", { name: /查看权益曲线/ }));
   expect(screen.getByRole("img")).toHaveTextContent("1000/1005");
   fireEvent.click(within(second).getByRole("button", { name: "应用参数" }));
-  expect(await screen.findByRole("button", { name: "启动模拟交易" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "启动交易练习" })).toBeEnabled();
   expect(screen.getByLabelText(/快线周期/)).toHaveValue("10");
   expect(api.post).toHaveBeenCalledTimes(3);
   expect(api.post).toHaveBeenLastCalledWith("/exchange/strategies/backtest", spec, expect.anything());

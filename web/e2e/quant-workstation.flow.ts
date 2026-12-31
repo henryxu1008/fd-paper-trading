@@ -32,6 +32,6 @@ test("lock a study, reload the workspace and verify the same inputs and timing c
   await page.locator(".study-checks summary").click();
   await expect(page.locator(".study-checks")).toContainText(report.result.audit.output);
   await page.locator(".study-monitor summary").click();
-  await expect(page.getByRole("link", { name: "管理模拟策略" })).toHaveAttribute("href", "/strategies?tab=mine");
+  await expect(page.getByRole("link", { name: "管理练习策略" })).toHaveAttribute("href", "/strategies?tab=mine");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
 });

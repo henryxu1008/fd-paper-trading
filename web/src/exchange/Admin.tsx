@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconActivity, IconChartHistogram, IconSpeakerphone, IconChevronLeft, IconChevronRight, IconHistory, IconRefresh, IconUsers } from "@tabler/icons-react";
 import { AuditControls, Monitor, type Overview, type AuditParams } from "./Operations";
@@ -18,6 +19,8 @@ import { Protected, Table } from "./Wallet";
 import { invitationsKey, TrialInvitations } from "./TrialInvitations";
 import { useTrial } from "./TrialProvider";
 import { trialLabel } from "./locales/trial";
+import { identityText, isIdentityReason } from "./locales/identityReview";
+import { pages as routes } from "./routes";
 
 type User = {
   id: string; email: string; is_active: boolean; is_admin: boolean; role: Role; created_at: number;
@@ -28,7 +31,8 @@ type Audit = {
   id: number; actor: string; target: string; action: Action | "grant_admin" | "revoke_admin" | "social_hide" | "social_dismiss"
     | "social_restore" | "social_uphold" | "trial_invite" | "trial_revoke"
     | "set_role" | "settings" | "announcement" | "activity" | "analytics_export" | "audit_export"
-    | "incident_acknowledge" | "incident_handle" | "incident_verify" | "metrics_export" | "capacity_export";
+    | "incident_acknowledge" | "incident_handle" | "incident_verify" | "metrics_export" | "capacity_export"
+    | "identity_review" | "identity_material_view";
   reason: string; change: string; amount?: string | null; time: number;
 };
 type Users = { total: number; active: number; users: User[]; next: number | null };
@@ -47,6 +51,8 @@ const labels: Record<Audit["action"], [string, string]> = {
   incident_acknowledge: serviceDeskLabel("incident_acknowledge"), incident_handle: serviceDeskLabel("incident_handle"),
   incident_verify: serviceDeskLabel("incident_verify"), metrics_export: serviceDeskLabel("metrics_export"),
   capacity_export: serviceDeskLabel("capacity_export"),
+  identity_review: ["实名认证审核", "Identity review"],
+  identity_material_view: ["查看身份材料", "Viewed identity materials"],
   disable: ["停用账户", "Disable account"], enable: ["启用账户", "Enable account"],
   revoke: ["撤销登录与 API 令牌", "Revoke sessions and API tokens"],
   credit: ["增加练习金", "Credit practice funds"], debit: ["扣减练习金", "Debit practice funds"],
@@ -95,7 +101,7 @@ function ManageUser({ admin, user, close, success }: {
           <input inputMode="decimal" maxLength={24} autoComplete="off" required value={value} placeholder="USDT"
             onChange={event => setValue(event.target.value)} />
         </label>
-        <p>{t("资金账户 · 模拟 USDT", "Funding · Practice USDT")} <b>{balance(user.funding)}</b>
+        <p>{t("资金账户 · 练习 USDT", "Funding · Practice USDT")} <b>{balance(user.funding)}</b>
           {next && <> → <b className={action === "credit" ? "up" : "down"}>{next.toFixed()}</b></>}</p>
       </>}
   </AdminCommand>;
@@ -161,6 +167,7 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
   return <div className="wallet operator-console">
     <div className="page-top"><h1>{t("管理后台", "Administration")}</h1>
       <span className="gov-role" title={t(...rights[portal.role])}>{t(...roleLabels[portal.role])}</span>
+      {admin.is_admin && <Link className="outline" to={routes.adminIdentity}>{identityText(t)("console")}</Link>}
       {can("support") && <a className="outline" href="/support?staff=1">{t("客服工作台", "Support desk")}</a>}
       {can("moderation") && <a className="outline" href="/social?tab=reports">{t("社区举报", "Community reports")}</a>}
       <button className="outline" onClick={refresh} disabled={page.isFetching}>
@@ -226,10 +233,11 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
           <span>{labels[row.action] ? t(...labels[row.action]) : row.action}
             {row.change && <small className="gov-change">{row.change}</small>}
           </span>,
-          amount(row.amount), <span className="operator-reason">{row.reason}</span>,
+          amount(row.amount), <span className="operator-reason">{row.action === "identity_review" && isIdentityReason(row.reason)
+            ? identityText(t)(row.reason) : row.reason}</span>,
         ] }))} />}
       <div className="ledger-nav">
-        <small>{t("所有金额均为模拟 USDT，无现金价值。", "All amounts are practice USDT with no cash value.")}</small>
+        <small>{t("所有金额均为练习 USDT，无现金价值。", "All amounts are practice USDT with no cash value.")}</small>
         {!!pages.length && <button className="outline" onClick={() => setPages(pages.slice(0, -1))}>
           <IconChevronLeft size={15} />{t("上一页", "Previous")}
         </button>}
