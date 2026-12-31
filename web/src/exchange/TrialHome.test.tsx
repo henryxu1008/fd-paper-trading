@@ -73,6 +73,9 @@ it.each([
   expect(container.querySelector(".faq")).toHaveTextContent("10,000");
   expect(container).not.toHaveTextContent(/邀请|邀請|招待|invit/i);
   if (language === "zh") {
+    expect(screen.getByRole("heading", { name: "一个账户，连接全球市场" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "浏览市场" })).toHaveAttribute("href", "/markets");
+    expect(container.querySelector(".trial-home")).toHaveTextContent("额度不可提现");
     expect(container.querySelector(".faq")).toHaveTextContent("逐笔跟单另需授权");
     expect(container.querySelector(".faq")).toHaveTextContent("在钱包查看可用余额和交易流水");
     expect(container.querySelector(".faq")).toHaveTextContent("真实充值、提现和交易所账户连接尚未开通");
