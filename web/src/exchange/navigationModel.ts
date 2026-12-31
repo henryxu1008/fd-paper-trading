@@ -16,6 +16,7 @@ const labels: Record<keyof typeof pages, Label> = {
   account: ["账户中心", "Account"], security: ["安全中心", "Security"], mobile: ["移动设置", "Mobile settings"],
   developer: ["开放平台", "Developer platform"], admin: ["管理后台", "Administration"],
   adminIdentity: ["实名认证审核", "Identity review"],
+  adminNile: ["Nile 到账对账", "Nile reconciliation"],
   connections: ["交易所测试账户", "Exchange test trading"], venues: ["交易所实盘", "Live accounts"],
 };
 
@@ -68,7 +69,7 @@ export function directory(symbol: string | undefined, signedIn: boolean, canMana
     ] },
     { title: ["账户与安全", "Account & security"], links: [
       page("account"), page("security"), page("mobile"), ...(signedIn ? [page("funding")] : []),
-      ...(signedIn && canManage ? [page("admin")] : []), ...(signedIn && isAdmin ? [page("adminIdentity")] : []),
+      ...(signedIn && canManage ? [page("admin")] : []), ...(signedIn && isAdmin ? [page("adminIdentity"), page("adminNile")] : []),
     ] },
   ];
   if (local) profile.push({ title: ["账户服务", "Account services"], links: [page("connections"), page("venues")] });

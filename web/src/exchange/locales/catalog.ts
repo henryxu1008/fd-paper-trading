@@ -45,10 +45,11 @@ import { fillsJa } from "./fillChannels";
 import { practiceJa } from "./practiceJa";
 import { fundingJa } from "./funding";
 import { identityReviewJa } from "./identityReview";
+import { nileJa } from "./nile";
 
 export default { ...practiceJa, ...fillsJa, ...core, ...quickJa, ...alertsJa, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...evidenceJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
   ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa,
   ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa, ...experienceJa, ...firstTradeJa, ...navigationJa, ...terminalJa,
   ...strategyPlatformJa, ...resourcesJa, ...insightsJa, ...serviceDeskJa, ...trialJa, ...trialHomeJa, ...feedbackJa, ...privacyJa, ...fundingJa,
-  ...identityReviewJa };
+  ...identityReviewJa, ...nileJa };
