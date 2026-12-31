@@ -66,9 +66,9 @@ it("opens deposit chat over the funding page and retains the conversation when c
       </FloatingSupport>
     </MemoryRouter>
   </QueryClientProvider>);
-  expect(await screen.findByText(/充值尚未开通/)).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "联系充值客服" }));
+  fireEvent.click(await screen.findByRole("button", { name: "联系充值客服" }));
   expect(await screen.findByRole("dialog", { name: "在线客服" })).toBeVisible();
+  expect(screen.queryByText(/没有可用的充值地址|请发送你的充值问题/)).toBeNull();
   expect(screen.getByRole("heading", { name: "资金中心" })).toBeVisible();
   expect(screen.queryByLabelText("问题分类")).toBeNull();
   expect(screen.queryByLabelText("工单标题")).toBeNull();
