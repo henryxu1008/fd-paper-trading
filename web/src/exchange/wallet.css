@@ -18,7 +18,10 @@
   border-radius: 8px;
   background: var(--bg);
 }
-.profile.panel { margin: 32px auto; max-width: 500px; }
+.profile.panel { margin: 32px auto; width: 100%; max-width: 1120px; }
+@media (min-width: 701px) {
+  .profile.panel > :is(.primary, .outline, button) { justify-self: start; }
+}
 .profile dl > div { border-bottom: 1px solid var(--line); padding: 15px 0; font-size: 14px; }
 .profile dd { overflow-wrap: anywhere; }
 .activity { margin-top: 18px; min-width: 0; overflow: hidden; }
