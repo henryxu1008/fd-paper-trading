@@ -137,7 +137,7 @@ export function TrialHome() {
           {publicSignup ? <Link className="trial-feedback" to="/markets">{w("browseMarkets")}</Link>
             : <Link className="trial-feedback" to="/trade/BTCUSDT#order">{t("先看订单示例", "Explore an order")}</Link>}
         </div>
-        <small>{publicSignup ? w("signupCredit").replace("{grant}", fmt(grant, 2, true) + " USDT") : trialText(t)("activation")}</small>
+        {!publicSignup && <small>{trialText(t)("activation")}</small>}
         <CreditInfo grant={publicSignup ? grant : undefined} />
       </div>
       <img src={hero} width="1774" height="887" alt="" />

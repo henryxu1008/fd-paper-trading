@@ -8,7 +8,6 @@ const labels = {
   separated: ["站内账户余额不可提现。", "Site account balances cannot be withdrawn.", "O saldo da conta na plataforma não pode ser sacado.", "サイト内の口座残高は出金できません。"],
   services: ["资金服务", "Funding services", "Serviços de fundos", "資金サービス"],
   identity: ["实名认证", "Identity verification", "Verificação de identidade", "本人確認"],
-  identityHint: ["巴西个人账户身份核验", "Verify an individual account in Brazil", "Verifique uma conta de pessoa física no Brasil", "ブラジルの個人口座を確認"],
   deposit: ["充值", "Deposit", "Depositar", "入金"],
   depositHint: ["从外部钱包转入 USDT", "Receive USDT from an external wallet", "Receba USDT de uma carteira externa", "外部ウォレットからUSDTを受け取る"],
   depositUnavailable: ["充值尚未开通，没有可用的充值地址。请勿转账。", "Deposits are unavailable. There is no deposit address. Do not send funds.", "Os depósitos ainda não estão disponíveis. Não há endereço de depósito. Não envie fundos.", "入金は未開通で、入金先アドレスはありません。送金しないでください。"],

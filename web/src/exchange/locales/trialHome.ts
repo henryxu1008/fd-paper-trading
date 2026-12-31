@@ -17,7 +17,6 @@ const messages = {
   description: ["查看行情、提交委托和管理订单。账户余额不可提现。", "Follow quotes, place orders and manage your trades. Account balances cannot be withdrawn.", "相場、発注、注文を一か所で確認できます。残高の出金はできません。"],
   quotesIntro: ["查看加密货币、大宗商品、股票和外汇的最新报价，在同一账户使用现货、永续合约和到期期权交易工具。", "Follow the latest crypto, commodity, stock and forex quotes. Access spot, perpetuals and fixed-expiry options from one account.", "暗号資産、商品、株式、為替の最新相場を確認し、ひとつの口座で現物・無期限契約・満期付きオプションを利用できます。"],
   browseMarkets: ["浏览市场", "Browse markets", "市場を見る"],
-  signupCredit: ["注册后首次打开钱包可获 {grant} 账户额度，额度不可提现。", "Your wallet starts with {grant} when you first open it after signing up. This balance cannot be withdrawn.", "登録後、初回のウォレット利用時に口座クレジット {grant} が付与されます。この残高は出金できません。"],
   sources: ["公开行情", "Public quotes", "公開相場"],
   perp: ["永续参考", "Perp ref.", "無期限参考"],
   contract: ["股票和商品采用 Hyperliquid xyz 永续合约参考价，与标的本身的价格可能不同。交易时段按标的市场日历执行。", "Stocks and commodities use Hyperliquid xyz perpetual contract prices. They may differ from underlying prices. Trading follows the underlying market’s calendar.", "株式と商品には Hyperliquid xyz の無期限契約の参考価格を使用します。原資産の価格とは異なる場合があります。取引時間は原資産の市場に従います。"],

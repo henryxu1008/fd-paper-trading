@@ -10,7 +10,7 @@ import { NileWithdrawals } from "./NileWithdrawals";
 import "./funding.css";
 
 const services = [
-  { id: "identity", hint: "identityHint", Icon: IconId },
+  { id: "identity", hint: undefined, Icon: IconId },
   { id: "deposit", hint: "depositHint", Icon: IconArrowDownLeft },
   { id: "withdraw", hint: "withdrawHint", Icon: IconArrowUpRight },
 ] as const;
@@ -46,7 +46,7 @@ export default function FundingCenter() {
         {services.map(({ id, hint, Icon }) =>
           <Link key={id} to={destination("service", id)} aria-current={current.id === id ? "page" : undefined}>
             <span className="funding-icon" aria-hidden="true"><Icon size={21} /></span>
-            <span className="funding-service-copy"><strong>{w(id)}</strong><small>{w(hint)}</small></span>
+            <span className="funding-service-copy"><strong>{w(id)}</strong>{hint && <small>{w(hint)}</small>}</span>
             <IconChevronRight size={17} aria-hidden="true" />
           </Link>)}
       </nav>
@@ -56,7 +56,7 @@ export default function FundingCenter() {
         </div>
         <div>
           <h2 id="funding-detail-title">{w(current.id)}</h2>
-          <p>{w(current.hint)}</p>
+          {current.hint && <p>{w(current.hint)}</p>}
         </div>
         {current.id === "identity" ? <IdentityStatus owner={wallet.user.id} portuguese={portuguese} canSubmit={!wallet.user.is_admin} /> :
         current.id === "deposit" ? <NileDeposits owner={wallet.user.id} portuguese={portuguese} /> :
