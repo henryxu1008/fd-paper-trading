@@ -27,6 +27,9 @@
   align-items: start;
   gap: 16px;
 }
+@media (min-width: 821px) {
+  .funding-layout { grid-template-columns: minmax(244px, min(30%, 360px)) minmax(0, 1fr); }
+}
 
 .funding-services { padding: 12px; }
 .funding-services h2 { padding: 8px 11px 12px; font-size: 14px; color: var(--sub); }
