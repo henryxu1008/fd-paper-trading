@@ -16,8 +16,8 @@ export function PublicFeedInfo() {
 }
 
 // Read age from the sampled feed. A fresh HTTP/WS frame can carry an old quote.
-export function QuoteFeed({ market: m, stale, compact, hidePerpLabel }: {
-  market: Market; stale: boolean; compact?: boolean; hidePerpLabel?: boolean;
+export function QuoteFeed({ market: m, stale, compact, showPerpLabel }: {
+  market: Market; stale: boolean; compact?: boolean; showPerpLabel?: boolean;
 }) {
   const t = useT();
   const name = provider(m.source, t);
@@ -26,11 +26,12 @@ export function QuoteFeed({ market: m, stale, compact, hidePerpLabel }: {
   const paused = stale || !currentQuote(m);
   const status = paused ? health(m, stale, t) : "";
   const age = m.age_seconds == null ? "" : m.age_seconds + "s";
-  const source = perp ? (hidePerpLabel ? "" : "xyz " + trialHomeText(t)("perp")) : compact ? name.split(" ")[0] :
+  const source = perp ? (showPerpLabel ? "xyz " + trialHomeText(t)("perp") : "") : compact ? name.split(" ")[0] :
     m.source === "gtrade_fx" ? "gTrade " + trialHomeText(t)("fx") : name;
+  const showAge = (source || status) && !(compact && paused);
   return <span className={"quote-feed" + (paused ? " down" : "")}
     title={[name, m.reference, status, m.observed_at ? utc(m.observed_at, true) + " UTC" : ""].filter(Boolean).join(" · ")}>
-    {pending ? status : [source, status, compact && paused ? "" : age].filter(Boolean).join(" · ")}
+    {pending ? status : [source, status, showAge ? age : ""].filter(Boolean).join(" · ")}
   </span>;
 }
 
@@ -41,7 +42,7 @@ export function FeedNote({ market, detail, stale }: { market: Market; detail: De
     market.source === "gtrade_fx" ? w("fx") : t("标记价", "Mark");
   return <p className="feed-note">
     {market.source === "hyperliquid_xyz" && "Hyperliquid · "}
-    <QuoteFeed market={market} stale={stale} />
+    <QuoteFeed market={market} stale={stale} showPerpLabel />
     {market.reference && " · " + market.reference}
     {!!market.observed_at && " · " + utc(market.observed_at, true) + " UTC"}
     {(stale || !currentQuote(market)) && <b className="down"> · {w("paused")}</b>}

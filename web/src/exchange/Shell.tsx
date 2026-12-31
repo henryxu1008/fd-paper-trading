@@ -55,14 +55,14 @@ function Header({ onHelp }: { onHelp: () => void }) {
   </header>;
 }
 
-export function Ticker({ product = "futures", hidePerpLabel }: { product?: "trade" | "futures"; hidePerpLabel?: boolean }) {
+export function Ticker({ product = "futures" }: { product?: "trade" | "futures" }) {
   const { snapshot, stale } = useExchange();
   return <div className="ticker">
     {snapshot?.rules.tickers.map(symbol => {
       const m = snapshot.markets.find(m => m.symbol === symbol);
       return m && <Link key={symbol} to={"/" + product + "/" + symbol}>
         <span>{pairName(m)}{product === "futures" && <Closed market={m} />}</span>
-        {snapshot.source === "trial_quotes" && <QuoteFeed market={m} stale={stale} compact hidePerpLabel={hidePerpLabel} />}
+        {snapshot.source === "trial_quotes" && <QuoteFeed market={m} stale={stale} compact />}
         <strong><Quote market={m} /></strong><Change market={m} />
       </Link>;
     })}
