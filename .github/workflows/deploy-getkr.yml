@@ -1,0 +1,49 @@
+name: Deploy getkr.com
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: getkr-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      ${{ github.repository == 'henryxu1008/fd-paper-trading' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Deploy the checked commit and verify production
+        env:
+          DEPLOY_KEY: ${{ secrets.GETKR_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ secrets.GETKR_KNOWN_HOSTS }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_KEY:?Missing GETKR_DEPLOY_KEY}"
+          : "${KNOWN_HOSTS:?Missing GETKR_KNOWN_HOSTS}"
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ && "$CI_RUN_ID" =~ ^[0-9]+$ ]]
+          umask 077
+          key_dir=$(mktemp -d)
+          trap 'rm -f "$key_dir/key" "$key_dir/known_hosts"; rmdir "$key_dir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$key_dir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$key_dir/known_hosts"
+          ssh -T -i "$key_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$key_dir/known_hosts" \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+            ubuntu@165.154.235.233 "deploy $RELEASE_SHA $CI_RUN_ID"
+          curl --fail --silent --show-error --max-time 20 https://getkr.com/health |
+            jq -e '.status == "ok" and .exchange == true and .quotes == "trial_quotes"'
+          curl --fail --silent --show-error --max-time 20 https://getkr.com/ |
+            awk '/id="root"/ { found = 1 } END { exit !found }'
