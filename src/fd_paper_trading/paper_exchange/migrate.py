@@ -68,6 +68,11 @@ HEALTHY_SCHEMA = """
                 AND indisprimary AND indisvalid)
     AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('exchange_timed_option_terms')
                 AND conname='ck_timed_option_terms' AND convalidated)
+    AND 2 = (SELECT count(*) FROM pg_constraint WHERE convalidated AND
+             ((conrelid=to_regclass('exchange_real_usdt_accounts') AND conname='ck_real_usdt_balance')
+               OR (conrelid=to_regclass('exchange_real_usdt_requests') AND conname='ck_real_usdt_request')))
+    AND to_regclass('exchange_real_usdt_entries') IS NOT NULL
+    AND to_regclass('exchange_real_usdt_proofs') IS NOT NULL
     AND to_regclass('exchange_work.writer') IS NOT NULL
     AND to_regclass('exchange_work.worker_instances') IS NOT NULL
     AND to_regclass('exchange_work.worker_health') IS NOT NULL

@@ -11,6 +11,7 @@ import { Dialog } from "./Dialog";
 import { CurrentPassword } from "./PasswordForm";
 import { errorCode, localError, useT } from "./language";
 import { privacyText } from "./locales/privacy";
+import { realFundingText } from "./locales/realFunding";
 import { forgetClosedAccount } from "./ownerStorage";
 import { pages } from "./routes";
 
@@ -49,6 +50,10 @@ function Requirements({ blockers }: { blockers: string[] }) {
       switch (blocker) {
         case "staff_role": return <div key={blocker}>
           <span>{w("staff")}</span><Link to={pages.support}>{t("在线客服", "Support")}</Link>
+        </div>;
+        case "real_funds": return <div key={blocker}>
+          <span>{realFundingText(t)("walletFunds")}</span>
+          <Link to={pages.funding}>{t("资金中心", "Funding center")}</Link>
         </div>;
         case "active_orders": return <div key={blocker}>
           <span>{w("orders")}</span>

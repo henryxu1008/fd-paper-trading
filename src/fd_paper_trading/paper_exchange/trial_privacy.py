@@ -20,6 +20,7 @@ from .models import (
     ResearchReport, Trade, Wallet,
 )
 from .quant_models import PortfolioPolicy
+from .real_funding import Account as RealAccount, Request as RealRequest
 from .social_models import Appeal, Bookmark, Item, Profile, Receipt, Report
 from .trial_models import TrialChallenge as Challenge
 
@@ -47,6 +48,16 @@ async def blockers(db, user):
         result.append("active_orders")
     if plans:
         result.append("active_plans")
+    real_balance, pending_deposit = (await db.execute(select(
+        select(RealAccount.user_id).where(
+            RealAccount.user_id == user.id, RealAccount.available + RealAccount.held > 0,
+        ).exists(),
+        select(RealRequest.id).where(
+            RealRequest.user_id == user.id, RealRequest.kind == "deposit", RealRequest.state == "pending",
+        ).exists(),
+    ))).one()
+    if real_balance or pending_deposit:
+        result.append("real_funds")
     return result
 
 

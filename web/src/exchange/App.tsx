@@ -42,6 +42,7 @@ const screens = [
   [pages.admin, lazy(() => import("./Admin"))],
   [pages.adminIdentity, lazy(() => import("./AdminIdentityReviews"))],
   [pages.adminNile, lazy(() => import("./NileReconciliation"))],
+  [pages.adminRealFunding, lazy(() => import("./RealFunding"))],
   [pages.assistant, lazy(() => import("./Assistant"))],
   [pages.quick, Quick],
   [pages.quick + "/:symbol", Quick],

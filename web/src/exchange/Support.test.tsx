@@ -50,6 +50,7 @@ it("opens deposit chat over the funding page and retains the conversation when c
   const reply = { id: 2, time: 12, text: "当前充值尚未开通。", staff: true };
   let replied = false;
   api.get.mockImplementation(async (path, config) => {
+    if (path === "/exchange/funding/real") return { data: { enabled: false, trading: false } };
     if (path === "/exchange/funding/nile") return { data: { enabled: false } };
     if (path === "/exchange/support") return { data: { items: [], more: false } };
     if (path === thread) return { data: {
