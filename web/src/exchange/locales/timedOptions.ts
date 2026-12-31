@@ -4,6 +4,7 @@ const labels = {
   title: ["到期期权", "Fixed-expiry options", "満期固定オプション"],
   expiry: ["结算期", "Settlement period", "決済期間"],
   stake: ["下单金额（USDT）", "Order amount (USDT)", "注文額（USDT）"],
+  allocation: ["使用可用余额的比例", "Share of available balance", "利用可能残高に対する割合"],
   reference: ["入场参考价", "Entry reference", "開始時の基準価格"],
   profit: ["盈利比例", "Profit rate", "利益率"],
   estimated: ["预计盈利", "Potential profit", "利益の見込み"],

@@ -27,14 +27,18 @@ function open(view: ReactNode) {
 }
 
 it("requires an enabled expiry and submits the reviewed USDT amount and direction", async () => {
-  run.mockResolvedValue("accepted");
+  run.mockResolvedValue("confirmed");
   open(<TimedOptions market={btc} snapshot={quotes} wallet={wallet} />);
   const expiry = await screen.findByLabelText("结算期");
   expect(within(expiry).getAllByRole("option").map(item => item.textContent)).toEqual([
     "120 秒", "300 秒", "10 分钟", "20 分钟", "30 分钟",
   ]);
   expect(screen.getByRole("button", { name: "看涨" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "25%" })).toBeDisabled();
   fireEvent.change(expiry, { target: { value: "600" } });
+  fireEvent.click(screen.getByRole("button", { name: "25%" }));
+  expect(screen.getByLabelText("下单金额（USDT）")).toHaveValue("2300.00");
+  expect(screen.getByText("+575 USDT")).toBeVisible();
   fireEvent.change(screen.getByLabelText("下单金额（USDT）"), { target: { value: "20.00" } });
   expect(screen.getByText("+5 USDT")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "看跌" }));

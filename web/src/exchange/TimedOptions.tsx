@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
+import { IconArrowDownRight, IconArrowUpRight } from "@tabler/icons-react";
 import Decimal from "decimal.js";
 import { api } from "../api/client";
 import { useExchange } from "./data";
@@ -19,6 +20,8 @@ type Terms = { revision: number; rates: Record<Expiry, number | null> };
 const termsPath = "/exchange/options/terms";
 const termsKey = ["exchange", "timed-option-terms"];
 const stakePattern = /^[1-9][0-9]{0,8}(?:\.[0-9]{1,2})?$/;
+const maxStake = "999999999.99";
+const stakeShares = [25, 50, 75, 100];
 const percentPattern = /^(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,2})?$/;
 const percent = (bps: number) => new Decimal(bps).div(100).toString();
 
@@ -40,6 +43,8 @@ export function TimedOptions({ market, snapshot, wallet, blocked, verifying, ret
   const rate = terms.data?.rates[expiry];
   const validStake = stakePattern.test(stake);
   const available = wallet?.risk?.spendable ?? wallet?.available ?? "0";
+  const spendable = new Decimal(available);
+  const editable = signedIn && !busy && rate != null;
   const noQuote = stale || unavailable || !currentQuote(market) || !market.open;
   const gated = busy || checking || noQuote || !!blocked || !!verifying || !!retryRules || wallet?.risk?.stale;
 
@@ -79,28 +84,46 @@ export function TimedOptions({ market, snapshot, wallet, blocked, verifying, ret
 
   if (!terms.data) return <Loading retry={terms.isError ? terms.refetch : undefined} />;
   const expected = rate == null || !validStake ? "—" : new Decimal(stake).mul(rate).div(10_000).toFixed(8);
+  const directionDisabled = !wallet || gated || rate == null;
   return <div className="timed-option-ticket">
-    <h3>{w("title")}</h3>
+    <header className="timed-option-heading">
+      <h3>{w("title")}</h3>
+      <span>{market.symbol}</span>
+    </header>
     <label>{w("expiry")}<select value={expiry} disabled={busy} onChange={event => {
       setExpiry(Number(event.target.value) as Expiry); setError("");
     }}>
       {expiries.map(seconds => <option key={seconds} value={seconds}>{w(`seconds${seconds}`)}</option>)}
     </select></label>
     <label>{w("stake")}<input inputMode="decimal" autoComplete="off" value={stake} placeholder="1.00"
-      disabled={busy || !signedIn || rate == null} maxLength={12}
+      disabled={!editable} maxLength={12}
       onChange={event => { setStake(event.target.value); setError(""); }} /></label>
+    <div className="timed-option-allocation" role="group" aria-label={w("allocation")}>
+      {stakeShares.map(share => {
+        const allocation = spendable.mul(share).div(100);
+        const next = allocation.toDecimalPlaces(2, Decimal.ROUND_DOWN);
+        return <button key={share} type="button" className="outline"
+          disabled={!editable || next.lt(1) || next.gt(maxStake)}
+          onClick={() => { setStake(next.toFixed(2)); setError(""); }}>{share}%</button>;
+      })}
+    </div>
     <dl className="timed-option-summary">
       <div><dt>{t("可用余额", "Available")}</dt><dd>{signedIn ? `${amount(available)} USDT` : "—"}</dd></div>
       <div><dt>{w("reference")}</dt><dd>{noQuote ? "—" : `${amount(market.mark_price ?? market.price)} ${market.quote}`}</dd></div>
       <div><dt>{w("profit")}</dt><dd>{rate == null ? w("unavailable") : `${percent(rate)}%`}</dd></div>
-      <div><dt>{w("estimated")}</dt><dd>{expected === "—" ? expected : `+${amount(expected)} USDT`}</dd></div>
+      <div className="timed-option-profit"><dt>{w("estimated")}</dt>
+        <dd className={expected === "—" ? undefined : "up"}>{expected === "—" ? expected : `+${amount(expected)} USDT`}</dd></div>
     </dl>
     {blocked && <p role="status" className="down">{disciplineText(t)(blocked)}</p>}
     {retryRules && <button type="button" className="outline" onClick={retryRules}>{t("重新检查", "Check again")}</button>}
     {error && <p role="alert" className="down">{error}</p>}
     {signedIn ? <div className="timed-option-actions">
-      <button type="button" className="place long" disabled={!wallet || gated || rate == null} onClick={() => prepare("CALL")}>{t("看涨", "Call")}</button>
-      <button type="button" className="place short" disabled={!wallet || gated || rate == null} onClick={() => prepare("PUT")}>{t("看跌", "Put")}</button>
+      <button type="button" className="place long" disabled={directionDisabled} onClick={() => prepare("CALL")}>
+        <IconArrowUpRight size={19} aria-hidden="true" />{t("看涨", "Call")}
+      </button>
+      <button type="button" className="place short" disabled={directionDisabled} onClick={() => prepare("PUT")}>
+        <IconArrowDownRight size={19} aria-hidden="true" />{t("看跌", "Put")}
+      </button>
     </div> : <Link className="primary" to="/login" state={{ from: `/options/${market.symbol}` }}>{t("登录", "Log in")}</Link>}
     <p className="ticket-hint">{w("mode")} {w("terms")}</p>
     {review && <Dialog title={w("review")} close={() => setReview(undefined)}>
