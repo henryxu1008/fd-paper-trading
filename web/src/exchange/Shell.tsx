@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Link, Outlet, useLocation, useMatch } from "react-router-dom";
-import { IconChevronDown, IconHeadset, IconMessageCircleFilled, IconX } from "@tabler/icons-react";
+import { IconChevronDown, IconHeadset, IconX } from "@tabler/icons-react";
 import { useExchange } from "./data";
 import { pairName } from "./format";
 import { htmlLang, useLanguage, useT } from "./language";
@@ -19,6 +19,7 @@ import { pages, tradeSymbol } from "./routes";
 import { usePublicSignup, useTrial } from "./TrialProvider";
 import { trialText } from "./locales/trial";
 import { modeText } from "./locales/tradingMode";
+import { FloatingSupport } from "./FloatingSupport";
 
 export function TradingMode({ local, live }: { local: boolean; live: boolean }) {
   const t = useT(), w = modeText(t);
@@ -132,33 +133,6 @@ function Footer({ onHelp }: { onHelp: () => void }) {
   </footer>;
 }
 
-function FloatingHelp({ open }: { open: () => void }) {
-  const t = useT();
-  const [covered, setCovered] = useState(false);
-  useEffect(() => {
-    // The header always contains Help. Hide the duplicate when prices or actions would sit underneath it.
-    const regions = document.querySelectorAll(".trend-cards, .market-overview, .homepage .faq, .auth-form");
-    const check = () => {
-      setCovered(Array.from(regions).some(region => {
-        const rect = region.getBoundingClientRect();
-        return rect.top < innerHeight - 12 && rect.bottom > innerHeight - 82 && rect.right > innerWidth - 92;
-      }));
-    };
-    const resize = new ResizeObserver(check);
-    regions.forEach(region => resize.observe(region));
-    window.addEventListener("scroll", check, { passive: true });
-    window.addEventListener("resize", check);
-    check();
-    return () => {
-      window.removeEventListener("scroll", check);
-      window.removeEventListener("resize", check);
-      resize.disconnect();
-    };
-  }, []);
-  return <button hidden={covered} className="floating-help" aria-label={t("打开常见问题", "Open help")}
-    onClick={open}><IconMessageCircleFilled size={26} /></button>;
-}
-
 export default function Shell() {
   useNativeNavigation();
   useKeyboardViewport();
@@ -203,11 +177,10 @@ export default function Shell() {
         : walletFailed ? t("账户尚未同步，请刷新后核对余额和持仓。", "Account out of sync. Refresh and check balances and positions.")
         : t("行情尚未同步，暂停下单。已有挂单仍可撤销。", "Prices out of sync. New orders paused. You can still cancel open orders.")}
         {!offline && <button onClick={refresh}>{t("刷新", "Refresh")}</button>}</div>}
-    <main id="main-content" tabIndex={-1}><Outlet /></main>
+    <FloatingSupport><main id="main-content" tabIndex={-1}><Outlet /></main></FloatingSupport>
     {!live && !center && !compact && <Footer onHelp={showHelp} />}
     <MobileDock />
     <NewMessage />
-    {["/", "/login", "/register"].includes(pathname) && <FloatingHelp key={pathname} open={showHelp} />}
     <dialog ref={help} className="help-dialog" onClick={e => { if (e.target === help.current) help.current?.close(); }}>
       <div>
         <button className="dialog-close icon-button" aria-label={t("关闭", "Close")} onClick={() => help.current?.close()}><IconX size={19} /></button>

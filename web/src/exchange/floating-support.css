@@ -1,0 +1,52 @@
+.floating-support-launcher, .floating-support-panel {
+  --support-bottom: max(16px, env(safe-area-inset-bottom));
+  position: fixed;
+  z-index: 14;
+  inset-inline-end: max(12px, env(safe-area-inset-right));
+  inset-block-end: var(--support-bottom);
+}
+.floating-support-launcher {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  color: var(--bg);
+  background: var(--gold);
+  box-shadow: 0 4px 16px #0006;
+}
+.floating-support-launcher:hover { background: #ffd145; }
+.floating-support-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(420px, calc(100% - 24px));
+  height: min(560px, calc(var(--visible-height, 100dvh) - var(--support-bottom) - 12px));
+  overflow: hidden;
+  box-shadow: 0 12px 40px #0009;
+}
+.floating-support-launcher[hidden], .floating-support-panel[hidden] { display: none; }
+.floating-support-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.floating-support-panel h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; }
+.floating-support-panel h2 svg { color: var(--gold); }
+.floating-support-panel > header button { min-width: 40px; min-height: 40px; }
+.floating-support-panel.guest { height: auto; }
+.floating-support-signin { padding: 16px; display: grid; gap: 12px; justify-items: start; }
+.floating-support-panel .deposit-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.floating-support-panel .desk-thread { flex: 1; min-height: 0; padding: 12px 16px; gap: 8px; }
+.floating-support-panel .desk-log { flex: 1 1 0; max-height: none; min-height: 0; }
+@media (max-width: 700px) {
+  body:has(.mobile-dock) :is(.floating-support-launcher, .floating-support-panel) {
+    --support-bottom: calc(var(--dock-height) + 10px);
+  }
+  html[data-editing] .floating-support-launcher { display: none; }
+  html[data-editing] body:has(.mobile-dock) .floating-support-panel,
+  html[data-editing] .floating-support-panel {
+    inset-block-end: max(10px, calc(var(--keyboard-inset, 0px) + 8px));
+    height: min(560px, calc(var(--visible-height, 100dvh) - 20px));
+  }
+}

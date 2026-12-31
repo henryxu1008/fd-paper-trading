@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useContext, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
@@ -6,6 +6,7 @@ import { errorCode, localError, useT } from "./language";
 import { fundingText } from "./locales/funding";
 import { nileText } from "./locales/nile";
 import { pages } from "./routes";
+import { SupportChatContext } from "./supportChatContext";
 import { Loading } from "./ui";
 
 export type ClaimState = "pending" | "failed" | "unmatched" | "credited";
@@ -19,6 +20,7 @@ const endpoint = "/exchange/funding/nile";
 export function NileDeposits({ owner, portuguese }: { owner: string; portuguese: boolean }) {
   const t = useT(), w = nileText(t, portuguese);
   const f = fundingText(t, portuguese), cache = useQueryClient();
+  const openSupport = useContext(SupportChatContext);
   const queryKey = ["exchange", "funding", "nile", owner];
   const overview = useQuery({
     queryKey, retry: false,
@@ -61,7 +63,9 @@ export function NileDeposits({ owner, portuguese }: { owner: string; portuguese:
   if (!data) return <Loading retry={overview.isError ? overview.refetch : undefined} />;
   if (!data.enabled) return <div className="nile-deposit">
     <div className="funding-notice"><p>{f("depositUnavailable")}</p></div>
-    <div><Link className="primary" to={pages.support + "?chat=deposit"}>{f("contactDepositSupport")}</Link></div>
+    <div>{openSupport ? <button className="primary" type="button" onClick={event => openSupport(event.currentTarget)}>
+      {f("contactDepositSupport")}
+    </button> : <Link className="primary" to={pages.support + "?chat=deposit"}>{f("contactDepositSupport")}</Link>}</div>
   </div>;
   return <div className="nile-deposit" aria-busy={busy}>
     <h3>{w("title")}</h3>
