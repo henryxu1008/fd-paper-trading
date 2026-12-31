@@ -55,7 +55,9 @@ function append(current: Thread | undefined, page: Thread): Thread {
     messages: incoming.length ? [...current.messages, ...incoming] : current.messages };
 }
 
-function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; admin: boolean; allowed: boolean }) {
+function Desk({ uid, staff, admin, allowed, floating = false, paused = false }: {
+  uid: string; staff: boolean; admin: boolean; allowed: boolean; floating?: boolean; paused?: boolean;
+}) {
   const t = useT(), w = feedbackText(t), trial = useTrial();
   const [batch, setBatch] = useState("");
   const [category, setCategory] = useState("");
@@ -70,9 +72,10 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
   const [view, setView] = useState(staff ? "open" : "all");
   const [offset, setOffset] = useState(0);
   const [params, setParams] = useSearchParams();
-  const depositChat = !staff && params.get("chat") === "deposit";
+  const depositChat = floating || (!staff && params.get("chat") === "deposit");
   const funding = fundingText(t, false);
   const [selected, setSelected] = useState<number | "new" | undefined>(() => {
+    if (floating) return undefined;
     if (!depositChat && trial && !staff && params.get("feedback") === "1") return "new";
     const id = params.get("ticket") ?? "";
     return !staff && /^[1-9]\d{0,9}$/.test(id) && Number(id) <= 2147483647 ? Number(id) : undefined;
@@ -98,7 +101,8 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
   const thread = useQuery<Thread>({
     queryKey: threadKey, enabled: typeof selected === "number", gcTime: 0,
     retry: (count, err) => !unavailable(err) && count < 1,
-    refetchInterval: query => unavailable(query.state.error) ? false :
+    refetchOnWindowFocus: !paused,
+    refetchInterval: query => paused || unavailable(query.state.error) ? false :
       !query.state.error && query.state.data?.catchingUp ? 50 : 3000,
     queryFn: async ({ signal }) => {
       const current = cache.getQueryData<Thread>(threadKey);
@@ -131,12 +135,12 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
   useEffect(() => { if (!survey) setScore(0); }, [survey]);
   useLayoutEffect(() => {
     const log = last.current;
-    if (!log) return;
+    if (!log || paused) return;
     if (anchor.current !== undefined) {
       log.scrollTop = log.scrollHeight - anchor.current;
       anchor.current = undefined;
     } else if (follow.current) log.scrollTop = log.scrollHeight;
-  }, [selected, ticket?.messages.length]);
+  }, [selected, ticket?.messages.length, paused]);
 
   function choose(value?: number | "new") {
     if (busy) return;
@@ -191,8 +195,10 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
         setView("all");
         setCategory("");
         // Refreshing a submitted trial form should show its ticket.
-        if (depositChat) setParams({ chat: "deposit", ticket: String(data.id) }, { replace: true });
-        else if (trial) setParams({ ticket: String(data.id) }, { replace: true });
+        if (!floating) {
+          if (depositChat) setParams({ chat: "deposit", ticket: String(data.id) }, { replace: true });
+          else if (trial) setParams({ ticket: String(data.id) }, { replace: true });
+        }
       }
       if (!depositChat) void list.refetch();
     } catch (err) {
@@ -233,11 +239,12 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
     </div>)}
     {depositChat && selected === "new" && <p>{funding("chatGreeting")}</p>}
   </div>;
-  if (depositChat) return <section className="panel deposit-chat" aria-labelledby="deposit-chat-title">
-    <header>
+  if (depositChat) return <section className={floating ? "deposit-chat" : "panel deposit-chat"}
+    aria-labelledby={floating ? undefined : "deposit-chat-title"}>
+    {!floating && <header>
       <h1 id="deposit-chat-title"><IconHeadset aria-hidden="true" />{funding("contactDepositSupport")}</h1>
       <Link className="outline" to={pages.funding + "?service=deposit"}>{funding("backToDeposit")}</Link>
-    </header>
+    </header>}
     <p className="deposit-chat-notice">{funding("depositUnavailable")}</p>
     <div className="desk-thread">
       {denied ? <p role="alert">{w("inaccessible")}</p> :
@@ -367,4 +374,9 @@ function SupportDesk({ uid, admin }: { uid: string; admin: boolean }) {
 
 export default function Support() {
   return <ModeRoute><Protected>{({ user }) => <SupportDesk uid={user.id} admin={!!user.is_admin} />}</Protected></ModeRoute>;
+}
+
+export function FloatingDepositConversation({ paused }: { paused: boolean }) {
+  return <Protected>{({ user }) => <Desk key={user.id} uid={user.id} admin={!!user.is_admin}
+    floating paused={paused} staff={false} allowed={false} />}</Protected>;
 }
