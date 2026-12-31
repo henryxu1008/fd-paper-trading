@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { errorCode, localError, useT } from "./language";
 import { fundingText } from "./locales/funding";
 import { nileText } from "./locales/nile";
+import { pages } from "./routes";
 import { Loading } from "./ui";
 
 export type ClaimState = "pending" | "failed" | "unmatched" | "credited";
@@ -57,7 +59,10 @@ export function NileDeposits({ owner, portuguese }: { owner: string; portuguese:
   }
 
   if (!data) return <Loading retry={overview.isError ? overview.refetch : undefined} />;
-  if (!data.enabled) return <div className="funding-notice"><p>{f("depositUnavailable")}</p></div>;
+  if (!data.enabled) return <div className="nile-deposit">
+    <div className="funding-notice"><p>{f("depositUnavailable")}</p></div>
+    <div><Link className="primary" to={pages.support + "?chat=deposit"}>{f("contactDepositSupport")}</Link></div>
+  </div>;
   return <div className="nile-deposit" aria-busy={busy}>
     <h3>{w("title")}</h3>
     <div className="funding-notice"><p>{w("testOnly")}</p></div>

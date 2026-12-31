@@ -7,7 +7,9 @@ import { api } from "../api/client";
 import { utc } from "./format";
 import { errorCode, localError, useT } from "./language";
 import { feedbackText } from "./locales/feedback";
+import { fundingText } from "./locales/funding";
 import { ModeRoute, useTrial } from "./TrialProvider";
+import { pages } from "./routes";
 import { AssignmentControls, FeedbackTimeline, Survey, type Agent, type Assignment, type Feedback } from "./SupportFeedback";
 import { Loading } from "./ui";
 import { Protected } from "./Wallet";
@@ -38,6 +40,7 @@ const unavailable = (err: unknown) => {
   return status === 403 || status === 404 || ["forbidden", "not_found"].includes(errorCode(err) ?? "");
 };
 const base = "/exchange/support";
+const depositChatSubject = "USDT · 充值咨询";
 
 function latest(thread?: Thread) {
   return thread?.messages[thread.messages.length - 1]?.id;
@@ -67,8 +70,10 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
   const [view, setView] = useState(staff ? "open" : "all");
   const [offset, setOffset] = useState(0);
   const [params, setParams] = useSearchParams();
+  const depositChat = !staff && params.get("chat") === "deposit";
+  const funding = fundingText(t, false);
   const [selected, setSelected] = useState<number | "new" | undefined>(() => {
-    if (trial && !staff && params.get("feedback") === "1") return "new";
+    if (!depositChat && trial && !staff && params.get("feedback") === "1") return "new";
     const id = params.get("ticket") ?? "";
     return !staff && /^[1-9]\d{0,9}$/.test(id) && Number(id) <= 2147483647 ? Number(id) : undefined;
   });
@@ -80,11 +85,13 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
   const anchor = useRef<number>();
   const retry = useRef<{ key: string; id: string }>();
   const key = ["exchange", "portfolio", "support", uid, staff, ...(trial ? ["trial", admin] : [])];
+  const listCategory = depositChat ? "assets" : category;
   const list = useQuery({
-    queryKey: [...key, view, offset, category, batch], refetchInterval: 8000, gcTime: 0,
+    queryKey: [...key, view, offset, listCategory, batch], refetchInterval: depositChat ? false : 8000, gcTime: 0,
+    enabled: !depositChat || selected === undefined,
     retry: (count, err) => !unavailable(err) && count < 1,
     queryFn: async ({ signal }) => (await api.get<List>(base, { signal, params: {
-      staff, view, offset, ...(category && { category }), ...(batch && { batch }),
+      staff, view, offset, ...(listCategory && { category: listCategory }), ...(batch && { batch }),
     } })).data,
   });
   const threadKey = [...key, selected];
@@ -103,6 +110,11 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
   // A poll can lose access when another agent takes over. Never continue
   // showing a cached conversation or agent roster after a denied refresh.
   const directory = unavailable(list.error) ? undefined : list.data;
+  useEffect(() => {
+    if (depositChat && selected === undefined && directory) {
+      setSelected(directory.items.find(item => item.title === depositChatSubject)?.id ?? "new");
+    }
+  }, [depositChat, selected, directory]);
   const denied = unavailable(thread.error) || (staff && unavailable(list.error));
   const ticket = denied ? undefined : thread.data;
   const { refetch: refreshList } = list;
@@ -179,9 +191,10 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
         setView("all");
         setCategory("");
         // Refreshing a submitted trial form should show its ticket.
-        if (trial) setParams({ ticket: String(data.id) }, { replace: true });
+        if (depositChat) setParams({ chat: "deposit", ticket: String(data.id) }, { replace: true });
+        else if (trial) setParams({ ticket: String(data.id) }, { replace: true });
       }
-      void list.refetch();
+      if (!depositChat) void list.refetch();
     } catch (err) {
       setError(localError(err, t));
       if (!create && selected === target) void thread.refetch();
@@ -191,7 +204,9 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
-    if (selected === "new") {
+    if (depositChat) {
+      if (text) void send(selected === "new" ? { title: depositChatSubject, category: "assets", text } : { action: "reply", text });
+    } else if (selected === "new") {
       const fields = new FormData(event.currentTarget);
       if (text) void send({ title: String(fields.get("title")).trim(), category: String(fields.get("category")), text });
     } else if (rating) {
@@ -203,6 +218,41 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
   const newTicket = <button className="primary" disabled={busy} onClick={() => choose("new")}>
     <IconPlus size={17} />{compose}
   </button>;
+  const messages = <div className="desk-log" role="log" ref={last} onScroll={({ currentTarget: log }) => {
+    follow.current = log.scrollHeight - log.scrollTop - log.clientHeight < 32;
+  }}>
+    {ticket?.more && <button type="button" className="outline" disabled={busy} onClick={() => void loadEarlier()}>
+      {t("加载更早的消息", "Load earlier messages")}</button>}
+    {ticket?.messages.map(post => <div key={post.id} className={post.staff === staff ? "outgoing" : ""}>
+      <small>{post.staff ? t("客服", "Support") : t("用户", "User")} · {utc(post.time, true)} UTC</small>
+      <div>{post.kind === "followup" && <strong>{w("followup")} · </strong>}
+        {post.kind === "rating" && <strong>{w("rated")} {post.rating} / 5 </strong>}
+        {post.text || (post.kind === "rating" ? null : post.staff
+          ? t("客服更新了状态", "Support changed status") : t("用户更新了状态", "User changed status"))}
+      </div>
+    </div>)}
+    {depositChat && selected === "new" && <p>{funding("chatGreeting")}</p>}
+  </div>;
+  if (depositChat) return <section className="panel deposit-chat" aria-labelledby="deposit-chat-title">
+    <header>
+      <h1 id="deposit-chat-title"><IconHeadset aria-hidden="true" />{funding("contactDepositSupport")}</h1>
+      <Link className="outline" to={pages.funding + "?service=deposit"}>{funding("backToDeposit")}</Link>
+    </header>
+    <p className="deposit-chat-notice">{funding("depositUnavailable")}</p>
+    <div className="desk-thread">
+      {denied ? <p role="alert">{w("inaccessible")}</p> :
+        selected === "new" || ticket ? messages : <Loading retry={list.isError ? list.refetch : thread.isError ? thread.refetch : undefined} />}
+      {error && <p role="alert" className="down">{error}</p>}
+      {thread.isError && ticket && <p className="down">{t("正在重新连接…", "Reconnecting…")}</p>}
+      {denied || ticket?.state === "closed" ? <button className="outline" onClick={() => choose("new")}>
+        {funding("newChat")}
+      </button> : (selected === "new" || ticket) && <form className="deposit-chat-compose" onSubmit={submit}>
+        <textarea aria-label={funding("chatMessage")} placeholder={funding("chatMessage")}
+          rows={2} maxLength={2000} disabled={busy} value={draft} onChange={event => setDraft(event.target.value)} />
+        <button className="primary" disabled={busy || !draft.trim()}><IconSend size={17} aria-hidden="true" />{t("发送", "Send")}</button>
+      </form>}
+    </div>
+  </section>;
   return <div className="wallet support-page">
     <div className="page-top"><h1><IconHeadset />{staff ? t("客服工作台", "Support desk") : t("在线客服", "Support")}</h1>
       {allowed && <Link className="outline" to={staff ? "/support" : "/support?staff=1"}>
@@ -276,20 +326,7 @@ function Desk({ uid, staff, admin, allowed }: { uid: string; staff: boolean; adm
           {trial && staff && admin && ticket.state !== "closed" && <AssignmentControls
             key={ticket.id + "/" + ticket.assignee_id} agents={directory?.agents ?? []} owner={ticket.assignee_id}
             assigned={ticket.assigned} busy={busy} send={send} />}
-          <div className="desk-log" role="log" ref={last} onScroll={({ currentTarget: log }) => {
-            follow.current = log.scrollHeight - log.scrollTop - log.clientHeight < 32;
-          }}>
-            {ticket.more && <button type="button" className="outline" disabled={busy} onClick={() => void loadEarlier()}>
-              {t("加载更早的消息", "Load earlier messages")}</button>}
-            {ticket.messages.map(post => <div key={post.id} className={post.staff === staff ? "outgoing" : ""}>
-              <small>{post.staff ? t("客服", "Support") : t("用户", "User")} · {utc(post.time, true)} UTC</small>
-              <div>{post.kind === "followup" && <strong>{w("followup")} · </strong>}
-                {post.kind === "rating" && <strong>{w("rated")} · {post.rating} / 5 </strong>}
-                {post.text || (post.kind === "rating" ? null : post.staff
-                  ? t("客服更新了状态", "Support changed status") : t("用户更新了状态", "User changed status"))}
-              </div>
-            </div>)}
-          </div>
+          {messages}
           {thread.isError && <p className="down">{t("正在重新连接…", "Reconnecting…")}</p>}
           <form onSubmit={submit}>
             {survey && <Survey busy={busy} score={score} setScore={setScore} />}

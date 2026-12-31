@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { wallet } from "./fixtures.testdata";
+import FundingCenter from "./FundingCenter";
 import Support from "./Support";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
@@ -40,6 +41,42 @@ afterEach(() => {
   cleanup();
   cache.clear();
   vi.resetAllMocks();
+});
+
+it("opens deposit chat, sends the first message on request and displays staff replies", async () => {
+  const title = "USDT · 充值咨询";
+  const own = { id: 1, time: 10, text: "我想了解充值方式", staff: false };
+  const reply = { id: 2, time: 12, text: "当前充值尚未开通。", staff: true };
+  let replied = false;
+  api.get.mockImplementation(async (path, config) => {
+    if (path === "/exchange/funding/nile") return { data: { enabled: false } };
+    if (path === "/exchange/support") return { data: { items: [], more: false } };
+    if (path === thread) return { data: {
+      ...ticket, title, more: false, messages: config.params?.after ? (replied ? [reply] : []) : [own],
+    } };
+    throw new Error(path);
+  });
+  api.post.mockResolvedValue({ data: { ...ticket, title, more: false, messages: [own] } });
+  render(<QueryClientProvider client={cache}>
+    <MemoryRouter initialEntries={["/funding?service=deposit"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <Routes><Route path="/funding" element={<FundingCenter />} /><Route path="/support" element={<Support />} /></Routes>
+    </MemoryRouter>
+  </QueryClientProvider>);
+  expect(await screen.findByText(/充值尚未开通/)).toBeVisible();
+  fireEvent.click(screen.getByRole("link", { name: "联系充值客服" }));
+  expect(await screen.findByRole("heading", { name: "联系充值客服" })).toBeVisible();
+  expect(screen.queryByLabelText("问题分类")).toBeNull();
+  expect(screen.queryByLabelText("工单标题")).toBeNull();
+  const send = await screen.findByRole("button", { name: "发送" });
+  expect(send).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("输入消息"), { target: { value: own.text } });
+  fireEvent.click(send);
+  await waitFor(() => expect(within(screen.getByRole("log")).getByText(own.text)).toBeVisible());
+  expect(api.post).toHaveBeenCalledWith("/exchange/support", expect.objectContaining({ text: own.text, title, category: "assets" }), expect.anything());
+  replied = true;
+  await poll();
+  expect(await screen.findByText(reply.text)).toBeVisible();
 });
 
 it("prepends older pages without jumping, catches up in order and applies status-only polling", async () => {
