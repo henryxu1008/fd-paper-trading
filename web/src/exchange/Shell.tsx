@@ -10,7 +10,7 @@ import { Bell, MainNavigation, MobileDock, NewMessage, Profile } from "./Navigat
 import { directory, routeTitle } from "./navigationModel";
 import { SiteSearch } from "./SiteSearch";
 import { Brand, Change, Closed, Quote } from "./ui";
-import { PublicFeedInfo, QuoteFeed } from "./QuoteFeed";
+import { QuoteFeed } from "./QuoteFeed";
 import { FAQ } from "./help";
 import { usePortal } from "./portal";
 import { useKeyboardViewport } from "./useKeyboardViewport";
@@ -171,11 +171,10 @@ export default function Shell() {
       document.getElementById("main-content")?.focus();
     }}>{mobileText(t)("skip")}</a>
     <Header onHelp={showHelp} />
-    {snapshot && !live && !connections && !center && <div className={"source-banner" + (snapshot.source === "trial_quotes" ? " mixed" : "")}>
+    {snapshot && snapshot.source !== "trial_quotes" && !live && !connections && !center && <div className="source-banner">
       <span className={streaming ? "stream-on" : "stream-off"}>{streaming ? t("推送中", "Streaming") : t("轮询中", "Polling")}</span>
-      {snapshot.source === "trial_quotes" ? <PublicFeedInfo /> :
-        <span>{snapshot.source === "public" ? t("外部行情 · 加密货币为 Binance 现货，其余为延迟参考或无报价", "Public data · Binance spot for crypto, delayed or unavailable elsewhere") :
-          t("离线行情 · 可回放", "Offline · Replayable prices")}</span>}
+      <span>{snapshot.source === "public" ? t("外部行情 · 加密货币为 Binance 现货，其余为延迟参考或无报价", "Public data · Binance spot for crypto, delayed or unavailable elsewhere") :
+        t("离线行情 · 可回放", "Offline · Replayable prices")}</span>
       <b>{trial ? trialText(t)("mode") : t("仅模拟成交", "Simulated fills only")}</b>
     </div>}
     {!(offline && checking) && (offline || (!connections && !live && !center && marketFailed) || walletFailed) &&
