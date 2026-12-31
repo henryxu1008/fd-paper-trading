@@ -138,6 +138,16 @@ main { padding: 24px 16px 48px; width: 100%; min-width: 0; }
 }
 .site-search .search-trigger, .search-close { display: none; }
 .header-right { display: flex; align-items: center; gap: 10px; }
+.trading-mode { position: relative; }
+.trading-mode > summary { display: flex; align-items: center; gap: 5px; cursor: pointer; list-style: none; }
+.trading-mode > summary::-webkit-details-marker { display: none; }
+.trading-mode[open] > summary { border-color: var(--gold); }
+.trading-mode-menu { position: absolute; z-index: 13; top: calc(100% + 5px); right: 0; width: 235px;
+  display: grid; gap: 4px; padding: 8px; white-space: normal; box-shadow: 0 12px 32px #0008; }
+.trading-mode-menu > :is(strong, a, button) { padding: 7px 8px; text-align: left; }
+.trading-mode-menu > strong { color: var(--gold); }
+.trading-mode-menu > button { display: flex; justify-content: space-between; gap: 8px; }
+.trading-mode-menu > p { margin: 0; padding: 8px; border-top: 1px solid var(--line); color: var(--sub); font-size: 12px; }
 .header-right select { width: 134px; height: 33px; font-size: 14px; font-weight: 600; }
 .register-link { gap: 0; }
 .dropdown {
@@ -180,7 +190,7 @@ main { padding: 24px 16px 48px; width: 100%; min-width: 0; }
 .ticker .change { font-weight: 600; }
 
 .site-footer { margin-top: auto; border-top: 1px solid var(--line); color: var(--sub); padding: 22px; font-size: 13px; }
-.footer-columns { display: grid; grid-template-columns: 1.55fr repeat(4, 1fr) 1.4fr; gap: 24px; }
+.footer-columns { display: grid; grid-template-columns: 1.55fr repeat(4, 1fr); gap: 24px; }
 .footer-columns > * { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; }
 .footer-columns h4 { color: var(--text); margin-block: 6px; font-size: 14px; }
 .footer-columns .brand { color: var(--text); font-size: 20px; margin-bottom: 4px; }
@@ -336,8 +346,9 @@ body:has(dialog[open]) { overflow: hidden; }
   .header-right select { grid-row: 1; grid-column: 5; }
   .site-header nav { grid-row: 3; grid-column: 1 / -1; }
   .header-right > a:first-of-type { grid-row: 2; grid-column: 1; justify-self: start; }
-  .register-link, .user-menu { grid-row: 2; grid-column: 2 / -1; justify-self: end; }
-  .register-link span { display: inline; }
+  .register-link, .user-menu { grid-row: 2; grid-column: 5; justify-self: end; }
+  .trading-mode { grid-row: 2; grid-column: 2 / 5; justify-self: end; }
+  .trading-mode-menu { right: -18px; width: min(235px, 69vw); }
   .site-header .register-link { font-size: 12px; }
 }
 @media (max-width: 370px) {

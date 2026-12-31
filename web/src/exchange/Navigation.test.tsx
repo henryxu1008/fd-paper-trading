@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { MainNavigation, Profile } from "./Navigation";
+import { TradingMode } from "./Shell";
 import { SiteSearch } from "./SiteSearch";
 import { pages, tradeSymbol } from "./routes";
 import { directory, findPages, routeTitle } from "./navigationModel";
@@ -11,6 +12,19 @@ import { quotes } from "./fixtures.testdata";
 vi.mock("./data", () => ({ useExchange: () => ({ snapshot: quotes }) }));
 
 afterEach(cleanup);
+
+it("shows one trading mode control and keeps live trading unavailable on the trial site", () => {
+  const { container } = render(<MemoryRouter><TradingMode local={false} live={false} /></MemoryRouter>);
+  const summary = container.querySelector("summary")!;
+  expect(summary).toHaveAccessibleName("交易模式 · 模拟交易");
+  fireEvent.click(summary);
+  expect(screen.getByRole("button", { name: "真实交易 未开通" })).toBeDisabled();
+  expect(screen.getByText("订单仅在站内撮合，账户余额不可提现。")).toBeVisible();
+  expect(screen.queryByRole("link", { name: "真实交易" })).toBeNull();
+  fireEvent.keyDown(summary, { key: "Escape" });
+  expect(container.querySelector("details")).not.toHaveAttribute("open");
+  expect(summary).toHaveFocus();
+});
 
 it("recognizes only local product routes while waiting for market data", () => {
   expect(tradeSymbol("/futures/btcusdt/")).toBe("BTCUSDT");

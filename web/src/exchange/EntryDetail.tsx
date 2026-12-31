@@ -5,6 +5,7 @@ import { diagnosticText } from "./locales/diagnostics";
 import { platformText } from "./locales/strategyPlatform";
 import { amount, pairName, tone, utc } from "./format";
 import { useExchange } from "./data";
+import { optionText } from "./locales/timedOptions";
 import { percent } from "./ContractRisk";
 import { SpotTerms } from "./SpotProgress";
 import { copyReason, productLabel, sideLabel, useT, type Translate } from "./language";
@@ -12,7 +13,7 @@ import { automationEvent, templateName } from "./strategyLabels";
 import type { Entry } from "./types";
 
 export function entryLabel(e: Entry, t: Translate) {
-  if (e.reward === "referral") return t("练习返佣", "Practice rebate");
+  if (e.reward === "referral") return t("手续费返佣", "Fee rebate");
   if (e.reward === "first_fill") return t("首笔成交奖励", "First fill bonus");
   if (e.reward === "three_days") return t("三日交易奖励", "Three-day bonus");
   return automationEvent(e.kind, e.origin, t);
@@ -72,7 +73,7 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
           <dd>{t(...sideLabel[e.side])}{e.leverage && " · " + e.leverage + "×"}</dd></>}
         {e.created_at != null && e.time !== e.created_at && <><dt>{t("委托时间 (UTC)", "Placed (UTC)")}</dt>
           <dd>{utc(e.created_at, true)}</dd></>}
-        {e.quantity && <><dt>{t("数量", "Quantity")}</dt><dd>{amount(e.quantity)} {m?.base}</dd></>}
+        {e.quantity && e.plan?.timed_return_bps == null && <><dt>{t("数量", "Quantity")}</dt><dd>{amount(e.quantity)} {m?.base}</dd></>}
         <SpotTerms plan={e.plan} />
         {e.plan?.oco_limit ? <>
           <dt>{t("OCO 限价", "OCO limit")}</dt><dd>{price(e.plan.oco_limit)}</dd>
@@ -85,9 +86,11 @@ export function EntryDetail({ entry: e, onClose }: { entry: Entry; onClose: () =
           <dt>{t("结算取价时间 (UTC)", "Settlement sample (UTC)")}</dt><dd>{utc(e.time, true)}</dd>
           <dt>{t("到期兑付", "Gross payout")}</dt><dd>{money(e.amount)}</dd>
         </>}
-        {e.strike && <><dt>{t("行权价", "Strike")}</dt><dd>{price(e.strike)}</dd></>}
+        {e.strike && e.plan?.timed_return_bps == null && <><dt>{t("行权价", "Strike")}</dt><dd>{price(e.strike)}</dd></>}
         {e.expires_at && <><dt>{t("到期 (UTC)", "Expiry (UTC)")}</dt><dd>{utc(e.expires_at, true)}</dd></>}
-        {e.collateral && <><dt>{e.product === "options" ? t("权利金", "Premium") : t("本笔保证金", "Margin")}</dt>
+        {e.plan?.timed_return_bps != null && <><dt>{optionText(t)("profit")}</dt><dd>{e.plan.timed_return_bps / 100}%</dd></>}
+        {e.collateral && <><dt>{e.plan?.timed_return_bps != null ? optionText(t)("stake") :
+          e.product === "options" ? t("权利金", "Premium") : t("本笔保证金", "Margin")}</dt>
           <dd>{money(e.collateral)}</dd></>}
         {e.price && ["CLOSED", "LIQUIDATED", "EXPIRED", "PARTIAL_CLOSE", "STOP_LOSS", "TAKE_PROFIT", "TRAILING"].includes(e.kind) && <>
           <dt>{e.product === "options" ? t("结算价格", "Settlement") : t("平仓价格", "Exit price")}</dt><dd>{price(e.price)}</dd></>}

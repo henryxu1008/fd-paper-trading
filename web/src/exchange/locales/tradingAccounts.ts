@@ -3,7 +3,7 @@ import type { Translate } from "../language";
 const labels = {
   select: ["切换交易账户", "Switch trading account", "取引口座の切替"],
   reset: ["切换账户会清除当前委托草稿。", "Switching accounts clears the order draft.", "口座を切り替えると注文の下書きが消去されます。"],
-  paper: ["本机练习账户", "Paper account", "ローカル練習口座"],
+  paper: ["本机交易账户", "Local account", "ローカル取引口座"],
   demo: ["交易所测试账户", "Exchange test trading", "取引所デモ"],
   live: ["实盘账户", "Live account", "実取引口座"],
   snapshot: ["本机快照", "Local snapshot", "ローカル記録"],

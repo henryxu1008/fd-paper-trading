@@ -39,11 +39,11 @@ export default function TradeJourney({ market, product, openOrders, goToTicket }
       <Link to={review}><IconReportAnalytics size={16} aria-hidden />{t("盈亏复盘", "Review P&L")}</Link>
       {spot && <Link to={pages.quick + "/" + market.symbol}>{t("快捷交易", "Quick trade")}</Link>}
       {spot && <button type="button" onClick={openGuide} aria-haspopup="dialog" aria-keyshortcuts="Shift+I">
-        <IconBook2 size={16} aria-hidden />{t("练习指南", "Guide")}</button>}
+        <IconBook2 size={16} aria-hidden />{t("交易指南", "Guide")}</button>}
     </nav>
-    {guide && <Dialog title={t("现货练习指南", "Spot practice guide")} close={() => show(false)}>
+    {guide && <Dialog title={t("现货交易指南", "Spot trading guide")} close={() => show(false)}>
       <div className="practice-steps">
-        <strong>{pairName(market)} · {t("交易练习", "Practice trading")}</strong>
+        <strong>{pairName(market)} · {t("交易", "Trading")}</strong>
         <ol>
           <li><h3>{t("核对价格和数量", "Check price and size")}</h3>
             <p>{t("市价单按可用盘口成交，余量取消。限价单可以等待更合适的价格。提交前核对手续费和预计占用。",

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Outlet, useLocation, useMatch } from "react-router-dom";
-import { IconHeadset, IconMessageCircleFilled, IconX } from "@tabler/icons-react";
+import { IconChevronDown, IconHeadset, IconMessageCircleFilled, IconX } from "@tabler/icons-react";
 import { useExchange } from "./data";
 import { pairName } from "./format";
 import { htmlLang, useLanguage, useT } from "./language";
@@ -18,6 +18,30 @@ import { useNativeNavigation } from "./nativeNavigation";
 import { pages, tradeSymbol } from "./routes";
 import { usePublicSignup, useTrial } from "./TrialProvider";
 import { trialText } from "./locales/trial";
+import { modeText } from "./locales/tradingMode";
+
+export function TradingMode({ local, live }: { local: boolean; live: boolean }) {
+  const t = useT(), w = modeText(t);
+  const menu = useRef<HTMLDetailsElement>(null);
+  const { pathname } = useLocation();
+  useEffect(() => { if (menu.current) menu.current.open = false; }, [pathname]);
+  return <details ref={menu} className="trading-mode" onKeyDown={event => {
+    if (event.key === "Escape" && menu.current?.open) {
+      menu.current.open = false;
+      menu.current.querySelector("summary")?.focus();
+    }
+  }}>
+    <summary className="outline" aria-label={w("label") + " · " + w(live ? "real" : "demo")}>
+      {w(live ? "real" : "demo")}<IconChevronDown size={14} aria-hidden="true" />
+    </summary>
+    <div className="trading-mode-menu panel">
+      {live ? <Link to="/trade/BTCUSDT">{w("demo")}</Link> : <strong aria-current="true">{w("demo")}</strong>}
+      {live ? <strong aria-current="true">{w("real")}</strong> : local ? <Link to={pages.venues}>{w("real")}</Link> :
+        <button type="button" disabled>{w("real")} <small>{w("unavailable")}</small></button>}
+      {!live && <p>{w("scope")}</p>}
+    </div>
+  </details>;
+}
 
 function Header({ onHelp }: { onHelp: () => void }) {
   const t = useT();
@@ -37,6 +61,7 @@ function Header({ onHelp }: { onHelp: () => void }) {
     <MainNavigation nav={nav} notices={portal.data?.announcements.length ?? 0} />
     <SiteSearch nav={nav} />
     <div className="header-right">
+      <TradingMode local={trial === false} live={trial === false && pathname === pages.venues} />
       <button className="outline help-trigger" onClick={onHelp} aria-label={t("帮助中心", "Help center")}>
         <IconHeadset size={17} /><span>{t("帮助中心", "Help")}</span>
       </button>
@@ -49,7 +74,6 @@ function Header({ onHelp }: { onHelp: () => void }) {
         <Link className="outline" to="/login" state={{ from }}>{t("登录", "Log in")}</Link>
         <Link className="primary register-link" to="/register" state={{ from }}>
           {trial && !publicSignup ? trialText(t)("signup") : t("注册", "Sign up")}
-          {trial === false && <span>{t("，领取 10,000 练习 USDT", " · 10,000 practice USDT")}</span>}
         </Link>
       </>}
     </div>
@@ -76,14 +100,13 @@ function Footer({ onHelp }: { onHelp: () => void }) {
   return <footer className="site-footer">
     <div className="footer-columns">
       <div><Brand /><p>{t("多市场交易工作台", "Multi-market trading workspace")}</p>
-        <p>{local ? t("本机练习账户与交易所测试账户各自独立，均不使用真实资金。", "The local practice account and exchange test account are separate. Both use virtual funds.") : trialText(t)("scope")}</p>
       </div>
       <section><h4>{t("探索", "Explore")}</h4>
         <Link to="/markets">{t("行情", "Markets")}</Link>
         <Link to="/futures/XAUUSD">{t("合约交易", "Futures")}</Link>
         <Link to="/options/XAUUSD">{t("期权", "Options")}</Link>
         <Link to="/trade/BTCUSDT">{t("现货交易", "Spot")}</Link>
-        <Link to="/copy-trading">{t("跟单练习", "Demo traders")}</Link>
+        <Link to="/copy-trading">{t("跟单交易", "Copy trading")}</Link>
       </section>
       <section><h4>{t("产品", "Products")}</h4>
         <Link to="/markets?cat=commodities">{t("大宗商品", "Commodities")}</Link>
@@ -103,9 +126,6 @@ function Footer({ onHelp }: { onHelp: () => void }) {
         <button onClick={onHelp}>{t("帮助中心", "Help center")}</button>
         <Link to="/#faq">{t("常见问题", "FAQ")}</Link>
         <a href="/third-party/lightweight-charts-4.2.3/NOTICE">TradingView</a>
-      </section>
-      <section><h4>{t("练习规则", "Practice rules")}</h4>
-        <p>{t("交易练习不产生真实资产所有权。所有时间均为 UTC。交易结果仅供练习。", "Practice orders do not transfer ownership of assets. Times are in UTC.")}</p>
       </section>
     </div>
     <div className="footer-credit">© FD Paper · {t("图表由", "Charts by")} <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">TradingView Lightweight Charts™</a> {t("提供", "")}</div>
@@ -143,7 +163,6 @@ export default function Shell() {
   useNativeNavigation();
   useKeyboardViewport();
   const t = useT();
-  const trial = useTrial();
   const { lang } = useLanguage();
   const { marketFailed, walletFailed, refresh, snapshot, streaming, offline, checking } = useExchange();
   const connections = useMatch(pages.connections);
@@ -176,7 +195,6 @@ export default function Shell() {
       <span className={streaming ? "stream-on" : "stream-off"}>{streaming ? t("推送中", "Streaming") : t("轮询中", "Polling")}</span>
       <span>{snapshot.source === "public" ? t("外部行情 · 加密货币为 Binance 现货，其余为延迟参考或无报价", "Public data · Binance spot for crypto, delayed or unavailable elsewhere") :
         t("离线行情 · 可回放", "Offline · Replayable prices")}</span>
-      <b>{trial ? trialText(t)("mode") : t("仅站内成交", "Practice fills only")}</b>
     </div>}
     {!(offline && checking) && (offline || (!connections && !live && !center && marketFailed) || walletFailed) &&
       <div className="offline" role="status">{offline

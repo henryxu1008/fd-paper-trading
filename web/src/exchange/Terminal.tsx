@@ -184,11 +184,11 @@ function Workspace(props: Props & { directory: Directory }) {
             "Depth time unverified. Closed-bar strategies are waiting for a new book.")}</b>}
           {!market.open && <b className="down"> · {t("报价过期，暂停撮合", "Stale quote, matching paused")}</b>}
         </p>}
-        {market.source === "yahoo_reference" && <p className="feed-note">{market.reference} · {t("延迟参考价，盘口为估算值", "Delayed reference, simulated depth")} · {utc(market.observed_at, true)} UTC</p>}
+        {market.source === "yahoo_reference" && <p className="feed-note">{market.reference} · {t("延迟参考价，盘口为估算值", "Delayed reference, estimated depth")} · {utc(market.observed_at, true)} UTC</p>}
         <div className="chart-board">
         {snapshot.source !== "local_synthetic" && !detail.candles.length ? <p className="empty">
           {snapshot.source === "trial_quotes" ? trialHomeText(t)("noBars") :
-            market.source === "unavailable" ? t("此指数仅在离线练习场提供。", "Index available in offline mode only.") :
+            market.source === "unavailable" ? t("此指数仅在离线行情模式提供。", "Index available in offline mode only.") :
             t("等待外部行情，暂不显示 K 线。", "Waiting for public candles.")}
         </p> : <TradingChart draftRevision={revision} detail={detail} market={market} option={options} product={product}
           group={group} paper={paper} choose={canPick ? (price, mode) => {

@@ -80,7 +80,7 @@ function ReplaceDialog({ draft, close }: { draft: Draft; close: () => void }) {
     ? t("委托价值至少为 1 USDT。", "Order value must be at least 1 USDT.")
     : !buying && delta?.gt(available ?? "0") ? t("可卖数量不足。", "Insufficient holdings.")
     : buying && !eligible?.crossing && delta?.gt(available ?? "0")
-    ? t("可用练习金不足。", "Insufficient practice funds.") : "";
+    ? t("可用余额不足。", "Insufficient account balance.") : "";
   async function confirm() {
     if (!confirmed || issue || busy || inFlight.current) return;
     inFlight.current = true;
@@ -134,7 +134,7 @@ function ReplaceDialog({ draft, close }: { draft: Draft; close: () => void }) {
           onClick={() => confirmed && !changed ? review(undefined) : close()}>
           {confirmed && !changed ? t("返回修改", "Edit again") : t("放弃修改", "Discard changes")}</button>
         {confirmed ? <button key="commit" type="button" className="primary" disabled={!!issue || submitting || busy}
-          onClick={() => void confirm()}>{t("确认修改委托", "Confirm paper replacement")}</button>
+          onClick={() => void confirm()}>{t("确认修改委托", "Confirm order change")}</button>
         : <button key="preview" type="button" className="primary" disabled={!!issue || busy || !snapshot}
           onClick={() => review(snapshot?.time)}>{t("预览改单", "Review replacement")}</button>}
       </div>

@@ -46,7 +46,7 @@ export function Monitor({ value, admin, access }: { value: Overview; admin: stri
       [t("卖出或退出中", "Selling or exiting"), c.selling],
       [t("价格预警", "Price alerts"), c.alerts],
     ] },
-    { title: t("测试账户账户", "Practice accounts"), rows: [
+    { title: t("测试账户", "Test accounts"), rows: [
       [t("账户总数", "Accounts"), c.accounts], [t("已启用", "Enabled"), c.enabled],
       [t("活跃会话", "Sessions"), c.sessions], [t("公开策略", "Public strategies"), c.publications],
     ] },

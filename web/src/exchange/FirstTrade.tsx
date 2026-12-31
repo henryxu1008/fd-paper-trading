@@ -15,7 +15,7 @@ type Step =
   | { kind: "filled"; symbol: string; id: string; time: number };
 
 function progress(wallet: Portfolio): Step | undefined {
-  // The latest ledger page must include the start of this practice balance.
+  // The latest ledger page must include the start of this account balance.
   // Absence of a fill on a truncated page is not evidence of a new account.
   const { entries } = wallet.history;
   const start = entries.findIndex(e => e.kind === "GRANT" || e.kind === "RESET");
@@ -62,23 +62,23 @@ function Guide({ step, preference, inTicket }: { step: Step; preference: string;
   if (hidden) return <button className="restore-tip" type="button" onClick={() => {
     setHidden(false);
     try { sessionStorage.removeItem(preference); } catch { /* Optional per-tab preference. */ }
-  }}><IconRoute size={16} aria-hidden />{t("继续练习引导", "Resume practice guide")}</button>;
+  }}><IconRoute size={16} aria-hidden />{t("继续下单引导", "Resume order guide")}</button>;
   const Icon = step.kind === "ready" ? IconRoute : step.kind === "pending" ? IconClock : IconCircleCheck;
   const inline = inTicket && step.kind === "ready";
-  return <section className="first-trade" aria-label={t("第一笔练习订单", "First paper trade")}>
+  return <section className="first-trade" aria-label={t("第一笔订单", "First trade")}>
     <div className="first-trade-title">
       <Icon size={16} aria-hidden />
       <strong aria-live="polite" aria-atomic="true">{inline ? t("输入数量，核对费用后提交。", "Enter a size and check fees before submitting.") :
-        step.kind === "ready" ? t("第一笔练习订单", "First paper trade") :
+        step.kind === "ready" ? t("第一笔订单", "First trade") :
         step.symbol + " · " + (step.kind === "pending" ? t("待成交", "Pending") : t("已有成交", "Fill recorded"))}</strong>
-      <button type="button" aria-label={t("收起练习提示", "Dismiss practice tips")} onClick={() => {
+      <button type="button" aria-label={t("收起下单提示", "Dismiss order tips")} onClick={() => {
         setHidden(true);
         try { sessionStorage.setItem(preference, "1"); } catch { /* Optional per-tab preference. */ }
       }}><IconX size={15} /></button>
     </div>
     {step.kind === "ready" ?
       !inTicket && <div>{t("进入交易，完成一笔现货委托，再回查成交记录和费用。",
-          "Start trading, make a practice spot trade, then check its fill and fees.")}</div> :
+          "Start trading, place a spot order, then check its fill and fees.")}</div> :
       <ReceiptLinks step={step} />}
   </section>;
 }

@@ -68,7 +68,7 @@ it("does not offer open registration on a malformed mode response and allows an 
   expect(api.get.mock.calls.map(([path]) => path)).toEqual(["/auth/trial", "/auth/trial"]);
 });
 
-it("keeps optional community referral codes confined to ordinary local practice", async () => {
+it("keeps optional community referral codes confined to ordinary local trading", async () => {
   api.get.mockResolvedValue({ data: { enabled: false } });
   open("/register", "#invite=" + code);
   expect(await screen.findByLabelText("邀请码（选填）")).toHaveValue("WELCOME12345");

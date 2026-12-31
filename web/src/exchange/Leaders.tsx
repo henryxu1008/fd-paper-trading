@@ -96,7 +96,7 @@ export default function Leaders() {
         {" · "}{t("卖出或结算中", "Selling or exiting")} {plans.filter(p => p.status === "SELLING" || p.status === "EXITING").length}</p>
       <CopyPlans key={owner} plans={plans} />
     </> : <div className="empty">
-      <p>{t("还没有使用练习金的跟单计划。关注交易员只会加入收藏。", "No funded copy plans. Watching a trader only adds a bookmark.")}</p>
+      <p>{t("还没有使用账户额度的跟单计划。关注交易员只会加入收藏。", "No funded copy plans. Watching a trader only adds a bookmark.")}</p>
       <button className="primary" onClick={() => setParams({})}>{t("查看排行", "View leaderboard")}</button>
     </div>}
     <Link className="gold" to="/wallet?tab=history&section=copy">{t("跟单流水", "View fills")} →</Link>
@@ -117,7 +117,7 @@ export default function Leaders() {
   }
   const list = data.leaders.filter(row => !watching || tracked.includes(row.id));
   return <section className="demo-leaders">
-    <h1>{t("跟单练习", "Demo traders")}</h1>
+    <h1>{t("跟单交易", "Copy trading")}</h1>
     <p>{site?.("traders") ?? t("关注仅收藏交易员。启用自动跟单后，独立预算将跟随示例的现货成交信号。关闭浏览器后，本机服务仍会执行。",
       "Watch a trader or enable automatic spot copying with a separate budget. Copying continues while the local service runs.")}</p>
     {tabs}
@@ -127,7 +127,7 @@ export default function Leaders() {
     {!!data.waiting?.length && <p role="status">{t("等待完整的收盘行情，暂不排行或开新计划", "Waiting for completed bars")} · {data.waiting.map(displayName).join(", ")}</p>}
     {setup && <CopySetup origin="copy" leader={setup.id} symbol={setup.symbol} position={setup.position} close={() => setSetup(undefined)} />}
     {watching && !tracked.length && <div className="empty">
-      <p>{t("你还没有关注演示交易员。", "You are not following any demo traders.")}</p>
+      <p>{t("你还没有关注演示交易员。", "You are not following any Copy trading.")}</p>
       <button className="primary" onClick={() => setParams({})}>{t("查看排行", "View leaderboard")}</button>
     </div>}
     <div className="demo-grid">{list.map(row => {

@@ -10,7 +10,7 @@ export function OrderViews({ local, symbol }: { local: boolean; symbol?: string 
   const suffix = symbol ? "?symbol=" + encodeURIComponent(symbol) : "";
   return <nav className="category-tabs order-views" aria-label={t("订单视图", "Order views")}>
     <Link aria-current={local ? "page" : undefined} to={pages.orders + suffix}>
-      {trial === false ? connectionText(t)("local") : t("练习订单", "Practice orders")}</Link>
+      {trial === false ? connectionText(t)("local") : t("订单", "Orders")}</Link>
     <Link aria-current={!local ? "page" : undefined} to={pages.orderCenter + suffix}>{t("统一订单", "Unified orders")}</Link>
   </nav>;
 }

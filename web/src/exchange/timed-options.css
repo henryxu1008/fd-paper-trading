@@ -1,0 +1,13 @@
+.timed-option-ticket, .timed-rate-form { display: grid; gap: 12px; min-width: 0; }
+.timed-option-ticket label, .timed-rate-form label { display: grid; gap: 6px; font-size: 13px; }
+.timed-option-ticket label input, .timed-option-ticket label select { width: 100%; }
+.timed-option-summary { display: grid; gap: 8px; margin: 0; }
+.timed-option-summary > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.timed-option-summary dt { color: var(--sub); font-size: 13px; }
+.timed-option-summary dd { margin: 0; text-align: right; }
+.timed-option-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.timed-option-actions > .place { flex: 1 1 110px; margin: 0; }
+.timed-rate-form { padding: 14px 0; max-width: 460px; }
+.timed-rate-form label { grid-template-columns: 1fr auto; align-items: center; }
+.timed-rate-form label span { display: flex; gap: 6px; align-items: center; }
+.timed-rate-form input { width: 90px; }

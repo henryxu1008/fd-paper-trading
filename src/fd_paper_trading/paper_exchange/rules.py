@@ -8,6 +8,7 @@ from ..isolated_contract import IsolatedPosition, closing_pnl, liquidation_price
 from .catalogue import FUTURES_FEE, LEVERAGES, MAINTENANCE, PAIRS, SPOT_FEE, Pair
 from .ledger_facts import ZERO, number
 from .models import Trade
+from .timed_options import RETURN_KEY
 
 ACTIVE = ("PENDING", "ACTIVE")
 FUNDING_INTERVAL = 8 * 3600
@@ -155,4 +156,9 @@ def option_terms(
 def option_payout(trade: Trade, mark: Decimal) -> Decimal:
     assert trade.strike is not None
     difference = mark - trade.strike if trade.side == "CALL" else trade.strike - mark
+    rate = (trade.plan or {}).get(RETURN_KEY)
+    if rate is not None:
+        if difference == 0:
+            return trade.collateral
+        return cash(trade.collateral * (1 + Decimal(rate) / 10_000)) if difference > 0 else ZERO
     return cash(max(ZERO, difference) * trade.quantity / PAIRS[trade.symbol].quote_per_usdt)

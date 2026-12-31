@@ -26,7 +26,8 @@ from .routes import (
     exchange_accounting, exchange_admin, exchange_assistant, exchange_bots, exchange_community,
     exchange_connections, exchange_developer, exchange_discipline, exchange_identity, exchange_journal,
     exchange_nile, exchange_order_center, exchange_research, exchange_review, exchange_security, exchange_social,
-    exchange_strategies, exchange_support, exchange_venues, exchange_webhooks, exchange_workspace, paper_exchange,
+    exchange_strategies, exchange_support, exchange_timed_options, exchange_venues, exchange_webhooks,
+    exchange_workspace, paper_exchange,
 )
 
 
@@ -42,6 +43,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False, tria
         app.include_router(exchange_privacy.router, prefix="/api/v1")
         state.trial_mail_limiter = RateLimiter(rate=1 / 60, burst=1)
         app.include_router(exchange_trial.router, prefix="/api/v1")
+        app.include_router(exchange_timed_options.router, prefix="/api/v1")
     state.db.local_schemas += (ExchangeBase.metadata,)
     state.exchange_clock = lambda: int(state.paper_market_clock().timestamp())
     state.public_quotes = public_quotes

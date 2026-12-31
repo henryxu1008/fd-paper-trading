@@ -46,10 +46,12 @@ import { practiceJa } from "./practiceJa";
 import { fundingJa } from "./funding";
 import { identityReviewJa } from "./identityReview";
 import { nileJa } from "./nile";
+import { tradingModeJa } from "./tradingMode";
+import { timedOptionsJa } from "./timedOptions";
 
 export default { ...practiceJa, ...fillsJa, ...core, ...quickJa, ...alertsJa, ...stressJa, ...deskJa, ...bots, ...workshopJa, ...dataJa, ...researchJa,
   ...accountingJa, ...advancedJa, ...socialJa, ...evidenceJa, ...runtimeJa, ...assistantJa, ...governanceJa, ...mobileJa, ...developerJa,
   ...journalJa, ...disciplineJa, ...connectionsJa, ...liveJa, ...automationJa, ...rehearsalJa, ...vaultJa, ...orderCenterJa,
   ...diagnosticsJa, ...executionQualityJa, ...workspaceJa, ...tradingAccountsJa, ...experienceJa, ...firstTradeJa, ...navigationJa, ...terminalJa,
   ...strategyPlatformJa, ...resourcesJa, ...insightsJa, ...serviceDeskJa, ...trialJa, ...trialHomeJa, ...feedbackJa, ...privacyJa, ...fundingJa,
-  ...identityReviewJa, ...nileJa };
+  ...identityReviewJa, ...nileJa, ...tradingModeJa, ...timedOptionsJa };

@@ -6,11 +6,11 @@ import { Dialog } from "./Dialog";
 import { utc } from "./format";
 import { mobileText } from "./locales/mobile";
 import { productLabel, sideLabel, useT } from "./language";
-import type { Action } from "./types";
+import type { LegacyOrder } from "./types";
 import "./device.css";
 
 export type Prepared = {
-  command: Extract<Action, { action: "place" }>;
+  command: { action: "place"; order: LegacyOrder };
   cash: string;
   price: string;
   owner: string;

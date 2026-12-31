@@ -96,7 +96,7 @@ function Workspace({ owner }: { owner: string }) {
   return <div className="quick-desk">
     <div className="quick-title">
       <h1>{t("快捷交易", "Quick trade")}</h1>
-      <span>{t("练习现货", "Paper spot")}</span>
+      <span>{t("现货交易", "Spot trading")}</span>
       <button type="button" aria-haspopup="dialog" disabled={busy} onClick={() => edit(true)}>
         <IconAdjustments size={18} />{t("编辑", "Edit")}
       </button>
