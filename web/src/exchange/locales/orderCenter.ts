@@ -14,7 +14,7 @@ const labels = {
   list: ["返回订单列表", "Back to list", "注文一覧へ戻る"],
   title: ["统一订单", "Unified orders", "注文一覧"],
   hint: ["这里只读取已保存的记录。原单核验会向原账户查询最新状态。", "This view reads saved records. Verify an order to request its status from the original account.", "保存済みの記録を表示します。元の注文を照会すると、元の口座で最新状態を確認します。"],
-  paper: ["本机练习", "Local practice", "ローカル練習"],
+  paper: ["本机交易", "Local trading", "ローカル取引"],
   demo: ["交易所测试账户", "Exchange test trading", "取引所デモ"],
   live: ["交易所实盘", "Live accounts", "実取引口座"],
   manual: ["手动委托", "Manual", "手動注文"],

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import APIError
 from ..persistence.models import User
-from . import advanced, assets, command_receipts, command_state, inbox, order_book, risk
+from . import advanced, assets, command_receipts, command_state, inbox, order_book, risk, timed_options
 from .copying import Copier, Opening
 from .cross_replay import CrossReplay
 from .catalogue import GRANT, LEVERAGES, PAIRS, Pair
@@ -29,7 +29,8 @@ from .rules import (
     option_payout, option_terms, order_reserve, spot_amount,
 )
 from .settlement_due import CHECKPOINT_SECONDS
-from .tape import SYNTHETIC, Frame, Tape, session_open, source_for
+from .sessions import public_session
+from .tape import SYNTHETIC, TRIAL_QUOTES, Frame, Tape, session_open, source_for
 
 MAX_ACTIVE = 100
 _LOCK = (select(Wallet).where(Wallet.user_id == bindparam("owner")).with_for_update()
@@ -382,6 +383,12 @@ class Exchange:
 
     async def _place(self, wallet, intent, now):
         pair = resolve_pair(intent["symbol"])
+        if intent["product"] == "options":
+            trial = self.session.info.get("trial", False)
+            if trial and "stake_usdt" in intent:
+                return await self._place_timed_option(wallet, intent, pair, now)
+            if trial or "stake_usdt" in intent:
+                raise APIError("option_terms_changed", "Use the option ticket supported by this venue", 409)
         qty, side, product = Decimal(intent["quantity"]), intent["side"], intent["product"]
         if qty <= 0:
             raise APIError("invalid_quantity", "Enter a positive quantity")
@@ -447,6 +454,27 @@ class Exchange:
         if trade.plan.get("stop_price") or trade.plan.get("oco"):
             return await self._hold(wallet, trade, now, frame)
         return await self._match(wallet, trade, frame, now)
+
+    async def _place_timed_option(self, wallet, intent, pair, now):
+        expires = now + intent["duration"]
+        if self.active_count >= MAX_ACTIVE:
+            raise APIError("too_many_active", "Close or cancel a position first", 409)
+        close = public_session(pair.symbol, now)["close"] if self.tape.name == TRIAL_QUOTES else None
+        if (close is not None and expires >= close
+                or not session_open(self.tape, pair, now) or not session_open(self.tape, pair, expires)):
+            raise APIError("expiry_closed", "Expiry must fall within the current trading session", 409)
+        stake = Decimal(intent["stake_usdt"])
+        if stake < 1:
+            raise APIError("minimum_order", "The minimum order amount is 1 USDT")
+        rate = await timed_options.lock_return(self.session, intent["duration"], intent["return_bps"])
+        self._decision_tick(intent["quoted_at"], now, allow_refresh=False)
+        frame = self.frame(pair.symbol, now).require(now)
+        trade = Trade(id=uuid4(), user_id=self.user_id, symbol=pair.symbol, product="options", side=intent["side"],
+                      quantity=Decimal(1), status="ACTIVE", collateral=stake, fee=ZERO, created_at=now,
+                      checked_at=frame.at, expires_at=expires, entry_price=frame.mark, strike=frame.mark,
+                      plan={timed_options.RETURN_KEY: rate})
+        self.session.add(trade)
+        return self._book(wallet, trade, "PREMIUM", -stake, now, fee=ZERO, price=number(frame.mark))
 
     def _close(self, wallet, trade, frame, ts, reason, size=None):
         automatic = reason != "CLOSED"

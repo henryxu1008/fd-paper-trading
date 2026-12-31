@@ -10,7 +10,7 @@ const labels: Record<keyof typeof pages, Label> = {
   accounting: ["资金对账", "Reconciliation"], stress: ["组合分析", "Portfolio analysis"],
   funding: ["资金中心", "Funding center"],
   strategies: ["策略中心", "Strategies"], research: ["量化回测", "Research"], data: ["数据中心", "Data center"],
-  leaders: ["跟单练习", "Demo traders"], bots: ["网格与定投", "Grid & DCA"], assistant: ["AI 交易助手", "AI assistant"],
+  leaders: ["跟单交易", "Copy trading"], bots: ["网格与定投", "Grid & DCA"], assistant: ["AI 交易助手", "AI assistant"],
   social: ["交易社区", "Community"], activities: ["活动与大赛", "Activities & contests"], invites: ["邀请返佣", "Invitations"],
   messages: ["消息中心", "Messages"], support: ["在线客服", "Support"], wallet: ["我的钱包", "Wallet"],
   account: ["账户中心", "Account"], security: ["安全中心", "Security"], mobile: ["移动设置", "Mobile settings"],

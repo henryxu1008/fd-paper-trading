@@ -71,8 +71,8 @@ function Snapshot({ book }: { book: Book }) {
   const symbol = t("交易对", "Market");
   const size = t("数量", "Size");
   return <div className="acct-snapshot">
-    <p>{t("快照记录入账余额与持仓，不含浮动盈亏。冻结、保证金和权利金均以练习 USDT 计。",
-      "Snapshots show ledger balances and positions, excluding unrealized P&L. Reserves, margin and premiums use practice USDT.")}</p>
+    <p>{t("快照记录入账余额与持仓，不含浮动盈亏。冻结、保证金和权利金均以USDT 计。",
+      "Snapshots show ledger balances and positions, excluding unrealized P&L. Reserves, margin and premiums use USDT.")}</p>
     <dl>{components.map(code => <div key={code}><dt>{checkLabel(code, t)}</dt><dd>{exact(book[code])}</dd></div>)}</dl>
     {!!book.currencies.length && <>
       <h3>{t("币种余额", "Asset balances")}</h3>
@@ -131,8 +131,8 @@ function Statements({ owner, report, inspect }: { owner: string; report: Report;
   </>;
   return <>
     <div className="acct-caption">
-      <p>{t("按 UTC 入账日汇总交易账户可用余额。只列有流水的日期，金额为练习 USDT。",
-        "Trading cash by UTC posting date in practice USDT. Only days with entries are listed.")}</p>
+      <p>{t("按 UTC 入账日汇总交易账户可用余额。只列有流水的日期，金额为USDT。",
+        "Trading cash by UTC posting date in USDT. Only days with entries are listed.")}</p>
       {!!days?.length && <button className="outline"
         onClick={() => downloadBlob(new Blob([dailyCsv(days)], { type: "text/csv;charset=utf-8" }),
           "statements-" + days[0].day + ".csv")}>

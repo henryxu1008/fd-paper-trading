@@ -96,7 +96,7 @@ export function StrategyMonitor() {
   const offline = walletFailed || stale || !portfolio;
   return <details className="study-monitor">
     <summary>
-      {t("练习策略监控", "Paper strategy monitor")}
+      {t("策略监控", "Strategy monitor")}
       {offline ? <span className="gold">{t("等待账户同步", "Waiting for account sync")}</span>
         : <span>{t("运行中", "Running")} {active.length} · {t("已暂停", "Paused")} {paused.length}
           {delayed.length > 0 && <b className="gold"> · {t("待更新", "Pending update")} {delayed.length}</b>}</span>}
@@ -112,7 +112,7 @@ export function StrategyMonitor() {
     </div>)}
     {!offline && !plans.length && <p>{t("还没有运行中的策略。", "No strategies running yet.")}</p>}
     <nav>
-      <Link to="/strategies?tab=mine">{t("管理练习策略", "Manage paper strategies")}<IconArrowUpRight size={15} /></Link>
+      <Link to="/strategies?tab=mine">{t("管理策略", "Manage strategies")}<IconArrowUpRight size={15} /></Link>
       <Link to="/strategies?tab=versions">{t("策略版本", "Strategy versions")}<IconArrowUpRight size={15} /></Link>
     </nav>
   </details>;

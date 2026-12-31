@@ -122,7 +122,7 @@ it.each([true, false])("pages and replays archived strategies read-only (active 
   expect(screen.getByLabelText("选择个人策略")).toHaveValue("stopped1");
   expect(screen.getByText("执行诊断 · 暂无执行记录")).toBeVisible();
   expect(screen.getByText("结束时版本")).toBeVisible();
-  expect(screen.queryByRole("button", { name: /新建版本|影子运行|升级练习策略|回退练习策略/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /新建版本|影子运行|升级策略|回退策略/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "加载更多已结束策略" }));
   await screen.findByRole("option", { name: /stopped2/ });
   expect(api.get).toHaveBeenCalledWith(base + "archive", expect.objectContaining({ params: { before: "stopped1" } }));
@@ -134,7 +134,7 @@ it.each([true, false])("pages and replays archived strategies read-only (active 
   fireEvent.click(toggle);
   expect(screen.getByText("影子现金变动")).toHaveTextContent("0.123 USDT");
   expect(screen.getByText("shadow-2")).toBeVisible();
-  expect(screen.queryByRole("link", { name: /查看练习订单/ })).toBeNull();
+  expect(screen.queryByRole("link", { name: /查看订单/ })).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
   fireEvent.click(replay);
   expect(await screen.findByText(/复算一致/)).toBeVisible();
@@ -165,17 +165,17 @@ it("keeps same-signal shadow and external deltas separate and never invents comp
       ] } };
   });
   renderPage("/strategies?tab=versions");
-  const shadows = await screen.findAllByText("影子相对练习滑点");
+  const shadows = await screen.findAllByText("影子相对基准滑点");
   expect(shadows).toHaveLength(2);
   expect(shadows[0].nextElementSibling).toHaveTextContent("-1.0000 bp");
   expect(shadows[1].nextElementSibling).toHaveTextContent("—");
-  expect(screen.getAllByText("影子量 − 练习量")[0].nextElementSibling).toHaveTextContent("-0.0001");
+  expect(screen.getAllByText("影子量 − 基准成交量")[0].nextElementSibling).toHaveTextContent("-0.0001");
   expect(screen.getAllByText("收盘至首次决策")[1].nextElementSibling).toHaveTextContent("0 s");
   const summary = screen.getByText(/外部成交 · 全部成交/);
   fireEvent.click(summary);
   const external = within(summary.closest("details")!);
-  expect(external.getByText("实盘量 − 练习量").nextElementSibling).toHaveTextContent("-0.0005");
-  expect(external.getByText("相对练习滑点").nextElementSibling).toHaveTextContent("+1.0000 bp");
+  expect(external.getByText("实盘量 − 基准成交量").nextElementSibling).toHaveTextContent("-0.0005");
+  expect(external.getByText("相对基准滑点").nextElementSibling).toHaveTextContent("+1.0000 bp");
   expect(external.getByText("信号至提交用时").nextElementSibling).toHaveTextContent("—");
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -189,7 +189,7 @@ it("distinguishes demo, personal and community activity in alerts", () => {
 
 it("requires a successful replay of the exact settings before funding the plan", async () => {
   renderPage("/strategies");
-  const start = await screen.findByRole("button", { name: "启动交易练习" });
+  const start = await screen.findByRole("button", { name: "启动策略" });
   expect(start).toBeEnabled();
   expect(api.post).toHaveBeenCalledWith("/exchange/strategies/backtest", {
     symbol: btc.symbol, template: "sma_cross", params: { quantity: 0.001, fast: 10, slow: 30 }, budget: "1000",
@@ -203,12 +203,12 @@ it("requires a successful replay of the exact settings before funding the plan",
   expect(api.post).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "运行回测" }));
   const spec = { symbol: btc.symbol, template: "dca", params: { quantity: 0.0005, interval_bars: 6 }, budget: "1000" };
-  const updated = await screen.findByRole("button", { name: "启动交易练习" });
+  const updated = await screen.findByRole("button", { name: "启动策略" });
   expect(api.post).toHaveBeenLastCalledWith("/exchange/strategies/backtest", spec, expect.anything());
   fireEvent.click(updated);
   fireEvent.click(screen.getByLabelText(/同步已有持仓/));
   change(/止损/, "5");
-  fireEvent.click(screen.getByRole("button", { name: "启用并练习买入" }));
+  fireEvent.click(screen.getByRole("button", { name: "启用并买入" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/strategies",
     { ...spec, stop_pct: "5", mirror: true, quoted_at: quotes.time, request_id: expect.any(String) }, expect.anything()));
 });
@@ -217,7 +217,7 @@ it("keeps performance private when publishing without explicit consent", async (
   plans = [plan];
   renderPage("/strategies?tab=mine");
   fireEvent.click(await screen.findByRole("button", { name: "交易员入驻" }));
-  expect(screen.getByLabelText(/公开练习绩效/)).not.toBeChecked();
+  expect(screen.getByLabelText(/公开策略绩效/)).not.toBeChecked();
   change(/公开别名/, "Alice");
   fireEvent.click(screen.getByRole("button", { name: "确认公开策略" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/strategies/abc/publish",
@@ -229,7 +229,7 @@ it("publishes by plan ID and requires confirmation when pausing a published stra
   renderPage("/strategies?tab=mine");
   fireEvent.click(await screen.findByRole("button", { name: "交易员入驻" }));
   change(/公开别名/, "alice@example");
-  fireEvent.click(screen.getByLabelText(/公开练习绩效/));
+  fireEvent.click(screen.getByLabelText(/公开策略绩效/));
   expect(screen.getByRole("button", { name: "确认公开策略" })).toBeDisabled();
   change(/公开别名/, "Alice");
   plans = [{ ...plan, publication_id: "public-id", alias: "Alice" }];
@@ -259,7 +259,7 @@ it("shows only other users' copy actions and requires a per-buy limit within the
   expect(screen.getByRole("button", { name: "启用自动跟单" })).toBeDisabled();
   change(/每笔上限/, "50");
   fireEvent.click(screen.getByLabelText(/同步已有持仓/));
-  fireEvent.click(screen.getByRole("button", { name: "启用并练习买入" }));
+  fireEvent.click(screen.getByRole("button", { name: "启用并买入" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/exchange/traders/abc/copy", {
     budget: "300", fixed: "50", mirror: true, quoted_at: quotes.time, request_id: expect.any(String),
   }, expect.anything()));

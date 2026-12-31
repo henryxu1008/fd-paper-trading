@@ -56,19 +56,19 @@ function PracticeHero() {
       <div>
         <h1>{t("四类市场，一个交易工作台", "One account, explore global markets")}</h1>
         <p>{t("大宗商品、加密货币、股票、外汇共 27 个交易对，支持现货、永续合约和期权。",
-          "Practice spot, perpetuals and options with virtual funds across 27 commodity, crypto, stock and forex pairs.")}</p>
+          "Access spot, perpetuals and options across 27 commodity, crypto, stock and forex pairs.")}</p>
         {signedIn ? <>
           <div className="hero-actions"><Link className="primary" to="/trade/BTCUSDT">{t("进入交易", "Start trading")}</Link>
             <Link className="outline" to="/wallet">{t("我的钱包", "My wallet")}</Link></div>
-          <small>{t("可用练习金", "Available")} {fmt(portfolio?.risk?.spendable ?? portfolio?.available)} USDT</small>
+          <small>{t("可用余额", "Available")} {fmt(portfolio?.risk?.spendable ?? portfolio?.available)} USDT</small>
           <FirstTrade />
         </> : <>
           <form className="signup" onSubmit={e => { e.preventDefault(); navigate("/register", { state: { email } }); }}>
             <input aria-label={t("邮箱", "Email")} type="email" maxLength={320} value={email} onChange={e => setEmail(e.target.value)}
-              placeholder={t("输入邮箱，开始练习", "Enter your email to get started")} />
+              placeholder={t("输入邮箱，开始使用", "Enter your email to get started")} />
             <button className="primary" type="submit">{t("注册", "Sign up")}</button>
           </form>
-          <small>{t("注册即获 10,000 练习 USDT，不涉及真实资金", "Get 10,000 virtual USDT on sign-up. No real money.")}</small>
+          <small>{t("注册即获 10,000 USDT，不涉及真实资金", "Get 10,000 USDT in account credit on sign-up. No real money.")}</small>
         </>}
       </div>
       <img src={hero} width="1774" height="887" alt={t("全球市场与交易走势", "Global markets and a candlestick chart")} />
@@ -87,18 +87,18 @@ export default function Home() {
       <img loading="lazy" src={shield} width="1536" height="1024" alt="" />
       <div><h2>{t("为什么选择 FD Paper", "Why FD Paper")}</h2>
         <div><h3>{t("从行情看到成交", "From a quote to a fill")}</h3>
-          <p>{t("逐档查看站内成交明细。在同一页对照 K 线、盘口和最新成交。", "Compare candles, depth and prints on a single page. Review practice fills at each price level.")}</p></div>
+          <p>{t("逐档查看站内成交明细。在同一页对照 K 线、盘口和最新成交。", "Compare candles, depth and prints on a single page. Review site fills at each price level.")}</p></div>
         <div><h3>{t("一个钱包，四类市场", "One wallet, four markets")}</h3>
-          <p>{t("从黄金、比特币到苹果和欧元，用同一笔练习金比较不同市场的波动。", "Compare gold, bitcoin, Apple and the euro with the same practice balance.")}</p></div>
+          <p>{t("从黄金、比特币到苹果和欧元，用同一账户比较不同市场的波动。", "Compare gold, bitcoin, Apple and the euro with the same account balance.")}</p></div>
         <div><h3>{t("每笔变动都有记录", "Trace every movement")}</h3>
           <p>{t("从挂单冻结到平仓结算，随时查看可用余额、持仓和资金流水。", "Review available funds, positions and cash changes from reservation to settlement.")}</p></div>
       </div>
     </section>
     <Distribution />
     <section className="facts">
-      <h2>{t("用练习资金验证交易想法", "Test ideas with virtual funds")}</h2>
+      <h2>{t("多市场交易工具", "Multi-market trading tools")}</h2>
       <div>
-        <div className="panel"><b>10,000 USDT</b>{t("初始练习金", "Starting balance")}<IconCoins /></div>
+        <div className="panel"><b>10,000 USDT</b>{t("初始额度", "Starting balance")}<IconCoins /></div>
         <div className="panel"><b>{t("6 个周期", "6 intervals")}</b>{t("1 分钟至日线", "One minute to daily")}<IconChartCandle /></div>
         <div className="panel"><b>{t("逐仓与全仓", "Isolated & cross")}</b>{t("按品种设置合约保证金模式", "Select a margin mode per market")}<IconShieldCheck /></div>
       </div>

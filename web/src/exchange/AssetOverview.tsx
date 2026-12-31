@@ -36,10 +36,10 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
   return <section className="panel asset-overview">
     <div className="asset-top">
       <div>
-        <p>{t("账户总权益", "Total equity")} · {t("练习 USDT", "Practice USDT")}</p>
+        <p>{t("账户总权益", "Total equity")} · {t("USDT", "USDT")}</p>
         <strong>{fmt(w.equity, 4)}</strong>
         {w.risk?.cross_ratio != null && <p>{t("可动用资金", "Spendable")} · {amount(w.risk.spendable)} USDT</p>}
-        <p>{t("余额为虚拟资金，无法充值或提现真实资金。", "Your balance is virtual. Real deposits and withdrawals are unavailable.")}</p>
+        <p>{t("站内余额不可提现。", "Site balances cannot be withdrawn.")}</p>
       </div>
       <AssetActions key={w.user.id} wallet={w} />
     </div>
@@ -53,7 +53,7 @@ export function AssetOverview({ wallet: w }: { wallet: Portfolio }) {
       <div className="account-returns">
         <div className="return-metrics">
           <div><p>{t("累计净损益", "Net P&L")}</p><b className={tone(pnl)}>{signed(pnl, 4)}</b></div>
-          <div><p>{t("练习金净流入", "Net practice funding")}</p><b>{amount(w.net_flow ?? "0")}</b></div>
+          <div><p>{t("资金账户净流入", "Net funding flows")}</p><b>{amount(w.net_flow ?? "0")}</b></div>
         </div>
         {curve.times.length > 1 ? <>
           <EquityCurve {...curve} start={0} interval={3600} />

@@ -34,7 +34,7 @@ export function InstallButton({ className = "outline" }: { className?: string })
     {open && createPortal(<Dialog title={title} close={() => setOpen(false)}>
       <div className="money-form install-guide">
         {!installed && <>
-          <p>{t("将交易练习站添加到主屏幕或桌面，直接从图标启动。", "Add the practice exchange to your home screen or desktop for quick access.")}</p>
+          <p>{t("将交易工作台添加到主屏幕或桌面，直接从图标启动。", "Add the trading workspace to your home screen or desktop for quick access.")}</p>
           {prompt && <button className="primary" type="button" onClick={() => void install()}>
             <IconDownload size={18} />{t("立即安装", "Install now")}
           </button>}
@@ -47,7 +47,7 @@ export function InstallButton({ className = "outline" }: { className?: string })
             <dd>{t("点击地址栏中的安装图标，或在浏览器菜单中选择安装。", "Use the install icon in the address bar or the browser menu.")}</dd>
           </dl>
         </>}
-        <p>{trial === false ? t("需要连接练习服务才能查看行情和下单。此设备上的本机地址无法从其他设备访问。", "Quotes and orders require a connection to the simulator. Other devices cannot access this device’s localhost.") :
+        <p>{trial === false ? t("需要连接交易服务才能查看行情和下单。此设备上的本机地址无法从其他设备访问。", "Quotes and orders require a connection to the trading service. Other devices cannot access this device’s localhost.") :
           trialHomeText(t)("network")}</p>
       </div>
     </Dialog>, document.body)}

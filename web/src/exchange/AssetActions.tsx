@@ -74,7 +74,7 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
     convert && (!snapshot || stale || !targets.includes(dst) || (crypto && !crypto.open)) ?
       t("暂无可用报价。", "Quote unavailable.") :
     input && !validAssetAmount(input) ? t("请输入正数，最多 8 位小数。", "Enter a positive amount with up to 8 decimals.") :
-    sheet === "deposit" && qty.gte(1e9) ? t("每次补充练习金需低于 10 亿 USDT。", "Add less than 1 billion practice USDT at a time.") :
+    sheet === "deposit" && qty.gte(1e9) ? t("每次增加账户额度需低于 10 亿 USDT。", "Add less than 1 billion USDT at a time.") :
     sheet !== "deposit" && qty.gt(available) ? t("可用余额不足。", "Insufficient balance.") :
     convert && input && crypto && !buy && qty.decimalPlaces() > 6 ? t("现货数量最多 6 位小数。", "Use up to 6 decimals for spot.") :
     convert && input && notional.lt(10) && !(dst === "USDT" && qty.eq(available)) ?
@@ -93,7 +93,7 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
   const trading = t("交易账户", "Trading");
   const funds = t("资金账户", "Funding");
   return <form className="money-form" onSubmit={submit}>
-    <p>{site?.("scope") ?? t("此操作只调整本机练习余额，不收付真实资金。", "This changes your local practice balance only. No real funds move.")}</p>
+    <p>{site?.("scope") ?? t("此操作只调整本机交易余额，不收付真实资金。", "This changes your local trading balance only. No real funds move.")}</p>
     {sheet === "transfer" && <button className="transfer-route" type="button" aria-label={t("切换划转方向", "Reverse transfer")}
       onClick={() => { setOut(!out); setInput(""); }}>
       {out ? trading : funds}<IconArrowsExchange size={22} />{out ? funds : trading}
@@ -107,12 +107,12 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
       <label className="form-row">{t("兑换为", "To")}
         <select value={dst} onChange={e => setDst(e.target.value)}>{targets.map(k => <option key={k}>{k}</option>)}</select>
       </label>
-      <div className="form-row"><span>{crypto ? t("盘口参考", "Top of book") : t("固定教学汇率", "Fixed practice rate")}</span>
+      <div className="form-row"><span>{crypto ? t("盘口参考", "Top of book") : t("站内固定汇率", "Fixed platform rate")}</span>
         <b>1 {src} ≈ {amount(rate.toFixed())} {dst}</b></div>
     </>}
     {reset ? <>
       <ResetSteps wallet={wallet} close={close} />
-      <p>{t("重置也会停止公开你的站内成交。新一轮需要重新授权。", "Resetting also stops sharing your paper fills. Sharing requires fresh consent in the new round.")}</p>
+      <p>{t("重置也会停止公开你的站内成交。新一轮需要重新授权。", "Resetting also stops sharing your site fills. Sharing requires fresh consent in the new round.")}</p>
       <div className="form-row"><span>{t("重置后交易账户", "Trading after reset")}</span>
         <b>{amount(wallet.grant ?? snapshot?.rules.grant)} USDT</b></div>
       <p>{t("资金账户将归零，累计损益重新计算。历史流水和关注列表保留。输入 RESET 确认。", "Funding resets to zero and P&L restarts. History and watchlists remain. Type RESET to confirm.")}</p>
@@ -132,7 +132,7 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
         <div className="form-row"><span>{t("预计收到", "Est. received")}</span><b>{amount(receive.toFixed())} {dst}</b></div>
         <p>{crypto ? t("根据现货盘口估算兑换结果，已计入手续费。深度不足时只兑换可成交部分。",
           "The estimate includes fees. Available depth may limit the amount exchanged.") :
-          t("从交易账户兑换，其他货币可随时换回 USDT。", "Convert from trading. Practice currencies can be converted back to USDT.")}</p>
+          t("从交易账户兑换，其他货币可随时换回 USDT。", "Convert from trading. Account currencies can be converted back to USDT.")}</p>
       </> : <div className="form-row"><span>{t("操作后资金账户", "Funding after")}</span>
         <b>{amount(new Money(funding).plus(sheet === "deposit" || fromTrade ? qty : qty.neg()).toFixed())} USDT</b></div>}
       {sheet === "transfer" && <>
@@ -141,13 +141,13 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
         <p>{t("内部划转不改变总权益和净损益。可交易余额还受保证金要求限制。",
           "Internal transfers leave equity and net P&L unchanged. Margin requirements can limit spending.")}</p>
       </>}
-      {sheet === "deposit" && <p>{t("练习金先进入资金账户，划入交易账户后才能下单。", "Practice funds start in Funding. Move them to Trading before placing orders.")}</p>}
+      {sheet === "deposit" && <p>{t("新增额度先计入资金账户，划入交易账户后才能下单。", "Account balance start in Funding. Move them to Trading before placing orders.")}</p>}
     </>}
     {(error || failed) && <p className="down" role="alert">{error || actionError ||
       t("操作未确认，请关闭窗口核对流水。", "Unconfirmed. Close to review the ledger.")}</p>}
     <button className="primary" type="submit" disabled={!allowed}>
-      {sheet === "deposit" ? t("确认补充练习金", "Confirm adding practice funds") :
-        sheet === "withdraw" ? t("确认扣减练习金", "Confirm removing practice funds") : reset ? t("确认重置", "Confirm reset") :
+      {sheet === "deposit" ? t("确认增加账户额度", "Confirm adding account balance") :
+        sheet === "withdraw" ? t("确认扣减账户额度", "Confirm removing account balance") : reset ? t("确认重置", "Confirm reset") :
         convert ? t("确认兑换", "Confirm conversion") : t("确认划转", "Confirm transfer")}
     </button>
   </form>;
@@ -162,10 +162,10 @@ export function AssetActions({ wallet }: { wallet: Portfolio }) {
     ? Money.min(funding, latest.funding_change) : undefined;
   const t = useT();
   const choices = {
-    deposit: [t("补充练习金", "Add practice funds"), IconArrowDownLeft],
-    withdraw: [t("扣减练习金", "Remove practice funds"), IconArrowUpRight],
+    deposit: [t("增加账户额度", "Add account balance"), IconArrowDownLeft],
+    withdraw: [t("扣减账户额度", "Remove account balance"), IconArrowUpRight],
     transfer: [t("划转", "Transfer"), IconTransfer], convert: [t("兑换", "Convert"), IconArrowsExchange],
-    reset: [t("重置练习金", "Reset funds"), IconRefresh],
+    reset: [t("重置账户额度", "Reset funds"), IconRefresh],
   } as const;
   return <div className="asset-actions">{(Object.keys(choices) as Sheet[]).map(key => {
     const [text, Icon] = choices[key];
@@ -173,7 +173,7 @@ export function AssetActions({ wallet }: { wallet: Portfolio }) {
       <Icon size={17} />{text}</button>;
   })}
     {funding.gt(0) && <div className="funding-next">
-      <span>{deposit?.gt(0) ? t("练习金已到账", "Practice funds credited") : t("资金账户", "Funding")} · {amount(funding.toFixed())} USDT</span>
+      <span>{deposit?.gt(0) ? t("账户额度已入账", "Account balance credited") : t("资金账户", "Funding")} · {amount(funding.toFixed())} USDT</span>
       <button type="button" className="gold" onClick={() => {
         prefill((deposit ?? funding).toFixed()); setSheet("transfer");
       }}>{t("划入交易账户", "Move to trading")}</button>

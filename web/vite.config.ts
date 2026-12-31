@@ -33,7 +33,7 @@ export default defineConfig(({ mode }) => ({
       includeManifestIcons: false,
       manifest: {
         id: "/", start_url: "/", scope: "/", display: "standalone",
-        name: "FD Paper", short_name: "FD Paper", description: "市场行情与交易练习 · Quotes and trading practice",
+        name: "FD Paper", short_name: "FD Paper", description: "市场行情与交易工作台 · Markets and trading workspace",
         lang: "zh-CN", background_color: "#0b0e11", theme_color: "#0b0e11",
         shortcuts: [
           { name: "快捷交易", url: "/quick" },

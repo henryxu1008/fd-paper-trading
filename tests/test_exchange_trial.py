@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import re
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -15,7 +16,9 @@ from fd_paper_trading.api.app import create_app
 from fd_paper_trading.errors import APIError
 from fd_paper_trading.paper_exchange import access, account_lifecycle, trial, trial_bootstrap, tron_nile
 from fd_paper_trading.paper_exchange.identity_review import IdentityReview
-from fd_paper_trading.paper_exchange.models import Wallet
+from fd_paper_trading.paper_exchange.models import Trade, Wallet
+from fd_paper_trading.paper_exchange.rules import option_payout
+from fd_paper_trading.paper_exchange.service import Exchange
 from fd_paper_trading.paper_exchange.trial_mail import TrialSettings
 from fd_paper_trading.paper_exchange.trial_models import TrialChallenge
 from fd_paper_trading.persistence.base import init_db
@@ -99,6 +102,67 @@ async def test_alternate_asgi_launcher_cannot_serve_the_trial_as_open_registrati
                 pytest.fail("An open-registration API started against the trial database")
     finally:
         await app.state.db.engine.dispose()
+
+
+async def test_timed_options_use_reviewed_rate_and_settle_once_on_expiry(customer):
+    site = customer
+    endpoint = "/exchange/options/terms"
+    admin_endpoint = "/exchange/admin/options/terms"
+    orders = "/exchange/orders"
+    stamp = [1_766_966_400]
+    clock = lambda: stamp[0]
+    site.app.state.exchange_clock = clock
+    before = await site.client.get(endpoint)
+    assert before.status_code == 200 and before.headers["cache-control"] == "no-store"
+    terms = before.json()
+    assert terms == {"revision": 0, "durations": [120, 300, 600, 1200, 1800],
+                     "rates": {str(seconds): None for seconds in (120, 300, 600, 1200, 1800)}}
+
+    tape = site.app.state.exchange_tape
+    symbol = "BTCUSDT"
+    entry = tape.frame(symbol, stamp[0]).mark
+    closing = tape.frame(symbol, stamp[0] + 120).mark
+    payload = {"request_id": str(uuid4()), "symbol": symbol, "product": "options",
+               "side": "PUT" if closing < entry else "CALL", "duration": 120, "stake_usdt": "100.25",
+               "return_bps": 1500, "quoted_at": stamp[0]}
+    assert (await site.client.post(orders, headers=site.member, json=payload)).status_code == 409
+    rates = {**terms["rates"], "120": 1500, "300": 2500, "600": 3000}
+    update = {"revision": 0, "rates": rates}
+    assert (await site.client.put(admin_endpoint, headers=site.member, json=update)).status_code == 403
+    edited = await site.client.put(admin_endpoint, headers=site.admin, json=update)
+    assert edited.status_code == 200 and edited.json()["revision"] == 1, edited.text
+    assert (await site.client.post(orders, headers=site.member,
+                                  json={**payload, "return_bps": 1000})).status_code == 409
+    assert (await site.client.post(orders, headers=site.member,
+                                  json={**payload, "duration": 1800})).status_code == 409
+
+    booked = await site.client.post(orders, headers=site.member, json=payload)
+    assert booked.status_code == 200 and booked.json()["event"] == "PREMIUM", booked.text
+    ident = UUID(booked.json()["id"])
+    amended = await site.client.put(admin_endpoint, headers=site.admin, json={"revision": 1, "rates": {**rates, "120": 3000}})
+    assert amended.status_code == 200 and amended.json()["revision"] == 2, amended.text
+    assert (await site.client.put(admin_endpoint, headers=site.admin, json=update)).status_code == 409
+    retry = await site.client.post(orders, headers=site.member, json=payload)
+    assert retry.status_code == 200 and retry.json()["replayed"] is True, retry.text
+
+    async def settle():
+        async with site.factory() as db:
+            wallet, _, live = await Exchange(db, UUID(site.uid), clock, tape).synchronize()
+            trade = await db.get(Trade, ident)
+            result = wallet.available, len(live), trade.status, trade.realized_pnl
+            assert trade.plan["timed_return_bps"] == 1500
+            assert option_payout(trade, entry) == Decimal("100.25")
+            adverse = entry + 1 if payload["side"] == "PUT" else entry - 1
+            assert option_payout(trade, adverse) == 0
+            await db.commit()
+            return result
+
+    stamp[0] += 118
+    assert await settle() == (Decimal("9899.75"), 1, "ACTIVE", None)
+    stamp[0] += 2
+    profit = Decimal("15.0375") if closing != entry else Decimal(0)
+    assert await settle() == (Decimal("10000") + profit, 0, "EXPIRED", profit)
+    assert await settle() == (Decimal("10000") + profit, 0, "EXPIRED", profit)
 
 
 @pytest.mark.parametrize("decision,reason", [("approved", "materials_checked"), ("rejected", "identity_mismatch")])

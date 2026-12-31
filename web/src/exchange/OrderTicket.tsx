@@ -23,6 +23,8 @@ import { workspaceText } from "./locales/workspace";
 import { shortcutBlocked, type ChartDraft } from "./ticketDraft";
 import { GuestTicket } from "./GuestTicket";
 import { FirstTrade } from "./FirstTrade";
+import { TimedOptions } from "./TimedOptions";
+import { useTrial } from "./TrialProvider";
 import { disciplineText } from "./locales/discipline";
 import type { Block } from "./disciplineState";
 import type { MarginMode, Market, Portfolio, PositionMode, Product, Protection, Snapshot } from "./types";
@@ -156,7 +158,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
     : calc.selling && Number(qty) > Number(available) ? t("可卖数量不足。", "Insufficient holdings.")
     : contractError ? contractError
     : !calc.selling && (calc.cash.gt(available) || (cashMode && new Decimal(input).gt(available))) ?
-      t("可用练习金不足。", "Insufficient practice funds.") : riskError;
+      t("可用余额不足。", "Insufficient account balance.") : riskError;
   const visibleError = attempt ? invalid : contractError;
   const fieldError = (invalid: boolean) => ({
     "aria-invalid": !!(attempt && invalid),
@@ -310,7 +312,7 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
         </label>}
       </>}
       <div className="form-row">
-        <span>{calc.selling ? t("可卖", "Available to sell") : t("可用练习金", "Available")}</span>
+        <span>{calc.selling ? t("可卖", "Available to sell") : t("可用余额", "Available")}</span>
         <Link to="/wallet">{amount(available)} {calc.selling ? m.base : "USDT"}</Link>
       </div>
       {!compact && !spotExit && (limit === undefined ? <div className="form-row">
@@ -405,7 +407,8 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
           busy ? t("正在提交…", "Submitting…") :
           restricted && verifying ? t("正在核对交易纪律…", "Checking trading limits…") :
           needsPreview ? mobileText(t)("preview") :
-          spotExit ? t("提交保护卖单", "Place protective sell") : t("练习", "Practice ") + (oco ? "OCO " : "") + (positive ? labelUp : labelDown) + " " + m.base}
+          spotExit ? t("提交保护卖单", "Place protective sell") :
+          (oco ? "OCO " : "") + (positive ? labelUp : labelDown) + " " + m.base}
       </button>
       {syncingOrder && <p className="ticket-hint" role="status">
         {syncingOrder.event === "HOLD" ? t("已挂单", "Order placed") :
@@ -422,10 +425,10 @@ function OrderForm({ product, market: m, snapshot, limit, setLimit, quickAmounts
       <p className="ticket-hint"><IconInfoCircle size={15} />
         {compact ? t("按预览数量提交市价单，实际金额随成交价变化。", "Market orders use the reviewed quantity. The actual amount depends on fills.") :
           spotExit ? mobileText(t)("protective") : policy ? <SpotHint draft={draft} limit={limit !== undefined} /> : spot ? t("逐档撮合。市价余量取消，挂单冻结资金或持仓。", "Depth fills. Market remainders cancel. Resting orders reserve funds or holdings.")
-          : options ? t("欧式期权到期自动结算，最多损失权利金。练习费率不代表市场定价。",
-            "European practice options settle at expiry. The preset premium is the maximum loss.")
-          : t("练习资金费率动态变化，正值多付空收，负值空付多收。限价单预留保证金和手续费。",
-            "Practice funding rates vary. Longs pay when positive and shorts pay when negative. Limits reserve margin and fees.")}
+          : options ? t("欧式期权到期自动结算，最多损失权利金。站内费率不代表市场定价。",
+            "European options settle at expiry. The preset premium is the maximum loss.")
+          : t("资金费率动态变化，正值多付空收，负值空付多收。限价单预留保证金和手续费。",
+            "Funding rates vary. Longs pay when positive and shorts pay when negative. Limits reserve margin and fees.")}
       </p>
     </fieldset>
   </form>;
@@ -437,10 +440,16 @@ export default function OrderTicket(props: TicketProps) {
   const { search, hash } = useLocation();
   const side = ticketSide(product, search);
   const { signedIn, portfolio, refresh, walletFailed, stale } = useExchange();
+  const trial = useTrial();
   const [points, setPoints] = useState(false);
   const [simple, setSimple] = useState(false);
   useEffect(() => { if (props.chartDraft) setSimple(false); }, [props.chartDraft]);
   const options = product === "options";
+  if (options && trial !== false) return <section className="order-ticket panel" id="order" tabIndex={-1}>
+    {trial === undefined ? <Loading /> : <TimedOptions key={`${market.symbol}:${portfolio?.user.id ?? "guest"}:${portfolio?.reset_at ?? 0}`}
+      market={market} snapshot={props.snapshot} wallet={signedIn ? portfolio ?? undefined : undefined}
+      blocked={props.blocked} verifying={props.verifying} retryRules={props.retryRules} />}
+  </section>;
   return <section className="order-ticket panel" id="order" tabIndex={-1}>
     {!currentQuote(market) && <div className="closed-banner"><IconClockPause size={17} />
       {market.source ? t("无有效报价，暂停撮合，可撤单。", "No current quote. Fills paused. Cancellation available.")
@@ -454,7 +463,6 @@ export default function OrderTicket(props: TicketProps) {
       <button aria-pressed={!points} onClick={() => setPoints(false)}>{t("平值", "At the money")}</button>
       <button aria-pressed={points} onClick={() => setPoints(true)}>{t("行权价偏移", "Strike offset")}</button>
     </div> : signedIn && !props.accountSwitch && !props.quickAmounts && <h3>{t(...productLabel[product])}</h3>}
-    {signedIn && <p className="ticket-hint">{t("练习账户 · 委托仅在站内撮合", "Practice account · Orders fill only within this site")}</p>}
     {options && points && <p className="points-help">{t("向看涨或看跌方向偏移行权价，每点为一个最小价格单位。",
       "Move the strike up for calls or down for puts. One point equals one tick.")}</p>}
     {signedIn && product === "spot" && !props.quickAmounts && <FirstTrade market={market} />}

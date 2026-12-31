@@ -53,15 +53,15 @@ describe("guide from a committed practice ledger", () => {
     expect(screen.queryByRole("region")).toBeNull();
   });
 
-  it("ignores a cancelled hold and isolates dismissals by owner and practice reset", () => {
+  it("ignores a cancelled hold and isolates dismissals by owner and balance reset", () => {
     load(entry(3, "CANCEL", spot), entry(2, "HOLD", spot), grant);
     const page = render(guide());
     expect(screen.getByText(/输入数量/)).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "收起练习提示" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起下单提示" }));
     expect(screen.queryByRole("region")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "继续练习引导" }));
-    expect(screen.getByRole("region", { name: "第一笔练习订单" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "收起练习提示" }));
+    fireEvent.click(screen.getByRole("button", { name: "继续下单引导" }));
+    expect(screen.getByRole("region", { name: "第一笔订单" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "收起下单提示" }));
     const other = load(grant);
     other.user = { ...wallet.user, id: "other" };
     page.rerender(guide());

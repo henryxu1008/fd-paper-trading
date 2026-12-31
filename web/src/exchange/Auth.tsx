@@ -100,12 +100,12 @@ export function Auth({ register = false, prefill }: { register?: boolean; prefil
       {trial && <p><strong>{w("mode")}</strong> · {w("scope")}</p>}
       {trial && !register && credentials.closed && /^\/security\/?(?:\?|$)/.test(location.state?.from) &&
         <p role="status" className="up">{privacyText(t)("done")}</p>}
-      <p>{register ? trial ? w(withCode ? "activation" : "publicAccount") : t("注册即获 10,000 练习 USDT，无现金价值。", "Receive 10,000 practice USDT with no cash value.")
+      <p>{register ? trial ? w(withCode ? "activation" : "publicAccount") : t("注册即获 10,000 USDT，无现金价值。", "Receive 10,000 USDT with no cash value.")
         : location.state?.registered === true ?
           t("账户已创建，自动登录未完成。请重新输入密码登录。",
             "Account created. Automatic sign-in failed. Enter your password to log in.") :
           trial ? location.state?.reset ? w("resetDone") : null :
-            t("使用本机练习账户登录", "Sign in with your local practice account")}</p>
+            t("使用本机交易账户登录", "Sign in with your local trading account")}</p>
       <label>{t("邮箱", "Email")}
         <input type="email" required disabled={busy} maxLength={320} autoComplete="email" placeholder="name@example.com"
           value={email} onChange={e => { factor.reset(); setEmail(e.target.value); }} />

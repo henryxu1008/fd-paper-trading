@@ -90,12 +90,12 @@ export function CopySetup(props: Setup) {
       {trader && <p>{t("只跟随公开策略。交易员撤下策略、暂停、结束或账户停用后，跟单计划将按可用盘口退出。",
         "Only this published strategy is copied. Withdrawing, pausing, ending or disabling its source triggers an exit at available quotes.")}</p>}
       <p>{t("启用后从交易账户划出预算，仅使用该计划资金按现货盘口站内成交。每 4 小时跟随收盘信号，买入上限含手续费。",
-        "Enabling sets aside this budget for simulated spot fills. Follow 4h closes. Buy limits include fees.")}</p>
+        "Enabling sets aside this budget for spot orders. Follow 4h closes. Buy limits include fees.")}</p>
       {expired ? <p className="down" role="alert">{t("已有新收盘价，请重新回测。", "A new bar has closed. Run the backtest again.")}</p>
         : !!budget && (!capped || !!fixed) && !valid && <p className="down" role="alert">{t("预算至少 10 且不超过可用额，每笔至少 1 且不超过预算，止损比例须小于 100%。", "Check the budget, buy limit and positive percentages. Loss cut must be below 100%.")}</p>}
       {failed && <p className="down" role="alert">{actionError || t("操作未确认，请关闭窗口核对流水。", "Unconfirmed. Close to review the ledger.")}</p>}
       <button className="primary" disabled={!valid || busy || stale || unavailable || !market?.open}>
-        {mirror ? t("启用并练习买入", "Enable and buy") : own ? t("确认启动策略", "Confirm strategy") : t("启用自动跟单", "Enable auto copy")}
+        {mirror ? t("启用并买入", "Enable and buy") : own ? t("确认启动策略", "Confirm strategy") : t("启用自动跟单", "Enable auto copy")}
       </button>
     </form>
   </Dialog>;
@@ -145,7 +145,7 @@ function ManagePlan({ plan, operation, close }: { plan: CopyPlan; operation: Ope
           "Use 3–20 letters, digits or underscores. Do not enter identifying information.")}</p>
         <label className="mirror">
           <input type="checkbox" checked={performance} disabled={busy} onChange={e => setPerformance(e.target.checked)} />
-          {t("公开练习绩效（可选）", "Share simulated performance (optional)")}
+          {t("公开策略绩效（可选）", "Share strategy performance (optional)")}
         </label>
         <p>{evidenceText(t)("consent")}</p>
       </>}

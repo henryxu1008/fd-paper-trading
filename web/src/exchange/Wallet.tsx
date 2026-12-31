@@ -1,7 +1,7 @@
 import { usePortal } from "./portal";
 import { useTrial } from "./TrialProvider";
 import { privacyText } from "./locales/privacy";
-import { trialText } from "./locales/trial";
+import { optionText } from "./locales/timedOptions";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -113,7 +113,7 @@ function LedgerTable({ wallet, fixed }: { wallet: Portfolio; fixed?: string }) {
         amount(e.fee), pnl(e.realized_pnl), <span className={tone(e.amount)}>{amount(e.amount)}</span>, amount(e.balance)],
     }))} /> : <Loading retry={page.isError ? () => void page.refetch() : undefined} />}
     {selected && <EntryDetail entry={selected} onClose={() => setSelected(undefined)} />}
-    <div className="ledger-nav"><small>{t("点击事件查看详情。金额为练习 USDT，价格以交易对报价币计。", "Select an event for details. Cash in practice USDT, prices in quote currency.")}</small>
+    <div className="ledger-nav"><small>{t("点击事件查看详情。金额为USDT，价格以交易对报价币计。", "Select an event for details. Cash in USDT, prices in quote currency.")}</small>
       {!!cursor && <button className="outline" onClick={() => setPages(pages.slice(0, -1))}>
         <IconChevronLeft size={15} />{t("上一页", "Newer")}</button>}
       {!!before && <button className="outline" onClick={() => setPages([...pages, before])}>
@@ -185,15 +185,30 @@ function Positions({ wallet, tab, fixed, buttons }: {
               {t("追加保证金", "Add margin")}</button>}
           </div>,
         ] }))} />{manage && <PositionDialog {...manage} close={() => setManage(undefined)} />}</>;
-    case "options":
-      return <Table columns={[pair, side, quantity, t("行权价", "Strike"), mark, t("权利金", "Premium"), t("按现价到期损益", "P&L at current mark"),
+    case "options": {
+      const options = active.filter(r => r.product === "options");
+      const timed = options.filter(r => r.plan?.timed_return_bps != null);
+      const legacy = options.filter(r => r.plan?.timed_return_bps == null);
+      const w = optionText(t);
+      return <>
+      {timed.length > 0 && <Table columns={[pair, side, w("stake"), w("reference"), w("profit"),
         t("到期 (UTC)", "Expiry (UTC)"), t("剩余时间", "Time left")]}
-        rows={active.filter(r => r.product === "options").map(r => ({ key: r.id, cells: [
+        rows={timed.map(r => ({ key: r.id, cells: [
+          <div><Pair symbol={r.symbol} product={r.product} />{details(r.id)}</div>,
+          <span className={r.side === "CALL" ? "up" : "down"}>{t(...sideLabel[r.side])}</span>,
+          amount(r.collateral) + " USDT", amount(r.entry_price), `${r.plan!.timed_return_bps! / 100}%`,
+          r.expires_at && utc(r.expires_at, true), r.expires_at && r.expires_at > time ? (r.expires_at - time) + "s" : w("waiting"),
+        ] }))} />}
+      {(legacy.length > 0 || !timed.length) && <Table columns={[pair, side, quantity, t("行权价", "Strike"), mark, t("权利金", "Premium"), t("按现价到期损益", "P&L at current mark"),
+        t("到期 (UTC)", "Expiry (UTC)"), t("剩余时间", "Time left")]}
+        rows={legacy.map(r => ({ key: r.id, cells: [
           <div><Pair symbol={r.symbol} product={r.product} />{details(r.id)}</div>,
           <span className={r.side === "CALL" ? "up" : "down"}>{t(...sideLabel[r.side])}</span>,
           amount(r.quantity), amount(r.strike), amount(r.mark), amount(r.collateral), pnl(r.unrealized_pnl),
           r.expires_at && utc(r.expires_at, true), r.expires_at && r.expires_at > time ? (r.expires_at - time) + "s" : r.fresh === false ? t("等待有效报价结算", "Waiting for a valid settlement quote") : t("结算中", "Settling"),
-        ] }))} />;
+        ] }))} />}
+      </>;
+    }
     case "history":
       return <LedgerTable key={JSON.stringify([fixed, search.get("section"), search.get("symbol"), search.get("leader"), wallet.reset_at])}
         wallet={wallet} fixed={fixed} />;
@@ -292,7 +307,7 @@ export function Wallet() {
     </div>
     <AssetOverview wallet={wallet} />
     <Activity />
-    <p className="wallet-note">{t("权益按最近标记价格计算，未扣预计平仓费用。期权仅按内在价值计价。练习金无现金价值。",
+    <p className="wallet-note">{t("权益按最近标记价格计算，未扣预计平仓费用。期权仅按内在价值计价。账户额度无现金价值。",
       "Equity uses the last marks before closing fees. Options are valued at intrinsic value. All funds are virtual.")}</p>
   </div>}</Protected>;
 }
@@ -306,7 +321,6 @@ export function ProfilePage() {
     <h1>{t("账户中心", "Account")}</h1>
     <dl><div><dt>{t("邮箱", "Email")}</dt><dd>{wallet.user.email}</dd></div>
       <div><dt>{t("注册日期", "Registered")}</dt><dd>{wallet.user.created_at.slice(0, 10)}</dd></div>
-      <div><dt>{t("模式", "Mode")}</dt><dd>{trial ? trialText(t)("mode") : t("本机交易练习", "Local practice account")}</dd></div>
       <div><dt>{t("显示语言", "Language")}</dt><dd><LanguageSelect label={t("显示语言", "Display language")} /></dd></div>
     </dl>
     <PersonalSpace owner={wallet.user.id} />

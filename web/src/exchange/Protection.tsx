@@ -108,7 +108,7 @@ export function PositionDialog({ id, initial, close, suggested }: {
         {action === "margin" && <>
           <label className="input-row"><span>{t("追加金额", "Increase by")}</span>
             <input value={margin} inputMode="decimal" onChange={e => setMargin(e.target.value.trim())} /><span>USDT</span></label>
-          <div className="form-row"><span>{t("可用练习金", "Available")}</span><b>{amount(portfolio?.risk?.spendable ?? portfolio?.available)} USDT</b></div>
+          <div className="form-row"><span>{t("可用余额", "Available")}</span><b>{amount(portfolio?.risk?.spendable ?? portfolio?.available)} USDT</b></div>
         </>}
         {action === "protect" && <>
           <ProtectionFields risk={risk} setRisk={setRisk} market={m} />

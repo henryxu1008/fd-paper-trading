@@ -3,7 +3,7 @@ import type { Translate } from "../language";
 const labels = {
   title: ["Nile 测试网充值", "Nile testnet deposits", "Depósitos na rede de testes Nile", "Nileテストネット入金"],
   admin: ["Nile 到账对账", "Nile reconciliation", "Conciliação Nile", "Nile 入金照合"],
-  testOnly: ["仅接收 TRON Nile 测试代币。这里的余额与真实资金、练习金分开。", "Send test tokens on TRON Nile only. This balance is separate from real and practice funds.", "Envie apenas tokens de teste na rede TRON Nile. Este saldo é separado de fundos reais e de prática.", "TRON Nileのテストトークン専用です。実資金と練習資金の残高とは別です。"],
+  testOnly: ["仅接收 TRON Nile 测试代币。到账记录只计入 Nile 测试账本。", "Send test tokens on TRON Nile only. Deposits are credited to the Nile test ledger.", "Envie somente tokens de teste pela rede TRON Nile. Os depósitos são registrados no saldo de teste Nile.", "TRON Nileのテストトークン専用です。入金はNileのテスト台帳に記録されます。"],
   locked: ["人工审核通过后才可参加充值测试。", "Manual review approval is required for this deposit test.", "A análise manual precisa ser aprovada para participar deste teste.", "入金テストには手動審査の承認が必要です。"],
   unavailable: ["测试充值尚未开通。", "Test deposits are unavailable.", "Os depósitos de teste estão indisponíveis.", "テスト入金は利用できません。"],
   create: ["分配测试收款地址", "Allocate test address", "Gerar endereço de teste", "テスト用アドレスを割り当て"],
