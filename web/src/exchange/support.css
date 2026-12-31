@@ -48,9 +48,7 @@
 }
 .deposit-chat h1 { display: flex; align-items: center; gap: 8px; font-size: 20px; }
 .deposit-chat h1 svg { color: var(--gold); }
-.deposit-chat .deposit-chat-notice { padding: 10px 20px 0; font-size: 13px; color: var(--sub); }
 .deposit-chat .desk-log { min-height: 180px; flex-basis: 40dvh; }
-.deposit-chat .desk-log > p { color: var(--sub); font-size: 14px; }
 .deposit-chat-compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 .deposit-chat-compose textarea { resize: none; font-size: 16px; }
 .deposit-chat-compose button { min-height: 44px; gap: 6px; }

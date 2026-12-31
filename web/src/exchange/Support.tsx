@@ -236,7 +236,6 @@ function Desk({ uid, staff, admin, allowed, floating = false, paused = false, co
           ? t("客服更新了状态", "Support changed status") : t("用户更新了状态", "User changed status"))}
       </div>
     </div>)}
-    {depositChat && selected === "new" && <p>{funding("chatGreeting")}</p>}
   </div>;
   if (depositChat) return <section className={floating ? "deposit-chat" : "panel deposit-chat"}
     aria-labelledby={floating ? undefined : "deposit-chat-title"}>
@@ -244,7 +243,6 @@ function Desk({ uid, staff, admin, allowed, floating = false, paused = false, co
       <h1 id="deposit-chat-title"><IconHeadset aria-hidden="true" />{funding("contactDepositSupport")}</h1>
       <Link className="outline" to={pages.funding + "?service=deposit"}>{funding("backToDeposit")}</Link>
     </header>}
-    <p className="deposit-chat-notice">{funding("depositUnavailable")}</p>
     <div className="desk-thread">
       {denied ? <p role="alert">{w("inaccessible")}</p> :
         selected === "new" || ticket ? messages : <Loading retry={list.isError ? list.refetch : thread.isError ? thread.refetch : undefined} />}

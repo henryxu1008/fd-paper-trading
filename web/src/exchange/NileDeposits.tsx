@@ -61,11 +61,10 @@ export function NileDeposits({ owner, portuguese }: { owner: string; portuguese:
   }
 
   if (!data) return <Loading retry={overview.isError ? overview.refetch : undefined} />;
-  if (!data.enabled) return <div className="nile-deposit">
-    <div className="funding-notice"><p>{f("depositUnavailable")}</p></div>
-    <div>{openSupport ? <button className="primary" type="button" onClick={event => openSupport(event.currentTarget)}>
+  if (!data.enabled) return <div>
+    {openSupport ? <button className="primary" type="button" onClick={event => openSupport(event.currentTarget)}>
       {f("contactDepositSupport")}
-    </button> : <Link className="primary" to={pages.support + "?chat=deposit"}>{f("contactDepositSupport")}</Link>}</div>
+    </button> : <Link className="primary" to={pages.support + "?chat=deposit"}>{f("contactDepositSupport")}</Link>}
   </div>;
   return <div className="nile-deposit" aria-busy={busy}>
     <h3>{w("title")}</h3>
