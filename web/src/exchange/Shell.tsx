@@ -29,7 +29,8 @@ function Header({ onHelp }: { onHelp: () => void }) {
   const symbol = tradeSymbol(pathname);
   const trial = useTrial();
   const publicSignup = usePublicSignup();
-  const nav = useMemo(() => directory(symbol, signedIn, canManage, trial === false), [symbol, signedIn, canManage, trial]);
+  const isAdmin = !!user?.is_admin;
+  const nav = useMemo(() => directory(symbol, signedIn, canManage, trial === false, isAdmin), [symbol, signedIn, canManage, trial, isAdmin]);
   const from = ["/login", "/register", "/recover"].includes(pathname) ? "/" : pathname + search + hash;
   return <header className={"site-header" + (signedIn ? " authenticated" : publicSignup ? " public-entry" : "")}>
     <Brand />

@@ -75,7 +75,7 @@ it.each([
   if (language === "zh") {
     expect(container.querySelector(".faq")).toHaveTextContent("逐笔跟单另需授权");
     expect(container.querySelector(".faq")).toHaveTextContent("在钱包补充练习金");
-    expect(container.querySelector(".faq")).not.toHaveTextContent(/补充练习金|Yahoo|本机|XGUSD/);
+    expect(container.querySelector(".faq")).not.toHaveTextContent(/真实充值|Yahoo|本机|XGUSD/);
     expect(container.querySelector(".faq")).toHaveTextContent("合成行情");
   }
   expect(api.get).toHaveBeenCalledTimes(1);

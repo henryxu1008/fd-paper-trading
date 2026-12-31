@@ -83,8 +83,8 @@ it.each([
 });
 
 it.each([
-  ["zh", "非商业", "估算值", "永续合约"], ["zh-TW", "非商業", "練習值", "永續合約"],
-  ["en", "non-commercial", "simulated", "perpetual"], ["ja", "非商用", "参考値", "無期限契約"],
+  ["zh", "非商业", "估算值", "永续合约"], ["zh-TW", "非商業", "估算值", "永續合約"],
+  ["en", "non-commercial", "estimates", "perpetual"], ["ja", "非商用", "参考値", "無期限契約"],
 ] as const)("explains contract marks, book provenance and attribution in %s", (language, license, simulated, perp) => {
   useLanguage.getState().set(language);
   const view = render(<><PublicFeedInfo />

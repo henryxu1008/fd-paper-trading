@@ -24,7 +24,7 @@ export type LinkGroup = { title: Label; links: Destination[]; icon?: "orders" | 
 
 const page = (id: keyof typeof pages): Destination => ({ to: pages[id], label: labels[id] });
 
-export function directory(symbol: string | undefined, signedIn: boolean, canManage: boolean, local = true) {
+export function directory(symbol: string | undefined, signedIn: boolean, canManage: boolean, local = true, isAdmin = false) {
   const primary: Destination[] = [
     page("markets"),
     { to: routeFor("spot", symbol ?? "BTCUSDT"), label: ["现货交易", "Spot"] },
@@ -68,7 +68,7 @@ export function directory(symbol: string | undefined, signedIn: boolean, canMana
     ] },
     { title: ["账户与安全", "Account & security"], links: [
       page("account"), page("security"), page("mobile"), ...(signedIn ? [page("funding")] : []),
-      ...(signedIn && canManage ? [page("admin")] : []),
+      ...(signedIn && canManage ? [page("admin")] : []), ...(signedIn && isAdmin ? [page("adminIdentity")] : []),
     ] },
   ];
   if (local) profile.push({ title: ["账户服务", "Account services"], links: [page("connections"), page("venues")] });
