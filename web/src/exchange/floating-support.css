@@ -1,7 +1,7 @@
 .floating-support-launcher, .floating-support-panel {
   --support-bottom: max(16px, env(safe-area-inset-bottom));
   position: fixed;
-  z-index: 14;
+  z-index: 16;
   inset-inline-end: max(12px, env(safe-area-inset-right));
   inset-block-end: var(--support-bottom);
 }
