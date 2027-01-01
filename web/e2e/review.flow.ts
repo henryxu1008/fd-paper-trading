@@ -24,7 +24,7 @@ test("trace a closed position from its filtered order to the daily review and ex
   await page.getByLabel("密码").fill(crypto.randomUUID());
   await page.locator(".auth-form").getByRole("button", { name: "注册" }).click();
   await expect(page).toHaveURL(/\/futures\/BTCUSDT/);
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
   const order = page.locator("#order");
   await order.getByRole("button", { name: "市价单" }).click();
   await order.getByPlaceholder("0.00").fill("0.002");

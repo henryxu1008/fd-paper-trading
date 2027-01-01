@@ -96,7 +96,7 @@ export function Auth({ register = false, prefill }: { register?: boolean; prefil
 
   return <div className="auth-page">
     <form className="panel auth-form" onSubmit={submit}>
-      <h1>{register ? trial && !publicSignup ? w("signup") : t("注册账户", "Create account") : t("登录", "Log in")}</h1>
+      <h1>{register ? t("注册账户", "Create account") : t("登录", "Log in")}</h1>
       {trial && <p><strong>{w("mode")}</strong> · {w("scope")}</p>}
       {trial && !register && credentials.closed && /^\/security\/?(?:\?|$)/.test(location.state?.from) &&
         <p role="status" className="up">{privacyText(t)("done")}</p>}
@@ -134,7 +134,7 @@ export function Auth({ register = false, prefill }: { register?: boolean; prefil
       {!register && <Link className="text-action" to="/recover" state={{ email }}>{t("找回密码", "Recover account")}</Link>}
       <div className="switch-auth">{register ? t("已有账户？", "Already registered? ") : t("还没有账户？", "New here? ")}
         <Link to={register ? "/login" : "/register"} state={{ from: next, email }}>
-          {register ? t("去登录", "Log in") : trial && !publicSignup ? w("signup") : t("去注册", "Sign up")}
+          {register ? t("去登录", "Log in") : t("去注册", "Sign up")}
         </Link>
       </div>
     </form>

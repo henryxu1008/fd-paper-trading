@@ -18,7 +18,7 @@ test("a saved watchlist, linked markets, keyboard shortcuts and custom columns",
   await dialog.getByRole("button", { name: "保存分组" }).click();
   await expect(page.getByLabel("自选分组")).toHaveValue("Core");
   await page.goto("/trade/BTCUSDT");
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
   if (mobile) await page.locator(".mobile-trade-tabs").getByText("市场").click();
   const rail = page.locator(".market-rail");
   await rail.locator(".favorite-tab").click();

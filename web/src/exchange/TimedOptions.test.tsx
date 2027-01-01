@@ -29,13 +29,12 @@ function open(view: ReactNode) {
 it("requires an enabled expiry and submits the reviewed USDT amount and direction", async () => {
   run.mockResolvedValue("confirmed");
   open(<TimedOptions market={btc} snapshot={quotes} wallet={wallet} />);
-  const expiry = await screen.findByLabelText("结算期");
-  expect(within(expiry).getAllByRole("option").map(item => item.textContent)).toEqual([
-    "120 秒", "300 秒", "10 分钟", "20 分钟", "30 分钟",
-  ]);
+  const expiry = await screen.findByRole("group",{name:"结算期"});
+  expect(within(expiry).getAllByRole("button")).toHaveLength(5);
+  expect(within(expiry).getByRole("button",{name:/120 秒/})).toBeDisabled();
   expect(screen.getByRole("button", { name: "看涨" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "25%" })).toBeDisabled();
-  fireEvent.change(expiry, { target: { value: "600" } });
+  fireEvent.click(within(expiry).getByRole("button",{name:/10 分钟.*25%/}));
   fireEvent.click(screen.getByRole("button", { name: "25%" }));
   expect(screen.getByLabelText("下单金额（USDT）")).toHaveValue("2300.00");
   expect(screen.getByText("+575 USDT")).toBeVisible();
@@ -60,4 +59,28 @@ it("saves percentages as basis points and leaves unconfigured periods disabled",
   fireEvent.click(screen.getByRole("button", { name: "保存" }));
   expect(await screen.findByText("期权盈利比例已保存。")).toBeVisible();
   expect(api.put).toHaveBeenCalledWith("/exchange/admin/options/terms", { revision: 4, rates: { ...rates, 120: 1025 } });
+});
+
+
+it("shows a pending expiry without inventing a payout and uses the booked result", async () => {
+  const trade = { id:"open", product:"options", side:"CALL", symbol:btc.symbol, status:"ACTIVE", quantity:"1",
+    entry_price:"50000", limit_price:null, mark:"50001", leverage:null, liquidation_price:null, strike:"50000",
+    expires_at:quotes.time, created_at:quotes.time-120, collateral:"10", fee:"0", unrealized_pnl:null,
+    plan:{timed_return_bps:1500} } as const;
+  const running = {...trade,expires_at:quotes.time+75,created_at:quotes.time-45};
+  open(<TimedOptions market={btc} snapshot={quotes} wallet={{...wallet,active:[running]}}/>);
+  expect(await screen.findByRole("timer")).toHaveTextContent("01:15");
+  expect(screen.getByText("+1.5 USDT")).toBeVisible();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("max","120");
+  cleanup();
+  open(<TimedOptions market={btc} snapshot={quotes} wallet={{...wallet,active:[trade]}}/>);
+  expect(await screen.findByRole("timer")).toHaveTextContent("等待结算");
+  expect(screen.queryByText("+1.5 USDT")).toBeNull();
+  cleanup();
+  const entry = {...trade,kind:"EXPIRED",price:"50001",amount:"11.5",sequence:3,time:quotes.time,
+    balance:"10001.5",realized_pnl:"1.5"} as const;
+  open(<TimedOptions market={btc} snapshot={quotes} wallet={{...wallet,history:{entries:[entry],before:null}}}/>);
+  expect(await screen.findByText("+1.5 USDT")).toBeVisible();
+  expect(screen.getByText("11.5 USDT")).toBeVisible();
+  expect(screen.queryByRole("timer")).toBeNull();
 });

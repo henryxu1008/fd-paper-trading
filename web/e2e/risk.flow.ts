@@ -3,7 +3,7 @@ import { registerForExchange } from "./exchangeRegistration";
 
 async function register(page: Page) {
   await registerForExchange(page, "/register", crypto.randomUUID());
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
 }
 
 async function check(page: Page, info: TestInfo, name: string) {
@@ -19,7 +19,7 @@ test("preview tier and liquidation, then open and close a one-way cross position
   const order = page.locator("#order");
   const activity = page.locator(".activity");
   const dialog = page.getByRole("dialog");
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
   await order.getByLabel("保证金模式").selectOption("cross");
   await order.getByLabel("持仓模式").selectOption("one_way");
   await order.getByLabel("全仓杠杆").selectOption("5");

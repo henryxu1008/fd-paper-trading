@@ -1,0 +1,86 @@
+.account-home {
+  width: min(100%, 1180px);
+  margin: 18px auto 48px;
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 18px;
+}
+.account-home :where(.ac-title,.ac-identity,.ac-actions,.ac-language,.ac-title button,.ac-person small,.ac-space>button,.ac-groups a,.ac-install,.ac-shortcuts a,.ac-extra a) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.account-home svg {flex: none}
+.ac-title {justify-content:space-between}
+.account-home .ac-title h1 {margin:0;font-size:28px;letter-spacing:-.02em}
+.ac-title button {color:var(--sub);font-size:14px;min-height:40px;padding:0 6px}
+.ac-title button:hover {color:#ff8190}
+.ac-identity,.ac-shortcuts,.ac-groups section,.ac-space,.ac-extra {
+  background:var(--panel);border:1px solid var(--line);border-radius:15px;min-width:0
+}
+.account-home .ac-identity {
+  background:linear-gradient(112deg,#28251e 0%,var(--panel) 46%);
+  padding:30px;gap:20px;flex-wrap:wrap;
+}
+.ac-avatar {
+  width:66px;height:66px;border-radius:50%;display:grid;place-items:center;
+  background:linear-gradient(140deg,#ffe298,#f6b729);color:#382805;font-size:29px;font-weight:750;
+  box-shadow:0 0 0 5px #eeb73515;flex:none
+}
+.ac-person {flex:1 1 250px;min-width:0;overflow-wrap:anywhere}
+.ac-person strong {font-size:22px;line-height:1.35}
+.ac-person .ac-email-label {position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+.ac-person small {color:var(--sub);margin-top:8px;font-size:13px}
+.ac-actions {margin-left:auto}
+.ac-actions .primary,.ac-language {min-height:44px;padding:0 18px;border-radius:9px}
+.ac-actions .ac-language {border:1px solid var(--line);padding:0 10px;gap:6px;color:var(--sub)}
+.ac-language select {background:transparent;border:0;color:var(--text);font-size:14px;height:40px;max-width:145px;min-width:0}
+.ac-language option {background:var(--panel)}
+.ac-shortcuts {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:12px}
+.ac-shortcuts a {padding:14px 20px;border-radius:10px;font-weight:600;font-size:16px;min-width:0;overflow-wrap:anywhere}
+.ac-shortcuts a svg:first-child {color:var(--gold);padding:9px;width:42px;height:42px;background:#f9bd2814;border-radius:12px}
+.ac-shortcuts a svg:last-child,.ac-groups a svg:last-child,.ac-space>button svg:last-child {margin-left:auto;color:var(--sub);opacity:.7}
+.ac-groups {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.ac-groups section {padding:20px 14px 14px}
+.ac-groups section h2 {margin:0 10px 6px;font-size:18px;padding:2px 0 18px;border-bottom:1px solid var(--line)}
+.ac-groups a,.ac-groups .ac-install,.ac-extra a,.ac-space>button {
+  min-height:52px;padding:9px 12px;border-radius:9px;font-size:15px;text-align:left;overflow-wrap:anywhere
+}
+.ac-groups .ac-install,.ac-space>button {width:100%;color:inherit;justify-content:flex-start}
+.ac-groups a svg:first-child,.ac-extra a svg:first-child,.ac-space>button svg:first-child,.ac-install svg {width:20px;color:var(--sub)}
+.account-home :is(.ac-groups a,.ac-shortcuts a,.ac-install,.ac-extra a,.ac-space>button):hover {background:var(--raised);color:var(--gold)}
+.ac-extra {display:flex;flex-wrap:wrap;padding:8px}
+.ac-live a {color:#ff8190}
+.ac-space {padding:5px 12px}
+.ac-space>button[aria-expanded=true] svg:last-child {transform:rotate(180deg)}
+.ac-space .personal-space {margin:0 0 10px}
+.ac-space .space-heading h2 {font-size:16px;margin:0}
+@media(max-width:960px) {
+  .ac-shortcuts a {padding:10px;flex-direction:column;text-align:center;font-size:14px}
+  .ac-shortcuts a svg:last-child {display:none}
+  .ac-groups {gap:10px}
+  .ac-groups section {padding:14px 5px 6px}
+  .ac-groups a,.ac-groups .ac-install {font-size:14px;gap:8px}
+}
+@media(max-width:760px) {
+  .account-home {margin:0 auto 32px;gap:12px}
+  .account-home .ac-title h1 {font-size:23px}
+  .account-home .ac-identity {padding:18px;gap:14px}
+  .account-home .ac-avatar {width:46px;height:46px;font-size:21px}
+  .ac-person {flex:1 1 0}
+  .ac-person small {gap:5px;flex-wrap:wrap}
+  .ac-person strong {font-size:17px}
+  .ac-person small {font-size:12px;margin-top:4px}
+  .account-home .ac-actions {width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .ac-actions .primary,.ac-actions .ac-language {padding:0 6px;min-width:0;font-size:13px;justify-content:center}
+  .ac-language select {width:100%;font-size:13px}
+  .ac-actions .primary {white-space:normal;text-align:center;height:auto}
+  body:has(.account-home) .floating-support-launcher {display:none}
+  .ac-shortcuts {padding:10px 2px}
+  .account-home .ac-shortcuts a {gap:6px;padding:6px 0;font-size:13px}
+  .ac-groups {grid-template-columns:minmax(0,1fr);gap:12px}
+  .ac-groups section {padding:16px 8px 6px}
+  .ac-groups section h2 {font-size:16px;padding-bottom:12px}
+  .ac-groups a,.ac-groups .ac-install {min-height:48px;font-size:15px}
+  .ac-space {padding:3px 8px}
+}

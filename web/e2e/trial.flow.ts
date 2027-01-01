@@ -265,7 +265,7 @@ test("trial home guides an invited customer through a supervised first order and
   await expect(hero.getByText(/初始额度由邀请人设置/)).toBeVisible();
   await expect(hero).not.toContainText("10,000 USDT");
   await fits(page);
-  await hero.getByRole("link", { name: "受邀注册" }).click();
+  await hero.getByRole("link", { name: "注册", exact: true }).click();
   const form = page.locator(".auth-form");
   await form.getByLabel("邮箱", { exact: true }).fill(email);
   await form.getByLabel("试用邀请码").fill(code);
@@ -307,7 +307,7 @@ test("trial visitors recover by email and register using only the invitation fro
   await expect(form).toContainText("密码已重置");
   expect(posts).toEqual(["/auth/trial/request-reset", "/auth/trial/reset"]);
   await page.goto("/account");
-  await form.getByRole("link", { name: "受邀注册" }).click();
+  await form.getByRole("link", { name: "去注册", exact: true }).click();
   await expect(form.getByLabel("试用邀请码")).toHaveValue("");
   await expect(form).toContainText("真实充值、提现和交易所账户连接尚未开通");
   await fits(page);
@@ -315,7 +315,9 @@ test("trial visitors recover by email and register using only the invitation fro
   await form.getByLabel("试用邀请码").fill(code);
   await form.getByLabel("密码", { exact: true }).fill(password);
   await form.getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page.locator(".profile").getByText(email, { exact: true })).toBeVisible();
+  const accountEmail = page.locator(".ac-person strong");
+  await expect(accountEmail).toBeVisible();
+  await expect(accountEmail).toContainText(email);
   expect(posts.slice(2)).toEqual(["/auth/register", "/auth/login"]);
   for (const href of ["/venues", "/connections", "/invitations", "/developer", "/classic/"]) {
     await expect(page.locator('a[href="' + href + '"]')).toHaveCount(0);

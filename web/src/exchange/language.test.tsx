@@ -7,6 +7,7 @@ import { htmlLang, localError, translate, useLanguage, useT } from "./language";
 import { findMarkets } from "./format";
 import { btc } from "./fixtures.testdata";
 import ja from "./locales/catalog";
+import { portuguese, spanish } from "./locales/spanishPortuguese";
 
 afterEach(() => {
   cleanup();
@@ -22,7 +23,8 @@ function Example() {
 describe("exchange languages", () => {
   it("switches all selectors together and restores a saved locale after reload", () => {
     const view = render(<Example />);
-    for (const [key, label] of [["en", "Messages"], ["zh-TW", "訊息中心"], ["ja", "通知センター"]]) {
+    for (const [key, label] of [["en", "Messages"], ["zh-TW", "訊息中心"], ["ja", "通知センター"],
+      ["es", "Mensajes"], ["pt-BR", "Mensagens"]]) {
       fireEvent.change(screen.getByLabelText("Language"), { target: { value: key } });
       expect(screen.getByRole("heading")).toHaveTextContent(label);
       expect(screen.getByLabelText("Profile")).toHaveValue(key);
@@ -32,7 +34,7 @@ describe("exchange languages", () => {
     useLanguage.getState().set("zh");
     localStorage.setItem("fd-exchange-language", value);
     useLanguage.persist.rehydrate();
-    expect(htmlLang(useLanguage.getState().lang)).toBe("ja");
+    expect(htmlLang(useLanguage.getState().lang)).toBe("pt-BR");
   });
 
   it("ignores unsupported locales in old persisted preferences", () => {
@@ -72,6 +74,15 @@ describe("exchange languages", () => {
     const tokens = (value: string) => (value.match(/\{\w+\}/g) ?? []).sort();
     for (const [source, localized] of Object.entries(ja)) {
       expect(tokens(localized), source).toEqual(tokens(source));
+    }
+  });
+
+  it("keeps dynamic placeholders in the Spanish and Portuguese catalogs", () => {
+    const tokens = (value: string) => (value.match(/\{\w+\}/g) ?? []).sort();
+    for (const catalog of [spanish, portuguese]) {
+      for (const [source, localized] of Object.entries(catalog)) {
+        expect(tokens(localized), source).toEqual(tokens(source));
+      }
     }
   });
 });

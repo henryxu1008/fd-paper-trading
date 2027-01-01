@@ -43,10 +43,10 @@ function Records({ items, w, actions }: { items: Row[]; w: Translator; actions?:
   </li>)}</ul>;
 }
 
-export function RealFundingCustomer({ owner, portuguese, service, fallback }: {
-  owner: string; portuguese: boolean; service: "deposit" | "withdraw"; fallback: ReactNode;
+export function RealFundingCustomer({ owner, service, fallback }: {
+  owner: string; service: "deposit" | "withdraw"; fallback: ReactNode;
 }) {
-  const t = useT(), w = realFundingText(t, portuguese);
+  const t = useT(), w = realFundingText(t);
   const query = useQuery({ queryKey: ["exchange", "real-funding", owner],
     queryFn: async ({ signal }) => (await api.get<Overview>(customerPath, { signal })).data, retry: false });
   const [busy, setBusy] = useState(false);
@@ -84,7 +84,7 @@ export function RealFundingCustomer({ owner, portuguese, service, fallback }: {
       <div><dt>{w("available")}</dt><dd>{data.available} USDT</dd></div>
       <div><dt>{w("held")}</dt><dd>{data.held} USDT</dd></div>
     </dl>
-    {service === "deposit" ? <div><DepositSupportLink portuguese={portuguese} /></div> : <form className="nile-withdrawal-form" onSubmit={withdraw}>
+    {service === "deposit" ? <div><DepositSupportLink /></div> : <form className="nile-withdrawal-form" onSubmit={withdraw}>
       <fieldset className="nile-withdrawal-form" disabled={busy}>
         <AmountInput w={w} />
         <label>{w("destination")}<input name="destination" required minLength={34} maxLength={34} autoComplete="off" /></label>

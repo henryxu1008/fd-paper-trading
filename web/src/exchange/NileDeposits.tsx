@@ -17,16 +17,16 @@ type Overview = { enabled: false } | {
 
 const endpoint = "/exchange/funding/nile";
 
-export function DepositSupportLink({ portuguese }: { portuguese: boolean }) {
-  const t = useT(), f = fundingText(t, portuguese);
+export function DepositSupportLink() {
+  const t = useT(), f = fundingText(t);
   const openSupport = useContext(SupportChatContext);
   return openSupport ? <button className="primary" type="button" onClick={event => openSupport(event.currentTarget)}>
     {f("contactDepositSupport")}
   </button> : <Link className="primary" to={pages.support + "?chat=deposit"}>{f("contactDepositSupport")}</Link>;
 }
 
-export function NileDeposits({ owner, portuguese }: { owner: string; portuguese: boolean }) {
-  const t = useT(), w = nileText(t, portuguese);
+export function NileDeposits({ owner }: { owner: string }) {
+  const t = useT(), w = nileText(t);
   const cache = useQueryClient();
   const queryKey = ["exchange", "funding", "nile", owner];
   const overview = useQuery({
@@ -68,7 +68,7 @@ export function NileDeposits({ owner, portuguese }: { owner: string; portuguese:
   }
 
   if (!data) return <Loading retry={overview.isError ? overview.refetch : undefined} />;
-  if (!data.enabled) return <div><DepositSupportLink portuguese={portuguese} /></div>;
+  if (!data.enabled) return <div><DepositSupportLink /></div>;
   return <div className="nile-deposit" aria-busy={busy}>
     <h3>{w("title")}</h3>
     <div className="funding-notice"><p>{w("testOnly")}</p></div>

@@ -17,7 +17,6 @@ import { useKeyboardViewport } from "./useKeyboardViewport";
 import { useNativeNavigation } from "./nativeNavigation";
 import { pages, tradeSymbol } from "./routes";
 import { usePublicSignup, useTrial } from "./TrialProvider";
-import { trialText } from "./locales/trial";
 import { modeText } from "./locales/tradingMode";
 import { FloatingSupport } from "./FloatingSupport";
 
@@ -74,7 +73,7 @@ function Header({ onHelp }: { onHelp: () => void }) {
       </> : <>
         <Link className="outline" to="/login" state={{ from }}>{t("登录", "Log in")}</Link>
         <Link className="primary register-link" to="/register" state={{ from }}>
-          {trial && !publicSignup ? trialText(t)("signup") : t("注册", "Sign up")}
+          {t("注册", "Sign up")}
         </Link>
       </>}
     </div>
@@ -133,6 +132,8 @@ function Footer({ onHelp }: { onHelp: () => void }) {
   </footer>;
 }
 
+
+
 export default function Shell() {
   useNativeNavigation();
   useKeyboardViewport();
@@ -165,10 +166,8 @@ export default function Shell() {
       document.getElementById("main-content")?.focus();
     }}>{mobileText(t)("skip")}</a>
     <Header onHelp={showHelp} />
-    {snapshot && snapshot.source !== "trial_quotes" && !live && !connections && !center && <div className="source-banner">
-      <span className={streaming ? "stream-on" : "stream-off"}>{streaming ? t("推送中", "Streaming") : t("轮询中", "Polling")}</span>
-      <span>{snapshot.source === "public" ? t("外部行情 · 加密货币为 Binance 现货，其余为延迟参考或无报价", "Public data · Binance spot for crypto, delayed or unavailable elsewhere") :
-        t("离线行情 · 可回放", "Offline · Replayable prices")}</span>
+    {snapshot?.source === "public" && !live && !connections && !center && <div className="source-banner">
+      {t("外部行情 · 加密货币为 Binance 现货，其余为延迟参考或无报价", "Public data · Binance spot for crypto, delayed or unavailable elsewhere")}
     </div>}
     {!(offline && checking) && (offline || (!connections && !live && !center && marketFailed) || walletFailed) &&
       <div className="offline" role="status">{offline
@@ -177,7 +176,7 @@ export default function Shell() {
         : walletFailed ? t("账户尚未同步，请刷新后核对余额和持仓。", "Account out of sync. Refresh and check balances and positions.")
         : t("行情尚未同步，暂停下单。已有挂单仍可撤销。", "Prices out of sync. New orders paused. You can still cancel open orders.")}
         {!offline && <button onClick={refresh}>{t("刷新", "Refresh")}</button>}</div>}
-    <FloatingSupport><main id="main-content" tabIndex={-1}><Outlet /></main></FloatingSupport>
+    <FloatingSupport><main id="main-content" data-streaming={streaming} tabIndex={-1}><Outlet /></main></FloatingSupport>
     {!live && !center && !compact && <Footer onHelp={showHelp} />}
     <MobileDock />
     <NewMessage />

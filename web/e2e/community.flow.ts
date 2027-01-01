@@ -5,7 +5,7 @@ async function register(page: Page) {
   await page.getByLabel("密码", { exact: true }).fill(crypto.randomUUID());
   await page.locator(".auth-form").getByRole("button", { name: "注册", exact: true }).click();
   await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
 }
 
 test("register by invitation, compete, claim first fill and reconcile the inviter rebate", async ({ page, context }, info) => {
@@ -26,7 +26,7 @@ test("register by invitation, compete, claim first fill and reconcile the invite
   await friend.getByRole("button", { name: "报名参赛" }).click();
   await expect(friend.locator(".contest-entry")).toContainText("我的参赛编号");
   await friend.goto("/futures/BTCUSDT");
-  await expect(friend.locator(".stream-on")).toHaveCount(1);
+  await expect(friend.locator("#main-content")).toHaveAttribute("data-streaming", "true");
   const order = friend.locator("#order");
   await order.getByRole("button", { name: "市价单" }).click();
   await order.getByPlaceholder("0.00").fill("0.002");

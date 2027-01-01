@@ -51,7 +51,7 @@ afterEach(() => {
 it("keeps guest access read-only and defaults only trial visitors to the guided home", () => {
   venue.signedIn = false;
   render(home());
-  expect(screen.getByRole("link", { name: "受邀注册" })).toHaveAttribute("href", "/register");
+  expect(screen.getByRole("link", { name: "注册" })).toHaveAttribute("href", "/register");
   expect(screen.getByRole("link", { name: "登录" })).toHaveAttribute("href", "/login");
   expect(screen.queryByText("试用进度")).toBeNull();
   expect(screen.getByRole("link", { name: "先看订单示例" })).toHaveAttribute("href", "/trade/BTCUSDT#order");

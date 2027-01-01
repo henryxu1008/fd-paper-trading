@@ -15,7 +15,6 @@ const messages = {
   mode: ["交易账户", "Trading account", "取引口座"],
   scope: ["真实充值、提现和交易所账户连接尚未开通。", "Real deposits, withdrawals and exchange account connections are unavailable.", "実際の入出金や取引所口座との接続はご利用いただけません。"],
   persistence: ["订单和流水由试用服务器保存。关闭浏览器不会撤销委托。", "The trial server stores orders and history. Closing your browser does not cancel orders.", "注文と履歴は試用サーバーに保存されます。ブラウザーを閉じても注文は取り消されません。"],
-  signup: ["受邀注册", "Join by invitation", "招待で登録"],
   publicStart: ["用邮箱和密码注册，首次打开钱包可获得 10,000 USDT 账户额度。", "Sign up with an email and password. Your wallet starts with 10,000 USDT.", "メールアドレスとパスワードで登録すると、初回のウォレット利用時に口座クレジット10,000 USDTが付与されます。"],
   publicAccount: ["注册时不验证邮箱。请在注册后前往安全中心生成并保存恢复码，用于找回密码。", "Sign-up does not verify your email. After registration, generate and save a recovery code in Security to reset your password.", "登録時にメールアドレスの確認は行いません。パスワードを再設定できるよう、登録後にセキュリティ画面で復旧コードを発行して保管してください。"],
   withCode: ["使用已有邀请码", "Use an invitation code", "招待コードを使う"],

@@ -11,7 +11,7 @@ test("restore only layout and review a chart or keyboard draft before a paper or
   const ticket = page.locator("#order");
   const quantity = ticket.getByPlaceholder("0.00", { exact: true });
   const chart = async () => {
-    await expect(page.locator(".stream-on")).toHaveCount(1);
+    await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
     if (mobile) await page.locator(".mobile-trade-tabs").getByText("图表").click();
   };
   const button = (name: string) => page.getByRole("button", { name, exact: true });

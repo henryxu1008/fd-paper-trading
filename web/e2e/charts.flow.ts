@@ -10,7 +10,7 @@ test("keep sketches across reloads, pick a limit and review a dragged protective
   const button = (name: string) => chart.getByRole("button", { name, exact: true });
   const count = chart.locator(".sketch-tools summary");
   const showChart = async () => {
-    await expect(page.locator(".stream-on")).toHaveCount(1);
+    await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
     if (info.project.use.isMobile) await page.locator(".mobile-trade-tabs").getByText("图表").click();
     await expect(count).toBeVisible();
   };

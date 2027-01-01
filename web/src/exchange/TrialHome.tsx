@@ -132,7 +132,7 @@ export function TrialHome() {
         <h1>{w("welcome")}</h1>
         <p>{w(snapshot?.source === "trial_quotes" ? "quotesIntro" : "description")}</p>
         <div className="hero-actions">
-          <Link className="primary" to="/register">{publicSignup ? t("注册", "Sign up") : trialText(t)("signup")}<IconArrowRight size={18} /></Link>
+          <Link className="primary" to="/register">{t("注册", "Sign up")}<IconArrowRight size={18} /></Link>
           <Link className="outline" to="/login">{t("登录", "Log in")}</Link>
           {publicSignup ? <Link className="trial-feedback" to="/markets">{w("browseMarkets")}</Link>
             : <Link className="trial-feedback" to="/trade/BTCUSDT#order">{t("先看订单示例", "Explore an order")}</Link>}

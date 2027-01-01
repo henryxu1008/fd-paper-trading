@@ -6,19 +6,24 @@ import { trialErrors } from "./locales/trial";
 import { privacyLabel } from "./locales/privacy";
 import japanese from "./locales/catalog";
 import { traditional } from "./locales/traditional";
+import { portuguese, spanish } from "./locales/spanishPortuguese";
 
-export const languages = { zh: "简体中文", "zh-TW": "繁體中文", en: "English", ja: "日本語" };
+export const languages = { zh: "简体中文", "zh-TW": "繁體中文", en: "English", ja: "日本語", es: "Español", "pt-BR": "Português (Brasil)" };
 export type Language = keyof typeof languages;
 export const htmlLang = (lang: Language) => lang === "zh" ? "zh-CN" : lang;
 export const isLanguage = (value: unknown): value is Language =>
   typeof value === "string" && Object.prototype.hasOwnProperty.call(languages, value);
 type Words = [string, string];
 export type Translate = (chinese: string, english: string) => string;
+const fromCatalog = (catalog: Readonly<Record<string, string>>): Translate =>
+  (zh, en) => Object.hasOwn(catalog, zh) ? catalog[zh] : en;
 export const translate: Record<Language, Translate> = {
   zh: zh => zh,
   en: (_, en) => en,
   "zh-TW": traditional,
-  ja: (zh, en) => Object.prototype.hasOwnProperty.call(japanese, zh) ? japanese[zh as keyof typeof japanese] : en,
+  ja: fromCatalog(japanese),
+  es: fromCatalog(spanish),
+  "pt-BR": fromCatalog(portuguese),
 };
 export const useLanguage = create<{ lang: Language; set: (lang: Language) => void }>()(persist(
   set => ({ lang: "zh", set: lang => set({ lang }) }), {

@@ -11,7 +11,7 @@ async function authenticate(page: Page, identity: ReturnType<typeof account>, re
   await page.getByLabel("密码", { exact: true }).fill(identity.password);
   await page.locator(".auth-form").getByRole("button", { name: register ? "注册" : "登录", exact: true }).click();
   await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
 }
 
 async function check(page: Page, info: TestInfo, screen: string) {
@@ -41,7 +41,7 @@ test("sign out a second device, recover once and change the password", async ({ 
   await dialog.getByRole("button", { name: "我已保存" }).click();
   await page.goto("/account");
   const logout = page.waitForResponse(r => r.url().endsWith("/security/logout"));
-  await page.locator(".profile").getByRole("button", { name: "退出登录" }).click();
+  await page.locator(".account-home").getByRole("button", { name: "退出登录" }).click();
   expect((await logout).status()).toBe(204);
   await page.goto("/login");
   await page.getByRole("link", { name: "找回密码" }).click();

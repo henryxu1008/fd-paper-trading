@@ -167,10 +167,13 @@ export function AssetActions({ wallet }: { wallet: Portfolio }) {
     transfer: [t("划转", "Transfer"), IconTransfer], convert: [t("兑换", "Convert"), IconArrowsExchange],
     reset: [t("重置账户额度", "Reset funds"), IconRefresh],
   } as const;
+  const short: Partial<Record<Sheet,string>> = {
+    deposit:t("增加额度","Add funds"), withdraw:t("扣减额度","Deduct"), reset:t("重置额度","Reset"),
+  };
   return <div className="asset-actions">{(Object.keys(choices) as Sheet[]).map(key => {
     const [text, Icon] = choices[key];
-    return <button key={key} className={key === "deposit" ? "primary" : "outline"} onClick={() => { prefill(""); setSheet(key); }}>
-      <Icon size={17} />{text}</button>;
+    return <button key={key} aria-label={text} className={key === "deposit" ? "primary" : "outline"} onClick={() => { prefill(""); setSheet(key); }}>
+      <Icon size={17} />{short[key] ? <><span className="wh-full">{text}</span><span className="wh-short">{short[key]}</span></> : text}</button>;
   })}
     {funding.gt(0) && <div className="funding-next">
       <span>{deposit?.gt(0) ? t("账户额度已入账", "Account balance credited") : t("资金账户", "Funding")} · {amount(funding.toFixed())} USDT</span>
