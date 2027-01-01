@@ -1,5 +1,6 @@
 """Grounded answers from synthetic observations and disposable local owner records."""
 
+from copy import deepcopy
 from decimal import Decimal
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -36,7 +37,7 @@ def test_research_phrases_resolve_offline(intent, prompts):
 async def test_market_returns_only_the_last_21_closed_bars_in_one_local_frame(venue, monkeypatch):
     v = venue
     symbol = "ETHUSDT"
-    snapshot = market.snapshot(NOW, PAIRS[symbol], "1m", 240)
+    snapshot = deepcopy(market.snapshot(NOW, PAIRS[symbol], "1m", 240))
     feed = AsyncMock(return_value=snapshot)
     monkeypatch.setattr(v.app.state.exchange_feed, "market", feed)
     answer = await ask(v, "分析 ETH 短线趋势")
@@ -72,7 +73,7 @@ async def test_market_returns_only_the_last_21_closed_bars_in_one_local_frame(ve
 
 
 def test_duplicate_mixed_or_damaged_evidence_is_not_a_price_signal():
-    frame = market.snapshot(NOW, PAIRS["BTCUSDT"], "1m", 22)
+    frame = deepcopy(market.snapshot(NOW, PAIRS["BTCUSDT"], "1m", 22))
     row = next(q for q in frame["markets"] if q["symbol"] == "BTCUSDT")
     bars = frame["detail"]["candles"]
     for b in bars:

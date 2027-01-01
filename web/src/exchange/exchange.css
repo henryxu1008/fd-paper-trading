@@ -298,6 +298,11 @@ body:has(dialog[open]) { overflow: hidden; }
   .results { right: -16px; left: auto; }
   .footer-columns { grid-template-columns: repeat(3, 1fr); }
 }
+@media (951px <= width <= 1360px) {
+  .site-header.authenticated { flex-wrap: wrap; row-gap: 6px; }
+  .site-header.authenticated nav { order: 4; flex-basis: 100%; }
+  .site-header.authenticated .site-search { margin-inline: auto 0; }
+}
 @media (max-width: 950px) {
   .site-header { flex-wrap: wrap; gap: 6px 12px; padding: 10px 16px 4px; }
   .site-header nav { order: 4; flex-basis: 100%; gap: 20px; }

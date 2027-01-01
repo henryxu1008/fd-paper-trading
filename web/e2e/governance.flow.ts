@@ -92,7 +92,7 @@ test("delegate event publishing, enroll a member and inspect aggregate analytics
   const release = page.locator(".site-release");
   await release.locator("summary").first().click();
   await expect(release.getByText("仍需现场核验", { exact: true })).toBeVisible();
-  await expect(release.getByText(/仿真设备记录/)).toContainText("缺少记录");
+  await expect(release.getByText(/虚拟设备记录/)).toContainText("缺少记录");
   await expect(release.locator(".live-line").filter({ hasText: /^真机验收/ })).toContainText("缺少记录");
   await release.locator("summary").first().click();
   const quality = page.getByRole("region", { name: "服务质量" });
