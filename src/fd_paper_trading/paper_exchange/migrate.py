@@ -148,7 +148,10 @@ def _run(bind, target, down):
     config = Config()
     config.set_main_option("script_location", str(Path(__file__).with_name("migrations")).replace("%", "%%"))
     config.attributes["connection"] = bind
-    (command.downgrade if down else command.upgrade)(config, target)
+    # A later revision can refuse an operation after earlier steps ran.
+    # Roll back the entire chain even when the caller catches that error.
+    with bind.begin_nested():
+        (command.downgrade if down else command.upgrade)(config, target)
 
 
 async def migrate(connection, source, target=HEAD):
