@@ -66,7 +66,7 @@ function Preview({ result, spec, start, disabled, candidate }: {
       <div><dt>{t("期末持仓", "Ending position")}</dt><dd>{amount(result.position)} {market?.base}</dd></div>
     </dl>
     <div className="strategy-equity">
-      <div className="form-row"><span>{t("练习权益曲线", "Practice equity")} · USDT</span>
+      <div className="form-row"><span>{t("账户权益曲线", "Account equity")} · USDT</span>
         <b>{amount(result.initial)} → {fmt(result.equity[result.equity.length - 1], 4)}</b></div>
       <EquityCurve values={result.equity} start={result.start} interval={result.interval} />
       <div className="form-row"><time>{utc(result.start, true).slice(0, 16)}</time>
@@ -74,17 +74,17 @@ function Preview({ result, spec, start, disabled, candidate }: {
     </div>
     <p>{strategyFeed(result.source, t)} · {t(
       "回测按收盘价撮合，不计滑点。自动交易使用实时估算盘口，成交价与回测可能不同。",
-      "The backtest fills at closing prices without slippage. Automatic orders use the current practice book and may fill at different prices.")}</p>
+      "The backtest fills at closing prices without slippage. Automatic orders use the current estimated depth and may fill at different prices.")}</p>
     {disabled ? <p role="status">{t("参数已更改，请重新回测后启动。", "Settings changed. Backtest again before starting.")}</p>
       : expired ? <p role="status">{t("已有新收盘价，请重新回测。", "A new bar has closed. Run the backtest again.")}</p>
-      : insufficient ? <p role="status">{t("可用练习金不足，请减少预算。", "Not enough practice funds. Reduce the budget.")}</p>
+      : insufficient ? <p role="status">{t("可用余额不足，请减少预算。", "Not enough account balance. Reduce the budget.")}</p>
       : (!market?.open || stale) && <p role="status">{t("等待有效报价", "Waiting for a quote")}</p>}
     {candidate ? <button className="primary" onClick={() => candidate.save(spec)}
       disabled={disabled || expired || candidate.disabled || busy || unavailable ||
         (spec.template === candidate.base.template && hashKey([spec.params]) === hashKey([candidate.base.params]))}>
       {automationText(t)("save")}</button> :
       <button className="primary" onClick={start} disabled={disabled || insufficient || expired || !market?.open || stale || busy || unavailable}>
-        <IconPlayerPlay size={17} />{t("启动交易练习", "Start paper trading")}
+        <IconPlayerPlay size={17} />{t("启动策略", "Start trading")}
       </button>}
   </>;
 }

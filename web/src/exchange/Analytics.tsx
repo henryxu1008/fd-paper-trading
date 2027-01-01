@@ -57,7 +57,7 @@ export function Analytics({ data, changeDays, canExport }: {
     data.daily.every(row => row.fills_by_kind && balances(row, row.fills_by_kind));
   const labels = {
     registrations: t("新注册账户", "New accounts"), traders: t("成交账户", "Trading accounts"),
-    fills: t("成交次数", "Fills"), fees: t("练习手续费", "Practice fees") + " · USDT",
+    fills: t("成交次数", "Fills"), fees: t("手续费", "Fees") + " · USDT",
     participants: t("活动报名账户", "Event entrants"),
     active: w("active"), logins: w("logins"), orders: w("orders"), filled_orders: w("filled_orders"),
     first_traders: w("first_traders"), returning_traders: w("returning_traders"),

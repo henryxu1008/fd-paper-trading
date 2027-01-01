@@ -16,7 +16,7 @@ export function CopyPerformance({ plan: p }: { plan: CopyPlan }) {
   const unrealized = net.minus(p.realized_pnl);
   const waiting = p.diagnostics?.[0]?.status === "waiting";
   return <details className="copy-performance">
-    <summary>{t("我的练习实绩", "My paper performance")} · {signed(roi)}% · {t("启动时间", "Started")} {utc(p.started_at, true)} UTC</summary>
+    <summary>{t("我的策略表现", "My strategy performance")} · {signed(roi)}% · {t("启动时间", "Started")} {utc(p.started_at, true)} UTC</summary>
     <dl>
       <div><dt>{t("手续费前损益", "P&L before fees")}</dt><dd>{signed(gross.toFixed(), 4)}</dd></div>
       <div><dt>{t("累计手续费", "Total fees")}</dt><dd>{amount(p.fees)}</dd></div>
@@ -24,7 +24,7 @@ export function CopyPerformance({ plan: p }: { plan: CopyPlan }) {
       <div><dt>{t("持仓净损益", "Open net P&L")}</dt><dd>{signed(unrealized.toFixed(), 4)}</dd></div>
     </dl>
     <p>{t("按本计划启动后的实际站内成交和最新估值计算。净损益已扣手续费，收益率以初始预算为基准。",
-      "Uses this plan’s paper fills and latest valuation since launch. Net P&L includes fees. Return is based on the initial budget.")}</p>
+      "Uses this plan’s site fills and latest valuation since launch. Net P&L includes fees. Return is based on the initial budget.")}</p>
     {p.status === "RUNNING" && p.next_signal_at && <p>
       {waiting ? t("等待信号数据", "Waiting for signal data") : t("下次信号检查", "Next signal check")} · {utc(p.next_signal_at, true)} UTC
     </p>}

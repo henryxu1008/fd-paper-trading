@@ -10,6 +10,9 @@ from .community import Contestant
 from .discipline import Discipline
 from .journal import Journal
 from .identity_review import IdentityReview
+from .nile_funding import NileAddress, NileClaim, NileCredit
+from .nile_withdrawals import Withdrawal
+from .real_funding import Account as RealAccount, Entry as RealEntry, Proof as RealProof, Request as RealRequest
 from .models import (
     Balance, CopyPlan, Entry, EquityPoint, FillChannel, Following, Holding, Message, MobileQuickPreference,
     NotificationPreference, PriceAlert, ResearchReport, Trade, Wallet,
@@ -55,6 +58,16 @@ def projections(uid):
         "identity_review": select(IdentityReview.status, IdentityReview.submitted_at, AdminAudit.reason,
                                   AdminAudit.time.label("reviewed_at"))
         .outerjoin(AdminAudit, AdminAudit.id == IdentityReview.review_id).where(IdentityReview.user_id == uid),
+        "nile_address": own(NileAddress, "address contract created_at"),
+        "nile_claims": own(NileClaim, "tx_id state updated_at"),
+        "nile_credits": own(NileCredit, "tx_id log_index amount_atomic block_number"),
+        "nile_withdrawals": own(Withdrawal, "id destination amount_atomic state created_at reviewed_at reason tx_id paid_block"),
+        "real_usdt_account": own(RealAccount, "available held"),
+        "real_usdt_requests": own(RealRequest, "id kind state amount_atomic ticket_id deposit_address destination created_at reviewed_at reason"),
+        "real_usdt_entries": select(RealEntry.request_id, RealEntry.event, RealEntry.available_delta, RealEntry.held_delta,
+                                    RealEntry.created_at).join(RealRequest).where(RealRequest.user_id == uid),
+        "real_usdt_proofs": select(RealProof.request_id, RealProof.tx_id, RealProof.log_index)
+        .join(RealRequest).where(RealRequest.user_id == uid),
     }
 
 

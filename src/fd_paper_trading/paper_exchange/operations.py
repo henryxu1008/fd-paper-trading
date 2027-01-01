@@ -26,7 +26,7 @@ class AuditFilters(BaseModel):
                     "set_role", "settings", "activity", "announcement",
                     "analytics_export", "audit_export", "metrics_export", "capacity_export",
                     "incident_acknowledge", "incident_handle", "incident_verify",
-                    "identity_review", "identity_material_view"] | None = None
+                    "identity_review", "identity_material_view", "timed_option_terms"] | None = None
     q: str = Field("", max_length=320)
     start: date | None = None
     end: date | None = None

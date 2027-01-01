@@ -152,7 +152,7 @@ it("blocks lockless submissions and still reads a saved receipt without changing
   expect(await exclusive(owner, send)).toBe(false);
   expect(send).not.toHaveBeenCalled();
   page();
-  await screen.findByText(/已暂停练习操作/);
+  await screen.findByText(/已暂停交易操作/);
   expect(screen.getByText("cancel")).toBeDisabled();
   lookup.mockResolvedValue({ owner_id: owner, request_id: original.request_id, result: verified });
   localStorage.setItem(key, JSON.stringify(original));

@@ -20,6 +20,10 @@ import { invitationsKey, TrialInvitations } from "./TrialInvitations";
 import { useTrial } from "./TrialProvider";
 import { trialLabel } from "./locales/trial";
 import { identityText, isIdentityReason } from "./locales/identityReview";
+import { nileText } from "./locales/nile";
+import { realFundingText } from "./locales/realFunding";
+import { optionText } from "./locales/timedOptions";
+import { TimedOptionSettings } from "./TimedOptions";
 import { pages as routes } from "./routes";
 
 type User = {
@@ -32,7 +36,7 @@ type Audit = {
     | "social_restore" | "social_uphold" | "trial_invite" | "trial_revoke"
     | "set_role" | "settings" | "announcement" | "activity" | "analytics_export" | "audit_export"
     | "incident_acknowledge" | "incident_handle" | "incident_verify" | "metrics_export" | "capacity_export"
-    | "identity_review" | "identity_material_view";
+    | "identity_review" | "identity_material_view" | "timed_option_terms";
   reason: string; change: string; amount?: string | null; time: number;
 };
 type Users = { total: number; active: number; users: User[]; next: number | null };
@@ -53,9 +57,10 @@ const labels: Record<Audit["action"], [string, string]> = {
   capacity_export: serviceDeskLabel("capacity_export"),
   identity_review: ["实名认证审核", "Identity review"],
   identity_material_view: ["查看身份材料", "Viewed identity materials"],
+  timed_option_terms: ["期权盈利比例", "Option profit rates"],
   disable: ["停用账户", "Disable account"], enable: ["启用账户", "Enable account"],
   revoke: ["撤销登录与 API 令牌", "Revoke sessions and API tokens"],
-  credit: ["增加练习金", "Credit practice funds"], debit: ["扣减练习金", "Debit practice funds"],
+  credit: ["增加账户额度", "Credit account balance"], debit: ["扣减账户额度", "Debit account balance"],
   grant_admin: ["授予管理员权限", "Grant admin access"], revoke_admin: ["撤销管理员权限", "Revoke admin access"],
   set_role: ["分配角色", "Assign role"], settings: ["运营配置", "Venue settings"],
   announcement: ["编辑公告", "Edit announcement"], activity: ["编辑活动", "Edit event"],
@@ -101,7 +106,7 @@ function ManageUser({ admin, user, close, success }: {
           <input inputMode="decimal" maxLength={24} autoComplete="off" required value={value} placeholder="USDT"
             onChange={event => setValue(event.target.value)} />
         </label>
-        <p>{t("资金账户 · 练习 USDT", "Funding · Practice USDT")} <b>{balance(user.funding)}</b>
+        <p>{t("资金账户 · USDT", "Funding · USDT")} <b>{balance(user.funding)}</b>
           {next && <> → <b className={action === "credit" ? "up" : "down"}>{next.toFixed()}</b></>}</p>
       </>}
   </AdminCommand>;
@@ -130,6 +135,7 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
   const [pages, setPages] = useState<number[]>([]);
   const [selected, setSelected] = useState<User>();
   const [notice, setNotice] = useState("");
+  const [optionSettings, showOptionSettings] = useState(false);
   const cursor = pages[pages.length - 1];
   const page = useQuery({
     queryKey: ["exchange", "portfolio", "admin", admin.id, portal.role, tab,
@@ -168,12 +174,20 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
     <div className="page-top"><h1>{t("管理后台", "Administration")}</h1>
       <span className="gov-role" title={t(...rights[portal.role])}>{t(...roleLabels[portal.role])}</span>
       {admin.is_admin && <Link className="outline" to={routes.adminIdentity}>{identityText(t)("console")}</Link>}
+      {admin.is_admin && <Link className="outline" to={routes.adminNile}>{nileText(t)("admin")}</Link>}
+      {admin.is_admin && <Link className="outline" to={routes.adminNile + "?view=withdrawals"}>{nileText(t)("withdrawTitle")}</Link>}
+      {admin.is_admin && <Link className="outline" to={routes.adminRealFunding}>{realFundingText(t)("title")}</Link>}
+      {trialAdmin && <button className="outline" aria-expanded={optionSettings}
+        onClick={() => showOptionSettings(open => !open)}>{optionText(t)("settings")}</button>}
       {can("support") && <a className="outline" href="/support?staff=1">{t("客服工作台", "Support desk")}</a>}
       {can("moderation") && <a className="outline" href="/social?tab=reports">{t("社区举报", "Community reports")}</a>}
       <button className="outline" onClick={refresh} disabled={page.isFetching}>
         <IconRefresh size={16} />{t("刷新", "Refresh")}
       </button>
     </div>
+    {trialAdmin && optionSettings && <section className="panel activity" aria-label={optionText(t)("settings")}>
+      <TimedOptionSettings />
+    </section>}
     {!tab ? <p>{t(...rights[portal.role])}</p> : <section className="panel activity">
       <div className="category-tabs">
         {visible.map(({ key, label, icon: Icon }) => <button key={key} aria-pressed={key === tab} onClick={() => changeTab(key)}>
@@ -237,7 +251,7 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
             ? identityText(t)(row.reason) : row.reason}</span>,
         ] }))} />}
       <div className="ledger-nav">
-        <small>{t("所有金额均为练习 USDT，无现金价值。", "All amounts are practice USDT with no cash value.")}</small>
+        <small>{t("所有金额均为USDT，无现金价值。", "All amounts are USDT with no cash value.")}</small>
         {!!pages.length && <button className="outline" onClick={() => setPages(pages.slice(0, -1))}>
           <IconChevronLeft size={15} />{t("上一页", "Previous")}
         </button>}

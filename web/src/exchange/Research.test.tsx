@@ -167,9 +167,9 @@ it("saves the submitted grid, handles missing history and retries the same reque
   expect(screen.getByText("最后训练窗口排名")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "成交偏差" }));
   expect(await screen.findByText("+11.25")).toBeVisible();
-  fireEvent.change(screen.getByLabelText("交易练习对"), { target: { value: eth.symbol } });
+  fireEvent.change(screen.getByLabelText("交易对"), { target: { value: eth.symbol } });
   fireEvent.click(screen.getByRole("link", { name: "带入策略中心" }));
-  await screen.findByRole("button", { name: "启动交易练习" });
+  await screen.findByRole("button", { name: "启动策略" });
   expect(api.post).toHaveBeenLastCalledWith("/exchange/strategies/backtest", {
     template: "sma_cross", symbol: eth.symbol, budget: "500", params: { ...params, quantity: 0.02 },
   }, expect.anything());
@@ -346,10 +346,10 @@ it("monitors overdue and paused strategies independently of copy plans and bots"
       { ...row, id: "copy", origin: "copy" }, { ...row, id: "bot", origin: "bot" },
     ] } } : get(path));
   openPage();
-  const summary = await screen.findByText(/练习策略监控/);
+  const summary = await screen.findByText(/策略监控/);
   await waitFor(() => expect(summary).toHaveTextContent("运行中 1 · 已暂停 1 · 待更新 1"));
   fireEvent.click(summary);
   expect(screen.getByText(/BTCUSDT · 定期买入 v2/)).toBeVisible();
-  expect(screen.getByRole("link", { name: "管理练习策略" })).toHaveAttribute("href", "/strategies?tab=mine");
+  expect(screen.getByRole("link", { name: "管理策略" })).toHaveAttribute("href", "/strategies?tab=mine");
   expect(api.post).not.toHaveBeenCalled();
 });

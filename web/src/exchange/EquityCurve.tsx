@@ -32,6 +32,6 @@ export function EquityCurve({ values, start, interval, times, label }: {
     return () => chart.remove();
   }, [equity, start, interval, change, times]);
   return <div className="demo-curve" ref={ref} role="img" aria-label={
-    (label ?? t("练习权益曲线", "Practice equity")) + " " + fmt(equity[0]) + " → " + fmt(equity[equity.length - 1]) + " USDT"
+    (label ?? t("账户权益曲线", "Account equity")) + " " + fmt(equity[0]) + " → " + fmt(equity[equity.length - 1]) + " USDT"
   } />;
 }

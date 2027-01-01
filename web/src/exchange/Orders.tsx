@@ -7,6 +7,7 @@ import { Dialog } from "./Dialog";
 import { EntryDetail } from "./EntryDetail";
 import { JournalDialog, type Change } from "./JournalEntry";
 import { journalText } from "./locales/journal";
+import { optionText } from "./locales/timedOptions";
 import { useLocalOrderActions } from "./LocalOrderActions";
 import { SpotProgress, SpotTerms } from "./SpotProgress";
 import { amount, utc } from "./format";
@@ -30,6 +31,7 @@ interface Page { items: Order[]; before: number | null }
 
 const resting = (order: Order) => order.status === "PENDING" ||
   (order.status === "PARTIAL" && order.plan?.time_in_force !== "IOC");
+const timedEntry = (order: Order) => order.entries[0]?.plan?.timed_return_bps != null ? order.entries[0] : undefined;
 
 type OrderControls = ReturnType<typeof useLocalOrderActions>["buttons"];
 
@@ -44,6 +46,7 @@ function OrderDetail({ order, close, controls }: { order: Order; close: () => vo
     review.set("end", dateLabel(day));
   }
   const t = useT();
+  const option = optionText(t), timed = timedEntry(order);
   const [entry, setEntry] = useState<Entry>();
   return <>
     <Dialog title={t("订单详情", "Order details")} close={close}>
@@ -59,12 +62,19 @@ function OrderDetail({ order, close, controls }: { order: Order; close: () => vo
           {order.source === "bot" && <><dt>{t("订单来源", "Order source")}</dt><dd>{t("交易机器人", "Trading bots")}</dd></>}
           {order.leader && order.source !== "strategy" && order.source !== "bot" && <><dt>{t("跟单交易员", "Lead trader")}</dt><dd>{order.alias || order.leader}</dd></>}
           <dt>{t("委托时间 (UTC)", "Placed (UTC)")}</dt><dd>{utc(order.created_at, true)}</dd>
+          {timed ? <>
+            <dt>{option("reference")}</dt><dd>{amount(timed.entry_price)}</dd>
+            <dt>{option("stake")}</dt><dd>{amount(timed.collateral)} USDT</dd>
+            <dt>{option("profit")}</dt><dd>{timed.plan!.timed_return_bps! / 100}%</dd>
+            <dt>{t("到期 (UTC)", "Expiry (UTC)")}</dt><dd>{timed.expires_at && utc(timed.expires_at, true)}</dd>
+          </> : <>
           <dt>{t("委托价格", "Limit price")}</dt><dd>{amount(order.limit_price)}</dd>
           <SpotTerms plan={order.plan} active={resting(order)} />
           <dt>{t("成交均价", "Avg. fill")}</dt><dd>{amount(order.price)}</dd>
           <dt>{t("成交 / 委托量", "Filled / Ordered")}</dt><dd>{amount(order.filled)} / {amount(order.quantity)}</dd>
           <dt>{resting(order) ? t("剩余挂单量", "Resting size") : t("未成交量", "Unfilled size")}</dt>
           <dd>{amount(order.remaining)}</dd>
+          </>}
           <dt>{t("手续费", "Fee")}</dt><dd>{amount(order.fee)} USDT</dd>
           <dt>{t("已实现净损益", "Net realized P&L")}</dt><dd>{net(order.realized_pnl)}{order.realized_pnl != null && " USDT"}</dd>
         </dl>
@@ -157,7 +167,7 @@ function OrderList({ wallet, params, write, controls }: {
           : row.source === "copy" ? t("自动跟单", "Auto copy") : t("自主交易", "Manual trades"),
         <span className={["LONG", "BUY", "CALL"].includes(row.side) ? "up" : "down"}>{t(...sideLabel[row.side])}</span>,
         ...(compact ? [] : [state(row)]),
-        <span>{amount(row.filled)} / {amount(row.quantity)}</span>,
+        <span>{timedEntry(row) ? `${amount(timedEntry(row)?.collateral)} USDT` : `${amount(row.filled)} / ${amount(row.quantity)}`}</span>,
         <div>{amount(row.price)}
           {row.limit_price && <small>{t("委托价格", "Limit price")} {amount(row.limit_price)}</small>}</div>,
         amount(row.fee), net(row.realized_pnl),
@@ -169,7 +179,7 @@ function OrderList({ wallet, params, write, controls }: {
       ],
     }))} />
     <div className="ledger-nav">
-      <small>{t("手续费与损益以练习 USDT 计。点击详情查看逐笔流水。", "Fees and P&L in practice USDT. Open details for individual events.")}</small>
+      <small>{t("手续费与损益以USDT 计。点击详情查看逐笔流水。", "Fees and P&L in USDT. Open details for individual events.")}</small>
       {pages.length > 0 && <button className="outline" onClick={() => setPages(pages.slice(0, -1))}>
         <IconChevronLeft size={15} />{t("上一页", "Newer")}</button>}
       {before != null && <button className="outline" onClick={() => setPages([...pages, before])}>

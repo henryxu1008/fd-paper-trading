@@ -10,7 +10,7 @@ test("review an order privately, filter its journal, export and remove the note"
   await ticket.getByRole("button", { name: "市价单" }).click();
   await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.002");
   const fill = page.waitForResponse(r => r.url().endsWith("/exchange/orders") && r.request().method() === "POST");
-  await ticket.getByRole("button", { name: "练习买入 BTC" }).click();
+  await ticket.getByRole("button", { name: "买入 BTC" }).click();
   expect((await fill).ok()).toBeTruthy();
   await page.getByRole("button", { name: "账户菜单" }).click();
   await page.locator(".user-menu").getByRole("link", { name: "订单中心" }).click();

@@ -119,7 +119,7 @@ test("public trial quotes keep provider times, contract prices and paper executi
   await page.goto("/");
   const banner = page.locator(".source-banner");
   await expect(banner).toHaveCount(0);
-  await expect(page.locator(".trial-home")).toContainText("公开市场行情");
+  await expect(page.locator(".trial-home")).toContainText("加密货币、大宗商品、股票和外汇的最新报价");
   await expect(page.locator(".trend-card")).toHaveCount(2);
   await expect(page.locator(".trending")).toContainText("可排名 2/5");
   await expect(page.locator("#faq")).toContainText("96 根已收盘");
@@ -193,10 +193,10 @@ test("public trial quotes keep provider times, contract prices and paper executi
   await expect(page.locator("#order form")).toHaveCount(0);
   await picker.selectOption(paused.symbol);
   await expect(page.locator(".feed-note")).toContainText("暂停下单和撮合");
-  await expect(page.locator("#order").getByText("预览练习订单")).toBeDisabled();
+  await expect(page.locator("#order").getByText("预览订单")).toBeDisabled();
   await picker.selectOption(coin.symbol);
   await page.locator("#order").getByRole("button", { name: "100", exact: true }).click();
-  await expect(page.locator("#order").getByText("预览练习订单")).toBeEnabled();
+  await expect(page.locator("#order").getByText("预览订单")).toBeEnabled();
   await fits(page);
   for (const href of ["/venues", "/connections", "/classic/"]) {
     await expect(page.locator('a[href="' + href + '"]')).toHaveCount(0);
@@ -232,9 +232,9 @@ test("wide browsing keeps prices, navigation and footer in the same column witho
     for (const width of [1440, 1920, 2560, 3440]) {
       await page.setViewportSize({ width, height: 1080 });
       const bounds = (await panel.boundingBox())!;
-      expect(bounds.width).toBeGreaterThanOrEqual(1360);
-      expect(bounds.width).toBeLessThanOrEqual(1440);
-      expect(Math.abs(2 * bounds.x + bounds.width - width)).toBeLessThan(2);
+      const availableWidth = await page.evaluate(() => document.documentElement.clientWidth);
+      expect(bounds.width).toBeCloseTo(availableWidth - 32, 0);
+      expect(2 * bounds.x + bounds.width).toBeCloseTo(availableWidth, 0);
       for (const selector of [".site-header .brand", ".footer-columns"]) {
         const left = (await page.locator(selector).first().boundingBox())!.x;
         expect(Math.abs(left - bounds.x)).toBeLessThan(12);
@@ -247,7 +247,8 @@ test("wide browsing keeps prices, navigation and footer in the same column witho
     }
     await page.locator(".site-header .more > button").click();
     const menu = (await page.locator(".tool-directory").boundingBox())!;
-    expect(Math.abs(menu.x + menu.width / 2 - 1720)).toBeLessThan(2);
+    expect(menu.x).toBeGreaterThanOrEqual(0);
+    expect(menu.x + menu.width).toBeLessThanOrEqual(3440);
   }
   await page.goto("/trade/BTCUSDT");
   await expect(page.locator(".trade-layout")).toBeVisible();
@@ -259,9 +260,9 @@ test("trial home guides an invited customer through a supervised first order and
   const posts = await mockTrial(page);
   await page.goto("/");
   const hero = page.locator(".trial-home");
-  await expect(hero.getByRole("heading", { name: "查看全球行情，开启交易练习" })).toBeVisible();
-  await hero.getByText("练习金如何使用？").click();
-  await expect(hero.getByText(/初始练习金由邀请人设置/)).toBeVisible();
+  await expect(hero.getByRole("heading", { name: "一个账户，连接全球市场" })).toBeVisible();
+  await hero.getByText("账户余额如何使用？").click();
+  await expect(hero.getByText(/初始额度由邀请人设置/)).toBeVisible();
   await expect(hero).not.toContainText("10,000 USDT");
   await fits(page);
   await hero.getByRole("link", { name: "受邀注册" }).click();
@@ -277,10 +278,10 @@ test("trial home guides an invited customer through a supervised first order and
   await hero.getByRole("link", { name: "试试快捷交易" }).click();
   const ticket = page.locator("#order");
   await ticket.getByRole("button", { name: "100", exact: true }).click();
-  await ticket.getByRole("button", { name: "预览练习订单" }).click();
+  await ticket.getByRole("button", { name: "预览订单" }).click();
   expect(posts).toEqual(["/auth/register", "/auth/login"]);
   const posted = page.waitForResponse(r => r.url().endsWith("/exchange/orders") && r.request().method() === "POST");
-  await page.getByRole("button", { name: "确认练习下单" }).click();
+  await page.getByRole("button", { name: "确认下单" }).click();
   expect((await posted).request().postDataJSON()).toMatchObject({ symbol: "BTCUSDT", product: "spot" });
   await page.goBack();
   await expect(steps).toContainText("3 / 3");
@@ -308,7 +309,7 @@ test("trial visitors recover by email and register using only the invitation fro
   await page.goto("/account");
   await form.getByRole("link", { name: "受邀注册" }).click();
   await expect(form.getByLabel("试用邀请码")).toHaveValue("");
-  await expect(form).toContainText("仅使用虚拟资金");
+  await expect(form).toContainText("真实充值、提现和交易所账户连接尚未开通");
   await fits(page);
   await form.getByLabel("邮箱", { exact: true }).fill(email);
   await form.getByLabel("试用邀请码").fill(code);
@@ -372,7 +373,7 @@ test("trial admins share manual invitations without SMTP and customers redeem a 
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("生成数量").fill("2");
   await dialog.getByLabel("有效期（天）").fill("14");
-  await dialog.getByLabel("初始练习资金（USDT）").fill("12345");
+  await dialog.getByLabel("初始额度（USDT）").fill("12345");
   await dialog.getByLabel("管理员密码").fill(password);
   await dialog.getByRole("button", { name: /生成邀请码 × 2/ }).click();
   await expect(dialog.getByText(code)).toBeVisible();

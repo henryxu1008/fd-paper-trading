@@ -20,7 +20,7 @@ test("pause and resume two funded strategies as a portfolio and trace the origin
 
   for (const [index, symbol] of ["BTCUSDT", "ETHUSDT"].entries()) {
     if (index) await click("策略回测");
-    await expect(page.getByRole("button", { name: "启动交易练习" })).toBeEnabled({ timeout: 12_000 });
+    await expect(page.getByRole("button", { name: "启动策略" })).toBeEnabled({ timeout: 12_000 });
     const form = page.locator(".strategy-form");
     await form.getByRole("combobox", { name: /交易对/ }).selectOption(symbol);
     await form.getByLabel("策略模板").selectOption("dca");
@@ -28,9 +28,9 @@ test("pause and resume two funded strategies as a portfolio and trace the origin
     await form.getByLabel(/每次买入/).fill(index ? "0.01" : "0.0005");
     await form.getByLabel(/策略预算/).fill("1000");
     await click("运行回测");
-    await click("启动交易练习");
+    await click("启动策略");
     await dialog.getByLabel(/同步已有持仓/).check();
-    await click("启用并练习买入");
+    await click("启用并买入");
     await expect(rows).toHaveCount(index + 1);
   }
   const portfolio = page.getByRole("region", { name: "组合调度" });

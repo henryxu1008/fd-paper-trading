@@ -36,7 +36,7 @@ test("preview tier and liquidation, then open and close a one-way cross position
   await check(page, info, "risk-calculator");
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(order.getByPlaceholder("0.00")).toHaveValue("0.002");
-  await order.getByRole("button", { name: "练习开多 BTC" }).click();
+  await order.getByRole("button", { name: "开多 BTC" }).click();
   await expect(activity.locator("tbody")).toContainText("全仓 · 单向");
   await expect(activity.getByRole("button", { name: "追加保证金" })).toHaveCount(0);
   await expect(activity.locator(".risk-monitor meter")).toHaveCount(1);

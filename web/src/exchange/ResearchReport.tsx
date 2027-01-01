@@ -122,8 +122,8 @@ function Transfer({ report, owner }: { report: Report; owner: string }) {
   const spec = toPaper(report, symbol);
   return <section className="panel strategy-result">
     <div className="strategy-market">
-      <h2>{t("转交易练习", "Move to paper trading")}</h2>
-      <select aria-label={t("交易练习对", "Paper trading pair")} value={symbol} onChange={e => setSymbol(e.target.value)}>
+      <h2>{t("启动交易策略", "Move to trading")}</h2>
+      <select aria-label={t("交易对", "Trading pair")} value={symbol} onChange={e => setSymbol(e.target.value)}>
         {report.settings.symbols.map(s => <option key={s}>{s}</option>)}
       </select>
     </div>

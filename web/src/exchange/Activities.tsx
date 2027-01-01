@@ -59,7 +59,7 @@ function Contest({ uid, enrollment }: { uid: string; enrollment: boolean }) {
             <IconFlag size={16}/>{t("报名参赛", "Enter contest")}</button>}
       </div>
       {enroll.isError && !previous && <p className="down" role="alert">{localError(enroll.error, t)}</p>}
-      <h3>{t("练习排行榜", "Practice leaderboard")} · Top 30</h3>
+      <h3>{t("交易排行榜", "Trading leaderboard")} · Top 30</h3>
       <Table columns={[t("排名", "Rank"), t("参赛编号", "Contest ID"), t("结算笔数", "Exits"), t("得分", "Score")]}
         rows={board.leaders.map(player => ({ key: player.nickname, cells: [
           <b>#{player.rank}</b>, <span className={player.mine ? "my-rank" : ""}>{player.nickname}{player.mine ? " · " + t("我", "Me") : ""}</span>,
@@ -96,8 +96,8 @@ function Rewards({ invites, uid, claims }: { invites: boolean; uid: string; clai
       <div className="invite-overview">
         <h2><IconUsers />{t("我的邀请码", "My invitation code")}</h2>
         <strong className="invite-code">{data.code}</strong>
-        <p>{t("好友注册时填写邀请码。好友成交后，你可领取其实际练习手续费的",
-          "When a friend registers with your code, you can claim this share of their simulated trading fees")} {Number(data.rate) * 100}%</p>
+        <p>{t("好友注册时填写邀请码。好友成交后，你可领取其实际手续费的",
+          "When a friend registers with your code, you can claim this share of their trading fees")} {Number(data.rate) * 100}%</p>
         <div className="invite-address">
           <input readOnly value={link} aria-label={t("邀请链接", "Invitation link")} onFocus={e => e.target.select()} />
           <button className="outline" onClick={copyLink}><IconCopy size={16}/>{t("复制链接", "Copy link")}</button>
@@ -136,7 +136,7 @@ function Rewards({ invites, uid, claims }: { invites: boolean; uid: string; clai
     {claim.isError && <p role="alert" className="down">{localError(claim.error, t)}</p>}
     {claim.data && <p role="status" className="up">{t("已存入资金账户", "Added to funding")} +{amount(claim.data.execution.funding_change)} USDT</p>}
     <div className="activity-note">
-      <small>{t("练习奖励无现金价值，不计入交易损益。每个任务仅限领取一次。", "Rewards have no cash value and do not affect trading P&L. Each milestone pays once.")}</small>
+      <small>{t("活动奖励无现金价值，不计入交易损益。每个任务仅限领取一次。", "Rewards have no cash value and do not affect trading P&L. Each milestone pays once.")}</small>
       <Link to="/wallet?tab=history&section=assets">{t("资金流水", "Ledger")} →</Link>
     </div>
   </>;

@@ -46,7 +46,7 @@ export function GuestTicket({ market, product, snapshot, points, stale }: {
   const { pathname, search, hash } = useLocation();
   const state = { from: pathname + search + hash };
   const side = ticketSide(product, search);
-  const heading = t("练习订单示例", "Order example");
+  const heading = t("订单示例", "Order example");
   return <section className="login-prompt guest-ticket" aria-label={heading}>
     <h3>{heading}<span>{t(...productLabel[product])}</span></h3>
     <nav className="example-sides" aria-label={t("示例方向", "Example side")}>
@@ -59,7 +59,7 @@ export function GuestTicket({ market, product, snapshot, points, stale }: {
     </nav>
     {stale ? <p>{t("行情已过期，等待更新", "Quotes are stale. Waiting for updates.")}</p> :
       <Example market={market} product={product} snapshot={snapshot} positive={side === directions[product][0]} points={points} />}
-    <p>{t("示例只读，不会提交订单。登录后可使用练习金下单。", "Read-only example. Log in to place paper orders with practice funds.")}</p>
+    <p>{t("示例只读，不会提交订单。登录后可提交委托。", "Read-only example. Log in to place orders with account balance.")}</p>
     <Link className="primary" state={state} to="/login">{t("登录", "Log in")}</Link>
     <Link className="gold" state={state} to="/register">{t("没有账户？立即注册", "New here? Sign up")}</Link>
   </section>;

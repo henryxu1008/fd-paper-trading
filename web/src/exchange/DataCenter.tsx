@@ -177,7 +177,7 @@ function Metrics({ m, mode, stale }: { m: Market; mode: Snapshot["source"]; stal
         <div><dt>{t("跨市场偏差", "Venue spread")}</dt><dd>{m.deviation_pct == null ? "—" : signed(m.deviation_pct, 4) + "%"}</dd></div>
       </>}
       <div><dt>{t("报价状态", "Feed status")}</dt><dd className={qualityClass(m, stale)}>{health(m, stale, t)}</dd></div>
-      <div><dt>{t("交易日历", "Calendar")}</dt><dd>{session?.calendar === "teaching_utc" ? t("教学时段", "Practice hours") : session?.calendar}</dd></div>
+      <div><dt>{t("交易日历", "Calendar")}</dt><dd>{session?.calendar === "teaching_utc" ? t("站内时段", "Platform hours") : session?.calendar}</dd></div>
       {session?.close && session.open && <div><dt>{t("收市", "Closes")}</dt><dd>{utc(session.close, true)}</dd></div>}
       {session?.next_open && <div><dt>{t("下次开市", "Next open")}</dt><dd>{utc(session.next_open, true)}</dd></div>}
       <div><dt>{t("报价时间", "Observed")} · UTC</dt><dd>{m.observed_at ? utc(m.observed_at, true) : "—"}</dd></div>
@@ -190,8 +190,8 @@ function Metrics({ m, mode, stale }: { m: Market; mode: Snapshot["source"]; stal
     </dl>
     <p>{mode === "trial_quotes" ? trialHomeText(t)(m.source === "hyperliquid_xyz" ? "contract" : m.source === "gtrade_fx" ? "reference" : "feedData") : live && m.category === "crypto"
       ? t("指数取 Binance 标记价与 OKX 参考价的均值，仅供比较。偏差超过 3% 时暂停成交。", "The index averages the Binance mark and OKX reference for comparison. Spreads above 3% pause fills.")
-      : live ? t("参考行情仅用于本机练习，可能存在延迟。", "Reference quotes are for simulation and may be delayed.")
-        : t("按本机逐笔行情生成，未接入外部指数。", "Generated from simulated trades. No external index.")}</p>
+      : live ? t("参考行情仅作站内参考，可能存在延迟。", "Reference quotes are for reference and may be delayed.")
+        : t("按本机逐笔行情生成，未接入外部指数。", "Generated from site trades. No external index.")}</p>
   </section>;
 }
 

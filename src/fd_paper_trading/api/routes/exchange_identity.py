@@ -1,10 +1,10 @@
 """Manual identity review for interactive sessions and full administrators."""
 
-from typing import Annotated
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ...paper_exchange import access, identity_materials, identity_review
 from ..errors import APIError
@@ -21,9 +21,27 @@ ADMIN = "/exchange/admin/identity-reviews"
 class Submission(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(strict=True, ge=0, le=2**63 - 1)
-    cpf: str = Field(min_length=11, max_length=14, repr=False)
+    cpf: str | None = Field(default=None, min_length=11, max_length=14, repr=False)
     front: str = Field(max_length=identity_materials.PHOTO_CHARS, repr=False)
     back: str | None = Field(default=None, max_length=identity_materials.PHOTO_CHARS, repr=False)
+    legal_name: str | None = Field(default=None, min_length=1, max_length=120, repr=False)
+    document_type: Literal["identity_card", "passport", "driver_license"] | None = None
+    document_number: str | None = Field(default=None, min_length=1, max_length=40, repr=False)
+    selfie: str | None = Field(default=None, max_length=identity_materials.PHOTO_CHARS, repr=False)
+
+    @model_validator(mode="after")
+    def check_document(self) -> Self:
+        fields = (self.legal_name, self.document_type, self.document_number)
+        if all(value is None for value in fields) and self.selfie is None:
+            if self.cpf is not None:
+                return self  # Accept submissions from clients that predate document details.
+        if not all(value and value == value.strip() and value.isprintable() for value in fields):
+            raise ValueError("Complete the document details")
+        if self.document_type != "passport" and not self.back:
+            raise ValueError("Upload the back of the document")
+        if self.document_type == "passport" and self.back is not None:
+            raise ValueError("Submit only the passport photo page")
+        return self
 
 
 class Review(Command):
@@ -69,7 +87,10 @@ async def submit(db: DB, user: Owner, request: Request) -> dict:
     access.limit(request, user.id)
     key = require_key(request)
     data = await read_upload(request)
-    sealed = identity_materials.seal(key, user.id, data.cpf, data.front, data.back)
+    sealed = identity_materials.seal(
+        key, user.id, data.cpf, data.front, data.back, legal_name=data.legal_name,
+        document_type=data.document_type, document_number=data.document_number, selfie=data.selfie,
+    )
     return {**await identity_review.submit(db, user, data.revision, sealed), "intake_available": True}
 
 

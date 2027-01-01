@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import re
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -13,11 +14,15 @@ from sqlalchemy import select
 
 from fd_paper_trading.api.app import create_app
 from fd_paper_trading.errors import APIError
-from fd_paper_trading.paper_exchange import access, account_lifecycle, trial, trial_bootstrap
+from fd_paper_trading.paper_exchange import access, account_lifecycle, real_funding, trial, trial_bootstrap, tron_nile
 from fd_paper_trading.paper_exchange.identity_review import IdentityReview
+from fd_paper_trading.paper_exchange.models import Trade, Wallet
+from fd_paper_trading.paper_exchange.rules import option_payout
+from fd_paper_trading.paper_exchange.service import Exchange
 from fd_paper_trading.paper_exchange.trial_mail import TrialSettings
 from fd_paper_trading.paper_exchange.trial_models import TrialChallenge
 from fd_paper_trading.persistence.base import init_db
+from fd_paper_trading.rate_limit import RateLimiter
 
 ADMIN = "admin@example.com"
 CUSTOMER = "trader@example.com"
@@ -99,6 +104,67 @@ async def test_alternate_asgi_launcher_cannot_serve_the_trial_as_open_registrati
         await app.state.db.engine.dispose()
 
 
+async def test_timed_options_use_reviewed_rate_and_settle_once_on_expiry(customer):
+    site = customer
+    endpoint = "/exchange/options/terms"
+    admin_endpoint = "/exchange/admin/options/terms"
+    orders = "/exchange/orders"
+    stamp = [1_766_966_400]
+    clock = lambda: stamp[0]
+    site.app.state.exchange_clock = clock
+    before = await site.client.get(endpoint)
+    assert before.status_code == 200 and before.headers["cache-control"] == "no-store"
+    terms = before.json()
+    assert terms == {"revision": 0, "durations": [120, 300, 600, 1200, 1800],
+                     "rates": {str(seconds): None for seconds in (120, 300, 600, 1200, 1800)}}
+
+    tape = site.app.state.exchange_tape
+    symbol = "BTCUSDT"
+    entry = tape.frame(symbol, stamp[0]).mark
+    closing = tape.frame(symbol, stamp[0] + 120).mark
+    payload = {"request_id": str(uuid4()), "symbol": symbol, "product": "options",
+               "side": "PUT" if closing < entry else "CALL", "duration": 120, "stake_usdt": "100.25",
+               "return_bps": 1500, "quoted_at": stamp[0]}
+    assert (await site.client.post(orders, headers=site.member, json=payload)).status_code == 409
+    rates = {**terms["rates"], "120": 1500, "300": 2500, "600": 3000}
+    update = {"revision": 0, "rates": rates}
+    assert (await site.client.put(admin_endpoint, headers=site.member, json=update)).status_code == 403
+    edited = await site.client.put(admin_endpoint, headers=site.admin, json=update)
+    assert edited.status_code == 200 and edited.json()["revision"] == 1, edited.text
+    assert (await site.client.post(orders, headers=site.member,
+                                  json={**payload, "return_bps": 1000})).status_code == 409
+    assert (await site.client.post(orders, headers=site.member,
+                                  json={**payload, "duration": 1800})).status_code == 409
+
+    booked = await site.client.post(orders, headers=site.member, json=payload)
+    assert booked.status_code == 200 and booked.json()["event"] == "PREMIUM", booked.text
+    ident = UUID(booked.json()["id"])
+    amended = await site.client.put(admin_endpoint, headers=site.admin, json={"revision": 1, "rates": {**rates, "120": 3000}})
+    assert amended.status_code == 200 and amended.json()["revision"] == 2, amended.text
+    assert (await site.client.put(admin_endpoint, headers=site.admin, json=update)).status_code == 409
+    retry = await site.client.post(orders, headers=site.member, json=payload)
+    assert retry.status_code == 200 and retry.json()["replayed"] is True, retry.text
+
+    async def settle():
+        async with site.factory() as db:
+            wallet, _, live = await Exchange(db, UUID(site.uid), clock, tape).synchronize()
+            trade = await db.get(Trade, ident)
+            result = wallet.available, len(live), trade.status, trade.realized_pnl
+            assert trade.plan["timed_return_bps"] == 1500
+            assert option_payout(trade, entry) == Decimal("100.25")
+            adverse = entry + 1 if payload["side"] == "PUT" else entry - 1
+            assert option_payout(trade, adverse) == 0
+            await db.commit()
+            return result
+
+    stamp[0] += 118
+    assert await settle() == (Decimal("9899.75"), 1, "ACTIVE", None)
+    stamp[0] += 2
+    profit = Decimal("15.0375") if closing != entry else Decimal(0)
+    assert await settle() == (Decimal("10000") + profit, 0, "EXPIRED", profit)
+    assert await settle() == (Decimal("10000") + profit, 0, "EXPIRED", profit)
+
+
 @pytest.mark.parametrize("decision,reason", [("approved", "materials_checked"), ("rejected", "identity_mismatch")])
 async def test_identity_review_permissions_resubmission_and_idempotency(customer, decision, reason):
     site = customer
@@ -134,14 +200,19 @@ async def test_identity_review_permissions_resubmission_and_idempotency(customer
     assert latest["status"] == "needs_documents" and latest["reason"] == "document_missing"
     assert "reviewer" not in latest and latest["materials_available"] is False
     assert (await site.client.post(owner, **headers, json={**upload, "revision": revision})).status_code == 409
-    resubmitted = (await site.client.post(owner, **headers, json={**upload, "revision": latest["revision"]})).json()
+    revised = {"revision": latest["revision"], "front": upload["front"], "legal_name": "João Exemplo",
+               "document_type": "passport", "document_number": "EXAMPLE123", "selfie": upload["front"]}
+    assert (await site.client.post(owner, **headers, json={**revised, "document_type": "identity_card"})).status_code == 422
+    resubmitted = (await site.client.post(owner, **headers, json=revised)).json()
     assert resubmitted["status"] == "pending" and resubmitted["reason"] is None
+    assert revised["legal_name"] not in str(resubmitted)
     command = dict(decision=decision, reason=reason, revision=resubmitted["revision"],
                    request_id=str(uuid4()))
     assert (await site.client.post(target, **admin, json={**command, "revision": revision})).status_code == 409
     if decision == "approved":
         assert (await site.client.post(target, **admin, json=command)).status_code == 409
-        assert (await site.client.get(materials, **admin, params={"revision": resubmitted["revision"]})).status_code == 200
+    view = await site.client.get(materials, **admin, params={"revision": resubmitted["revision"]})
+    assert view.status_code == 200 and view.json() == {k: v for k, v in revised.items() if k != "revision"} | {"back": None}
     saved = (await site.client.post(target, **admin, json=command)).json()
     assert saved["replayed"] is False
     assert (await site.client.post(target, **admin, json=command)).json() == {**saved, "replayed": True}
@@ -152,6 +223,308 @@ async def test_identity_review_permissions_resubmission_and_idempotency(customer
         assert await db.scalar(select(IdentityReview.sealed_material).where(IdentityReview.user_id == UUID(site.uid))) is None
     audit = (await site.client.get("/exchange/admin/audit", **admin, params={"action": "identity_review"})).json()
     assert [row["reason"] for row in audit["items"]] == [reason, "document_missing"]
+
+
+async def test_real_usdt_separate_cash_review_and_verified_transfers(customer):
+    from fd_paper_trading.persistence.models import User
+
+    site = customer
+    site.app.state.access_limiter = RateLimiter(rate=100, burst=100)
+    member, admin = {"headers": site.member}, {"headers": site.admin}
+    funding = "/exchange/funding/real"
+    review = "/exchange/admin/funding/real"
+    receiving = "TA4Wt1DUCqz6YegbnsmqsWC5uUfbdBqPxm"
+    destination = "TG1YyTqihYBVjbzaoEm5gUdiZDNwHndhRg"
+    deposit_hash, withdrawal_hash = "a" * 64, "b" * 64
+    amount = real_funding.amount_atomic
+    verify = {"current_password": PASSWORD}
+    spending = {"request_id": str(uuid4()), "destination": destination, "amount": "10"}
+
+    class CustodyFixture:
+        name = "isolated-test"
+        network = real_funding.NETWORK
+        contract = real_funding.CONTRACT
+        deposit = None
+        payout = None
+
+        async def deposit_address(self, request_id):
+            return receiving
+
+        async def allowed_destination(self, address):
+            return address == destination
+
+        async def confirmed_deposit(self, tx_id, index):
+            return self.deposit
+
+        async def confirmed_payout(self, request_id, tx_id, index):
+            return self.payout if request_id == self.payout_request else None
+
+    assert (await site.client.get(funding, **member)).json() == {"enabled": False, "trading": False}
+    assert (await site.client.post(funding + "/withdrawals", **member, json=spending)).status_code == 404
+    adapter = CustodyFixture()
+    site.app.state.real_custody = adapter
+    assert (await site.client.get(funding, **member)).json() == {"enabled": False, "trading": False}
+    site.app.state.real_funding_open = True
+    assert (await site.client.post(funding + "/withdrawals", **member, json=spending)).status_code == 403
+    assert (await site.client.get(review, **member)).status_code == 403
+    site.app.state.exchange_identity_key = Fernet.generate_key().decode()
+    image = Path(__file__).resolve().parents[1] / "web/src/exchange/pwa/getkr.jpg"
+    pending = await site.client.post("/exchange/identity-review", **member, json={
+        "revision": 0, "legal_name": "Test Account", "document_type": "passport",
+        "document_number": "TEST123", "front": base64.b64encode(image.read_bytes()).decode(),
+    })
+    assert pending.status_code == 200
+    rev = pending.json()["revision"]
+    identity = "/exchange/admin/identity-reviews/" + site.uid
+    assert (await site.client.get(identity + "/materials", **admin, params={"revision": rev})).status_code == 200
+    assert (await site.client.post(identity, **admin, json={"revision": rev, "decision": "approved",
+        "reason": "materials_checked", "request_id": str(uuid4())})).status_code == 200
+    assert (await site.client.get("/exchange/portfolio", **member)).json()["available"] == "10000.00000000"
+    assert (await site.client.post(funding + "/withdrawals", **member, json=spending)).status_code == 409
+    async with site.factory() as db:
+        user = await db.get(User, UUID(site.uid))
+        with pytest.raises(APIError, match="Insufficient real USDT balance"):
+            await real_funding.reserve_order(db, user, uuid4(), amount("1"), "broker-fixture")
+
+    ticket = await site.client.post("/exchange/support", **member, json={
+        "request_id": str(uuid4()), "title": "USDT · 充值咨询", "category": "assets", "text": "Test deposit request",
+    })
+    assert ticket.status_code == 200
+    application = {**verify, "ticket": ticket.json()["id"], "request_id": str(uuid4()), "amount": "100"}
+    opened = await site.client.post(review + "/deposits", **admin, json=application)
+    assert opened.status_code == 200 and opened.json()["address"] == receiving
+    assert (await site.client.post(review + "/deposits", **admin, json=application)).json() == opened.json()
+    deposit = f"{review}/deposit/{opened.json()['id']}/reconcile"
+    proof = {**verify, "tx_id": deposit_hash, "log_index": 0}
+    assert (await site.client.post(deposit, **admin, json=proof)).status_code == 409
+    adapter.deposit = real_funding.Transfer("tron-nile", real_funding.CONTRACT, deposit_hash, 0, receiving, amount("100"))
+    assert (await site.client.post(deposit, **admin, json=proof)).status_code == 409
+    assert (await site.client.get(funding, **member)).json()["available"] == "0.000000"
+    adapter.deposit = real_funding.Transfer(real_funding.NETWORK, real_funding.CONTRACT, deposit_hash, 0, receiving, amount("100"))
+    assert (await site.client.post(deposit, **admin, json=proof)).json()["state"] == "credited"
+    assert (await site.client.post(deposit, **admin, json=proof)).json()["state"] == "credited"
+
+    async with site.factory() as db:
+        owner = await db.get(User, UUID(site.uid))
+        order_id = uuid4()
+        await real_funding.reserve_order(db, owner, order_id, amount("25"), "broker-fixture")
+        await db.commit()
+    real = (await site.client.get(funding, **member)).json()
+    assert (real["available"], real["held"]) == ("75.000000", "25.000000")
+    async with site.factory() as db:
+        await real_funding.finish_order(db, order_id, "broker-fixture", amount("20"))
+        await db.commit()
+
+    pending = await site.client.post(funding + "/withdrawals", **member, json=spending)
+    assert pending.status_code == 200 and pending.json()["state"] == "pending"
+    withdrawal = review + "/withdrawals/" + pending.json()["id"]
+    rejected = {**verify, "decision": "rejected", "reason": "Test rejection"}
+    assert (await site.client.post(withdrawal + "/review", **admin, json=rejected)).json()["state"] == "rejected"
+    assert (await site.client.get(funding, **member)).json()["available"] == "80.000000"
+    spending["request_id"] = str(uuid4())
+    pending = await site.client.post(funding + "/withdrawals", **member, json=spending)
+    ident = pending.json()["id"]
+    withdrawal = review + "/withdrawals/" + ident
+    decision = {**verify, "decision": "approved", "reason": "Test approval"}
+    assert (await site.client.post(withdrawal + "/review", **admin, json=decision)).json()["state"] == "approved"
+    real = (await site.client.get(funding, **member)).json()
+    assert (real["available"], real["held"]) == ("70.000000", "10.000000")
+    adapter.payout_request = UUID(ident)
+    adapter.payout = real_funding.Transfer(real_funding.NETWORK, real_funding.CONTRACT, withdrawal_hash, 0, destination, amount("10"))
+    payout = f"{review}/withdrawal/{ident}/reconcile"
+    paid = {**verify, "tx_id": withdrawal_hash, "log_index": 0}
+    assert (await site.client.post(payout, **admin, json=paid)).json()["state"] == "paid"
+    assert (await site.client.post(payout, **admin, json=paid)).json()["state"] == "paid"
+    real = (await site.client.get(funding, **member)).json()
+    assert (real["available"], real["held"], real["trading"]) == ("70.000000", "0.000000", False)
+    assert any(row["tx_id"] == withdrawal_hash and row["state"] == "paid" for row in real["items"])
+    assert "real_funds" in (await site.client.get("/exchange/privacy", **member)).json()["blockers"]
+
+    attempts = await asyncio.gather(*(site.client.post(funding + "/withdrawals", **member, json={
+        **spending, "request_id": str(uuid4()), "amount": "60",
+    }) for _ in range(2)))
+    assert sorted(response.status_code for response in attempts) == [200, 409]
+    assert (await site.client.get("/exchange/portfolio", **member)).json()["available"] == "10000.00000000"
+
+
+async def test_nile_deposits_require_review_and_credit_confirmed_logs_once(customer, monkeypatch):
+    site = customer
+    member, admin = {"headers": site.member}, {"headers": site.admin}
+    endpoint, queue = "/exchange/funding/nile", "/exchange/admin/funding/nile"
+    assert (await site.client.get(endpoint, **member)).json() == {"enabled": False}
+    assert (await site.client.post(endpoint + "/address", **member)).status_code == 404
+
+    # Public address test vectors. The gateway is replaced by deterministic receipts.
+    contract, address = "TG1YyTqihYBVjbzaoEm5gUdiZDNwHndhRg", "TA4Wt1DUCqz6YegbnsmqsWC5uUfbdBqPxm"
+    site.app.state.funding_nile = tron_nile.NileSettings.read({
+        "FD_TRON_NILE_ENABLED": "1", "FD_TRON_NILE_TEST_TOKEN": contract, "FD_TRON_NILE_ADDRESSES": address,
+    })
+    assert (await site.client.post(endpoint + "/address", **member)).status_code == 403
+    assert (await site.client.get(queue, **member)).status_code == 403
+
+    site.app.state.exchange_identity_key = Fernet.generate_key().decode()
+    image = Path(__file__).resolve().parents[1] / "web/src/exchange/pwa/getkr.jpg"
+    review = await site.client.post("/exchange/identity-review", **member, json={
+        "revision": 0, "cpf": "000.000.001-91", "front": base64.b64encode(image.read_bytes()).decode(),
+    })
+    assert review.status_code == 200, review.text
+    revision = review.json()["revision"]
+    target = f"/exchange/admin/identity-reviews/{site.uid}"
+    assert (await site.client.get(target + "/materials", **admin, params={"revision": revision})).status_code == 200
+    result = await site.client.post(target, **admin, json={
+        "decision": "approved", "reason": "materials_checked", "revision": revision, "request_id": str(uuid4()),
+    })
+    assert result.status_code == 200, result.text
+
+    portfolio = await site.client.get("/exchange/portfolio", **member)
+    assert portfolio.status_code == 200, portfolio.text
+    wallet = select(Wallet.available, Wallet.sequence).where(Wallet.user_id == UUID(site.uid))
+    async with site.factory() as db:
+        original_balance = (await db.execute(wallet)).one()
+    for _ in range(2):
+        assert (await site.client.post(endpoint + "/address", **member)).json() == {"address": address}
+
+    tx_id = "ab" * 32
+    contract_hex, address_hex = tron_nile.address_hex(contract), tron_nile.address_hex(address)
+    payload = {}
+
+    def event(token, sender, recipient, amount):
+        return {"address": token, "topics": [tron_nile.TRANSFER, sender.zfill(64), recipient.zfill(64)],
+                "data": f"{amount:064x}"}
+
+    async def verify(settings, requested, destination):
+        assert settings.contract == contract and destination == address
+        return tron_nile.parse_receipt(payload, requested, contract_hex, address_hex)
+
+    monkeypatch.setattr(tron_nile, "verify", verify)
+    submit = {**member, "json": {"tx_id": tx_id.upper()}}
+
+    async def claim(state, amount="0.000000"):
+        response = await site.client.post(endpoint + "/claims", **submit)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        assert (response.json()["state"], response.json()["amount"]) == (state, amount)
+
+    await claim("pending")
+    payload.update(id=tx_id, blockNumber=100, receipt={"result": "REVERT"})
+    await claim("failed")
+    payload.update(receipt={"result": "SUCCESS"}, log=[
+        event("22" * 20, "11" * 20, address_hex, 99),
+        event(contract_hex, "11" * 20, "33" * 20, 99),
+        event(contract_hex, address_hex, address_hex, 99),
+        event(contract_hex, "0" * 40, address_hex, 99),
+    ])
+    await claim("unmatched")
+    payload["log"].append(event(contract_hex, "11" * 20, address_hex, 1_000_023))
+    payload["log"].append(event(contract_hex, "22" * 20, address_hex, 40))
+    await asyncio.gather(claim("credited", "1.000063"), claim("credited", "1.000063"))
+    assert (await site.client.get(endpoint, **member)).json()["balance"] == "1.000063"
+    assert (await site.client.get(queue, **admin)).json()["total_credited"] == "1.000063"
+    reconciled = (await site.client.get(f"{queue}/{site.uid}/{tx_id}", **admin)).json()
+    assert reconciled == {"chain_state": "credited", "chain_amount": "1.000063", "ledger_amount": "1.000063",
+                          "matches": True}
+    async with site.factory() as db:
+        assert (await db.execute(wallet)).one() == original_balance
+
+    await check_nile_withdrawals(site, monkeypatch, contract, address, original_balance, wallet)
+
+
+async def check_nile_withdrawals(site, monkeypatch, contract, address, original_balance, wallet):
+    member, admin = {"headers": site.member}, {"headers": site.admin}
+    endpoint = "/exchange/funding/nile/withdrawals"
+    queue = "/exchange/admin/funding/nile/withdrawals"
+    payout, destination = "TG6rrQgTkf3e85cYzqtD2q8fYuJDdM99Rx", "TGCAjMXComunWZEXCT1LPBdcYbDVuyexBv"
+    site.app.state.access_limiter = RateLimiter(rate=0.2, burst=50)
+    assert (await site.client.get(endpoint, **member)).json() == {"enabled": False}
+    site.app.state.funding_nile = tron_nile.NileSettings.read({
+        "FD_TRON_NILE_ENABLED": "1", "FD_TRON_NILE_TEST_TOKEN": contract, "FD_TRON_NILE_ADDRESSES": address,
+        "FD_TRON_NILE_PAYOUT_ADDRESS": payout,
+    })
+    assert (await site.client.get(queue, **member)).status_code == 403
+
+    def application(amount):
+        return {"request_id": str(uuid4()), "destination": destination, "amount": amount}
+
+    async def request(data):
+        return await site.client.post(endpoint, **member, json=data)
+
+    async def balances(available, frozen, paid="0.000000"):
+        response = await site.client.get(endpoint, **member)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        assert [response.json()[key] for key in ("available", "frozen", "paid")] == [available, frozen, paid]
+
+    await balances("1.000063", "0.000000")
+    assert (await request({**application("0.700000"), "destination": address})).status_code == 422
+    first, second = application("0.700000"), application("0.700000")
+    responses = await asyncio.gather(request(first), request(second))
+    assert sorted(result.status_code for result in responses) == [200, 409], [result.text for result in responses]
+    accepted = next(index for index, result in enumerate(responses) if result.status_code == 200)
+    record = responses[accepted].json()
+    assert (await request([first, second][accepted])).json() == record
+    await balances("0.300063", "0.700000")
+    review_url = f"{queue}/{record['id']}/review"
+    rejection = {"decision": "rejected", "reason": "Wrong test wallet"}
+    assert (await site.client.post(review_url, **member, json=rejection)).status_code == 403
+    assert (await site.client.post(review_url, **admin, json={"decision": "rejected"})).status_code == 422
+    rejected = await site.client.post(review_url, **admin, json=rejection)
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["state"] == "rejected"
+    await balances("1.000063", "0.000000")
+
+    result = await request(application("0.400023"))
+    assert result.status_code == 200, result.text
+    withdrawal_url = f"{queue}/{result.json()['id']}"
+    tx_id = "cd" * 32
+    proof = {"tx_id": tx_id}
+    assert (await site.client.post(withdrawal_url + "/payout", **admin, json=proof)).status_code == 409
+    approved = await site.client.post(withdrawal_url + "/review", **admin, json={"decision": "approved"})
+    assert approved.status_code == 200 and approved.json()["state"] == "approved", approved.text
+    assert (await site.client.post(withdrawal_url + "/review", **admin, json=rejection)).status_code == 409
+    rows = (await site.client.get(queue, **admin, params={"state": "approved"})).json()["items"]
+    assert [row["id"] for row in rows] == [result.json()["id"]] and rows[0]["payout_address"] == payout
+
+    receipt = {}
+    contract_hex, sender_hex, destination_hex = [tron_nile.address_hex(value) for value in (contract, payout, destination)]
+
+    async def verify(settings, requested, address, *, source=None):
+        assert settings.contract == contract and source == payout and address == destination
+        return tron_nile.parse_receipt(receipt, requested, contract_hex, destination_hex, source=sender_hex)
+
+    monkeypatch.setattr(tron_nile, "verify", verify)
+    pending = await site.client.post(withdrawal_url + "/payout", **admin, json=proof)
+    assert pending.status_code == 200 and pending.json()["state"] == "confirming", pending.text
+    await balances("0.600040", "0.400023")
+    assert (await site.client.post(withdrawal_url + "/payout", **admin, json={"tx_id": "ef" * 32})).status_code == 409
+
+    receipt.update(id=tx_id, blockNumber=120, blockTimeStamp=(approved.json()["reviewed_at"] + 2) * 1000,
+                   receipt={"result": "SUCCESS"}, log=[
+        {"address": contract_hex, "topics": [tron_nile.TRANSFER, ("11" * 20).zfill(64), destination_hex.zfill(64)],
+         "data": f"{400_023:064x}"},
+    ])
+    mismatch = await site.client.post(withdrawal_url + "/payout", **admin, json=proof)
+    assert mismatch.status_code == 200 and mismatch.json()["state"] == "mismatch", mismatch.text
+    await balances("0.600040", "0.400023")
+    receipt["log"][0]["topics"][1] = sender_hex.zfill(64)
+    # Use a second, matching TxID after the mismatched proof has been recorded.
+    proof = {"tx_id": "ef" * 32}
+    receipt["id"] = proof["tx_id"]
+    receipt["log"][0]["data"] = f"{400_022:064x}"
+    assert (await site.client.post(withdrawal_url + "/payout", **admin, json=proof)).status_code == 409
+    receipt["log"][0]["data"] = f"{400_023:064x}"
+    paid = await site.client.post(withdrawal_url + "/payout", **admin, json=proof)
+    assert paid.status_code == 200 and paid.json()["state"] == "paid", paid.text
+    assert (await site.client.post(withdrawal_url + "/payout", **admin, json=proof)).json() == paid.json()
+    await balances("0.600040", "0.000000", "0.400023")
+
+    other = await request(application("0.400023"))
+    assert other.status_code == 200, other.text
+    other_url = f"{queue}/{other.json()['id']}"
+    assert (await site.client.post(other_url + "/review", **admin, json={"decision": "approved"})).status_code == 200
+    assert (await site.client.post(other_url + "/payout", **admin, json=proof)).status_code == 409
+    await balances("0.200017", "0.400023", "0.400023")
+    async with site.factory() as db:
+        assert (await db.execute(wallet)).one() == original_balance
 
 
 async def test_only_the_last_bootstrap_recipient_can_register_once(site):

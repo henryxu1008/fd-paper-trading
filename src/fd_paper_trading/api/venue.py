@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from starlette.datastructures import State
 
 from ..rate_limit import RateLimiter
-from ..paper_exchange import acceptance, site_capacity
+from ..paper_exchange import acceptance, site_capacity, tron_nile
 from ..paper_exchange.accounting import Accounting
 from ..paper_exchange.feed import ExchangeFeed
 from ..paper_exchange.laboratory import Laboratory
@@ -25,8 +25,10 @@ from ..persistence.base import ExchangeBase
 from .routes import (
     exchange_accounting, exchange_admin, exchange_assistant, exchange_bots, exchange_community,
     exchange_connections, exchange_developer, exchange_discipline, exchange_identity, exchange_journal,
-    exchange_order_center, exchange_research, exchange_review, exchange_security, exchange_social,
-    exchange_strategies, exchange_support, exchange_venues, exchange_webhooks, exchange_workspace, paper_exchange,
+    exchange_nile, exchange_order_center, exchange_real_funding, exchange_research, exchange_review, exchange_security,
+    exchange_social,
+    exchange_strategies, exchange_support, exchange_timed_options, exchange_venues, exchange_webhooks,
+    exchange_workspace, paper_exchange,
 )
 
 
@@ -42,6 +44,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False, tria
         app.include_router(exchange_privacy.router, prefix="/api/v1")
         state.trial_mail_limiter = RateLimiter(rate=1 / 60, burst=1)
         app.include_router(exchange_trial.router, prefix="/api/v1")
+        app.include_router(exchange_timed_options.router, prefix="/api/v1")
     state.db.local_schemas += (ExchangeBase.metadata,)
     state.exchange_clock = lambda: int(state.paper_market_clock().timestamp())
     state.public_quotes = public_quotes
@@ -64,6 +67,10 @@ def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False, tria
     state.exchange_instance = uuid4()
     state.exchange_factor_key = os.environ.get("PAPER_TOTP_KEY")
     state.exchange_identity_key = os.environ.get("PAPER_IDENTITY_KEY")
+    state.funding_nile = tron_nile.NileSettings.read(os.environ) if trial else None
+    # A future approved custody integration injects this explicitly. No environment toggle opens it.
+    state.real_custody = None
+    state.real_funding_open = False
     state.exchange_limiter = RateLimiter(rate=5, burst=15)
     state.social_limiter = RateLimiter(rate=1, burst=12)
     state.bot_preview_limiter = RateLimiter(rate=5, burst=15)
@@ -92,7 +99,8 @@ def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False, tria
     external = () if trial else (exchange_developer, exchange_webhooks, exchange_connections, exchange_venues)
     for module in (
         paper_exchange, exchange_workspace, exchange_social, exchange_accounting, exchange_review, exchange_security,
-        exchange_admin, exchange_identity, exchange_support, exchange_strategies, exchange_research, exchange_bots,
+        exchange_admin, exchange_identity, exchange_nile, exchange_real_funding, exchange_support, exchange_strategies,
+        exchange_research, exchange_bots,
         exchange_community, exchange_assistant, *external,
         exchange_journal, exchange_discipline, exchange_order_center,
     ):

@@ -18,6 +18,7 @@ from .ledger_projection import entry_record, realized_amount
 from .models import Entry, EquityPoint, Holding, Trade, Wallet
 from .rules import number, threshold
 from .account_context import BATCH_OWNERS, AccountContext, WalletObserver
+from .timed_options import RETURN_KEY
 
 
 # Keep the exact entry_record contract, including legacy settlement checks,
@@ -199,7 +200,7 @@ def _active(trade: Trade, mark: Decimal, fresh: bool, value: Decimal) -> dict:
     if trade.product == "futures" and trade.status == "ACTIVE":
         liquidation = threshold(trade)
         pnl = value - trade.collateral + Decimal((trade.plan or {}).get("cross_offset", "0"))
-    elif trade.product == "options":
+    elif trade.product == "options" and RETURN_KEY not in (trade.plan or {}):
         pnl = value - trade.collateral
     return {
         "id": str(trade.id), "symbol": trade.symbol, "product": trade.product,

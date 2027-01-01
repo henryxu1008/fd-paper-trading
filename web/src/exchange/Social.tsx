@@ -187,8 +187,8 @@ function Feed({ wallet, view, author, strategy }: {
           <h2>{view === "saved" ? t("暂无收藏", "No saved posts") : t("暂无动态", "No posts yet")}</h2>
           <p>{view === "saved" ? t("在动态下方点收藏，稍后从这里查看。", "Save a post to read it here later.")
             : author ? t("该交易员还没有可见的动态。", "No posts are visible for this trader.")
-            : t("分享交易练习心得，或为已公开的策略配上交易思路。",
-              "Discuss practice trades or explain a strategy you have published.")}</p>
+            : t("分享交易心得，或为已公开的策略配上交易思路。",
+              "Discuss trades or explain a strategy you have published.")}</p>
         </div>}
         {data.items.map(post => <Entry owner={owner} me={data.me} post={post} key={post.id} />)}
         <Pager {...pager} />
@@ -205,7 +205,7 @@ function Feed({ wallet, view, author, strategy }: {
         <p>{t("动态与评论仅同一测试账户的登录用户可见。收藏仅自己可见。点击社区身份可查看主页。",
           "Posts and comments are shared with signed-in users of this venue. Bookmarks are private. Select a community name to open a profile.")}</p>
         <p>{t("仅统计本次公开期间的成交记录。已实现回报率为卖出净损益除以对应成本，胜率按卖出笔数计算。无样本或未公开的指标排在末尾。",
-          "Only simulated fills during this listing count. Return is net realized P&L divided by sold cost basis. Win rate counts sales. Missing metrics rank last.")}</p>
+          "Only site fills during this listing count. Return is net realized P&L divided by sold cost basis. Win rate counts sales. Missing metrics rank last.")}</p>
         <Link className="text-action" to="/strategies?tab=mine">{t("我的策略", "My strategies")}<IconArrowUpRight size={15} /></Link>
       </section>
     </aside>

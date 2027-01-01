@@ -19,7 +19,7 @@ const labels = {
   rateHint: ["成交比例按已成交量占委托量计算，包含未结束的订单。撤单按订单去重，成功率只计已有结果的订单，用时从首次申请算至确认撤销。", "Fill ratio measures filled versus ordered size, including open orders. Cancellations count once per order. Success rate excludes pending outcomes. Time runs from the first request to confirmed cancellation.", "約定率は未完了を含む注文ごとの約定数量の割合。取消は注文ごとに1回数え、成功率は結果確定分のみ、所要時間は初回依頼から取消確認までです。"],
   slippageHint: ["滑点为正表示成交价较差，1 bp = 0.01%。", "Positive slippage means a worse price. 1 bp = 0.01%.", "正のスリッページは不利な約定価格を示します。1 bp = 0.01%。"],
   arrival: ["下单时对手价", "Best opposite quote at submission", "発注時の最良反対気配値"],
-  paper_fill: ["来源练习单成交价", "Source paper fill", "元の練習注文の約定価格"],
+  paper_fill: ["来源委托成交价", "Source fill", "元の注文の約定価格"],
   signal_close: ["信号收盘价", "Signal close", "シグナルの終値"],
   average: ["成交均价", "Average fill price", "平均約定価格"],
   fill: ["成交比例", "Fill ratio", "約定率"],
@@ -35,10 +35,10 @@ const labels = {
   pending: ["撤单待确认", "Cancellation pending", "取消確認待ち"],
   signal: ["信号至下单", "Signal to order", "シグナルから発注まで"],
   decision: ["收盘至首次决策", "Bar close to first decision", "終値確定から初回判断まで"],
-  shadowPrice: ["影子相对练习滑点", "Shadow vs paper slippage", "シャドーの対練習スリッページ"],
-  shadowSize: ["影子量 − 练习量", "Shadow size − paper size", "シャドー数量 − 練習数量"],
-  liveSize: ["实盘量 − 练习量", "Live size − paper size", "実取引数量 − 練習数量"],
-  comparison: ["影子与练习均已成交，且行情来源、K 线、信号和方向一致时才比较。实盘按关联的站内成交对比。— 表示没有可比数据。", "Shadow and paper orders must both be filled and share the same source, candle, signal and side. Live fills are compared with their linked paper fills. — means no comparable data.", "シャドーと練習は両方が約定し、データ元・足・シグナル・売買方向が一致する場合のみ比較します。実取引は対応する練習注文の約定と比較します。— は比較データなしです。"],
+  shadowPrice: ["影子相对基准滑点", "Shadow vs baseline slippage", "シャドーの対取引スリッページ"],
+  shadowSize: ["影子量 − 基准成交量", "Shadow size − baseline size", "シャドー数量 − 取引数量"],
+  liveSize: ["实盘量 − 基准成交量", "Live size − baseline size", "実取引数量 − 取引数量"],
+  comparison: ["影子与基准均已成交，且行情来源、K 线、信号和方向一致时才比较。实盘按关联的站内成交对比。— 表示没有可比数据。", "Shadow and orders must both be filled and share the same source, candle, signal and side. Live fills are compared with their linked site fills. — means no comparable data.", "シャドーと取引は両方が約定し、データ元・足・シグナル・売買方向が一致する場合のみ比較します。実取引は対応する注文の約定と比較します。— は比較データなしです。"],
 } as const;
 
 export const executionQualityJa = Object.fromEntries(Object.values(labels).map(([zh, , ja]) => [zh, ja]));

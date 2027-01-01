@@ -38,7 +38,7 @@ it("requires permission and the current owner's consent, including after a delay
   permission.permission = "granted";
   await notifyDevice("a", translate.en);
   expect(show).toHaveBeenCalledWith("FD Paper", {
-    body: "New practice message. Open your inbox.", icon: "/fd-paper-192.png", tag: "fd-paper-inbox", silent: true,
+    body: "New account notification. Open your inbox.", icon: "/fd-paper-192.png", tag: "fd-paper-inbox", silent: true,
   });
 });
 

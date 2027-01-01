@@ -20,6 +20,8 @@ export const pages = {
   security: "/security",
   admin: "/admin",
   adminIdentity: "/admin/identity-reviews",
+  adminNile: "/admin/nile-funding",
+  adminRealFunding: "/admin/real-funding",
   assistant: "/assistant",
   mobile: "/mobile",
   quick: "/quick",

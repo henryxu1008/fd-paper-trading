@@ -141,7 +141,7 @@ export function TerminalTools({ desk, options }: { desk: Desk; options: boolean 
     ["L", layout], ["H", keys],
     ...(desk.context.owner && desk.context.paper ? [
       ["J", t("当前挂单", "Pair orders")],
-      ...(desk.context.product === "spot" ? [["I", t("现货练习指南", "Spot practice guide")]] : []),
+      ...(desk.context.product === "spot" ? [["I", t("现货交易指南", "Spot trading guide")]] : []),
       ...(!options ? [["B", w("bid")], ["A", w("ask")]] : []), ["P", w("preview")],
     ] : []),
   ];

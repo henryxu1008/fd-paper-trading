@@ -10,12 +10,14 @@ const labels: Record<keyof typeof pages, Label> = {
   accounting: ["资金对账", "Reconciliation"], stress: ["组合分析", "Portfolio analysis"],
   funding: ["资金中心", "Funding center"],
   strategies: ["策略中心", "Strategies"], research: ["量化回测", "Research"], data: ["数据中心", "Data center"],
-  leaders: ["跟单练习", "Demo traders"], bots: ["网格与定投", "Grid & DCA"], assistant: ["AI 交易助手", "AI assistant"],
+  leaders: ["跟单交易", "Copy trading"], bots: ["网格与定投", "Grid & DCA"], assistant: ["AI 交易助手", "AI assistant"],
   social: ["交易社区", "Community"], activities: ["活动与大赛", "Activities & contests"], invites: ["邀请返佣", "Invitations"],
   messages: ["消息中心", "Messages"], support: ["在线客服", "Support"], wallet: ["我的钱包", "Wallet"],
   account: ["账户中心", "Account"], security: ["安全中心", "Security"], mobile: ["移动设置", "Mobile settings"],
   developer: ["开放平台", "Developer platform"], admin: ["管理后台", "Administration"],
   adminIdentity: ["实名认证审核", "Identity review"],
+  adminNile: ["Nile 到账对账", "Nile reconciliation"],
+  adminRealFunding: ["真实 USDT 资金", "Real USDT funding"],
   connections: ["交易所测试账户", "Exchange test trading"], venues: ["交易所实盘", "Live accounts"],
 };
 
@@ -68,7 +70,8 @@ export function directory(symbol: string | undefined, signedIn: boolean, canMana
     ] },
     { title: ["账户与安全", "Account & security"], links: [
       page("account"), page("security"), page("mobile"), ...(signedIn ? [page("funding")] : []),
-      ...(signedIn && canManage ? [page("admin")] : []), ...(signedIn && isAdmin ? [page("adminIdentity")] : []),
+      ...(signedIn && canManage ? [page("admin")] : []),
+      ...(signedIn && isAdmin ? [page("adminIdentity"), page("adminNile"), page("adminRealFunding")] : []),
     ] },
   ];
   if (local) profile.push({ title: ["账户服务", "Account services"], links: [page("connections"), page("venues")] });

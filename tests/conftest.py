@@ -50,7 +50,7 @@ def _isolate_exchange_accounts():
         for key in list(os.environ):
             if (key in ("FD_EXCHANGE_VAULT", "FD_EXCHANGE_WORKSPACE_ID", "FD_EXCHANGE_PEAK_SECONDS",
                         "FD_EXCHANGE_TARGET", "FD_EXCHANGE_HOST_ID", "FD_EXCHANGE_RELEASE", "FD_EXCHANGE_PLAN_DIGEST")
-                    or key.startswith(("FD_SANDBOX_", "FD_VENUE_", "FD_TRIAL_"))):
+                    or key.startswith(("FD_SANDBOX_", "FD_VENUE_", "FD_TRIAL_", "FD_TRON_NILE_"))):
                 env.delenv(key)
         yield
 

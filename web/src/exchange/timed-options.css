@@ -1,0 +1,40 @@
+.timed-option-ticket, .timed-rate-form { display: grid; gap: 12px; min-width: 0; }
+.timed-option-ticket { padding: 14px; }
+.timed-option-ticket label, .timed-rate-form label { display: grid; gap: 6px; font-size: 13px; }
+.timed-option-ticket label input, .timed-option-ticket label select { width: 100%; }
+.timed-option-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.timed-option-ticket .timed-option-heading h3 { margin: 0; padding: 0; }
+.timed-option-heading span { color: var(--sub); font-size: 13px; }
+.timed-option-ticket label :is(input, select) { min-height: 46px; padding-inline: 10px; font-size: 16px; }
+.timed-option-allocation { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.timed-option-allocation .outline { min-height: 36px; min-width: 0; padding-inline: 3px; font-size: 13px; }
+.timed-option-summary { display: grid; gap: 8px; margin: 0; }
+.timed-option-summary > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.timed-option-summary dt { color: var(--sub); font-size: 13px; }
+.timed-option-summary dd { margin: 0; text-align: right; }
+.timed-option-summary > .timed-option-profit {
+  align-items: center;
+  flex-wrap: wrap;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  padding: 10px 12px;
+}
+.timed-option-profit dd { font-weight: 700; font-size: 17px; overflow-wrap: anywhere; }
+.timed-option-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.timed-option-actions > .place { flex: 1 1 110px; margin: 0; }
+.timed-option-ticket .timed-option-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.timed-option-ticket .place { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 48px; }
+.timed-option-ticket .place svg { flex: none; }
+.timed-rate-form { padding: 14px 0; max-width: 460px; }
+.timed-rate-form label { grid-template-columns: 1fr auto; align-items: center; }
+.timed-rate-form label span { display: flex; gap: 6px; align-items: center; }
+.timed-rate-form input { width: 90px; }

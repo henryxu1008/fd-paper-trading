@@ -159,7 +159,7 @@ it("uses price shortcuts and opens the existing confirmation even without swipe 
   hotkey("B");
   expect(price()).toHaveValue(btc.ask);
   expect(run).not.toHaveBeenCalled();
-  fireEvent.click(within(dialog).getByRole("button", { name: "确认练习下单" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "确认下单" }));
   expect(run).toHaveBeenCalledOnce();
   expect(run).toHaveBeenCalledWith(expect.objectContaining({
     order: expect.objectContaining({ symbol: btc.symbol, quantity: "0.001", limit_price: btc.ask }),
@@ -218,11 +218,11 @@ it("ignores shortcuts on hidden mobile tickets and never revives a stale review"
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByRole("textbox", { name: "委托价格 USDT" })).toBeNull();
   hotkey("P");
-  expect(getButton("确认练习下单")).toBeEnabled();
+  expect(getButton("确认下单")).toBeEnabled();
   mounted.rerender(app(wallet.user.id, true, quotes.time + 13));
-  expect(getButton("确认练习下单")).toBeDisabled();
+  expect(getButton("确认下单")).toBeDisabled();
   mounted.rerender(app());
-  expect(getButton("确认练习下单")).toBeDisabled();
+  expect(getButton("确认下单")).toBeDisabled();
   expect(run).not.toHaveBeenCalled();
 });
 
@@ -231,7 +231,7 @@ it("discards the swipe review when the preference is turned off in another tab",
   localStorage.setItem(key, "1");
   render(app());
   fill(qty(), "0.001");
-  click("预览练习订单");
+  click("预览订单");
   expect(screen.getByRole("dialog")).toBeVisible();
   localStorage.removeItem(key);
   fireEvent(window, new StorageEvent("storage", { key }));
@@ -247,7 +247,7 @@ it.each([["图上下单", "委托价格"], ["图上触发价", "触发价格"]])
   expect(qty()).toHaveValue("");
   expect(screen.getByRole("textbox", { name: price + " USDT" })).toHaveValue("51234.56");
   fill(qty(), "0.001");
-  click("预览练习订单");
+  click("预览订单");
   expect(screen.getByRole("dialog")).toHaveTextContent("51234.56");
   expect(run).not.toHaveBeenCalled();
 });

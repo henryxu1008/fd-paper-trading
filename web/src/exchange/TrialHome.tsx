@@ -124,6 +124,7 @@ export function TrialHome() {
   const t = useT(), w = trialHomeText(t);
   const { signedIn, snapshot } = useExchange();
   const publicSignup = usePublicSignup();
+  const grant = snapshot?.rules.grant ?? "10000";
   return <section className="hero trial-home">
     {signedIn ? <CustomerGuide /> : <>
       <div>
@@ -133,10 +134,11 @@ export function TrialHome() {
         <div className="hero-actions">
           <Link className="primary" to="/register">{publicSignup ? t("注册", "Sign up") : trialText(t)("signup")}<IconArrowRight size={18} /></Link>
           <Link className="outline" to="/login">{t("登录", "Log in")}</Link>
-          <Link className="trial-feedback" to="/trade/BTCUSDT#order">{t("先看练习订单示例", "Explore a paper order")}</Link>
+          {publicSignup ? <Link className="trial-feedback" to="/markets">{w("browseMarkets")}</Link>
+            : <Link className="trial-feedback" to="/trade/BTCUSDT#order">{t("先看订单示例", "Explore an order")}</Link>}
         </div>
-        <small>{trialText(t)(publicSignup ? "publicStart" : "activation")}</small>
-        <CreditInfo grant={publicSignup ? snapshot?.rules.grant ?? "10000" : undefined} />
+        {!publicSignup && <small>{trialText(t)("activation")}</small>}
+        <CreditInfo grant={publicSignup ? grant : undefined} />
       </div>
       <img src={hero} width="1774" height="887" alt="" />
     </>}

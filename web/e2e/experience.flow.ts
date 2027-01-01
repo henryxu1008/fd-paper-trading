@@ -23,9 +23,9 @@ test("guide, limit, replace, cancel and follow the linked orders", async ({ page
   await expect(page).toHaveTitle(/BTCUSDT · 现货 · FD Paper/);
   await fits();
   await capture("workspace");
-  if (mobile) await nav.getByRole("button", { name: "练习指南" }).click();
+  if (mobile) await nav.getByRole("button", { name: "交易指南" }).click();
   else await page.keyboard.press("Shift+i");
-  const guide = page.getByRole("dialog", { name: "现货练习指南" });
+  const guide = page.getByRole("dialog", { name: "现货交易指南" });
   await expect(guide).toBeVisible();
   await capture("guide");
   await guide.getByRole("button", { name: "定位下单面板" }).click();
@@ -39,7 +39,7 @@ test("guide, limit, replace, cancel and follow the linked orders", async ({ page
   await expect(quantity).toBeFocused();
   await quantity.fill("0.001");
   const placement = posted(path);
-  await ticket.getByRole("button", { name: "练习买入 BTC", exact: true }).click();
+  await ticket.getByRole("button", { name: "买入 BTC", exact: true }).click();
   const original = await (await placement).json();
   expect(original.event).toBe("HOLD");
   const jump = nav.getByRole("button", { name: /当前挂单.*1/ });
@@ -138,7 +138,7 @@ test("read field errors, review the fill day, and keep shortcuts usable across l
   if (info.project.use.isMobile) await page.setViewportSize({ width: 320, height: 740 });
   await registerForExchange(page, "/register", crypto.randomUUID());
   const quantity = page.getByRole("textbox", { name: "数量 BTC" });
-  const trade = page.getByRole("button", { name: "练习买入 BTC", exact: true });
+  const trade = page.getByRole("button", { name: "买入 BTC", exact: true });
   await expect(trade).toBeEnabled();
   const language = page.getByLabel("Language", { exact: true });
   for (const locale of ["ja", "zh-TW", "en", "zh"]) {

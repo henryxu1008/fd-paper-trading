@@ -11,6 +11,7 @@ from .models import Trade
 from .risk import isolated_breach
 from .rules import FUNDING_INTERVAL, number, threshold
 from .tape import Frame
+from .timed_options import RETURN_KEY
 
 PROTECTION = ("take_profit", "stop_loss", "trail_pct")
 
@@ -28,6 +29,8 @@ def _perpetual_event(trade: Trade, at: int, mark: Decimal) -> str | None:
 def check(trade: Trade, frame: Frame) -> str | None:
     plan = trade.plan or {}
     if trade.product == "options":
+        if RETURN_KEY in plan and not frame.usable(frame.at):
+            return None
         return "EXPIRED" if frame.at >= trade.expires_at else None
     if trade.status == "PENDING" and plan.get("oco_limit"):
         buy = trade.side == "BUY"

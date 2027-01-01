@@ -90,7 +90,7 @@ function PlanPreview({ plan, count, error }: { plan: ReturnType<typeof readPlan>
           "Each training window selects parameters for the next test window. The report only aggregates out-of-sample results.")
         : t("同一区间用于选择参数和评估收益，结果可能过于乐观。", "Using the same period for tuning and evaluation can overstate returns.")}</p>
     </>}
-    <p>{t("运行后自动保存到当前账户，可比较历史报告。回测不会占用练习金。", "Runs are saved to this account for comparison. Backtests use no practice funds.")}</p>
+    <p>{t("运行后自动保存到当前账户，可比较历史报告。回测不会占用账户额度。", "Runs are saved to this account for comparison. Backtests use no account balance.")}</p>
   </section>;
 }
 

@@ -132,7 +132,7 @@ it("suggests the latest confirmed credit and previews both balances without post
 
 it("routes from the reset dialog to positions and blocks reset while invested", () => {
   mount(<AssetActions wallet={wallet} />);
-  fireEvent.click(screen.getByText("重置练习金"));
+  fireEvent.click(screen.getByText("重置账户额度"));
   expect(screen.getByRole("link", { name: /持仓/ }).getAttribute("href")).toBe("/wallet?tab=holdings");
   fireEvent.change(screen.getByPlaceholderText("RESET"), { target: { value: "RESET" } });
   expect((screen.getByText("确认重置") as HTMLButtonElement).disabled).toBe(true);
@@ -141,7 +141,7 @@ it("routes from the reset dialog to positions and blocks reset while invested", 
 
 it("previews the account grant on reset even when the public market advertises the default", async () => {
   mount(<AssetActions wallet={{ ...wallet, grant: "17500", holdings: [] }} />);
-  fireEvent.click(await screen.findByText("重置练习金"));
+  fireEvent.click(await screen.findByText("重置账户额度"));
   expect(screen.getByRole("dialog")).toHaveTextContent("17,500 USDT");
   expect(screen.getByRole("dialog")).not.toHaveTextContent("10,000 USDT");
   expect(api.post).not.toHaveBeenCalled();
@@ -150,7 +150,7 @@ it("previews the account grant on reset even when the public market advertises t
 it.each(["deposit", "close", "margin"] as const)("retires a %s form after a lost response", async initial => {
   api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 408 } });
   mount(<Form initial={initial} />);
-  if (initial === "deposit") fireEvent.click(await screen.findByText("补充练习金"));
+  if (initial === "deposit") fireEvent.click(await screen.findByText("增加账户额度"));
   fireEvent.change(await screen.findByRole("textbox"), { target: { value: initial === "close" ? "0.1" : "10" } });
   fireEvent.click(screen.getByRole("button", { name: /^确认/ }));
   await screen.findByText("已核实原记录");
@@ -159,7 +159,7 @@ it.each(["deposit", "close", "margin"] as const)("retires a %s form after a lost
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
   if (initial === "deposit") {
-    fireEvent.click(screen.getByText("补充练习金"));
+    fireEvent.click(screen.getByText("增加账户额度"));
     expect(screen.getByRole("textbox")).toHaveValue("");
     expect(screen.getByRole("button", { name: /^确认/ })).toBeDisabled();
   }
@@ -206,7 +206,7 @@ it("tracks a changed position until the user types their own close quantity", as
 it("keeps a definitively rejected form editable", async () => {
   api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 400 } });
   mount(<Form initial="deposit" />);
-  fireEvent.click(await screen.findByText("补充练习金"));
+  fireEvent.click(await screen.findByText("增加账户额度"));
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "10" } });
   const submit = screen.getByRole("button", { name: /^确认/ });
   fireEvent.click(submit);

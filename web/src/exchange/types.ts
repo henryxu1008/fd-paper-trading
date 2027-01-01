@@ -162,6 +162,7 @@ export interface SpotExecution {
   twap_interval?: number;
 }
 export type TradePlan = Protection & SpotExecution & {
+  timed_return_bps?: number;
   original_quantity?: string; queue_ahead?: string; visible_quantity?: string;
   released_slices?: number; next_at?: number | null;
   stop_price?: string; triggered_at?: number; extreme?: string; funding?: string; next_funding?: number;
@@ -331,7 +332,12 @@ export interface Portfolio {
   history: Ledger;
 }
 
-type Order = { symbol: string; quantity: string; quoted_at: number } & (
+export type TimedOptionOrder = {
+  symbol: string; quoted_at: number; product: "options"; side: "CALL" | "PUT";
+  duration: number; stake_usdt: string; return_bps: number;
+};
+
+export type LegacyOrder = { symbol: string; quantity: string; quoted_at: number } & (
   | (Protection & SpotExecution & { product: "spot"; side: "BUY" | "SELL"; limit_price?: string; stop_price?: string; oco?: boolean })
   | (Protection & { product: "futures"; side: "LONG" | "SHORT"; leverage: number; limit_price?: string; stop_price?: string;
     margin_mode?: MarginMode; position_mode?: PositionMode })
@@ -349,7 +355,7 @@ export type Action =
   | { action: "trader_copy"; id: string; budget: string; fixed: string; stop_pct?: string; take_pct?: string; mirror: boolean; quoted_at: number }
   | { action: "copy_start"; leader: string; budget: string; fixed?: string; stop_pct?: string; take_pct?: string; mirror: boolean; quoted_at: number }
   | { action: "copy_control"; id: string; operation: "pause" | "resume" | "stop" }
-  | { action: "place"; order: Order }
+  | { action: "place"; order: LegacyOrder | TimedOptionOrder }
   | { action: "cancel"; id: string }
   | { action: "replace"; id: string; quoted_at: number; expected_quantity: string; expected_limit_price: string;
       quantity: string; limit_price: string }

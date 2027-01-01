@@ -9,13 +9,13 @@ from uuid import UUID
 import orjson
 from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, field_validator, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...auth.dependencies import RequestIdentity, get_current_user, get_session, invalid_credentials, jwt_identity, resolve_user
-from ...paper_exchange import access, command_receipts, inbox, preferences
+from ...paper_exchange import access, command_receipts, inbox, preferences, timed_options
 from ...paper_exchange.catalogue import PAIRS, TIMEFRAMES
 from ...paper_exchange.execution import orders_for
 from ...paper_exchange.leaders import EXAMPLES, leaderboard
@@ -167,12 +167,25 @@ class Futures(ProtectiveOrder):
     position_mode: Literal["hedge", "one_way"] | None = None
 
 
-class Options(Place):
+class Options(Quoted):
     product: Literal["options"]
+    symbol: _Symbol
     side: Literal["CALL", "PUT"]
     duration: StrictInt
-    offset_ticks: StrictInt = Field(default=0, ge=0, le=100)
+    quantity: _Amount | None = None
+    offset_ticks: StrictInt | None = Field(default=None, ge=0, le=100)
     max_premium: _Money | None = None
+    stake_usdt: _SpotBudget | None = None
+    return_bps: StrictInt | None = Field(default=None, ge=1, le=timed_options.MAX_RETURN_BPS)
+
+    @model_validator(mode="after")
+    def order_terms(self):
+        if self.stake_usdt is None:
+            if self.quantity is None or self.return_bps is not None:
+                raise ValueError("Specify either quantity or USDT amount and reviewed return")
+        elif self.return_bps is None or any(value is not None for value in (self.quantity, self.offset_ticks, self.max_premium)):
+            raise ValueError("A timed option requires only a USDT amount and its reviewed return")
+        return self
 
 
 class FollowChoice(BaseModel):
@@ -559,11 +572,14 @@ async def submit_local_order(request: Request, payload: Spot | Futures | Options
                              *, previous: Entry | command_receipts.Snapshot | None = None) -> dict:
     """Both HTTP adapters provide an independently authenticated, rate-limited owner."""
     state = request.app.state
-    if isinstance(payload, Options) and payload.duration not in PREMIUM_RATES:
-        raise APIError("invalid_duration", "Unsupported expiry")
     fields = payload.model_dump(mode="json", exclude={"request_id"}, exclude_none=True)
     if isinstance(payload, Spot):
         fields.setdefault("limit_price", None)  # V1 idempotency payload
+    if isinstance(payload, Options):
+        if payload.duration not in (timed_options.DURATIONS if payload.stake_usdt is not None else PREMIUM_RATES):
+            raise APIError("invalid_duration", "Unsupported expiry")
+        if payload.stake_usdt is None:
+            fields.setdefault("offset_ticks", 0)  # Preserve historical command receipts.
     with state.telemetry.operation("order.execute"):
         if previous is not None:
             command_receipts.verify_intent(previous, {**fields, "action": "place"})

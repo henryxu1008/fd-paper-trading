@@ -174,8 +174,8 @@ function Builder({ wallet, kind, markets, started }: {
           : <div className="form-row">{t("买入间隔", "Buy interval")}<b>{interval * 4}h</b></div>}
         {stop && <div className="form-row">{t("止损", "Loss cut")}<b>{stop}%</b></div>}
         {take && <div className="form-row">{t("止盈", "Profit")}<b>{take}%</b></div>}
-        <p>{site?.("bot") ?? t("确认后划出独立预算。关闭浏览器后，本机服务仍会按策略处理练习订单。",
-          "Confirmation sets aside a separate budget. The local service continues simulated trading after the browser closes.")}</p>
+        <p>{site?.("bot") ?? t("确认后划出独立预算。关闭浏览器后，本机服务仍会按策略处理订单。",
+          "Confirmation sets aside a separate budget. The local service continues processing strategy orders after the browser closes.")}</p>
         {(problem || failed) && <p role="alert" className="down">{problem || actionError ||
           t("操作未确认，请关闭窗口核对流水。", "Unconfirmed. Close to review the ledger.")}</p>}
         <button className="primary" disabled={blocked}>{t("确认启动", "Confirm start")}</button>

@@ -57,6 +57,22 @@ HEALTHY_SCHEMA = """
     AND to_regclass('exchange_inbox_state') IS NOT NULL
     AND 3 = (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('exchange_identity_reviews')
               AND conname IN ('ck_identity_review_status','ck_identity_review_decision','ck_identity_material_pair') AND convalidated)
+    AND to_regclass('exchange_nile_addresses') IS NOT NULL
+    AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('exchange_nile_claims')
+                AND conname='ck_nile_claim_state' AND convalidated)
+    AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('exchange_nile_credits')
+                AND conname='ck_nile_credit_value' AND convalidated)
+    AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('exchange_nile_withdrawals')
+                AND conname='ck_nile_withdrawal_state' AND convalidated)
+    AND EXISTS (SELECT FROM pg_index WHERE indrelid=to_regclass('exchange_nile_payout_proofs')
+                AND indisprimary AND indisvalid)
+    AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('exchange_timed_option_terms')
+                AND conname='ck_timed_option_terms' AND convalidated)
+    AND 2 = (SELECT count(*) FROM pg_constraint WHERE convalidated AND
+             ((conrelid=to_regclass('exchange_real_usdt_accounts') AND conname='ck_real_usdt_balance')
+               OR (conrelid=to_regclass('exchange_real_usdt_requests') AND conname='ck_real_usdt_request')))
+    AND to_regclass('exchange_real_usdt_entries') IS NOT NULL
+    AND to_regclass('exchange_real_usdt_proofs') IS NOT NULL
     AND to_regclass('exchange_work.writer') IS NOT NULL
     AND to_regclass('exchange_work.worker_instances') IS NOT NULL
     AND to_regclass('exchange_work.worker_health') IS NOT NULL

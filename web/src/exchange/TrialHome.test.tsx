@@ -54,7 +54,7 @@ it("keeps guest access read-only and defaults only trial visitors to the guided 
   expect(screen.getByRole("link", { name: "受邀注册" })).toHaveAttribute("href", "/register");
   expect(screen.getByRole("link", { name: "登录" })).toHaveAttribute("href", "/login");
   expect(screen.queryByText("试用进度")).toBeNull();
-  expect(screen.getByRole("link", { name: "先看练习订单示例" })).toHaveAttribute("href", "/trade/BTCUSDT#order");
+  expect(screen.getByRole("link", { name: "先看订单示例" })).toHaveAttribute("href", "/trade/BTCUSDT#order");
   expect(api.get).not.toHaveBeenCalled();
   expect(afterLogin(undefined, false)).toBe("/trade/BTCUSDT");
   expect(afterLogin(undefined, true)).toBe("/");
@@ -73,9 +73,13 @@ it.each([
   expect(container.querySelector(".faq")).toHaveTextContent("10,000");
   expect(container).not.toHaveTextContent(/邀请|邀請|招待|invit/i);
   if (language === "zh") {
+    expect(screen.getByRole("heading", { name: "一个账户，连接全球市场" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "浏览市场" })).toHaveAttribute("href", "/markets");
+    expect(container.querySelector(".trial-home")).not.toHaveTextContent("注册后首次打开钱包可获");
     expect(container.querySelector(".faq")).toHaveTextContent("逐笔跟单另需授权");
-    expect(container.querySelector(".faq")).toHaveTextContent("在钱包补充练习金");
-    expect(container.querySelector(".faq")).not.toHaveTextContent(/真实充值|Yahoo|本机|XGUSD/);
+    expect(container.querySelector(".faq")).toHaveTextContent("在钱包查看可用余额和交易流水");
+    expect(container.querySelector(".faq")).toHaveTextContent("真实充值、提现和交易所账户连接尚未开通");
+    expect(container.querySelector(".faq")).not.toHaveTextContent(/Yahoo|本机|XGUSD/);
     expect(container.querySelector(".faq")).toHaveTextContent("合成行情");
   }
   expect(api.get).toHaveBeenCalledTimes(1);
@@ -86,7 +90,7 @@ it("shows registration, recovery and the actual account grant for a signed-in pu
   expect(await screen.findByText("完成注册")).toBeVisible();
   expect(screen.queryByText("已验证试用邮箱")).toBeNull();
   expect(screen.getByRole("link", { name: "前往安全中心保存恢复码" })).toHaveAttribute("href", "/security");
-  fireEvent.click(screen.getByText("练习金如何使用？"));
+  fireEvent.click(screen.getByText("账户余额如何使用？"));
   expect(screen.getByText(/首次打开钱包自动记入/)).toHaveTextContent("12,500 USDT");
 });
 
@@ -94,7 +98,7 @@ it("guides an unfunded account to its wallet without claiming a credit or prompt
   api.get.mockResolvedValueOnce({ data: { ...ready, funded_at: null } });
   render(home());
   expect(await screen.findByRole("link", { name: "我的钱包" })).toHaveAttribute("href", "/wallet");
-  expect(screen.queryByText("当前可用练习金")).toBeNull();
+  expect(screen.queryByText("可用余额")).toBeNull();
   expect(screen.queryByText("试试快捷交易")).toBeNull();
   expect(screen.getByRole("region", { name: "试用进度" })).toHaveTextContent("1 / 3");
   expect(api.get).toHaveBeenCalledTimes(1);
@@ -111,8 +115,8 @@ it("distinguishes successful manual signup from a verified email", async () => {
 it("shows the grant separately from spendable funds and refreshes after a ledger change", async () => {
   const view = render(home());
   expect(await screen.findByRole("link", { name: "试试快捷交易" })).toHaveAttribute("href", "/quick/BTCUSDT");
-  expect(screen.getByRole("link", { name: /当前可用练习金/ })).toHaveTextContent("9,200.00 USDT");
-  fireEvent.click(screen.getByText("练习金如何使用？"));
+  expect(screen.getByRole("link", { name: /可用余额/ })).toHaveTextContent("9,200.00 USDT");
+  fireEvent.click(screen.getByText("账户余额如何使用？"));
   expect(screen.getByText(/首次打开钱包自动记入/)).toHaveTextContent("12,500 USDT");
   expect(screen.getByRole("link", { name: "反馈试用体验" })).toHaveAttribute("href", "/support?feedback=1");
   expect(screen.getByRole("region", { name: "试用进度" })).toHaveTextContent("2 / 3");
@@ -135,7 +139,7 @@ it("does not infer a first order from incomplete or stale milestones", async () 
   expect(await screen.findByText("试试快捷交易")).toBeVisible();
   venue.offline = true;
   view.rerender(home());
-  expect(screen.queryByText("当前可用练习金")).toBeNull();
+  expect(screen.queryByText("可用余额")).toBeNull();
   expect(screen.getByText("暂时无法确认试用进度")).toBeVisible();
 });
 

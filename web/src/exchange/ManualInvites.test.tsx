@@ -93,8 +93,8 @@ it("checks remaining capacity, validity, grants and normalized email lists befor
   })) } });
   const dialog = await open(2);
   for (const [name, invalid, valid] of [
-    ["生成数量", "3", "1"], ["有效期（天）", "31", "30"], ["初始练习资金（USDT）", "0", "12000"],
-    ["初始练习资金（USDT）", "1.5", "12000"],
+    ["生成数量", "3", "1"], ["有效期（天）", "31", "30"], ["初始额度（USDT）", "0", "12000"],
+    ["初始额度（USDT）", "1.5", "12000"],
   ]) {
     fill(name, invalid);
     expect(generate()).toBeDisabled();

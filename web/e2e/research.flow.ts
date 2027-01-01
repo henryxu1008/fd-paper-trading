@@ -30,13 +30,13 @@ test("save a walk-forward portfolio, compare versions and replay one market with
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("research.png"), fullPage: true });
 
-  await page.getByLabel("交易练习对").selectOption("ETHUSDT");
+  await page.getByLabel("交易对", { exact: true }).selectOption("ETHUSDT");
   const replay = page.waitForResponse(r => r.url().endsWith("/exchange/strategies/backtest") && r.status() === 200);
   await page.getByRole("link", { name: "带入策略中心" }).click();
   await replay;
   await expect(page.getByRole("combobox", { name: "交易对", exact: true })).toHaveValue("ETHUSDT");
   await expect(page.getByLabel(/策略预算/)).toHaveValue("500");
-  await expect(page.getByRole("button", { name: "启动交易练习" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "启动策略" })).toBeEnabled();
   await page.getByRole("button", { name: /我的策略/ }).click();
   await expect(page.getByText("还没有运行中的策略。")).toBeVisible();
   expect(errors).toEqual([]);

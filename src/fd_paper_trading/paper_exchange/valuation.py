@@ -14,6 +14,7 @@ from .models import CopyPlan, Holding, Trade, Wallet
 from .rules import ACTIVE, ZERO, cash, futures_value, option_payout
 from .account_context import AccountContext
 from .tape import Frame
+from .timed_options import RETURN_KEY
 
 
 @dataclass(frozen=True)
@@ -125,6 +126,8 @@ def evaluate(book: Snapshot, shocks: dict[str, Decimal] | None = None) -> Valuat
             value, bucket = t.collateral, "reserved"
         elif t.product == "futures":
             value, bucket = futures_value(t, marks[t.symbol]), "futures"
+        elif RETURN_KEY in (t.plan or {}):
+            value, bucket = t.collateral, "options"
         else:
             value, bucket = option_payout(t, marks[t.symbol]), "options"
         trades[t.id] = value
