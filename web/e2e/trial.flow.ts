@@ -314,7 +314,7 @@ test("trial visitors recover by email and register using only the invitation fro
   await form.getByLabel("试用邀请码").fill(code);
   await form.getByLabel("密码", { exact: true }).fill(password);
   await form.getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page.locator(".profile")).toContainText("客户试用");
+  await expect(page.locator(".profile").getByText(email, { exact: true })).toBeVisible();
   expect(posts.slice(2)).toEqual(["/auth/register", "/auth/login"]);
   for (const href of ["/venues", "/connections", "/invitations", "/developer", "/classic/"]) {
     await expect(page.locator('a[href="' + href + '"]')).toHaveCount(0);
