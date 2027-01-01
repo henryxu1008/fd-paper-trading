@@ -469,6 +469,5 @@ export default function OrderTicket(props: TicketProps) {
     {!signedIn ? <GuestTicket product={product} market={market} snapshot={props.snapshot} stale={stale} points={points} /> : !market.observed_at ? null : portfolio ? <OrderForm key={[portfolio.user.id, portfolio.reset_at, product, market.symbol, side, hash, props.draftRevision].join(":")}
       {...props} wallet={portfolio} simple={simple && product === "futures"} setSimple={setSimple} points={points} positive={side === directions[product][0]} />
       : <Loading retry={walletFailed ? refresh : undefined} />}
-    {signedIn && <p className="ticket-hint">{t("练习账户 · 委托仅在站内撮合", "Practice account · Orders fill only within this site")}</p>}
   </section>;
 }

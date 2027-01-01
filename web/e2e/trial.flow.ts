@@ -308,7 +308,7 @@ test("trial visitors recover by email and register using only the invitation fro
   await page.goto("/account");
   await form.getByRole("link", { name: "受邀注册" }).click();
   await expect(form.getByLabel("试用邀请码")).toHaveValue("");
-  await expect(form).toContainText("仅使用虚拟资金");
+  await expect(form).toContainText("真实充值、提现和交易所账户连接尚未开通");
   await fits(page);
   await form.getByLabel("邮箱", { exact: true }).fill(email);
   await form.getByLabel("试用邀请码").fill(code);
