@@ -24,7 +24,7 @@ test("quick sizes only stage a spot order, preview freezes quantity and confirms
   expect(await (await preferences).json()).toMatchObject({ revision: 0, amounts: ["50", "100", "250"] });
   await expect(page).toHaveURL(/\/quick\/BTCUSDT$/);
   const ticket = page.locator("#order");
-  const preview = ticket.getByRole("button", { name: "预览练习订单" });
+  const preview = ticket.getByRole("button", { name: "预览订单" });
   await expect(preview).toBeEnabled();
   await ticket.getByRole("button", { name: "100", exact: true }).click();
   const input = ticket.getByPlaceholder("0.00", { exact: true });
@@ -44,12 +44,12 @@ test("quick sizes only stage a spot order, preview freezes quantity and confirms
     await page.getByRole("button", { name: "分时图" }).click();
   }
   await preview.click();
-  const review = page.getByRole("dialog", { name: "预览练习订单" });
+  const review = page.getByRole("dialog", { name: "预览订单" });
   await expect(review).toContainText("BTCUSDT");
   await shot(page, "confirm");
   const quantity = await review.locator("dd").first().innerText();
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
-  await expect(review.getByRole("button", { name: "确认练习下单" })).toBeDisabled();
+  await expect(review.getByRole("button", { name: "确认下单" })).toBeDisabled();
   await page.keyboard.press("Escape");
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(preview).toBeEnabled();
@@ -59,7 +59,7 @@ test("quick sizes only stage a spot order, preview freezes quantity and confirms
   const frozen = await review.locator("dd").first().innerText();
   expect(sent).toHaveLength(0);
   const posted = page.waitForResponse(r => r.url().endsWith(orders) && r.request().method() === "POST");
-  await review.getByRole("button", { name: "确认练习下单" }).click();
+  await review.getByRole("button", { name: "确认下单" }).click();
   const response = await posted;
   expect(response.ok()).toBe(true);
   expect(response.request().postDataJSON()).toMatchObject({ product: "spot", symbol: "BTCUSDT", side: "BUY", quantity: frozen });
@@ -162,8 +162,8 @@ test("native navigation keeps an unconfirmed quick order pending across disconne
     online ? route.continue() : route.abort("failed"));
   await page.goto("/quick");
   await page.locator(".quick-amounts").getByText("100", { exact: true }).click();
-  await page.getByRole("button", { name: "预览练习订单" }).click();
-  await page.getByRole("button", { name: "确认练习下单" }).click();
+  await page.getByRole("button", { name: "预览订单" }).click();
+  await page.getByRole("button", { name: "确认下单" }).click();
   const pending = page.getByRole("region", { name: "原请求核对" });
   await expect(pending).toBeVisible();
   expect(sent).toHaveLength(1);
@@ -180,6 +180,6 @@ test("native navigation keeps an unconfirmed quick order pending across disconne
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   expect(await (await recovered).json()).toMatchObject({ request_id: sent[0], result: { replayed: true } });
   await expect(pending).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "预览练习订单" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "预览订单" })).toBeEnabled();
   expect(sent).toHaveLength(1);
 });

@@ -29,9 +29,9 @@ test("depth starts a clean reviewed limit, linked to its own order and market", 
   const limit = ticket.getByLabel(/委托价格/);
   await expect(limit).toHaveValue(/^\d+\.\d0$/);
   await qty.fill("0.001");
-  const preview = ticket.getByRole("button", { name: "预览练习订单" });
+  const preview = ticket.getByRole("button", { name: "预览订单" });
   await preview.click();
-  const confirm = page.getByRole("button", { name: "确认练习下单" });
+  const confirm = page.getByRole("button", { name: "确认下单" });
   await expect(confirm).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(confirm).toHaveCount(0);

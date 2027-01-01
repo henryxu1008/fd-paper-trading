@@ -11,10 +11,10 @@ test("disables paper submission if cross-tab coordination is unavailable", async
     if (req.method() === "POST" && req.url().endsWith("/exchange/orders")) sent.push(req.url());
   });
   await registerForExchange(page, "/register", crypto.randomUUID());
-  await expect(page.getByText(/已暂停练习操作/)).toBeVisible();
+  await expect(page.getByText(/已暂停交易操作/)).toBeVisible();
   const ticket = page.locator("#order");
   await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.0001");
-  await expect(ticket.getByRole("button", { name: "练习买入 BTC" })).toBeDisabled();
+  await expect(ticket.getByRole("button", { name: "买入 BTC" })).toBeDisabled();
   expect(sent).toHaveLength(0);
 });
 
@@ -34,7 +34,7 @@ test("recovers a committed paper order after a lost response and never sends it 
   await page.route(url => url.pathname.startsWith(checks), route => connected ? route.continue() : route.abort("failed"));
   const ticket = page.locator("#order");
   await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.0001");
-  await ticket.getByRole("button", { name: "练习买入 BTC" }).click();
+  await ticket.getByRole("button", { name: "买入 BTC" }).click();
   await expect.poll(() => sent.length).toBe(1);
   const recovery = page.getByRole("region", { name: "原请求核对" });
   await expect(recovery).toContainText("原操作不会自动重发");
@@ -56,7 +56,7 @@ test("recovers a committed paper order after a lost response and never sends it 
     request_id: sent[0], result: { id: reference, replayed: true },
   });
   await expect(recovery).toHaveCount(0);
-  await expect(ticket.getByRole("button", { name: "练习买入 BTC" })).toBeEnabled();
+  await expect(ticket.getByRole("button", { name: "买入 BTC" })).toBeEnabled();
   expect(sent).toHaveLength(1);
 });
 
@@ -82,7 +82,7 @@ test("four empty reads never unlock a ticket and only an acknowledged closure en
   });
   const ticket = page.locator("#order");
   await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.001");
-  await ticket.getByRole("button", { name: "练习买入 BTC" }).click();
+  await ticket.getByRole("button", { name: "买入 BTC" }).click();
   const panel = page.getByRole("region", { name: "原请求核对" });
   await expect(panel.getByText("已核对流水")).toBeVisible();
   for (let i = 1; i <= 3; i++) {
@@ -97,7 +97,7 @@ test("four empty reads never unlock a ticket and only an acknowledged closure en
     if (!i) await expect(panel).toContainText("仍待核对");
   }
   await expect(panel).toHaveCount(0);
-  await expect(ticket.getByRole("button", { name: "练习买入 BTC" })).toBeEnabled();
+  await expect(ticket.getByRole("button", { name: "买入 BTC" })).toBeEnabled();
   expect(attempts).toBe(2);
   expect(sent).toBe(1);
 });

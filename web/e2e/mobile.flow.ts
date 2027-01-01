@@ -47,8 +47,8 @@ test("swipes require fresh confirmation and the dock preserves the chosen direct
   const ticket = page.locator("#order");
   const rail = ticket.locator(".swipe-rail");
   const size = ticket.getByPlaceholder("0.00", { exact: true });
-  const preview = ticket.getByRole("button", { name: "预览练习订单" });
-  const dialog = page.getByRole("dialog", { name: "预览练习订单" });
+  const preview = ticket.getByRole("button", { name: "预览订单" });
+  const dialog = page.getByRole("dialog", { name: "预览订单" });
   await size.fill("0.01");
   if (info.project.use.isMobile) {
     await expect(dock).toBeHidden();
@@ -90,7 +90,7 @@ test("swipes require fresh confirmation and the dock preserves the chosen direct
   await expect(dialog.getByText("0.01", { exact: true })).toBeVisible();
   expect(orders).toHaveLength(0);
   const result = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === "POST");
-  await dialog.getByRole("button", { name: "确认练习下单" }).click();
+  await dialog.getByRole("button", { name: "确认下单" }).click();
   expect((await result).ok()).toBeTruthy();
   await expect(dialog).toHaveCount(0);
   expect(orders).toEqual([expect.objectContaining({ symbol: "BTCUSDT", quantity: "0.01", request_id: expect.any(String) })]);

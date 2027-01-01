@@ -8,7 +8,7 @@ test("spot execution policies, timed releases and cancelling the parent order", 
 
   const ticket = page.locator("#order");
   const activity = page.locator(".activity");
-  const buy = ticket.getByRole("button", { name: "练习买入 BTC" });
+  const buy = ticket.getByRole("button", { name: "买入 BTC" });
   const mode = ticket.getByRole("combobox", { name: "执行方式" });
   const size = ticket.getByPlaceholder("0.00", { exact: true });
   const cancel = activity.getByRole("button", { name: "撤单" });

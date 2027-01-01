@@ -14,7 +14,7 @@ test("first local fill can be checked by ID and reviewed without placing a secon
     document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await registerForExchange(page, "/register", crypto.randomUUID());
   const ticket = page.locator("#order");
-  const guide = ticket.getByRole("region", { name: "第一笔练习订单" });
+  const guide = ticket.getByRole("region", { name: "第一笔订单" });
   await expect(guide).toContainText("输入数量");
   await fitsScreen();
   const size = ticket.getByRole("textbox", { name: "数量 BTC" });
@@ -23,12 +23,12 @@ test("first local fill can be checked by ID and reviewed without placing a secon
     const bounds = el.getBoundingClientRect();
     return bounds.top >= 0 && bounds.bottom <= (dock?.height ? dock.top : window.innerHeight);
   });
-  await expect.poll(() => aboveDock(mobile ? size : ticket.getByRole("button", { name: "练习买入 BTC" }))).toBe(true);
+  await expect.poll(() => aboveDock(mobile ? size : ticket.getByRole("button", { name: "买入 BTC" }))).toBe(true);
   await ticket.getByRole("button", { name: "市价单", exact: true }).click();
   await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.001");
   const placed = page.waitForResponse(r => r.request().method() === "POST" &&
     new URL(r.url()).pathname === "/api/v1/exchange/orders");
-  await ticket.getByRole("button", { name: "练习买入 BTC", exact: true }).click();
+  await ticket.getByRole("button", { name: "买入 BTC", exact: true }).click();
   const response = await placed;
   expect(response.ok()).toBe(true);
   const { id, event } = await response.json();

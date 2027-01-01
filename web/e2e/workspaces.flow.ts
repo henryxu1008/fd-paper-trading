@@ -42,7 +42,7 @@ test("restore only layout and review a chart or keyboard draft before a paper or
   if (mobile) await target.tap({ position });
   else await target.click({ position });
   await expect(ticket.getByLabel(/触发价格/)).toHaveValue(/^\d+\.\d{2}$/);
-  await expect(ticket.getByRole("button", { name: "预览练习订单" })).toBeVisible();
+  await expect(ticket.getByRole("button", { name: "预览订单" })).toBeVisible();
   expect(orders).toEqual([]);
 
   // Discard the chart price and size even if the selected product has
@@ -64,7 +64,7 @@ test("restore only layout and review a chart or keyboard draft before a paper or
   if (mobile) await page.locator(".mobile-trade-tabs").getByText("交易", { exact: true }).click();
   await expect(ticket.getByLabel(/触发价格/)).toHaveCount(0);
   await expect(quantity).toHaveValue("");
-  await expect(ticket.getByRole("button", { name: "练习买入 BTC" })).toBeVisible();
+  await expect(ticket.getByRole("button", { name: "买入 BTC" })).toBeVisible();
   expect(orders).toEqual([]);
 
   if (!mobile) {
@@ -76,7 +76,7 @@ test("restore only layout and review a chart or keyboard draft before a paper or
     await page.keyboard.press("Shift+p");
     await expect(dialog).toContainText("BTCUSDT");
     expect(orders).toEqual([]);
-    await button("确认练习下单").click();
+    await button("确认下单").click();
     await expect.poll(() => orders.length).toBe(1);
   }
 });

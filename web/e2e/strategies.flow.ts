@@ -45,7 +45,7 @@ test("publish only future paper fills, copy a capped contract and withdraw conse
   await page.goto("/futures/BTCUSDT");
   const ticket = page.locator("#order");
   await ticket.getByPlaceholder("0.00").fill("0.002");
-  await ticket.getByRole("button", { name: "练习开多 BTC" }).click();
+  await ticket.getByRole("button", { name: "开多 BTC" }).click();
   await expect(plan).toContainText("1 / ", { timeout: 15000 });
   await plan.locator(".copy-performance summary").click();
   await expect(plan).toContainText("多仓");
@@ -54,7 +54,7 @@ test("publish only future paper fills, copy a capped contract and withdraw conse
   await page.getByRole("button", { name: "停止公开" }).click();
   await grant.getByRole("button", { name: "确认停止公开" }).click();
   await expect(plan).toHaveCount(0, { timeout: 15000 });
-  await expect(follower.getByText(/还没有使用练习金/)).toBeVisible();
+  await expect(follower.getByText(/还没有使用账户额度/)).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -63,7 +63,7 @@ test("backtest a private strategy, share its signals and unwind another user's c
   page.on("pageerror", error => errors.push(error));
   await register(page);
   await page.goto("/strategies");
-  const start = page.getByRole("button", { name: "启动交易练习" });
+  const start = page.getByRole("button", { name: "启动策略" });
   await expect(start).toBeEnabled({ timeout: 12000 });
   await page.getByLabel("策略模板").selectOption("dca");
   await expect(start).toBeDisabled();
@@ -83,13 +83,13 @@ test("backtest a private strategy, share its signals and unwind another user's c
   await start.click();
   const modal = page.getByRole("dialog");
   await modal.getByLabel(/同步已有持仓/).check();
-  await modal.getByRole("button", { name: "启用并练习买入" }).click();
+  await modal.getByRole("button", { name: "启用并买入" }).click();
   const plan = page.locator(".copy-row");
   await expect(plan).toContainText("运行中");
   await plan.getByRole("button", { name: "交易员入驻" }).click();
   const alias = "test_" + crypto.randomUUID().slice(0, 8);
   await modal.getByLabel("公开别名").fill(alias);
-  const performance = modal.getByLabel(/公开练习绩效/);
+  const performance = modal.getByLabel(/公开策略绩效/);
   await expect(performance).not.toBeChecked();
   await performance.check();
   await modal.getByRole("button", { name: "确认公开策略" }).click();
@@ -119,7 +119,7 @@ test("backtest a private strategy, share its signals and unwind another user's c
   await copy.getByLabel(/跟单预算/).fill("300");
   await copy.getByLabel(/每笔上限/).fill("50");
   await copy.getByLabel(/同步已有持仓/).check();
-  await copy.getByRole("button", { name: "启用并练习买入" }).click();
+  await copy.getByRole("button", { name: "启用并买入" }).click();
   const following = follower.locator(".copy-row");
   await expect(following).toContainText(alias);
   await expect(following).toContainText("1 / ");

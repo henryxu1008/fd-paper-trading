@@ -17,7 +17,7 @@ test("reserve and cancel a limit, protect an isolated position and settle both h
   const order = page.locator("#order");
   const activity = page.locator(".activity");
   const dialog = page.getByRole("dialog");
-  const buy = order.getByRole("button", { name: "练习开多 BTC" });
+  const buy = order.getByRole("button", { name: "开多 BTC" });
   await order.getByRole("button", { name: "限价单" }).click();
   await order.getByLabel(/委托价格/).fill("10000");
   await order.getByPlaceholder("0.00").fill("0.002");
@@ -123,7 +123,7 @@ test("copy a funded demo position, pause, resume, settle and trace the fills", a
   await modal.getByLabel(/每笔上限/).fill("100");
   await modal.getByLabel(/止损/).fill("30");
   await modal.getByLabel(/同步已有持仓/).check();
-  await modal.getByRole("button", { name: "启用并练习买入" }).click();
+  await modal.getByRole("button", { name: "启用并买入" }).click();
   await expect(modal).toHaveCount(0);
   await expect(page.locator(".copy-row")).toContainText("跟单中");
   await expect(page.locator(".copy-row")).toContainText("1 / ");
@@ -161,7 +161,7 @@ test("funding, internal transfers, conversion, export and confirmed reset", asyn
     await dialog.getByRole("button", { name: "确认" + name }).click();
     await expect(dialog).toHaveCount(0);
   };
-  await movement("补充练习金", "300");
+  await movement("增加账户额度", "300");
   await expect(balance).toHaveText("10,300.0000");
   await button("划入交易账户").click();
   await expect(dialog.getByLabel(/金额/)).toHaveValue("300");
@@ -171,7 +171,7 @@ test("funding, internal transfers, conversion, export and confirmed reset", asyn
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("link", { name: "选择交易品种" })).toBeVisible();
   await expect(page.locator(".balance-grid")).toContainText("10,150");
-  await movement("扣减练习金", "50");
+  await movement("扣减账户额度", "50");
   await expect(balance).toHaveText("10,250.0000");
   await button("兑换").click();
   await dialog.getByRole("combobox", { name: "兑换为", exact: true }).selectOption("JPY");
@@ -195,12 +195,12 @@ test("funding, internal transfers, conversion, export and confirmed reset", asyn
   const file = await download;
   expect(file.suggestedFilename()).toBe("fd-paper-assets.csv");
   expect(await file.failure()).toBeNull();
-  await button("重置练习金").click();
+  await button("重置账户额度").click();
   await expect(dialog.getByRole("button", { name: "确认重置" })).toBeDisabled();
   await dialog.getByLabel("输入确认词").fill("RESET");
   await dialog.getByRole("button", { name: "确认重置" }).click();
   await expect(balance).toHaveText("10,000.0000");
-  await expect(page.locator(".ledger-event").filter({ hasText: "重置练习金" })).toBeVisible();
+  await expect(page.locator(".ledger-event").filter({ hasText: "重置账户额度" })).toBeVisible();
 });
 
 
@@ -210,7 +210,7 @@ test("fills notify the owner and a price alert survives reload until removed", a
   const order = page.locator("#order");
   await order.getByRole("button", { name: "市价单" }).click();
   await order.getByPlaceholder("0.00").fill("0.002");
-  await order.getByRole("button", { name: "练习买入 BTC" }).click();
+  await order.getByRole("button", { name: "买入 BTC" }).click();
   const bell = page.locator(mobile ? '.mobile-dock a[href="/messages"]' : ".inbox-bell");
   await expect(bell.locator(".inbox-count")).toHaveText("1");
   await page.getByRole("link", { name: "设置价格提醒" }).click();

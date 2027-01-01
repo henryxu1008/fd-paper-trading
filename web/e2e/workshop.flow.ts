@@ -25,7 +25,7 @@ test("compare closed-window strategy runs and apply parameters without starting 
   await replay;
   await expect(page.getByLabel("快线周期", { exact: true })).toHaveValue("5");
   await expect(page.getByLabel("慢线周期", { exact: true })).toHaveValue("20");
-  await expect(page.getByRole("button", { name: "启动交易练习" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "启动策略" })).toBeEnabled();
   await page.getByRole("button", { name: /我的策略/ }).click();
   await expect(page.getByText("还没有运行中的策略。")).toBeVisible();
   expect(errors).toEqual([]);

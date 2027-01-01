@@ -11,7 +11,7 @@ test("revalue a BTC position from the wallet without changing the order ledger",
   await ticket.getByLabel("保证金模式").selectOption("cross");
   await ticket.getByLabel("全仓杠杆").selectOption("5");
   await ticket.getByPlaceholder("0.00").fill("0.002");
-  await ticket.getByRole("button", { name: "练习开多 BTC" }).click();
+  await ticket.getByRole("button", { name: "开多 BTC" }).click();
   await expect(page.locator(".activity .risk-monitor meter")).toHaveCount(1);
   await page.goto("/wallet");
   await page.locator(".asset-links").getByRole("link", { name: "组合分析" }).click();

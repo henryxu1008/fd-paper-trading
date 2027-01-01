@@ -20,7 +20,7 @@ test("guard exchange test orders behind configuration and verify the external ve
   await expect.poll(() => responses.get(base)?.status()).toBe(200);
   const user = await responses.get("/api/v1/auth/register")!.json();
   await expect(panel.getByText("FD_SANDBOX_BINANCE_OWNER=" + user.id)).toBeVisible();
-  await expect(button("核对练习委托")).toHaveCount(0);
+  await expect(button("核对委托")).toHaveCount(0);
   await panel.getByRole("button", { name: /OKX Demo/ }).click();
   await expect(panel.getByText("FD_SANDBOX_OKX_PASSPHRASE")).toBeVisible();
   await panel.getByText("三项测试账户凭据在哪里获取？").click();
@@ -54,7 +54,7 @@ test("guard exchange test orders behind configuration and verify the external ve
   });
   await button("重新加载记录").click();
   await button("测试连接").click();
-  await expect(panel.getByText(/练习账户验证通过/)).toBeVisible();
+  await expect(panel.getByText(/交易账户验证通过/)).toBeVisible();
   const pair = panel.locator(".venue-ticket").getByLabel("交易对");
   await expect(pair).toHaveValue("ETHUSDT");
   await expect(pair.locator("option")).toHaveCount(1);
@@ -62,7 +62,7 @@ test("guard exchange test orders behind configuration and verify the external ve
   await panel.getByLabel("方向").selectOption("SELL");
   await panel.getByLabel("委托价格 (USDT)").fill("3100.01");
   await panel.getByLabel("数量 (ETH)").fill("0.01");
-  await button("核对练习委托").click();
+  await button("核对委托").click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("OKX Demo");
   await expect(dialog).toContainText("31.0001 USDT");
@@ -72,7 +72,7 @@ test("guard exchange test orders behind configuration and verify the external ve
     await dialog.getByRole("button", { name }).click();
     await expect(dialog).toHaveCount(0);
   };
-  await confirm("确认练习下单");
+  await confirm("确认下单");
   const orders = page.locator(".venue-orders");
   await expect(orders).toContainText("已受理");
   await orders.locator("summary").click();

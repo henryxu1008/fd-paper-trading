@@ -43,7 +43,7 @@ test("install guidance and a reconnect-only offline page keep private routes out
   await context.setOffline(true);
   try {
     await page.reload();
-    await expect(page.getByRole("heading", { name: "暂时无法连接练习服务" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "暂时无法连接交易服务" })).toBeVisible();
     await expect(page.locator("meta[name=fd-paper-offline]")).toHaveAttribute("content", "1");
     await expect(page.locator(".site-header")).toHaveCount(0);
     expect(await page.evaluate(() => fetch("/api/v1/exchange/portfolio").then(() => false, () => true))).toBe(true);
