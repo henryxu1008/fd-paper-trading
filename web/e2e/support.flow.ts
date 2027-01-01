@@ -11,7 +11,7 @@ async function openSupport(page: Page, identity: ReturnType<typeof account>) {
   await page.getByLabel("密码", { exact: true }).fill(identity.password);
   await page.locator(".auth-form").getByRole("button", { name: "登录", exact: true }).click();
   await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
   await page.goto("/support");
   await expect(page.getByRole("heading", { name: "在线客服" })).toBeVisible();
 }

@@ -12,7 +12,7 @@ test("compare the same candle and swap markets without carrying over a draft", a
   await page.goto("/trade/BTCUSDT?tf=5m&side=buy");
   const quantity = page.locator("#order").getByPlaceholder("0.00", { exact: true });
   const showChart = async () => {
-    await expect(page.locator(".stream-on")).toHaveCount(1);
+    await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
     if (mobile) await page.locator(".mobile-trade-tabs").getByText("图表").click();
     await expect(page.locator(".chart-tools").getByRole("button", { name: "5m", exact: true }))
       .toHaveAttribute("aria-pressed", "true");

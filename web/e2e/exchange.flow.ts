@@ -6,7 +6,7 @@ async function register(page: Page) {
   await page.getByLabel("密码").fill(crypto.randomUUID());
   await page.locator(".auth-form").getByRole("button", { name: "注册" }).click();
   await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
 }
 
 test("reserve and cancel a limit, protect an isolated position and settle both halves", async ({ page }, info) => {
@@ -67,7 +67,7 @@ test("reserve and cancel a limit, protect an isolated position and settle both h
 
 test("public playback is read-only and the account stream needs a valid token", async ({ page }, info) => {
   await page.goto("/trade/BTCUSDT");
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
   const publicFeed = await page.evaluate(async () => {
     const read = (token?: string) => new Promise<string>((resolve, reject) => {
       const socket = new WebSocket("ws://" + location.host + "/api/v1/exchange/stream?symbol=BTCUSDT");
@@ -109,7 +109,7 @@ test("public playback is read-only and the account stream needs a valid token", 
   await replay.getByRole("button", { name: "暂停" }).click();
   await replay.getByRole("button", { name: "关闭" }).click();
   await expect(replay).toHaveCount(0);
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
 });
 
 test("copy a funded demo position, pause, resume, settle and trace the fills", async ({ page }, info) => {

@@ -6,7 +6,7 @@ test("revalue a BTC position from the wallet without changing the order ledger",
   page.on("pageerror", error => errors.push(error));
   await registerForExchange(page, "/register", crypto.randomUUID());
   await page.goto("/futures/BTCUSDT");
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
   const ticket = page.locator("#order");
   await ticket.getByLabel("保证金模式").selectOption("cross");
   await ticket.getByLabel("全仓杠杆").selectOption("5");

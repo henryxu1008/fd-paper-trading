@@ -11,7 +11,7 @@ async function authenticate(page: Page, identity: ReturnType<typeof account>, re
   await page.getByLabel("密码", { exact: true }).fill(identity.password);
   await page.locator(".auth-form").getByRole("button", { name: register ? "注册" : "登录", exact: true }).click();
   await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
-  await expect(page.locator(".stream-on")).toHaveCount(1);
+  await expect(page.locator("#main-content")).toHaveAttribute("data-streaming", "true");
 }
 
 async function check(page: Page, info: TestInfo, screen: string) {

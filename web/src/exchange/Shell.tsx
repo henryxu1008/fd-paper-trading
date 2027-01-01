@@ -139,7 +139,7 @@ export default function Shell() {
   useKeyboardViewport();
   const t = useT();
   const { lang } = useLanguage();
-  const { marketFailed, walletFailed, refresh, snapshot, offline, checking } = useExchange();
+  const { marketFailed, walletFailed, refresh, snapshot, streaming, offline, checking } = useExchange();
   const connections = useMatch(pages.connections);
   const live = !!useMatch(pages.venues);
   const center = !!useMatch(pages.orderCenter);
@@ -176,7 +176,7 @@ export default function Shell() {
         : walletFailed ? t("账户尚未同步，请刷新后核对余额和持仓。", "Account out of sync. Refresh and check balances and positions.")
         : t("行情尚未同步，暂停下单。已有挂单仍可撤销。", "Prices out of sync. New orders paused. You can still cancel open orders.")}
         {!offline && <button onClick={refresh}>{t("刷新", "Refresh")}</button>}</div>}
-    <FloatingSupport><main id="main-content" tabIndex={-1}><Outlet /></main></FloatingSupport>
+    <FloatingSupport><main id="main-content" data-streaming={streaming} tabIndex={-1}><Outlet /></main></FloatingSupport>
     {!live && !center && !compact && <Footer onHelp={showHelp} />}
     <MobileDock />
     <NewMessage />
