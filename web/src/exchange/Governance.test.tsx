@@ -304,7 +304,7 @@ it("keeps device and emulator evidence distinct and allows only a completed capa
   expect(download).toBeDisabled();
   expect(screen.getByText(/采样含错误或重放/)).toBeVisible();
   fireEvent.click(screen.getByText(/发布验收/, { selector: "summary" }));
-  expect(screen.getByText(/模拟器记录/)).toBeVisible();
+  expect(screen.getByText(/仿真设备记录/)).toBeVisible();
   fireEvent.click(screen.getByText(/真机验收/, { selector: "summary" }));
   expect(screen.getByText("TalkBack 读屏测试")).toBeVisible();
   order_window.state = "finished";

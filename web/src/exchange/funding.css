@@ -1,0 +1,129 @@
+.funding-center {
+  width: min(100% - 36px, 1120px);
+  margin: clamp(24px, 5vw, 64px) auto;
+}
+
+.funding-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.funding-header h1 {
+  margin: 0 0 8px;
+  font-size: clamp(28px, 4vw, 42px);
+  line-height: 1.15;
+}
+
+.funding-center p { margin: 0; color: var(--sub); line-height: 1.55; }
+.funding-language { flex: none; }
+
+.funding-layout {
+  display: grid;
+  grid-template-columns: minmax(244px, 0.85fr) minmax(0, 1.55fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.funding-services { padding: 12px; }
+.funding-services h2 { padding: 8px 11px 12px; font-size: 14px; color: var(--sub); }
+.funding-services a {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  min-height: 72px;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+}
+.funding-services a + a { margin-top: 4px; }
+.funding-services a:hover { background: var(--bg); }
+.funding-services a[aria-current] {
+  border-color: color-mix(in srgb, var(--gold) 35%, var(--line));
+  background: color-mix(in srgb, var(--gold) 9%, transparent);
+}
+.funding-services a:focus-visible, .funding-center a.outline:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.funding-service-copy { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.funding-service-copy small { color: var(--sub); line-height: 1.35; }
+
+.funding-icon, .funding-secondary-icon {
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 11%, transparent);
+}
+.funding-icon { width: 40px; height: 40px; }
+.funding-detail .funding-icon { width: 52px; height: 52px; }
+.funding-secondary-icon { width: 36px; height: 36px; flex: none; }
+
+.funding-detail {
+  display: grid;
+  gap: 20px;
+  align-content: start;
+  min-height: 284px;
+  padding: clamp(20px, 4vw, 34px);
+}
+.funding-detail-top { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.funding-status {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 600;
+}
+.funding-detail h2 { margin: 0 0 6px; font-size: 25px; }
+.funding-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+}
+.funding-notice svg { flex: none; color: var(--gold); }
+.funding-notice p, .funding-records p, .funding-practice p { font-size: 13px; }
+.identity-status {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.identity-upload, .identity-upload fieldset {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.identity-upload fieldset { padding: 0; margin: 0; border: 0; }
+.identity-upload label { display: grid; gap: 6px; min-width: 0; font-size: 13px; }
+.identity-upload input { width: 100%; min-width: 0; }
+.identity-upload > button { justify-self: start; }
+
+.funding-records, .funding-practice {
+  display: flex;
+  gap: 13px;
+  align-items: flex-start;
+  padding: 18px;
+}
+.funding-records { grid-column: 2; }
+.funding-practice { grid-column: 1 / -1; flex-wrap: wrap; align-items: center; }
+.funding-records h2, .funding-practice h2 { margin: 0 0 4px; font-size: 16px; }
+.funding-practice .outline { margin-inline-start: auto; }
+
+@media (max-width: 680px) {
+  .funding-center { width: calc(100% - 24px); }
+  .funding-layout { grid-template-columns: minmax(0, 1fr); }
+  .funding-records { grid-column: 1; }
+  .funding-detail { min-height: auto; }
+}

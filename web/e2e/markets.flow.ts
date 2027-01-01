@@ -36,7 +36,7 @@ test("screen quotes, compare heatmap and open a mover", async ({ page }, info) =
   await expect(link).toContainText("BTC/USDT");
   await link.click();
   await expect(page).toHaveURL(/\/futures\/BTCUSDT$/);
-  const example = page.getByRole("region", { name: "模拟订单示例" });
+  const example = page.getByRole("region", { name: "练习订单示例" });
   await expect(example.getByLabel(/示例数量/)).toHaveAttribute("readonly", "");
   await expect(example.locator("form,button[type=submit]")).toHaveCount(0);
   await example.getByRole("link", { name: "开空" }).click();

@@ -1,16 +1,20 @@
 """End-to-end trial admission with real row locks and a local mail sink."""
 import asyncio
+import base64
 import re
+from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import select
 
 from fd_paper_trading.api.app import create_app
 from fd_paper_trading.errors import APIError
 from fd_paper_trading.paper_exchange import access, account_lifecycle, trial, trial_bootstrap
+from fd_paper_trading.paper_exchange.identity_review import IdentityReview
 from fd_paper_trading.paper_exchange.trial_mail import TrialSettings
 from fd_paper_trading.paper_exchange.trial_models import TrialChallenge
 from fd_paper_trading.persistence.base import init_db
@@ -93,6 +97,61 @@ async def test_alternate_asgi_launcher_cannot_serve_the_trial_as_open_registrati
                 pytest.fail("An open-registration API started against the trial database")
     finally:
         await app.state.db.engine.dispose()
+
+
+@pytest.mark.parametrize("decision,reason", [("approved", "materials_checked"), ("rejected", "identity_mismatch")])
+async def test_identity_review_permissions_resubmission_and_idempotency(customer, decision, reason):
+    site = customer
+    owner = "/exchange/identity-review"
+    queue = "/exchange/admin/identity-reviews"
+    target = f"{queue}/{site.uid}"
+    headers = {"headers": site.member}
+    admin = {"headers": site.admin}
+    image = Path(__file__).resolve().parents[1] / "web/src/exchange/pwa/getkr.jpg"
+    upload = {"revision": 0, "cpf": "000.000.001-91", "front": base64.b64encode(image.read_bytes()).decode()}
+    assert (await site.client.get(queue, **headers)).status_code == 403
+    assert (await site.client.post(owner, **headers, json=upload)).status_code == 503
+    site.app.state.exchange_identity_key = Fernet.generate_key().decode()
+    invalid = await site.client.post(owner, **headers, json={**upload, "cpf": "000.000.001-92"})
+    assert invalid.status_code == 422 and upload["front"] not in invalid.text
+    pending = await site.client.post(owner, **headers, json=upload)
+    assert pending.status_code == 200 and pending.json()["status"] == "pending"
+    assert pending.json()["materials_available"] is True and "cpf" not in pending.json()
+    assert (await site.client.post(owner, **headers, json=upload)).json() == pending.json()
+    revision = pending.json()["revision"]
+    materials = target + "/materials"
+    assert (await site.client.get(materials, **headers, params={"revision": revision})).status_code == 403
+    view = await site.client.get(materials, **admin, params={"revision": revision})
+    assert view.status_code == 200 and view.headers["cache-control"] == "no-store"
+    assert view.json() == {"cpf": "00000000191", "front": upload["front"], "back": None}
+    supplement = dict(decision="needs_documents", reason="document_missing", revision=revision,
+                      request_id=str(uuid4()))
+    assert (await site.client.post(target, **headers, json=supplement)).status_code == 403
+    assert (await site.client.post(target, **admin, json={**supplement, "reason": "materials_checked"})).status_code == 422
+    result = await site.client.post(target, **admin, json=supplement)
+    assert result.status_code == 200
+    latest = (await site.client.get(owner, **headers)).json()
+    assert latest["status"] == "needs_documents" and latest["reason"] == "document_missing"
+    assert "reviewer" not in latest and latest["materials_available"] is False
+    assert (await site.client.post(owner, **headers, json={**upload, "revision": revision})).status_code == 409
+    resubmitted = (await site.client.post(owner, **headers, json={**upload, "revision": latest["revision"]})).json()
+    assert resubmitted["status"] == "pending" and resubmitted["reason"] is None
+    command = dict(decision=decision, reason=reason, revision=resubmitted["revision"],
+                   request_id=str(uuid4()))
+    assert (await site.client.post(target, **admin, json={**command, "revision": revision})).status_code == 409
+    if decision == "approved":
+        assert (await site.client.post(target, **admin, json=command)).status_code == 409
+        assert (await site.client.get(materials, **admin, params={"revision": resubmitted["revision"]})).status_code == 200
+    saved = (await site.client.post(target, **admin, json=command)).json()
+    assert saved["replayed"] is False
+    assert (await site.client.post(target, **admin, json=command)).json() == {**saved, "replayed": True}
+    rows = (await site.client.get(queue, **admin, params={"status": decision, "q": CUSTOMER})).json()["items"]
+    assert len(rows) == 1 and rows[0]["reviewer"] == ADMIN and rows[0]["status"] == decision
+    assert "cpf" not in rows[0] and rows[0]["materials_available"] is False
+    async with site.factory() as db:
+        assert await db.scalar(select(IdentityReview.sealed_material).where(IdentityReview.user_id == UUID(site.uid))) is None
+    audit = (await site.client.get("/exchange/admin/audit", **admin, params={"action": "identity_review"})).json()
+    assert [row["reason"] for row in audit["items"]] == [reason, "document_missing"]
 
 
 async def test_only_the_last_bootstrap_recipient_can_register_once(site):

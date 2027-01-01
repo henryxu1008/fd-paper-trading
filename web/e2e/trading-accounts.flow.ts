@@ -39,7 +39,7 @@ test("switch terminal accounts and hand off only the selected instrument", async
   await expect(size).toHaveCount(0);
   await expect(panel.getByRole("link", { name: "查看该品种订单" })).toHaveAttribute("href",
     "/order-center?environment=demo&venue=okx&symbol=BTCUSDT");
-  await select(/本机模拟账户/);
+  await select(/本机练习账户/);
   await expect(size).toHaveValue("");
   await size.fill("0.004");
   await select(/OKX · qa-only/);

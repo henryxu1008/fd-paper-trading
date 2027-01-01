@@ -65,7 +65,7 @@ export function strategyFeed(source: string | undefined, t: Translate) {
   if (source === "public" || source === "binance_spot") return "Binance Spot";
   if (source === "trial_quotes") return t("公开行情", "Public quotes");
   if (source === "hyperliquid_xyz" || source === "gtrade_fx") return provider(source, t);
-  return t("模拟行情", "Synthetic");
+  return t("合成行情", "Synthetic");
 }
 
 export function revisionLabel(id: number, t: Translate) {

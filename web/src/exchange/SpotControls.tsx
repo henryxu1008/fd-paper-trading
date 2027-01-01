@@ -26,7 +26,7 @@ export function SpotControls({ draft, change, limit, base }: {
     </label>
     {canQueue && <label className="risk-check">
       <input type="checkbox" checked={draft.queue} onChange={e => change({ ...draft, queue: e.target.checked })} />
-      {t("模拟盘口排队", "Simulate queue priority")}
+      {t("估算盘口排队", "Simulate queue priority")}
     </label>}
     {mode === "iceberg" && <label className="input-row">
       <span>{t("每笔展示量", "Display size")}</span>

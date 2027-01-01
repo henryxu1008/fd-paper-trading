@@ -98,7 +98,7 @@ function ReplaceDialog({ draft, close }: { draft: Draft; close: () => void }) {
       <header><strong>{pairName(market)}</strong>
         <span className={buying ? "up" : "down"}>{t(...sideLabel[order.side])}</span>
         <span>GTC{order.plan?.post_only && " · Post Only"}</span>
-        {order.plan?.queue && <span>{t("模拟盘口排队", "Simulate queue priority")}</span>}
+        {order.plan?.queue && <span>{t("估算盘口排队", "Simulate queue priority")}</span>}
       </header>
       <p>{t("原单", "Original order")} <code>{order.id}</code></p>
       {confirmed && <h3 ref={heading} tabIndex={-1} aria-describedby={summaryId}>{t("核对改单", "Check replacement")}</h3>}
@@ -134,7 +134,7 @@ function ReplaceDialog({ draft, close }: { draft: Draft; close: () => void }) {
           onClick={() => confirmed && !changed ? review(undefined) : close()}>
           {confirmed && !changed ? t("返回修改", "Edit again") : t("放弃修改", "Discard changes")}</button>
         {confirmed ? <button key="commit" type="button" className="primary" disabled={!!issue || submitting || busy}
-          onClick={() => void confirm()}>{t("确认模拟改单", "Confirm paper replacement")}</button>
+          onClick={() => void confirm()}>{t("确认修改委托", "Confirm paper replacement")}</button>
         : <button key="preview" type="button" className="primary" disabled={!!issue || busy || !snapshot}
           onClick={() => review(snapshot?.time)}>{t("预览改单", "Review replacement")}</button>}
       </div>

@@ -8,7 +8,7 @@ test("spot execution policies, timed releases and cancelling the parent order", 
 
   const ticket = page.locator("#order");
   const activity = page.locator(".activity");
-  const buy = ticket.getByRole("button", { name: "模拟买入 BTC" });
+  const buy = ticket.getByRole("button", { name: "练习买入 BTC" });
   const mode = ticket.getByRole("combobox", { name: "执行方式" });
   const size = ticket.getByPlaceholder("0.00", { exact: true });
   const cancel = activity.getByRole("button", { name: "撤单" });
@@ -24,7 +24,7 @@ test("spot execution policies, timed releases and cancelling the parent order", 
   await ticket.getByLabel(/委托价格/).fill("10000");
   await size.fill("0.01");
   await mode.selectOption("post_only");
-  await ticket.getByRole("checkbox", { name: "模拟盘口排队" }).check();
+  await ticket.getByRole("checkbox", { name: "估算盘口排队" }).check();
   await buy.click();
   await expect(activity.locator("tbody")).toContainText("Post Only");
   await expect(activity.locator("tbody")).toContainText("前方排队量");
@@ -34,7 +34,7 @@ test("spot execution policies, timed releases and cancelling the parent order", 
   await expect(cancel).toHaveCount(0);
   await expect(history).toHaveAttribute("href", "/orders?symbol=BTCUSDT");
   await mode.selectOption("iceberg");
-  await expect(ticket.getByRole("checkbox", { name: "模拟盘口排队" })).toHaveCount(0);
+  await expect(ticket.getByRole("checkbox", { name: "估算盘口排队" })).toHaveCount(0);
   await ticket.getByLabel(/每笔展示量/).fill("0.002");
   await size.fill("0.01");
   await buy.click();

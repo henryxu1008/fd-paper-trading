@@ -93,7 +93,7 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
   const trading = t("交易账户", "Trading");
   const funds = t("资金账户", "Funding");
   return <form className="money-form" onSubmit={submit}>
-    <p>{site?.("scope") ?? t("仅限本机模拟练习，不收付真实资金。", "Local simulation only. No real payments.")}</p>
+    <p>{site?.("scope") ?? t("此操作只调整本机练习余额，不收付真实资金。", "This changes your local practice balance only. No real funds move.")}</p>
     {sheet === "transfer" && <button className="transfer-route" type="button" aria-label={t("切换划转方向", "Reverse transfer")}
       onClick={() => { setOut(!out); setInput(""); }}>
       {out ? trading : funds}<IconArrowsExchange size={22} />{out ? funds : trading}
@@ -112,7 +112,7 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
     </>}
     {reset ? <>
       <ResetSteps wallet={wallet} close={close} />
-      <p>{t("重置也会停止公开你的模拟成交。新一轮需要重新授权。", "Resetting also stops sharing your paper fills. Sharing requires fresh consent in the new round.")}</p>
+      <p>{t("重置也会停止公开你的站内成交。新一轮需要重新授权。", "Resetting also stops sharing your paper fills. Sharing requires fresh consent in the new round.")}</p>
       <div className="form-row"><span>{t("重置后交易账户", "Trading after reset")}</span>
         <b>{amount(wallet.grant ?? snapshot?.rules.grant)} USDT</b></div>
       <p>{t("资金账户将归零，累计损益重新计算。历史流水和关注列表保留。输入 RESET 确认。", "Funding resets to zero and P&L restarts. History and watchlists remain. Type RESET to confirm.")}</p>
@@ -130,8 +130,8 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
       </div>}
       {convert ? <>
         <div className="form-row"><span>{t("预计收到", "Est. received")}</span><b>{amount(receive.toFixed())} {dst}</b></div>
-        <p>{crypto ? t("按现货市价逐档模拟成交，估算含手续费。深度不足时只兑换可成交部分。",
-          "Simulated spot fills include fees. Depth may limit the amount exchanged.") :
+        <p>{crypto ? t("根据现货盘口估算兑换结果，已计入手续费。深度不足时只兑换可成交部分。",
+          "The estimate includes fees. Available depth may limit the amount exchanged.") :
           t("从交易账户兑换，其他货币可随时换回 USDT。", "Convert from trading. Practice currencies can be converted back to USDT.")}</p>
       </> : <div className="form-row"><span>{t("操作后资金账户", "Funding after")}</span>
         <b>{amount(new Money(funding).plus(sheet === "deposit" || fromTrade ? qty : qty.neg()).toFixed())} USDT</b></div>}
@@ -146,10 +146,8 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
     {(error || failed) && <p className="down" role="alert">{error || actionError ||
       t("操作未确认，请关闭窗口核对流水。", "Unconfirmed. Close to review the ledger.")}</p>}
     <button className="primary" type="submit" disabled={!allowed}>
-      {sheet === "deposit" && site ? t("确认补充练习金", "Confirm adding practice funds") :
-        sheet === "withdraw" && site ? t("确认扣减练习金", "Confirm removing practice funds") :
-        sheet === "deposit" ? t("确认模拟充值", "Confirm practice deposit") : sheet === "withdraw" ?
-        t("确认模拟提现", "Confirm practice withdrawal") : reset ? t("确认重置", "Confirm reset") :
+      {sheet === "deposit" ? t("确认补充练习金", "Confirm adding practice funds") :
+        sheet === "withdraw" ? t("确认扣减练习金", "Confirm removing practice funds") : reset ? t("确认重置", "Confirm reset") :
         convert ? t("确认兑换", "Confirm conversion") : t("确认划转", "Confirm transfer")}
     </button>
   </form>;
@@ -158,15 +156,14 @@ function AssetForm({ wallet, sheet, close, initial }: { wallet: Portfolio; sheet
 export function AssetActions({ wallet }: { wallet: Portfolio }) {
   const [sheet, setSheet] = useState<Sheet>();
   const [initial, prefill] = useState("");
-  const site = useSiteText();
   const funding = new Money(wallet.funding_account ?? 0);
   const latest = wallet.history.entries[0];
   const deposit = latest?.kind === "DEPOSIT" && latest.funding_change && validAssetAmount(latest.funding_change)
     ? Money.min(funding, latest.funding_change) : undefined;
   const t = useT();
   const choices = {
-    deposit: [site ? t("补充练习金", "Add practice funds") : t("模拟充值", "Deposit"), IconArrowDownLeft],
-    withdraw: [site ? t("扣减练习金", "Remove practice funds") : t("模拟提现", "Withdraw"), IconArrowUpRight],
+    deposit: [t("补充练习金", "Add practice funds"), IconArrowDownLeft],
+    withdraw: [t("扣减练习金", "Remove practice funds"), IconArrowUpRight],
     transfer: [t("划转", "Transfer"), IconTransfer], convert: [t("兑换", "Convert"), IconArrowsExchange],
     reset: [t("重置练习金", "Reset funds"), IconRefresh],
   } as const;

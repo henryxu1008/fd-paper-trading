@@ -24,7 +24,7 @@ test("two users sharing one browser keep their own spaces, orders, and CSV files
     await order.getByPlaceholder("0.00", { exact: true }).fill(quantity);
     const posted = tab.waitForResponse(r => r.request().method() === "POST" &&
       new URL(r.url()).pathname === "/api/v1/exchange/orders");
-    await order.getByRole("button", { name: "模拟买入 BTC" }).click();
+    await order.getByRole("button", { name: "练习买入 BTC" }).click();
     const result = await (await posted).json();
     expect(result.event).toBe("BUY");
     return result.id as string;

@@ -55,6 +55,8 @@ HEALTHY_SCHEMA = """
              AND indexrelid IN (to_regclass('uq_fill_channel_request'), to_regclass('uq_fill_channel_owner'))
              AND indisvalid AND indisunique)
     AND to_regclass('exchange_inbox_state') IS NOT NULL
+    AND 3 = (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('exchange_identity_reviews')
+              AND conname IN ('ck_identity_review_status','ck_identity_review_decision','ck_identity_material_pair') AND convalidated)
     AND to_regclass('exchange_work.writer') IS NOT NULL
     AND to_regclass('exchange_work.worker_instances') IS NOT NULL
     AND to_regclass('exchange_work.worker_health') IS NOT NULL
@@ -146,7 +148,10 @@ def _run(bind, target, down):
     config = Config()
     config.set_main_option("script_location", str(Path(__file__).with_name("migrations")).replace("%", "%%"))
     config.attributes["connection"] = bind
-    (command.downgrade if down else command.upgrade)(config, target)
+    # A later revision can refuse an operation after earlier steps ran.
+    # Roll back the entire chain even when the caller catches that error.
+    with bind.begin_nested():
+        (command.downgrade if down else command.upgrade)(config, target)
 
 
 async def migrate(connection, source, target=HEAD):

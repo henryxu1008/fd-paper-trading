@@ -126,7 +126,7 @@ async def test_existing_public_feed_upgrade_preserves_orders_and_starts_without_
     async with connection(database) as conn:
         async with conn.transaction():
             await ensure_trial_quotes(conn, True)
-        assert await conn.fetchval("SELECT version_num FROM exchange_schema_version") == "venue_102_channels"
+        assert await conn.fetchval("SELECT version_num FROM exchange_schema_version") == migrate.HEAD
         assert await conn.fetchval("SELECT workspace_id FROM exchange_venue WHERE trial_mode AND trial_live_quotes") == identity
         assert await conn.fetchval("SELECT count(*) FROM exchange_fill_channels") == 0
         assert await conn.fetchval("""

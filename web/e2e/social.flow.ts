@@ -43,7 +43,7 @@ test("publish a strategy post, bookmark, comment and resolve a report", async ({
   expect(publish.ok()).toBe(true);
 
   const errors: Error[] = [];
-  const post = "按日分批买入的模拟记录 " + alias;
+  const post = "按日分批买入的练习记录 " + alias;
   const comment = "如何调整间隔？";
   const fit = async (p: Page, name: string) => {
     expect(await p.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
@@ -114,7 +114,7 @@ test("publish a strategy post, bookmark, comment and resolve a report", async ({
   await expect(restriction).toContainText("误导性陈述");
   await expect(restriction).not.toContainText("已核实说明不完整");
   await restriction.getByRole("button", { name: "提交申诉" }).click();
-  await modal.getByLabel("申诉理由").fill("模拟记录中已标注区间");
+  await modal.getByLabel("申诉理由").fill("练习记录中已标注区间");
   await modal.getByRole("button", { name: "确认 · 提交申诉" }).click();
   await expect(restriction).toContainText("申诉待复核");
   await moderator.getByRole("button", { name: "申诉复核" }).click();
@@ -126,19 +126,19 @@ test("publish a strategy post, bookmark, comment and resolve a report", async ({
   await signIn(independent, reviewer);
   await independent.goto("/social?tab=appeals");
   const appeal = independent.locator(".social-report").filter({ hasText: post });
-  await expect(appeal).toContainText("模拟记录中已标注区间");
+  await expect(appeal).toContainText("练习记录中已标注区间");
   await fit(independent, "appeal");
   await appeal.getByRole("button", { name: "解除隐藏" }).click();
   const decision = independent.getByRole("dialog");
-  await decision.getByLabel("复核答复").fill("已核对模拟记录");
+  await decision.getByLabel("复核答复").fill("已核对练习记录");
   await decision.getByLabel("管理员密码").fill(reviewer.password);
   await decision.getByRole("button", { name: "确认 · 解除隐藏" }).click();
   await expect(decision).toHaveCount(0);
   await page.reload();
-  await expect(restriction).toContainText("已核对模拟记录");
+  await expect(restriction).toContainText("已核对练习记录");
   await other.reload();
   await expect(card).toBeVisible();
-  await expect(card).not.toContainText("模拟记录中已标注区间");
+  await expect(card).not.toContainText("练习记录中已标注区间");
   await other.close();
   await independent.close();
   expect(errors).toEqual([]);

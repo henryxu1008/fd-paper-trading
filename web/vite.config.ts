@@ -25,7 +25,7 @@ export default defineConfig(({ mode }) => ({
     <link rel="apple-touch-icon" href="/fd-paper-180.png">
     <link rel="icon" href="/fd-paper-192.png">
   </head>`)
-          .replace("<title>fd-paper-trading</title>", "<title>FD Paper · 多市场模拟交易</title>"),
+          .replace("<title>fd-paper-trading</title>", "<title>FD Paper · 多市场交易工作台</title>"),
       },
     },
     mode === "paper-exchange" && VitePWA({
@@ -33,7 +33,7 @@ export default defineConfig(({ mode }) => ({
       includeManifestIcons: false,
       manifest: {
         id: "/", start_url: "/", scope: "/", display: "standalone",
-        name: "FD Paper", short_name: "FD Paper", description: "多市场模拟交易 · Paper trading",
+        name: "FD Paper", short_name: "FD Paper", description: "市场行情与交易练习 · Quotes and trading practice",
         lang: "zh-CN", background_color: "#0b0e11", theme_color: "#0b0e11",
         shortcuts: [
           { name: "快捷交易", url: "/quick" },

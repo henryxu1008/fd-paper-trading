@@ -172,7 +172,7 @@ function Analysis({ wallet }: { wallet: Portfolio }) {
       {submit}
       {invalid ? <p role="alert" className="down">{t("请输入 −99.99 到 99.99 的百分数，最多两位小数。", "Enter a percentage from −99.99 to 99.99 with up to two decimals.")}</p>
         : dirty && <p role="status" className="gold">{t("输入已更改，重新试算后更新结果。", "Inputs changed. Recalculate to update the results.")}</p>}
-      <p>{t("仅按假设价格重估持仓。现金和挂单不变，不模拟成交、强平退出、费用或资金费结算。",
+      <p>{t("仅按假设价格重估持仓。现金和挂单不变，不站内成交、强平退出、费用或资金费结算。",
         "Revalues positions only. Cash and orders stay fixed. No fills, liquidation exits, fees or funding are simulated.")}</p>
     </section>
     {query.isFetching && <p role="status">{t("试算中…", "Calculating…")}</p>}
@@ -183,7 +183,7 @@ function Analysis({ wallet }: { wallet: Portfolio }) {
         <PortfolioMargin data={query.data} />
         <ExposureTable rows={query.data.rows} draft={draft} setDraft={setDraft} />
         {query.data.rows.length > 0 && <div className="stress-end">
-          <p>{t("标记价与情景价使用各品种的报价币种。金额均为模拟 USDT。", "Marks and scenario prices use the instrument’s quote currency. Values are in practice USDT.")}</p>
+          <p>{t("标记价与情景价使用各品种的报价币种。金额均为练习 USDT。", "Marks and scenario prices use the instrument’s quote currency. Values are in practice USDT.")}</p>
           {submit}
         </div>}
       </>}

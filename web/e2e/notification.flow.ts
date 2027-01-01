@@ -13,7 +13,7 @@ test("a second device can look up a receipt and acknowledge a message without re
   const sent = page.waitForResponse(response => response.url().endsWith("/exchange/orders") &&
     response.request().method() === "POST");
   await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.001");
-  await ticket.getByRole("button", { name: "模拟买入 BTC" }).click();
+  await ticket.getByRole("button", { name: "练习买入 BTC" }).click();
   const posted = await sent;
   const { id } = await posted.json();
   const { request_id } = posted.request().postDataJSON();
@@ -114,12 +114,12 @@ test("checks an anonymous device receipt and retries a transient notification fa
   await page.goto("/trade/BTCUSDT");
   const ticket = page.locator("#order");
   await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.001");
-  await ticket.getByRole("button", { name: "模拟买入 BTC" }).click();
+  await ticket.getByRole("button", { name: "练习买入 BTC" }).click();
   await expect.poll(log, { timeout: 15_000 }).toHaveLength(2);
   const requests = await log();
   expect(requests).toEqual([expect.stringMatching(/^notify:[a-f0-9]{32}$/), expect.stringMatching(/^notify:[a-f0-9]{32}$/)]);
   expect(new Set(requests).size).toBe(2);
   await page.reload();
-  await expect(ticket.getByRole("button", { name: "模拟买入 BTC" })).toBeVisible();
+  await expect(ticket.getByRole("button", { name: "练习买入 BTC" })).toBeVisible();
   expect(await log()).toEqual([]);
 });

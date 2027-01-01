@@ -80,7 +80,7 @@ export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }
   const evidence = list?.find(row => row.id === inspected && row.assessment);
   return <>
     <div className="trader-intro">
-      <p>{site?.("community") ?? t("跟随本机用户公开的自动策略。只同步策略信号，手动订单不参与。每个计划独立分配模拟资金。",
+      <p>{site?.("community") ?? t("跟随本机用户公开的自动策略。只同步策略信号，手动订单不参与。每个计划独立分配练习资金。",
         "Copy the signals of local users’ published strategies. Manual trades are excluded. Each plan has a separate practice budget.")}</p>
       <button type="button" className="outline" onClick={() => setArchive(true)}>{w("archive")}</button>
       <Link to="/strategies?tab=mine" className="outline">{t("交易员入驻", "Become a trader")}<IconArrowUpRight size={15} /></Link>
@@ -105,7 +105,7 @@ export function Community({ owner, plans }: { owner: string; plans: CopyPlan[] }
         <IconRefresh size={16} />{t("刷新", "Refresh")}
       </button>
     </div>
-    <p className="rank-note">{t("仅统计本次公开期间的模拟成交。已实现回报率为卖出净损益除以对应成本，胜率按卖出笔数计算。无样本或未公开的指标排在末尾。",
+    <p className="rank-note">{t("仅统计本次公开期间的成交记录。已实现回报率为卖出净损益除以对应成本，胜率按卖出笔数计算。无样本或未公开的指标排在末尾。",
       "Only simulated fills during this listing count. Return is net realized P&L divided by sold cost basis. Win rate counts sales. Missing metrics rank last.")}</p>
     {board.isError && <p role="alert" className="down">{t("更新失败，请重试。", "Could not update. Please retry.")}</p>}
     {!list && !board.isError && <Loading />}

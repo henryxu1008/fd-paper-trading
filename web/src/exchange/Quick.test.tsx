@@ -65,12 +65,12 @@ it("keeps the exact fee-aware quantity across ticks and submits only the reviewe
   const view = render(ticket("50000"));
   expect(screen.queryByText("限价单")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "100" }));
-  fireEvent.click(screen.getByRole("button", { name: "预览模拟订单" }));
+  fireEvent.click(screen.getByRole("button", { name: "预览练习订单" }));
   expect(screen.getByRole("dialog")).toHaveTextContent("0.001998");
   view.rerender(ticket("50500"));
   expect(run).not.toHaveBeenCalled();
   expect(screen.getByRole("dialog")).toHaveTextContent("0.001998");
-  fireEvent.click(screen.getByRole("button", { name: "确认模拟下单" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认练习下单" }));
   await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
   expect(run).toHaveBeenCalledWith({ action: "place", order: {
     symbol: "BTCUSDT", side: "BUY", product: "spot", time_in_force: "IOC", quoted_at: quotes.time, quantity: "0.001998",
@@ -80,10 +80,10 @@ it("keeps the exact fee-aware quantity across ticks and submits only the reviewe
 it("withdraws an open preview when new risk blocks arrive", () => {
   const view = render(ticket("50000"));
   fireEvent.click(screen.getByRole("button", { name: "100" }));
-  fireEvent.click(screen.getByRole("button", { name: "预览模拟订单" }));
+  fireEvent.click(screen.getByRole("button", { name: "预览练习订单" }));
   expect(screen.getByRole("dialog")).toBeVisible();
   view.rerender(ticket("50000", true));
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.getByRole("button", { name: "预览模拟订单" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "预览练习订单" })).toBeDisabled();
   expect(run).not.toHaveBeenCalled();
 });

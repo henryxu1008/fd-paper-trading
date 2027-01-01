@@ -15,7 +15,7 @@ const labels = {
   choose: ["点选价格作为条件单触发价，之后在交易面板预览。", "Pick a trigger price, then preview the stop order in the ticket.", "トリガー価格を選び、注文パネルで条件注文を確認します。"],
   bid: ["买一填限价", "Use best bid as limit", "最良買気配を指値に入力"],
   ask: ["卖一填限价", "Use best ask as limit", "最良売気配を指値に入力"],
-  preview: ["预览当前模拟订单", "Preview paper order", "模擬注文をプレビュー"],
+  preview: ["预览当前练习订单", "Preview paper order", "練習注文をプレビュー"],
   hint: ["图表或快捷键生成的草稿需先预览，再确认提交。", "Review chart and shortcut drafts before confirming.", "チャートやショートカットで作成した下書きはプレビュー後に確定してください。"],
 } as const;
 

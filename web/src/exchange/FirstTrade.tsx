@@ -65,11 +65,11 @@ function Guide({ step, preference, inTicket }: { step: Step; preference: string;
   }}><IconRoute size={16} aria-hidden />{t("继续练习引导", "Resume practice guide")}</button>;
   const Icon = step.kind === "ready" ? IconRoute : step.kind === "pending" ? IconClock : IconCircleCheck;
   const inline = inTicket && step.kind === "ready";
-  return <section className="first-trade" aria-label={t("首笔模拟交易", "First paper trade")}>
+  return <section className="first-trade" aria-label={t("第一笔练习订单", "First paper trade")}>
     <div className="first-trade-title">
       <Icon size={16} aria-hidden />
       <strong aria-live="polite" aria-atomic="true">{inline ? t("输入数量，核对费用后提交。", "Enter a size and check fees before submitting.") :
-        step.kind === "ready" ? t("首笔模拟交易", "First paper trade") :
+        step.kind === "ready" ? t("第一笔练习订单", "First paper trade") :
         step.symbol + " · " + (step.kind === "pending" ? t("待成交", "Pending") : t("已有成交", "Fill recorded"))}</strong>
       <button type="button" aria-label={t("收起练习提示", "Dismiss practice tips")} onClick={() => {
         setHidden(true);
@@ -77,7 +77,7 @@ function Guide({ step, preference, inTicket }: { step: Step; preference: string;
       }}><IconX size={15} /></button>
     </div>
     {step.kind === "ready" ?
-      !inTicket && <div>{t("进入交易，完成一笔现货模拟买卖，再回查成交记录和费用。",
+      !inTicket && <div>{t("进入交易，完成一笔现货委托，再回查成交记录和费用。",
           "Start trading, make a practice spot trade, then check its fill and fees.")}</div> :
       <ReceiptLinks step={step} />}
   </section>;

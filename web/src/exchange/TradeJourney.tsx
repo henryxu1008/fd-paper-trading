@@ -43,7 +43,7 @@ export default function TradeJourney({ market, product, openOrders, goToTicket }
     </nav>
     {guide && <Dialog title={t("现货练习指南", "Spot practice guide")} close={() => show(false)}>
       <div className="practice-steps">
-        <strong>{pairName(market)} · {t("模拟交易", "Paper trading")}</strong>
+        <strong>{pairName(market)} · {t("交易练习", "Practice trading")}</strong>
         <ol>
           <li><h3>{t("核对价格和数量", "Check price and size")}</h3>
             <p>{t("市价单按可用盘口成交，余量取消。限价单可以等待更合适的价格。提交前核对手续费和预计占用。",

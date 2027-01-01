@@ -172,10 +172,10 @@ test("public trial quotes keep provider times, contract prices and paper executi
   await expect(page.locator(".feed-note")).toContainText("外汇报价源未提供成交量");
   if (info.project.use.isMobile) await page.locator(".mobile-trade-tabs").getByText("图表").click();
   await page.getByRole("button", { name: "行情回放" }).click();
-  await expect(page.locator(".replay")).toContainText("盘口和买卖价为模拟值");
+  await expect(page.locator(".replay")).toContainText("盘口和买卖价为估算值");
   await page.locator(".replay .dialog-close").click();
   if (info.project.use.isMobile) await page.locator(".mobile-trade-tabs").getByText("盘口").click();
-  await expect(page.locator(".order-book h3")).toContainText("模拟盘口");
+  await expect(page.locator(".order-book h3")).toContainText("估算盘口");
   await expect(page.locator(".recent")).toHaveCount(0);
   await fits(page);
   await page.goto("/trade/XGUSD");
@@ -193,10 +193,10 @@ test("public trial quotes keep provider times, contract prices and paper executi
   await expect(page.locator("#order form")).toHaveCount(0);
   await picker.selectOption(paused.symbol);
   await expect(page.locator(".feed-note")).toContainText("暂停下单和撮合");
-  await expect(page.locator("#order").getByText("预览模拟订单")).toBeDisabled();
+  await expect(page.locator("#order").getByText("预览练习订单")).toBeDisabled();
   await picker.selectOption(coin.symbol);
   await page.locator("#order").getByRole("button", { name: "100", exact: true }).click();
-  await expect(page.locator("#order").getByText("预览模拟订单")).toBeEnabled();
+  await expect(page.locator("#order").getByText("预览练习订单")).toBeEnabled();
   await fits(page);
   for (const href of ["/venues", "/connections", "/classic/"]) {
     await expect(page.locator('a[href="' + href + '"]')).toHaveCount(0);
@@ -259,7 +259,7 @@ test("trial home guides an invited customer through a supervised first order and
   const posts = await mockTrial(page);
   await page.goto("/");
   const hero = page.locator(".trial-home");
-  await expect(hero.getByRole("heading", { name: "从第一笔模拟交易开始" })).toBeVisible();
+  await expect(hero.getByRole("heading", { name: "查看全球行情，开启交易练习" })).toBeVisible();
   await hero.getByText("练习金如何使用？").click();
   await expect(hero.getByText(/初始练习金由邀请人设置/)).toBeVisible();
   await expect(hero).not.toContainText("10,000 USDT");
@@ -277,10 +277,10 @@ test("trial home guides an invited customer through a supervised first order and
   await hero.getByRole("link", { name: "试试快捷交易" }).click();
   const ticket = page.locator("#order");
   await ticket.getByRole("button", { name: "100", exact: true }).click();
-  await ticket.getByRole("button", { name: "预览模拟订单" }).click();
+  await ticket.getByRole("button", { name: "预览练习订单" }).click();
   expect(posts).toEqual(["/auth/register", "/auth/login"]);
   const posted = page.waitForResponse(r => r.url().endsWith("/exchange/orders") && r.request().method() === "POST");
-  await page.getByRole("button", { name: "确认模拟下单" }).click();
+  await page.getByRole("button", { name: "确认练习下单" }).click();
   expect((await posted).request().postDataJSON()).toMatchObject({ symbol: "BTCUSDT", product: "spot" });
   await page.goBack();
   await expect(steps).toContainText("3 / 3");
@@ -308,13 +308,13 @@ test("trial visitors recover by email and register using only the invitation fro
   await page.goto("/account");
   await form.getByRole("link", { name: "受邀注册" }).click();
   await expect(form.getByLabel("试用邀请码")).toHaveValue("");
-  await expect(form).toContainText("仅模拟交易");
+  await expect(form).toContainText("仅使用虚拟资金");
   await fits(page);
   await form.getByLabel("邮箱", { exact: true }).fill(email);
   await form.getByLabel("试用邀请码").fill(code);
   await form.getByLabel("密码", { exact: true }).fill(password);
   await form.getByRole("button", { name: "注册", exact: true }).click();
-  await expect(page.locator(".profile")).toContainText("客户试用");
+  await expect(page.locator(".profile").getByText(email, { exact: true })).toBeVisible();
   expect(posts.slice(2)).toEqual(["/auth/register", "/auth/login"]);
   for (const href of ["/venues", "/connections", "/invitations", "/developer", "/classic/"]) {
     await expect(page.locator('a[href="' + href + '"]')).toHaveCount(0);
@@ -372,7 +372,7 @@ test("trial admins share manual invitations without SMTP and customers redeem a 
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("生成数量").fill("2");
   await dialog.getByLabel("有效期（天）").fill("14");
-  await dialog.getByLabel("初始模拟资金（USDT）").fill("12345");
+  await dialog.getByLabel("初始练习资金（USDT）").fill("12345");
   await dialog.getByLabel("管理员密码").fill(password);
   await dialog.getByRole("button", { name: /生成邀请码 × 2/ }).click();
   await expect(dialog.getByText(code)).toBeVisible();

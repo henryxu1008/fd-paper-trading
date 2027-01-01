@@ -234,7 +234,7 @@ it("keeps an unverified restore locked and shows scoped field results separately
   expect(screen.getByText(/处置后需要重新验收/)).toBeVisible();
   expect(screen.getByText(/请核对采样前批准的预算和版本/)).toBeVisible();
   expect(screen.getByText(/请核对测试批次和原始依据/)).toBeVisible();
-  expect(screen.getByText(/模拟器记录/)).toBeVisible();
+  expect(screen.getByText(/仿真设备记录/)).toBeVisible();
   fireEvent.click(screen.getByText(/处置记录/, { selector: "summary" }));
   expect(screen.getByText(/已恢复服务/)).toBeVisible();
   fireEvent.click(screen.getByText("备份还原", { selector: "summary" }));
@@ -349,7 +349,7 @@ it("separates permission checks from live authorization and exports only the ser
   await show();
   click("发布验收");
   expect(screen.getByText("交易所权限核验")).toBeVisible();
-  expect(screen.getByRole("link", { name: "前往模拟盘验收" })).toHaveAttribute("href", "/connections?venue=okx");
+  expect(screen.getByRole("link", { name: "前往测试账户验收" })).toHaveAttribute("href", "/connections?venue=okx");
   click("核验密钥权限");
   expect(api.post).not.toHaveBeenCalled();
   await confirm();

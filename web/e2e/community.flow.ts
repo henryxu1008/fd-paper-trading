@@ -30,7 +30,7 @@ test("register by invitation, compete, claim first fill and reconcile the invite
   const order = friend.locator("#order");
   await order.getByRole("button", { name: "市价单" }).click();
   await order.getByPlaceholder("0.00").fill("0.002");
-  await order.getByRole("button", { name: "模拟开多 BTC" }).click();
+  await order.getByRole("button", { name: "练习开多 BTC" }).click();
   const close = friend.locator(".activity").getByRole("button", { name: "平仓", exact: true });
   await close.click();
   await friend.getByRole("dialog").getByRole("button", { name: "确认平仓" }).click();
@@ -51,5 +51,5 @@ test("register by invitation, compete, claim first fill and reconcile the invite
   await expect(page.locator(".rebate b")).toHaveText("0");
   await expect(claim).toBeDisabled();
   await page.goto("/wallet?tab=history&section=assets");
-  await expect(page.locator(".ledger-event").filter({ hasText: "模拟返佣" })).toBeVisible();
+  await expect(page.locator(".ledger-event").filter({ hasText: "练习返佣" })).toBeVisible();
 });

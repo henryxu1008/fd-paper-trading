@@ -76,7 +76,7 @@ function Queue({ rows, market }: { rows: NonNullable<MatchingBook["queue"]>; mar
   const t = useT();
   return <details className="personal-queue">
     <summary>{t("我的排队", "My queue")} · {rows.length}</summary>
-    <p>{t("前方数量只统计本账户同方向、优先级更高的可见挂单。模拟市场排队量另列。",
+    <p>{t("前方数量只统计本账户同方向、优先级更高的可见挂单。练习市场排队量另列。",
       "Ahead counts my higher-priority visible orders on this side. Simulated external volume is shown separately.")}</p>
     <div>
       <div className="depth-row depth-title">
@@ -90,7 +90,7 @@ function Queue({ rows, market }: { rows: NonNullable<MatchingBook["queue"]>; mar
           </Link></span>
           <span>{amount(row.visible)}</span><span>{amount(row.ahead)}</span>
         </div>
-        {Number(row.external) > 0 && <small>{t("模拟市场排队量", "Simulated queue ahead")} · {amount(row.external)} {market.base}</small>}
+        {Number(row.external) > 0 && <small>{t("练习市场排队量", "Simulated queue ahead")} · {amount(row.external)} {market.base}</small>}
       </div>)}
     </div>
   </details>;

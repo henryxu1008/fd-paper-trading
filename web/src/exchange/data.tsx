@@ -384,7 +384,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
       setNotice({ text: t("服务已关闭该请求，未入账。", "The server closed this request without posting it."), error: false });
     } else {
       const message = result.replayed ? t("已核实原记录", "Original order confirmed") :
-        row.kind === "replace" ? t("模拟改单成功", "Paper order replaced") :
+        row.kind === "replace" ? t("练习改单成功", "Paper order replaced") :
         automationEvent(result.event, result.execution?.origin, t) + t("成功", " · Done");
       const rest = result.execution?.remaining;
       const extra = rest && Number(rest) > 0 ? " · " + (result.execution?.resting ? t("剩余挂单 ", "Resting ") :
@@ -461,7 +461,7 @@ export function ExchangeProvider({ children }: { children: ReactNode }) {
     streaming, stale, marketFailed, missingPair, walletFailed, unavailable, run, refresh,
   }}>
     {noLock && !pending && <div className="ex-alert command-recovery" role="alert">
-      {t("浏览器无法协调多个窗口，已暂停模拟操作。请更新浏览器或系统 WebView，仍可查询原请求。",
+      {t("浏览器无法协调多个窗口，已暂停练习操作。请更新浏览器或系统 WebView，仍可查询原请求。",
         "Paper commands paused. Update the browser or WebView to support cross-tab locks. Receipt lookup is still available.")}
     </div>}
     {pending && !busy && <PendingResult key={pending.request_id + ":" + link.generation} receipt={pending}

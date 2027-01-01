@@ -76,7 +76,7 @@ function description(row: Report | Summary, t: Translate) {
       + " " + s.train_bars + "/" + s.test_bars : t("样本内", "In-sample")}
       {" · "}{t("手续费", "Fee")} {s.fee_bps} bp · {t("滑点", "Slippage")} {s.slippage_bps} bp · {t("成交延迟（根）", "Fill delay (bars)")} {s.delay_bars}
       {" · "}{t("成交量上限", "Volume cap")} {s.participation_pct}%</p>
-    <p>{row.source === "local_synthetic" ? t("模拟行情", "Synthetic") : row.source}
+    <p>{row.source === "local_synthetic" ? t("合成行情", "Synthetic") : row.source}
       {" · v"}{row.version} · <code title={row.fingerprint}>{row.fingerprint.slice(0, 12)}</code></p>
   </div>;
 }
@@ -122,8 +122,8 @@ function Transfer({ report, owner }: { report: Report; owner: string }) {
   const spec = toPaper(report, symbol);
   return <section className="panel strategy-result">
     <div className="strategy-market">
-      <h2>{t("转模拟交易", "Move to paper trading")}</h2>
-      <select aria-label={t("模拟交易对", "Paper trading pair")} value={symbol} onChange={e => setSymbol(e.target.value)}>
+      <h2>{t("转交易练习", "Move to paper trading")}</h2>
+      <select aria-label={t("交易练习对", "Paper trading pair")} value={symbol} onChange={e => setSymbol(e.target.value)}>
         {report.settings.symbols.map(s => <option key={s}>{s}</option>)}
       </select>
     </div>

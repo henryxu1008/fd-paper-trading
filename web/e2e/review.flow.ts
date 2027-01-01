@@ -28,7 +28,7 @@ test("trace a closed position from its filtered order to the daily review and ex
   const order = page.locator("#order");
   await order.getByRole("button", { name: "市价单" }).click();
   await order.getByPlaceholder("0.00").fill("0.002");
-  await order.getByRole("button", { name: "模拟开多 BTC" }).click();
+  await order.getByRole("button", { name: "练习开多 BTC" }).click();
   const close = page.locator(".activity").getByRole("button", { name: "平仓", exact: true });
   await close.click();
   await page.getByRole("dialog").getByRole("button", { name: "确认平仓" }).click();

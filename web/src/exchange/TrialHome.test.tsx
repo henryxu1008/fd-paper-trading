@@ -54,7 +54,7 @@ it("keeps guest access read-only and defaults only trial visitors to the guided 
   expect(screen.getByRole("link", { name: "受邀注册" })).toHaveAttribute("href", "/register");
   expect(screen.getByRole("link", { name: "登录" })).toHaveAttribute("href", "/login");
   expect(screen.queryByText("试用进度")).toBeNull();
-  expect(screen.getByRole("link", { name: "先看模拟订单示例" })).toHaveAttribute("href", "/trade/BTCUSDT#order");
+  expect(screen.getByRole("link", { name: "先看练习订单示例" })).toHaveAttribute("href", "/trade/BTCUSDT#order");
   expect(api.get).not.toHaveBeenCalled();
   expect(afterLogin(undefined, false)).toBe("/trade/BTCUSDT");
   expect(afterLogin(undefined, true)).toBe("/");
@@ -75,7 +75,7 @@ it.each([
   if (language === "zh") {
     expect(container.querySelector(".faq")).toHaveTextContent("逐笔跟单另需授权");
     expect(container.querySelector(".faq")).toHaveTextContent("在钱包补充练习金");
-    expect(container.querySelector(".faq")).not.toHaveTextContent(/模拟充值|Yahoo|本机|XGUSD/);
+    expect(container.querySelector(".faq")).not.toHaveTextContent(/真实充值|Yahoo|本机|XGUSD/);
     expect(container.querySelector(".faq")).toHaveTextContent("合成行情");
   }
   expect(api.get).toHaveBeenCalledTimes(1);

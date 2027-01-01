@@ -46,7 +46,7 @@ function RecordingStats({ report }: { report: RecordingReport }) {
       </>}
     </div>
     <p>{synthetic
-      ? t("按本机规则重现模拟行情，不计为实际录制。", "Synthetic quotes are reproducible and do not count as recordings.")
+      ? t("按本机规则重现合成行情，不计为实际录制。", "Synthetic quotes are reproducible and do not count as recordings.")
       : t("按完整采样周期统计，休市除外。缺失表示服务端未保留样本，不能据此判定断流。",
         "Counts cover completed intervals during trading hours. Missing server samples do not prove an outage.")}
       {source === "binance_spot" && " " + t("仅对有效样本核验盘口时间。", "Depth times are checked for usable samples only.")}</p>

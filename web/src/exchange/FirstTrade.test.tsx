@@ -60,7 +60,7 @@ describe("guide from a committed practice ledger", () => {
     fireEvent.click(screen.getByRole("button", { name: "收起练习提示" }));
     expect(screen.queryByRole("region")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "继续练习引导" }));
-    expect(screen.getByRole("region", { name: "首笔模拟交易" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "第一笔练习订单" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "收起练习提示" }));
     const other = load(grant);
     other.user = { ...wallet.user, id: "other" };

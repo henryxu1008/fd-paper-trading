@@ -37,11 +37,12 @@ function renderNavigation(path = "/", admin = false) {
 }
 
 it("indexes every page once per route, gating management and exchange accounts", () => {
-  const admin = directory("BTCUSDT", true, true);
+  const admin = directory("BTCUSDT", true, true, true, true);
   const paths = admin.searchable.map(item => item.to);
   expect(paths).toEqual([...new Set(paths)]);
   for (const path of Object.values(pages)) expect(paths.some(to => to.split("?")[0] === path)).toBe(true);
   expect(findPages(directory("BTCUSDT", true, false), "管理后台")).toEqual([]);
+  expect(findPages(directory("BTCUSDT", true, true), "实名认证审核")).toEqual([]);
   expect(findPages(directory("BTCUSDT", false, true), "管理后台")).toEqual([]);
   expect(findPages(directory(undefined, false, false), "交易所实盘")).toEqual([]);
   for (const term of ["订单中心", "訂單中心", "注文センター", "Ｏｒｄｅｒ Center"]) {
@@ -65,7 +66,7 @@ it("keeps high-frequency routes on top and groups the remaining tools, including
   expect(more).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(screen.getByRole("button", { name: "账户菜单" }));
   expect(screen.queryByRole("link", { name: "管理后台" })).toBeNull();
-  expect(screen.getByRole("link", { name: "交易所模拟盘" })).toHaveAttribute("href", pages.connections);
+  expect(screen.getByRole("link", { name: "交易所测试账户" })).toHaveAttribute("href", pages.connections);
 });
 
 it("never treats IME acceptance as navigation and handles keyboard activation across groups", () => {

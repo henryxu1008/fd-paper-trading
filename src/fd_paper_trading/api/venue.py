@@ -24,7 +24,7 @@ from ..paper_exchange.workshop import Workshop
 from ..persistence.base import ExchangeBase
 from .routes import (
     exchange_accounting, exchange_admin, exchange_assistant, exchange_bots, exchange_community,
-    exchange_connections, exchange_developer, exchange_discipline, exchange_journal,
+    exchange_connections, exchange_developer, exchange_discipline, exchange_identity, exchange_journal,
     exchange_order_center, exchange_research, exchange_review, exchange_security, exchange_social,
     exchange_strategies, exchange_support, exchange_venues, exchange_webhooks, exchange_workspace, paper_exchange,
 )
@@ -63,6 +63,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False, tria
 
     state.exchange_instance = uuid4()
     state.exchange_factor_key = os.environ.get("PAPER_TOTP_KEY")
+    state.exchange_identity_key = os.environ.get("PAPER_IDENTITY_KEY")
     state.exchange_limiter = RateLimiter(rate=5, burst=15)
     state.social_limiter = RateLimiter(rate=1, burst=12)
     state.bot_preview_limiter = RateLimiter(rate=5, burst=15)
@@ -91,7 +92,7 @@ def attach_venue(app: FastAPI, *, public_quotes: bool, trial: bool = False, tria
     external = () if trial else (exchange_developer, exchange_webhooks, exchange_connections, exchange_venues)
     for module in (
         paper_exchange, exchange_workspace, exchange_social, exchange_accounting, exchange_review, exchange_security,
-        exchange_admin, exchange_support, exchange_strategies, exchange_research, exchange_bots,
+        exchange_admin, exchange_identity, exchange_support, exchange_strategies, exchange_research, exchange_bots,
         exchange_community, exchange_assistant, *external,
         exchange_journal, exchange_discipline, exchange_order_center,
     ):

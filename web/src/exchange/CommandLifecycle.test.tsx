@@ -150,7 +150,7 @@ it("previews the account grant on reset even when the public market advertises t
 it.each(["deposit", "close", "margin"] as const)("retires a %s form after a lost response", async initial => {
   api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 408 } });
   mount(<Form initial={initial} />);
-  if (initial === "deposit") fireEvent.click(await screen.findByText("模拟充值"));
+  if (initial === "deposit") fireEvent.click(await screen.findByText("补充练习金"));
   fireEvent.change(await screen.findByRole("textbox"), { target: { value: initial === "close" ? "0.1" : "10" } });
   fireEvent.click(screen.getByRole("button", { name: /^确认/ }));
   await screen.findByText("已核实原记录");
@@ -159,7 +159,7 @@ it.each(["deposit", "close", "margin"] as const)("retires a %s form after a lost
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
   if (initial === "deposit") {
-    fireEvent.click(screen.getByText("模拟充值"));
+    fireEvent.click(screen.getByText("补充练习金"));
     expect(screen.getByRole("textbox")).toHaveValue("");
     expect(screen.getByRole("button", { name: /^确认/ })).toBeDisabled();
   }
@@ -206,7 +206,7 @@ it("tracks a changed position until the user types their own close quantity", as
 it("keeps a definitively rejected form editable", async () => {
   api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 400 } });
   mount(<Form initial="deposit" />);
-  fireEvent.click(await screen.findByText("模拟充值"));
+  fireEvent.click(await screen.findByText("补充练习金"));
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "10" } });
   const submit = screen.getByRole("button", { name: /^确认/ });
   fireEvent.click(submit);
@@ -505,7 +505,7 @@ it("credits only the unfilled quantity against a replacement sell", async () => 
   fireEvent.click(screen.getByText("预览改单"));
   expect(screen.getByText("0.002 BTC")).toBeVisible();
   expect(screen.getByText("0.01 BTC")).toBeVisible();
-  expect(screen.getByText("确认模拟改单")).toBeEnabled();
+  expect(screen.getByText("确认修改委托")).toBeEnabled();
 });
 
 it("tests the amended minimum at the ask while displaying the full limit notional", async () => {
@@ -537,7 +537,7 @@ it.each([
     fireEvent.click(edit);
     fireEvent.change(screen.getByLabelText(/新剩余量/), { target: { value: "0.000001" } });
     fireEvent.click(screen.getByText("预览改单"));
-    expect(screen.getByText("确认模拟改单")).toBeEnabled();
+    expect(screen.getByText("确认修改委托")).toBeEnabled();
   } else expect(edit).toBeDisabled();
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -556,7 +556,7 @@ async function previewReplacement() {
   fireEvent.change(price, { target: { value: "41000" } });
   fireEvent.click(submit);
   expect(api.post).not.toHaveBeenCalled();
-  return screen.getByText("确认模拟改单");
+  return screen.getByText("确认修改委托");
 }
 
 it("preserves the original remainder and requires another preview if a partial fill arrives", async () => {

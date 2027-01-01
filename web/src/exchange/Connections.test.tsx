@@ -47,7 +47,7 @@ async function preview() {
   await screen.findByText("Binance Spot Testnet");
   type("委托价格 (USDT)", order.price);
   type("数量 (BTC)", order.quantity);
-  fireEvent.click(button("核对模拟委托"));
+  fireEvent.click(button("核对练习委托"));
   type("当前密码", "test-fixture-only");
 }
 
@@ -91,9 +91,9 @@ it("filters configured symbols with venue rules while retaining old order displa
   expect(screen.queryByRole("option", { name: "ETH/USDT" })).toBeNull();
   type("委托价格 (USDT)", "100.01");
   type("数量 (SOL)", "0.05");
-  expect(button("核对模拟委托")).toBeDisabled();
+  expect(button("核对练习委托")).toBeDisabled();
   type("委托价格 (USDT)", "100.00");
-  fireEvent.click(button("核对模拟委托"));
+  fireEvent.click(button("核对练习委托"));
   expect(screen.getByRole("dialog")).toHaveTextContent("SOL/USDT");
   expect(api.post).toHaveBeenCalledTimes(1);
 });
@@ -115,11 +115,11 @@ it("isolates the test account and resets the ticket when switching to an unconfi
   expect(screen.getByText("FD_SANDBOX_OKX_OWNER=" + wallet.user.id)).toBeVisible();
   expect(screen.getByText("FD_SANDBOX_OKX_PASSPHRASE")).toBeVisible();
   expect(screen.getByText("FD_SANDBOX_OKX_SITE=global")).toBeVisible();
-  fireEvent.click(screen.getByText("三项模拟盘凭据在哪里获取？"));
+  fireEvent.click(screen.getByText("三项测试账户凭据在哪里获取？"));
   expect(screen.getByText(/自己设置 Passphrase/)).toBeVisible();
   expect(screen.getByText(/复制 API Key 和 Secret Key/)).toBeVisible();
   expect(screen.getByText(/若提示身份认证/)).toBeVisible();
-  expect(screen.getByRole("link", { name: /打开 OKX 模拟盘 API/ }))
+  expect(screen.getByRole("link", { name: /打开 OKX 测试账户 API/ }))
     .toHaveAttribute("href", "https://www.okx.com/account/my-api?go-demo-trading=1");
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByRole("button", { name: "测试连接" })).toBeNull();
@@ -146,7 +146,7 @@ it("requires password confirmation and retains the same ID after an incorrect pa
   const dialog = within(screen.getByRole("dialog"));
   expect(dialog.getByText("108.642 USDT")).toBeVisible();
   expect(api.post).not.toHaveBeenCalled();
-  fireEvent.click(button("确认模拟下单"));
+  fireEvent.click(button("确认练习下单"));
   expect(await dialog.findByRole("alert")).toHaveTextContent("当前密码不正确");
   expect(dialog.getByLabelText("当前密码")).toHaveValue("");
   expect(screen.queryByText(/private upstream/)).toBeNull();
@@ -154,7 +154,7 @@ it("requires password confirmation and retains the same ID after an incorrect pa
   state.orders = [{ ...order, request_id }];
   api.post.mockResolvedValueOnce({ data: state.orders[0] });
   type("当前密码", "test-fixture-only");
-  fireEvent.click(button("确认模拟下单"));
+  fireEvent.click(button("确认练习下单"));
   await screen.findByText("已受理");
   expect(api.post).toHaveBeenLastCalledWith(endpoint + "/binance/orders", {
     request_id, review_id: "a".repeat(64), current_password: "test-fixture-only", price: order.price, quantity: order.quantity,
@@ -166,12 +166,12 @@ it("requires password confirmation and retains the same ID after an incorrect pa
 it("checks a timed-out order by its original ID without submitting it again", async () => {
   api.post.mockRejectedValueOnce(new Error("timeout"));
   await preview();
-  fireEvent.click(button("确认模拟下单"));
+  fireEvent.click(button("确认练习下单"));
   const alert = await screen.findByRole("alert");
   const request_id = api.post.mock.calls[0][1].request_id;
   expect(alert).toHaveTextContent(request_id);
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(button("核对模拟委托")).toBeDisabled();
+  expect(button("核对练习委托")).toBeDisabled();
   state.orders = [{ ...order, request_id, status: "filled", filled: order.quantity }];
   api.post.mockResolvedValueOnce({ data: state.orders[0] });
   fireEvent.click(within(alert).getByRole("button", { name: "核对状态" }));
@@ -206,9 +206,9 @@ it("blocks stale cancellations after a lost response until the exchange confirms
 it("locks confirmation after a conflict and refreshes the record without resubmission", async () => {
   await preview();
   api.post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409, data: { error: { code: "sandbox_conflict" } } } });
-  fireEvent.click(button("确认模拟下单"));
+  fireEvent.click(button("确认练习下单"));
   expect(await screen.findByRole("alert")).toHaveTextContent("委托信息有冲突");
-  expect(button("确认模拟下单")).toBeDisabled();
+  expect(button("确认练习下单")).toBeDisabled();
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.get).toHaveBeenCalledTimes(2);
 });
@@ -218,7 +218,7 @@ it("can request cancellation while new orders are disabled and never treats acce
   state.orders = [order];
   show();
   fireEvent.click(await screen.findByRole("button", { name: "申请撤单" }));
-  expect(screen.queryByRole("button", { name: "核对模拟委托" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "核对练习委托" })).toBeNull();
   type("当前密码", "test-fixture-only");
   state.orders = [{ ...order, status: "cancel_pending" }];
   api.post.mockResolvedValueOnce({ data: state.orders[0] });

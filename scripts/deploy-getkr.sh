@@ -7,8 +7,6 @@ repository=henryxu1008/fd-paper-trading
 state=/var/lib/getkr-deploy
 production=/opt/fd-getkr-trial
 project=fd-getkr-61bf876ad343-1798681018
-# The production Compose files and database schema were provisioned at this revision.
-infra_base=61bf876ad343
 services=(api worker observer quote-feed)
 
 if [[ ! ${SSH_ORIGINAL_COMMAND:-} =~ ^deploy\ ([0-9a-f]{40})\ ([0-9]+)$ ]]; then
@@ -41,6 +39,14 @@ if [[ $(git --git-dir="$git_dir" rev-parse refs/heads/main) != "$sha" ]]; then
 fi
 
 # Changes which need production configuration or schema work require an operator.
+infra_base=61bf876ad343
+if [[ -s "$state/revision" ]]; then
+  read -r infra_base < "$state/revision"
+  if [[ ! $infra_base =~ ^[0-9a-f]{40}$ ]]; then
+    echo 'The deployed revision marker is invalid.' >&2
+    exit 1
+  fi
+fi
 if ! git --git-dir="$git_dir" diff --quiet "$infra_base" "$sha" -- \
   ':(glob)compose.exchange*.yaml' docker/exchange \
   src/fd_paper_trading/paper_exchange/migrations \

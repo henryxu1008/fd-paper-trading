@@ -24,7 +24,7 @@ test("local wizard, real paper lifecycle and isolated original-order verificatio
   const ticket = page.locator("#order");
   await ticket.getByRole("combobox", { name: "执行方式" }).selectOption("FOK");
   await ticket.getByPlaceholder("0.00", { exact: true }).fill("0.0001");
-  await ticket.getByRole("button", { name: "模拟买入 BTC" }).click();
+  await ticket.getByRole("button", { name: "练习买入 BTC" }).click();
   await expect(page.locator(".activity tbody")).toContainText("0.0001");
   await page.getByRole("button", { name: "当前委托 (0)" }).click();
   await expect(page.getByText("没有未成交委托")).toBeVisible();
@@ -160,7 +160,7 @@ test("local wizard, real paper lifecycle and isolated original-order verificatio
   await detail.getByText("执行诊断").click();
   await expect(steps.filter({ hasText: "订单回报" })).toContainText("等待中");
   await expect(steps.filter({ hasText: "账务记录" })).toContainText("无记录");
-  await expect(detail.getByRole("link", { name: /查看来源模拟单/ })).toHaveAttribute("href", "/order-center?environment=paper&q=copy-35");
+  await expect(detail.getByRole("link", { name: /查看来源练习单/ })).toHaveAttribute("href", "/order-center?environment=paper&q=copy-35");
   await width();
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("timeline.png"), fullPage: true });
   expect(calls).toEqual([]);

@@ -21,15 +21,15 @@
     <main>
       <img src="/fd-paper-192.png" width="62" height="62" alt="">
       <b>FD Paper</b>
-      <h1>暂时无法连接模拟服务</h1>
-      <p>网络恢复后将尝试重新连接。请先核对未确认的模拟订单，避免重复提交。</p>
+      <h1>暂时无法连接练习服务</h1>
+      <p>网络恢复后将尝试重新连接。请先核对未确认的练习订单，避免重复提交。</p>
       <button type="button">重新连接</button>
     </main>
     <script>
       const languages = {
         en: ["Simulator unavailable", "We’ll try to reconnect when you’re online. Check unconfirmed practice orders before submitting again.", "Reconnect"],
-        ja: ["シミュレーターに接続できません", "ネットワークの復旧時に再接続を試みます。再注文の前に、未確認の模擬注文をご確認ください。", "再接続"],
-        "zh-TW": ["暫時無法連線模擬服務", "網路恢復後將嘗試重新連線。請先核對未確認的模擬訂單，避免重複提交。", "重新連線"]
+        ja: ["シミュレーターに接続できません", "ネットワークの復旧時に再接続を試みます。再注文の前に、未確認の練習注文をご確認ください。", "再接続"],
+        "zh-TW": ["暫時無法連線練習服務", "網路恢復後將嘗試重新連線。請先核對未確認的練習訂單，避免重複提交。", "重新連線"]
       };
       let lang;
       try { lang = JSON.parse(localStorage.getItem("fd-exchange-language"))?.state?.lang; } catch {}

@@ -14,6 +14,7 @@ from .community import Contestant, Membership
 from .developer import DeveloperKey
 from .discipline import Discipline
 from .journal import Journal
+from .identity_review import IdentityReview, purge_materials
 from .models import (
     CopyPlan, Following, Message, MobileQuickPreference, NotificationPreference, PriceAlert,
     ResearchReport, Trade, Wallet,
@@ -69,7 +70,7 @@ async def retire(db, user):
     await db.execute(delete(Challenge).where(Challenge.purpose == "reset", Challenge.user_id == uid))
     for model in (Authenticator, ApiToken, DeveloperKey, Membership, Contestant, Journal, Following,
                   ResearchReport, MobileQuickPreference, NotificationPreference, PriceAlert, Message,
-                  Discipline, Bookmark, Receipt, Participation):
+                  Discipline, Bookmark, Receipt, Participation, IdentityReview):
         await db.execute(delete(model).where(model.user_id == uid))
     await db.execute(delete(PortfolioPolicy).where(PortfolioPolicy.owner == uid))
     await db.execute(update(Profile).where(Profile.user_id == uid).values(alias="Closed-" + secrets.token_hex(5)))
@@ -106,4 +107,4 @@ async def purge(db):
             AdminAudit.target == row.email, AdminAudit.action.in_(("trial_invite", "trial_revoke")),
         ).values(target=replacement))
         row.retired_at, row.email, row.digest = access.now(), replacement, secrets.token_hex(32)
-    return len(rows) + await privacy_support.erase(db, cutoff=cutoff)
+    return len(rows) + await privacy_support.erase(db, cutoff=cutoff) + await purge_materials(db, access.now())

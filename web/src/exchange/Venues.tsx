@@ -116,7 +116,7 @@ function LiveAccounts({ user }: { user: Portfolio["user"] }) {
       <h1>{w("title")}</h1>
       <div className="wallet-links">
         <Link className="outline" to="/order-center?environment=live">{t("统一订单", "Unified orders")}</Link>
-        <Link className="outline" to="/connections">{t("交易所模拟盘", "Exchange test trading")}</Link>
+        <Link className="outline" to="/connections">{t("交易所测试账户", "Exchange test trading")}</Link>
         <button className="outline" disabled={busy || query.isFetching} onClick={() => { clear(); void query.refetch(); }}>
           <IconRefresh size={16} />{t("刷新", "Refresh")}
         </button>

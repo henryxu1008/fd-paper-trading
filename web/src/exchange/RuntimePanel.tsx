@@ -86,7 +86,7 @@ export function RuntimePanel({ platform, admin, status, quality, incidents, acce
     private_streams: t("私有推送", "Private stream"),
     credentials: t("系统凭据检查", "System credential check"),
     venue: t("外部订单核对", "External order reconciliation"),
-    demo_cleanup: t("模拟盘演练恢复", "Demo rehearsal recovery"),
+    demo_cleanup: t("测试账户演练恢复", "Demo rehearsal recovery"),
     market: t("行情", "Markets"), account: t("账户估值", "Account valuation"),
   };
   const { services } = platform;

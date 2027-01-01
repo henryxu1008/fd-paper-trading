@@ -31,7 +31,7 @@ test("customer and operator exchange replies, resolve, reopen and close a ticket
   execFileSync(python, ["-m", "fd_paper_trading.paper_exchange.admin_cli", "--grant", "--email", operator.email],
     { cwd: "..", env: { ...process.env, PAPER_DATABASE_URL: process.env.FD_EXCHANGE_TEST_URL } });
 
-  const title = "查看模拟订单 " + crypto.randomUUID().slice(0, 8);
+  const title = "查看练习订单 " + crypto.randomUUID().slice(0, 8);
   const question = "在哪里可以查看已成交的订单？";
   const answer = "请打开订单中心，选择历史成交。";
   const followup = "也可以查看昨天的订单吗？";

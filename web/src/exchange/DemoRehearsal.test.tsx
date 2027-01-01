@@ -83,12 +83,12 @@ it("sends only the password and exact phrase for the server's immutable review",
   fireEvent.click(button("核对演练委托"));
   type(/当前密码/, password);
   type(/手动输入/, "OKX DEMO ");
-  expect(button("确认模拟演练")).toBeDisabled();
+  expect(button("确认提交测试委托")).toBeDisabled();
   expect(screen.getByText("2.45 USDT")).toBeVisible();
   expect(api.post).toHaveBeenCalledTimes(1);
   type(/手动输入/, "OKX DEMO");
   api.post.mockRejectedValueOnce(new Error("private transport response"));
-  fireEvent.click(button("确认模拟演练"));
+  fireEvent.click(button("确认提交测试委托"));
   expect(await screen.findByRole("alert")).toHaveTextContent("请勿重复提交");
   expect(screen.queryByText(/private transport/)).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(2);

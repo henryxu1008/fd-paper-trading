@@ -25,7 +25,8 @@ class AuditFilters(BaseModel):
                     "social_hide", "social_dismiss", "social_restore", "social_uphold",
                     "set_role", "settings", "activity", "announcement",
                     "analytics_export", "audit_export", "metrics_export", "capacity_export",
-                    "incident_acknowledge", "incident_handle", "incident_verify"] | None = None
+                    "incident_acknowledge", "incident_handle", "incident_verify",
+                    "identity_review", "identity_material_view"] | None = None
     q: str = Field("", max_length=320)
     start: date | None = None
     end: date | None = None
@@ -66,6 +67,9 @@ def audit_change(row):
                 f"· observable={int(row.intent['observable'])}")
     if row.action == "set_role" and fields:
         return f"{fields['previous_role']} → {fields['role']}"
+    if (row.action == "identity_review" and isinstance(fields, dict)
+            and fields.get("decision") in ("approved", "rejected", "needs_documents")):
+        return fields["decision"]
     if row.action == "settings" and fields:
         return f"enrollment_open={int(fields['enrollment_open'])} · claims_open={int(fields['claims_open'])}"
     if row.action in ("activity", "announcement") and fields:
