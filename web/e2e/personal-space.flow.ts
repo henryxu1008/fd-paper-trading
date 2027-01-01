@@ -7,6 +7,7 @@ test("two users sharing one browser keep their own spaces, orders, and CSV files
   const pages = [page, peer];
   async function inspect(tab: Page) {
     await tab.goto("/account");
+    await tab.getByRole("button", { name: "个人空间" }).click();
     const card = tab.getByRole("region", { name: "个人空间" });
     await expect(card.getByText("计算任务")).toBeVisible();
     await expect(card.locator("meter")).toHaveCount(4);

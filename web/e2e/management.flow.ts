@@ -41,7 +41,7 @@ test("sign out a second device, recover once and change the password", async ({ 
   await dialog.getByRole("button", { name: "我已保存" }).click();
   await page.goto("/account");
   const logout = page.waitForResponse(r => r.url().endsWith("/security/logout"));
-  await page.locator(".profile").getByRole("button", { name: "退出登录" }).click();
+  await page.locator(".account-home").getByRole("button", { name: "退出登录" }).click();
   expect((await logout).status()).toBe(204);
   await page.goto("/login");
   await page.getByRole("link", { name: "找回密码" }).click();

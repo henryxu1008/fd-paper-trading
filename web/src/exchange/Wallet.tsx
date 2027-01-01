@@ -6,6 +6,14 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { IconArrowRight, IconChevronLeft, IconChevronRight, IconLogout } from "@tabler/icons-react";
+import {
+  IconWallet, IconArrowsExchange, IconReceipt, IconId, IconShieldCheck, IconChartLine, IconNotebook,
+  IconTarget, IconScale, IconChartPie, IconUsers, IconBulb, IconFlask, IconDatabase, IconRobot, IconSparkles,
+  IconBell, IconHeadset, IconGift, IconDeviceMobile, IconLock, IconSettings, IconCode, IconLink, IconActivity,
+  IconLayoutDashboard, IconUserPlus, IconServer, IconChevronDown, IconCalendar, IconWorld,
+} from "@tabler/icons-react";
+import "./profile-page.css";
+import "./wallet-home.css";
 import "./terminal.css";
 import "./terminal-responsive.css";
 import { api, signOut } from "../api/client";
@@ -247,7 +255,7 @@ export function Activity({ product, symbol, request, dedicated }: {
     ordersButton.current?.parentElement?.scrollIntoView({ block: "start" });
   }, [request]);
   if (!wallet) return null;
-  const tab = product ? tabs.includes(local) ? local : tabs[0] : tabs.find(id => id === params.get("tab")) ?? "holdings";
+  const tab = product ? tabs.includes(local) ? local : tabs[0] : tabs.find(id => id === params.get("tab")) ?? "history";
   const filters = dedicated && product ? manualFilters(product, fixed) :
     new URLSearchParams(symbol ? { symbol } : undefined);
   const history = "/orders?" + filters;
@@ -296,14 +304,9 @@ export function Protected({ children }: { children: (p: Portfolio) => ReactNode 
 
 export function Wallet() {
   const t = useT();
-  return <Protected>{wallet => <div className="wallet">
-    <div className="page-top"><h1>{t("我的钱包", "My wallet")}</h1>
-      <div className="wallet-links">
-        <Link className="outline" to="/funding">{t("资金中心", "Funding center")}</Link>
-        <Link className="outline" to="/orders">{t("订单中心", "Order center")}</Link>
-        <Link className="outline" to="/review">{t("交易复盘", "Trade review")}</Link>
-        <Link className="outline" to="/account">{t("账户中心", "Account")}<IconArrowRight size={15} /></Link>
-      </div>
+  return <Protected>{wallet => <div className="wallet-home">
+    <div className="wh-title"><h1>{t("我的钱包", "My wallet")}</h1>
+      <Link to="/account">{t("账户中心", "Account")}<IconChevronRight size={16}/></Link>
     </div>
     <AssetOverview wallet={wallet} />
     <Activity />
@@ -317,45 +320,77 @@ export function ProfilePage() {
   const trial = useTrial();
   const t = useT();
   const navigate = useNavigate();
-  return <Protected>{wallet => <div className="profile panel">
-    <h1>{t("账户中心", "Account")}</h1>
-    <dl><div><dt>{t("邮箱", "Email")}</dt><dd>{wallet.user.email}</dd></div>
-      <div><dt>{t("注册日期", "Registered")}</dt><dd>{wallet.user.created_at.slice(0, 10)}</dd></div>
-      <div><dt>{t("显示语言", "Language")}</dt><dd><LanguageSelect label={t("显示语言", "Display language")} /></dd></div>
-    </dl>
-    <PersonalSpace owner={wallet.user.id} />
-    <Link className="primary" to="/wallet">{t("我的钱包", "Wallet")}</Link>
-    <div className="profile-links">
-      <Link className="outline" to="/funding">{t("资金中心", "Funding center")}</Link>
-      <Link className="outline" to="/orders">{t("订单中心", "Order center")}</Link>
-      <Link className="outline" to="/review">{t("交易复盘", "Trade review")}</Link>
-      <Link className="outline" to="/journal">{t("交易日志", "Trading journal")}</Link>
-      <Link className="outline" to="/discipline">{t("交易纪律", "Trading discipline")}</Link>
-      <Link className="outline" to="/security">{t("安全中心", "Security")}</Link>
-      {trial && <Link className="outline" to="/security#privacy">{privacyText(t)("title")}</Link>}
-      <Link className="outline" to="/mobile">{t("移动设置", "Mobile settings")}</Link>
-      {trial === false && <>
-        <Link className="outline" to="/developer">{t("开放平台", "Developer platform")}</Link>
-        <Link className="outline" to="/connections">{t("交易所测试账户", "Exchange test trading")}</Link>
-        <Link className="outline down" to="/venues">{t("交易所实盘", "Live accounts")}</Link>
-      </>}
-      {(wallet.user.is_admin || permissions.length > 0) && <Link className="outline" to="/admin">{t("管理后台", "Administration")}</Link>}
-      <Link className="outline" to="/copy-trading?tab=mine">{t("我的跟单", "Following")}</Link>
-      <Link className="outline" to="/messages">{t("消息中心", "Messages")}</Link>
-      <Link className="outline" to="/strategies">{t("策略中心", "Strategies")}</Link>
-      <Link className="outline" to="/research">{t("量化回测", "Research")}</Link>
-      <Link className="outline" to="/data-center">{t("数据中心", "Data center")}</Link>
-      <Link className="outline" to="/bots">{t("网格与定投", "Grid & DCA")}</Link>
-      <Link className="outline" to="/stress">{t("组合分析", "Portfolio analysis")}</Link>
-      <Link className="outline" to="/accounting">{t("资金对账", "Reconciliation")}</Link>
-      <Link className="outline" to="/assistant">{t("AI 交易助手", "AI assistant")}</Link>
-      <Link className="outline" to="/activities">{t("活动中心", "Activities")}</Link>
-      {trial === false && <Link className="outline" to="/invitations">{t("邀请返佣", "Invitations")}</Link>}
-      <Link className="outline" to="/support">{t("在线客服", "Support")}</Link>
-      {(wallet.user.is_admin || permissions.includes("support")) && <Link className="outline" to="/support?staff=1">{t("客服工作台", "Support desk")}</Link>}
+  const [expanded, setExpanded] = useState(false);
+  function shortcut(to: string, label: string, Icon: typeof IconWallet) {
+    return <Link to={to}><Icon size={23} stroke={1.7} aria-hidden="true"/><span>{label}</span>
+      <IconChevronRight size={16} aria-hidden="true"/></Link>;
+  }
+
+  return <Protected>{wallet => <div className="account-home">
+    <div className="ac-title"><h1>{t("账户中心", "Account")}</h1>
+      <button onClick={() => { signOut(); navigate("/"); }}><IconLogout size={17}/>{t("退出登录","Log out")}</button>
     </div>
-    <InstallButton />
-    {trial === false && <a href="/classic/" className="outline">{t("经典工作台 · 独立资金账户", "Classic workspace · Separate balances")}</a>}
-    <button className="outline" onClick={() => { signOut(); navigate("/"); }}><IconLogout size={16} />{t("退出登录", "Log out")}</button>
+    <section className="ac-identity">
+      <div className="ac-avatar" aria-hidden="true">{wallet.user.email.slice(0,1).toUpperCase()}</div>
+      <div className="ac-person">
+        <strong><span className="ac-email-label">{t("邮箱","Email")}</span>{wallet.user.email}</strong>
+        <small><IconCalendar size={15}/>{t("注册日期","Registered")} · {wallet.user.created_at.slice(0,10)}</small>
+      </div>
+      <div className="ac-actions">
+        <div className="ac-language"><IconWorld size={18}/><LanguageSelect label={t("显示语言","Display language")}/></div>
+        <Link className="primary" to="/wallet"><IconWallet size={19}/>{t("我的钱包","Wallet")}</Link>
+      </div>
+    </section>
+    <div className="ac-shortcuts">
+      {shortcut("/funding",t("资金中心","Funding center"),IconArrowsExchange)}
+      {shortcut("/orders",t("订单中心","Order center"),IconReceipt)}
+      {shortcut("/funding?service=identity",t("实名认证","Identity verification"),IconId)}
+      {shortcut("/security",t("安全中心","Security"),IconShieldCheck)}
+    </div>
+    <div className="ac-groups">
+      <section>
+        <h2>{t("账户服务","Account services")}</h2>
+        {shortcut("/messages",t("消息中心","Messages"),IconBell)}
+        {shortcut("/support",t("在线客服","Support"),IconHeadset)}
+        {shortcut("/activities",t("活动中心","Activities"),IconGift)}
+        {shortcut("/mobile",t("移动设置","Mobile settings"),IconDeviceMobile)}
+        {trial && shortcut("/security#privacy",privacyText(t)("title"),IconLock)}
+        {trial === false && shortcut("/invitations",t("邀请返佣","Invitations"),IconUserPlus)}
+        <InstallButton className="ac-install"/>
+      </section>
+      <section>
+        <h2>{t("交易与复盘","Trading & review")}</h2>
+        {shortcut("/review",t("交易复盘","Trade review"),IconChartLine)}
+        {shortcut("/journal",t("交易日志","Trading journal"),IconNotebook)}
+        {shortcut("/discipline",t("交易纪律","Trading discipline"),IconTarget)}
+        {shortcut("/accounting",t("资金对账","Reconciliation"),IconScale)}
+        {shortcut("/stress",t("组合分析","Portfolio analysis"),IconChartPie)}
+        {shortcut("/assistant",t("AI 交易助手","AI assistant"),IconSparkles)}
+      </section>
+      <section>
+        <h2>{t("策略与工具","Strategies & tools")}</h2>
+        {shortcut("/copy-trading?tab=mine",t("我的跟单","Following"),IconUsers)}
+        {shortcut("/strategies",t("策略中心","Strategies"),IconBulb)}
+        {shortcut("/bots",t("网格与定投","Grid & DCA"),IconRobot)}
+        {shortcut("/research",t("量化回测","Research"),IconFlask)}
+        {shortcut("/data-center",t("数据中心","Data center"),IconDatabase)}
+      </section>
+    </div>
+    {(trial === false || wallet.user.is_admin || permissions.length>0) && <div className="ac-extra">
+      {(wallet.user.is_admin || permissions.length>0) && shortcut("/admin",t("管理后台","Administration"),IconSettings)}
+      {(wallet.user.is_admin || permissions.includes("support")) && shortcut("/support?staff=1",t("客服工作台","Support desk"),IconHeadset)}
+      {trial === false && <>
+        {shortcut("/developer",t("开放平台","Developer platform"),IconCode)}
+        {shortcut("/connections",t("交易所测试账户","Exchange test trading"),IconLink)}
+        <div className="ac-live">{shortcut("/venues",t("交易所实盘","Live accounts"),IconActivity)}</div>
+        <a href="/classic/"><IconLayoutDashboard size={20}/>{t("经典工作台 · 独立资金账户","Classic workspace · Separate balances")}</a>
+      </>}
+    </div>}
+    <div className="ac-space">
+      <button aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+        <IconServer size={19}/>{t("个人空间","Personal workspace")}<IconChevronDown size={18}/>
+      </button>
+      {expanded && <PersonalSpace owner={wallet.user.id}/>}
+    </div>
   </div>}</Protected>;
 }

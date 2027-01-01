@@ -66,8 +66,9 @@ const labels = {
   nile_payout_mismatch: ["打款回执与审核信息不符，请核对后重试。", "The receipt does not match the approval. Check the transaction and try again.", "O recibo diverge da aprovação. Verifique a transação e tente novamente.", "受領記録が承認内容と異なります。取引を確認してください。"],
 } as const;
 
+export const nilePt = Object.fromEntries(Object.values(labels).map(([zh, , pt]) => [zh, pt]));
 export const nileJa = Object.fromEntries(Object.values(labels).map(([zh, , , ja]) => [zh, ja]));
-export const nileText = (t: Translate, portuguese = false) => (key: keyof typeof labels) => {
-  const [zh, en, pt] = labels[key];
-  return portuguese ? pt : t(zh, en);
+export const nileText = (t: Translate) => (key: keyof typeof labels) => {
+  const [zh, en] = labels[key];
+  return t(zh, en);
 };

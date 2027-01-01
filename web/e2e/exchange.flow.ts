@@ -154,7 +154,7 @@ test("funding, internal transfers, conversion, export and confirmed reset", asyn
   await page.goto("/wallet");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const dialog = page.getByRole("dialog");
-  const balance = page.locator(".asset-top strong");
+  const balance = page.locator(".wh-equity strong");
   const movement = async (name: string, value: string) => {
     await button(name).click();
     await dialog.getByLabel(/金额/).fill(value);

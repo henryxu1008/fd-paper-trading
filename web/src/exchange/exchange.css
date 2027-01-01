@@ -1,5 +1,6 @@
 @import "./home.css";
 @import "./wallet.css";
+@import "./customer-pages.css";
 
 :root {
   color-scheme: dark;

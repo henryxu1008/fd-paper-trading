@@ -36,8 +36,8 @@ function TxLink({ hash }: { hash: string }) {
   </a>;
 }
 
-export function NileWithdrawals({ owner, portuguese }: { owner: string; portuguese: boolean }) {
-  const t = useT(), w = nileText(t, portuguese), cache = useQueryClient();
+export function NileWithdrawals({ owner }: { owner: string }) {
+  const t = useT(), w = nileText(t), cache = useQueryClient();
   const queryKey = ["exchange", "funding", "nile-withdrawals", owner];
   const overview = useQuery({ queryKey, retry: false,
     queryFn: async ({ signal }) => (await api.get<CustomerPage>(customerPath, { signal })).data });

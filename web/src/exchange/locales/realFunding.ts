@@ -37,6 +37,7 @@ const labels = {
   walletFunds: ["请先通过资金中心处理真实余额或未完成的充值。", "Resolve your real balance or pending deposit in the funding center first.", "Resolva o saldo real ou o depósito pendente na central de fundos.", "資金管理で実残高または処理中の入金を先に対応してください。"],
 } as const;
 
+export const realFundingPt = Object.fromEntries(Object.values(labels).map(([zh, , pt]) => [zh, pt]));
 export const realFundingJa = Object.fromEntries(Object.values(labels).map(([zh, , , ja]) => [zh, ja]));
 export const realFundingText = (t: Translate, portuguese = false) => (key: keyof typeof labels) => {
   const [zh, en, pt] = labels[key];

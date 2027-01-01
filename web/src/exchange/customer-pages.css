@@ -1,0 +1,134 @@
+/* Standalone customer screens. Keep the operator console and resizable trading desk independent. */
+#main-content > :is(.wallet:not(.operator-console), .demo-leaders, .message-center,
+  .assistant-page, .data-center, .quick-desk, .spot-pilot) {
+  max-width: 1180px;
+  margin-inline: auto;
+  min-width: 0;
+}
+
+#main-content > :is(.wallet:not(.operator-console), .demo-leaders, .message-center,
+  .assistant-page, .data-center, .quick-desk, .spot-pilot) {
+  margin-block: 18px 44px;
+
+  & > :is(.page-top, .ai-title, .quick-title, .data-heading, .spot-pilot-heading) {
+    min-width: 0;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin: 0 0 20px;
+  }
+
+  & h1 {
+    font-size: clamp(22px, 2vw, 28px);
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  & .page-top .wallet-links { gap: 10px; }
+  & :is(.page-top, .data-heading, .ai-title, .quick-title) .outline {
+    min-height: 38px;
+    padding-inline: 14px;
+    border-radius: 9px;
+  }
+
+  & .panel { border-radius: 14px; min-width: 0; }
+  & .panel h2 { line-height: 1.4; }
+  & :is(.report-controls, .strategy-form, .stress-control, .ai-compose, .desk-thread) {
+    background: linear-gradient(110deg, #f0b90b09, transparent 55%), var(--panel);
+  }
+
+  & :is(.report-filters, .strategy-parameters, .money-form, .desk-actions) {
+    gap: 12px;
+    min-width: 0;
+  }
+
+  & :is(.report-filters, .strategy-form, .money-form, .stress-control) :is(input:not([type=checkbox],[type=radio],[type=range]), select) {
+    min-height: 40px;
+    min-width: 0;
+    border-radius: 8px;
+    background-color: var(--bg);
+  }
+  & :is(.category-tabs, .wallet-links) { max-width: 100%; }
+  & .category-tabs button[aria-pressed=true] {
+    border-color: var(--gold);
+    color: var(--gold);
+  }
+}
+
+#main-content > .wallet:is(.security-center, .device-page, .access-page, .discipline-page) {
+  max-width: 1040px;
+}
+#main-content .security-center .credential-settings { gap: 16px; }
+#main-content .security-center .credential-settings > .panel {
+  background: linear-gradient(125deg, #00b9b10b, transparent 65%), var(--panel);
+  padding: clamp(16px, 2vw, 24px);
+}
+#main-content .credential-settings h2 svg { color: var(--gold); }
+#main-content .message-center .inbox-tools { gap: 12px; flex-wrap: wrap; }
+#main-content .message-center .inbox-title { line-height: 1.5; }
+#main-content .message-center .inbox-actions { gap: 10px; flex-wrap: wrap; }
+#main-content > .all-markets { border-radius: 16px; }
+#main-content > .all-markets .market-title {
+  background: linear-gradient(120deg, #f0b90b0a, transparent 60%);
+  gap: 12px;
+}
+#main-content > .all-markets .market-title h1 { margin-inline-end: auto; }
+#main-content > .all-markets .filter-input { min-height: 40px; border-radius: 10px; }
+#main-content > .all-markets .market-row { min-height: 62px; }
+#main-content > .homepage .trial-home {
+  background: radial-gradient(ellipse at 10% 0, #f0b90b0d, transparent 58%);
+  padding-inline: clamp(16px, 3vw, 36px);
+  border-radius: 18px;
+}
+#main-content .trial-steps { border-radius: 14px; }
+#main-content > .auth-page {
+  padding-block: clamp(24px, 7vh, 80px);
+  background: radial-gradient(ellipse at 50% 0, #f0b90b0b, transparent 60%);
+}
+#main-content .auth-page .auth-form {
+  padding: clamp(20px, 4vw, 34px);
+  max-width: 448px;
+  border-radius: 18px;
+  gap: 20px;
+}
+#main-content .auth-form :is(input:not([type=checkbox],[type=radio]), .primary) {
+  font-size: 16px;
+  min-height: 46px;
+  border-radius: 9px;
+}
+
+#main-content > .workspace:is(.spot,.futures) :is(.trade-right,.trade-center) .panel {
+  border-radius: 12px;
+}
+#main-content > .workspace:is(.spot,.futures) .category-tabs button[aria-pressed=true] {
+  color: var(--gold);
+  border-color: var(--gold);
+}
+
+@media (max-width: 760px) {
+  #main-content > :is(.wallet:not(.operator-console), .demo-leaders, .message-center,
+    .assistant-page, .data-center, .quick-desk, .spot-pilot) {
+    margin-block: 4px 24px;
+    & > :is(.page-top, .ai-title, .quick-title, .data-heading, .spot-pilot-heading) {
+      margin-bottom: 14px;
+      gap: 10px;
+    }
+    & .panel { border-radius: 12px; }
+    & .page-top .wallet-links { gap: 8px; }
+    & .page-top .wallet-links > * { flex: 1 1 auto; }
+    & :is(.report-filters, .strategy-form, .money-form, .stress-control, .desk-thread) :is(input:not([type=checkbox],[type=radio],[type=range]), select, textarea) {
+      font-size: 16px;
+      min-height: 44px;
+      max-width: 100%;
+    }
+    & :is(.report-actions, .desk-actions, .credential-settings, .strategy-form) :is(.outline,.primary) {
+      min-height: 42px;
+      white-space: normal;
+    }
+  }
+  #main-content > .all-markets .filter-input { flex: 1 0 100%; width: 100%; }
+  #main-content > .all-markets .market-row { min-height: 58px; }
+  #main-content .credential-settings > .panel > button { width: 100%; }
+  #main-content > .homepage .trial-home { padding: 20px 14px; }
+  #main-content > .auth-page { padding-block: 14px; }
+  #main-content > .workspace:is(.spot,.futures) .category-tabs button { min-height: 38px; }
+}

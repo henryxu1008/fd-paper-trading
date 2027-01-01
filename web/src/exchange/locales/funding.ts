@@ -1,6 +1,10 @@
 import type { Translate } from "../language";
 
 const labels = {
+  identitySummary: ["提交资料与查看进度", "Documents and review status", "Documentos e análise", "書類提出と審査状況"],
+  depositSummary: ["申请充值与查看记录", "Deposit requests and history", "Solicitações e histórico de depósitos", "入金申請と履歴"],
+  withdrawSummary: ["申请提现与查看进度", "Withdrawals and status", "Saques e andamento", "出金申請と状況"],
+  preview: ["本机预览，请勿转入真实资金。", "Local preview. Do not send real funds.", "Prévia local. Não envie fundos reais.", "ローカルプレビューです。実際の資金を送金しないでください。"],
   title: ["资金中心", "Funding center", "Central de fundos", "資金管理"],
   intro: ["管理身份认证、USDT 充值与提现。", "Manage identity verification and USDT deposits and withdrawals.", "Gerencie a verificação de identidade, depósitos e saques em USDT.", "本人確認とUSDTの入出金を管理します。"],
   unavailable: ["尚未开通", "Unavailable", "Indisponível", "未開通"],
@@ -18,11 +22,11 @@ const labels = {
   withdrawHint: ["将 USDT 转至外部钱包", "Send USDT to an external wallet", "Envie USDT para uma carteira externa", "外部ウォレットにUSDTを送る"],
   records: ["资金记录", "Funding history", "Histórico de movimentações", "入出金履歴"],
   empty: ["开通后，充值和提现的状态会在这里显示。", "Deposit and withdrawal statuses will appear here once funding is available.", "Os estados dos depósitos e saques serão exibidos aqui quando o serviço estiver disponível.", "サービス開通後、入出金の状況がここに表示されます。"],
-  siteLanguage: ["站点语言", "Site language", "Idioma do site", "サイトの言語"],
 } as const;
 
+export const fundingPt = Object.fromEntries(Object.values(labels).map(([zh, , pt]) => [zh, pt]));
 export const fundingJa = Object.fromEntries(Object.values(labels).map(([zh, , , ja]) => [zh, ja]));
-export const fundingText = (t: Translate, portuguese: boolean) => (key: keyof typeof labels) => {
-  const [zh, en, pt] = labels[key];
-  return portuguese ? pt : t(zh, en);
+export const fundingText = (t: Translate) => (key: keyof typeof labels) => {
+  const [zh, en] = labels[key];
+  return t(zh, en);
 };

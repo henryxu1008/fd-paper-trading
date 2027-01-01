@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function signOut(page: Page) {
   await page.goto("/account");
   const done = page.waitForResponse(r => r.url().endsWith("/security/logout"));
-  await page.locator(".profile").getByRole("button", { name: "退出登录" }).click();
+  await page.locator(".account-home").getByRole("button", { name: "退出登录" }).click();
   expect((await done).status()).toBe(204);
 }
 

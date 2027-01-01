@@ -17,7 +17,6 @@ import { useKeyboardViewport } from "./useKeyboardViewport";
 import { useNativeNavigation } from "./nativeNavigation";
 import { pages, tradeSymbol } from "./routes";
 import { usePublicSignup, useTrial } from "./TrialProvider";
-import { trialText } from "./locales/trial";
 import { modeText } from "./locales/tradingMode";
 import { FloatingSupport } from "./FloatingSupport";
 
@@ -74,7 +73,7 @@ function Header({ onHelp }: { onHelp: () => void }) {
       </> : <>
         <Link className="outline" to="/login" state={{ from }}>{t("登录", "Log in")}</Link>
         <Link className="primary register-link" to="/register" state={{ from }}>
-          {trial && !publicSignup ? trialText(t)("signup") : t("注册", "Sign up")}
+          {t("注册", "Sign up")}
         </Link>
       </>}
     </div>
@@ -133,12 +132,14 @@ function Footer({ onHelp }: { onHelp: () => void }) {
   </footer>;
 }
 
+
+
 export default function Shell() {
   useNativeNavigation();
   useKeyboardViewport();
   const t = useT();
   const { lang } = useLanguage();
-  const { marketFailed, walletFailed, refresh, snapshot, streaming, offline, checking } = useExchange();
+  const { marketFailed, walletFailed, refresh, snapshot, offline, checking } = useExchange();
   const connections = useMatch(pages.connections);
   const live = !!useMatch(pages.venues);
   const center = !!useMatch(pages.orderCenter);
@@ -165,10 +166,8 @@ export default function Shell() {
       document.getElementById("main-content")?.focus();
     }}>{mobileText(t)("skip")}</a>
     <Header onHelp={showHelp} />
-    {snapshot && snapshot.source !== "trial_quotes" && !live && !connections && !center && <div className="source-banner">
-      <span className={streaming ? "stream-on" : "stream-off"}>{streaming ? t("推送中", "Streaming") : t("轮询中", "Polling")}</span>
-      <span>{snapshot.source === "public" ? t("外部行情 · 加密货币为 Binance 现货，其余为延迟参考或无报价", "Public data · Binance spot for crypto, delayed or unavailable elsewhere") :
-        t("离线行情 · 可回放", "Offline · Replayable prices")}</span>
+    {snapshot?.source === "public" && !live && !connections && !center && <div className="source-banner">
+      {t("外部行情 · 加密货币为 Binance 现货，其余为延迟参考或无报价", "Public data · Binance spot for crypto, delayed or unavailable elsewhere")}
     </div>}
     {!(offline && checking) && (offline || (!connections && !live && !center && marketFailed) || walletFailed) &&
       <div className="offline" role="status">{offline

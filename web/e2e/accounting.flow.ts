@@ -16,6 +16,7 @@ test("reconcile practice funding, inspect a posting and export the daily stateme
     await dialog.getByRole("button", { name: "确认" + name }).click();
     await expect(dialog).toHaveCount(0);
   }
+  await page.locator(".wh-tools summary").click();
   await page.locator(".asset-links").getByRole("link", { name: "资金对账" }).click();
   await expect(page).toHaveURL(/\/accounting$/);
   await expect(page.getByRole("heading", { name: "账实相符" })).toBeVisible();

@@ -1,0 +1,109 @@
+#main-content > .funding-center.fc-home {
+  width:min(100%,1180px);margin:18px auto 48px;display:grid;gap:18px;
+  grid-template-columns:minmax(0,1fr);font-variant-numeric:tabular-nums;
+}
+.fc-home .panel{border-radius:15px;min-width:0}
+.fc-home svg{flex:none}
+.fc-home .funding-header,.fc-home .funding-header a,.fc-wallet h2,.fc-help a,.fc-local {
+  display:flex;align-items:center;gap:10px
+}
+.fc-home .funding-header{margin:0;justify-content:space-between}
+.fc-home .funding-header h1{font-size:28px;margin:0 0 7px;line-height:1.3}
+.fc-home .funding-header p,.fc-home .funding-header a{font-size:14px;color:var(--sub)}
+.fc-home .funding-header a{min-height:44px;gap:5px;flex:none}
+.fc-home .funding-header a:hover,.fc-help a:hover{color:var(--gold)}
+.fc-home .funding-services{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:10px}
+.fc-home .funding-services a{margin:0;padding:15px 18px;gap:14px;border-radius:11px}
+.fc-home .funding-services a>svg{margin-left:auto;color:var(--sub)}
+.fc-home .funding-services .funding-icon{color:var(--sub);background:var(--raised);height:44px;width:44px}
+.fc-home .funding-services [aria-current]{background:linear-gradient(110deg,#feb92c19,#ffc13208);border-color:#f5bd335e}
+.fc-home .funding-services [aria-current] :is(strong,svg){color:var(--gold)}
+.fc-home .funding-services [aria-current] .funding-icon{background:#fbb5231a}
+.fc-home .funding-service-copy small{font-size:13px}
+.fc-home .funding-layout{grid-template-columns:minmax(0,1fr) minmax(258px,27%);gap:18px}
+.fc-home .funding-detail{padding:24px 26px;gap:18px;min-height:0;grid-template-columns:minmax(0,1fr)}
+.fc-home .funding-transfer-heading{padding-bottom:17px;border-bottom:1px solid var(--line);gap:9px}
+.fc-home .funding-transfer-heading svg,.fc-wallet svg:first-child{color:var(--gold)}
+.fc-home .funding-transfer-heading h2{font-size:21px}
+.fc-token{margin-left:auto;font-size:13px;color:#51d6b3;background:#26bc9817;padding:5px 11px;border-radius:7px;font-weight:650}
+.fc-local{color:var(--gold);font-size:13px;line-height:1.5;gap:7px}
+.fc-side{display:grid;gap:16px;min-width:0}
+.fc-wallet{padding:22px;background:linear-gradient(125deg,#29251c,var(--panel) 78%)}
+.fc-wallet h2{margin:0;font-size:17px}
+.fc-wallet p{margin:12px 0 17px;font-size:14px}
+.fc-wallet a{min-height:43px;width:100%;justify-content:space-between}
+.fc-help{padding:9px 12px}
+.fc-help a{padding:14px 11px;font-size:15px;min-height:46px}
+.fc-help a+a{border-top:1px solid var(--line)}
+.fc-help svg{color:var(--sub)}
+.fc-help svg:last-child{margin-left:auto}
+.fc-home .identity-status{padding:0;border:0;gap:14px;grid-template-columns:minmax(0,1fr)}
+.fc-home .identity-status p{font-size:14px}
+.fc-home .identity-status>[role=status]{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:15px 18px;font-size:15px}
+.fc-home .identity-status>[role=status] strong{border-radius:7px;background:#f9b51b18;color:var(--gold);font-size:14px;padding:5px 11px}
+.fc-home [data-review=approved]>[role=status] strong{color:#45d3a8;background:#24ca9915}
+.fc-home .identity-status>[role=status] p{flex-basis:100%}
+.fc-home .identity-upload fieldset{grid-template-columns:repeat(2,minmax(0,1fr));gap:17px}
+.fc-home .identity-upload fieldset>:is(p,label:first-child,label:last-child){grid-column:1/-1}
+.fc-home .identity-upload label{gap:8px}
+.fc-home .identity-upload input[type=file]{border:1px dashed #49515a;background:var(--bg);border-radius:9px;padding:12px;font-size:13px}
+.fc-home ::file-selector-button{color:var(--gold);background:#f4bc2114;border:none;padding:9px;border-radius:6px;cursor:pointer}
+.fc-home .real-funding-customer{gap:18px;grid-template-columns:minmax(0,1fr)}
+.fc-home .real-deposit-card,.fc-home .real-withdrawal-overview{background:linear-gradient(115deg,#ffc2310c,#ffffff02);border:1px solid var(--line);border-radius:12px;padding:20px;gap:17px}
+.fc-home .real-deposit-network{gap:6px}
+.fc-home .real-deposit-network strong{font-size:18px}
+.fc-home .real-funding-fields label{gap:8px}
+.fc-home .real-funding-fields input{background:var(--bg);min-height:46px;font-size:16px;padding:10px 12px}
+.fc-home .real-funding-fields input[name=amount]{font-weight:650;font-size:20px}
+.fc-home .primary{min-height:44px;white-space:normal}
+.fc-home .real-deposit-history,.fc-home .real-withdrawal-history{margin-top:6px}
+.fc-home .real-withdrawal-overview dd{font-size:20px;overflow-wrap:anywhere}
+.fc-home .real-withdrawal-overview .primary[aria-expanded=true]{color:var(--muted);background:transparent;border:1px solid var(--line);box-shadow:none}
+.fc-home .real-withdrawal-overview .primary[aria-expanded=true]:hover{color:inherit;border-color:currentColor}
+.fc-home .real-funding-records,.fc-home .real-withdrawal-records{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.fc-home .real-funding-records>li,.fc-home .real-withdrawal-record{border:1px solid var(--line);background:var(--bg);border-radius:11px;padding:16px;min-width:0}
+.fc-home .real-funding-row-summary .real-funding-number{font-size:18px}
+.fc-home .real-funding-customer :is(dl,dd,div,fieldset){min-width:0}
+.fc-home .real-funding-customer :is(code,dd,strong){overflow-wrap:anywhere}
+@media(max-width:900px){
+  .fc-home .funding-layout{grid-template-columns:minmax(0,1fr)}
+  .fc-side{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .fc-home .funding-services a{padding:12px;gap:9px}
+  .fc-home .funding-services a>svg{display:none}
+  .fc-help{display:grid;align-content:center}
+}
+@media(max-width:680px){
+  body:has(.fc-home) .floating-support-launcher{display:none}
+  .funding-center.fc-home{margin:0 auto 36px;gap:12px}
+  .fc-home .funding-header h1{font-size:23px;margin:0}
+  .fc-home .funding-header p,.fc-home .funding-service-copy small{display:none}
+  .fc-home .funding-services{padding:6px;gap:4px}
+  .fc-home .funding-services a{display:flex;flex-direction:column;justify-content:center;gap:6px;text-align:center;padding:9px 3px;min-height:68px;font-size:14px}
+  .fc-home .funding-services .funding-icon{background:none!important;width:auto;height:auto}
+  .fc-home .funding-layout{gap:12px}
+  .fc-home .funding-detail{padding:16px 14px;gap:14px}
+  .fc-home .funding-transfer-heading{padding-bottom:12px}
+  .fc-home .funding-transfer-heading h2{font-size:18px}
+  .fc-home .identity-upload fieldset,.fc-home .real-funding-fields{grid-template-columns:minmax(0,1fr);gap:13px}
+  .fc-home .identity-status>[role=status]{padding:12px;font-size:14px}
+  .fc-home .identity-status p,.fc-wallet p{font-size:13px}
+  .fc-home .primary{width:100%}
+  .fc-home .real-funding-customer{gap:13px}
+  .fc-home .real-deposit-card,.fc-home .real-withdrawal-overview,.fc-home .real-funding-records>li,.fc-home .real-withdrawal-record{padding:13px;gap:13px}
+  .fc-home .real-deposit-details{grid-template-columns:minmax(0,1fr)}
+  .fc-home .real-withdrawal-overview dl{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .fc-home .real-withdrawal-overview dd{font-size:16px}
+  .fc-home .real-withdrawal-amount{font-size:19px}
+  .fc-home .real-funding-customer code{font-size:13px}
+  .fc-side{grid-template-columns:minmax(0,1fr)}
+  .fc-wallet{padding:16px}
+  .fc-help{grid-template-columns:repeat(2,minmax(0,1fr));padding:6px}
+  .fc-help a{padding:10px 6px;gap:6px;font-size:14px}
+  .fc-help a+a{border-top:none}
+}
+
+@media(max-width:500px){
+  .fc-home .real-withdrawal-overview dl{grid-template-columns:minmax(0,1fr)}
+  .fc-home .real-withdrawal-overview dl>div{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px}
+  .fc-home .real-withdrawal-overview dd{margin:0;font-variant-numeric:tabular-nums}
+}

@@ -60,6 +60,24 @@ function Sidebar({ product, market, snapshot, onChoose }: Props & { onChoose: ()
   </aside>;
 }
 
+function OptionTrend({detail, show}: {detail: Props["detail"]; show:()=>void}) {
+  const t=useT();
+  const values=detail.candles.slice(-48).map(c=>Number(c.close));
+  if(values.length<2 || !values.every(Number.isFinite))return null;
+  const lo=Math.min(...values), hi=Math.max(...values);
+  const points=values.map((v,i)=>[i*110/(values.length-1),hi===lo?20:36-32*(v-lo)/(hi-lo)]);
+  const line=points.map(([x,y])=>x+","+y).join(" ");
+  return <button type="button" className={"to-trend "+tone(values[values.length-1]-values[0])}
+    aria-label={t("图表","Chart")+" · "+detail.timeframe} onClick={show}>
+    <svg viewBox="0 0 116 40" aria-hidden="true">
+      <polygon points={"0,40 "+line+" 110,40"} fill="currentColor" opacity=".09"/>
+      <polyline points={line} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/>
+      <circle cx="110" cy={points[points.length-1][1]} r="3" fill="currentColor"/>
+    </svg>
+    <span>{detail.timeframe} ↗</span>
+  </button>;
+}
+
 function PairHeader({ market: m, product, choose }: { market: Market; product: Product; choose: () => void }) {
   const t = useT();
   const next: Product = product === "spot" ? "futures" : product === "futures" ? "options" : "spot";
@@ -149,7 +167,7 @@ function Workspace(props: Props & { directory: Directory }) {
     requestAnimationFrame(() => document.getElementById("order")?.scrollIntoView({ block: "nearest" }));
   };
   return <div className={"workspace " + product + (signedIn ? " authenticated" : "")}
-    data-tab={current} data-rail={desk.rail} data-tape={desk.tape} data-charts={desk.count}>
+    data-timed={options && paper && !local || undefined} data-tab={current} data-rail={desk.rail} data-tape={desk.tape} data-charts={desk.count}>
     {!options && <Ticker product={product === "spot" ? "trade" : "futures"} />}
     <nav className="mobile-trade-tabs" aria-label={t("交易视图", "Trading views")}>
       {tabs.filter(tab => (!options || tab.id !== "book") && (activity || tab.id !== "activity")).map(tab => {
@@ -167,7 +185,11 @@ function Workspace(props: Props & { directory: Directory }) {
       <Sidebar {...props} onChoose={() => setCurrent("order")} />
       <div className="desk-gutter market-divider" />
       <div className="trade-center">
-        <PairHeader market={market} product={product} choose={() => setCurrent("markets")} />
+        <div className="to-quote">
+          <PairHeader market={market} product={product} choose={() => setCurrent("markets")} />
+          {mobile && options && paper && !local && current==="order" && !stale && !unavailable &&
+            currentQuote(market) && detail.symbol===market.symbol && <OptionTrend detail={detail} show={()=>setCurrent("chart")}/>}
+        </div>
         {paper && owner && <TradeJourney market={market} product={product} openOrders={() => {
           setCurrent(mobile ? "activity" : "order");
           requestActivity({ tab: options ? "options" : "orders", focusOrders: !options });

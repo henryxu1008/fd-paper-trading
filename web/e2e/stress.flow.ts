@@ -14,6 +14,7 @@ test("revalue a BTC position from the wallet without changing the order ledger",
   await ticket.getByRole("button", { name: "开多 BTC" }).click();
   await expect(page.locator(".activity .risk-monitor meter")).toHaveCount(1);
   await page.goto("/wallet");
+  await page.locator(".wh-tools summary").click();
   await page.locator(".asset-links").getByRole("link", { name: "组合分析" }).click();
   await expect(page).toHaveURL(/\/stress/);
   const heading = page.locator(".stress-asof");

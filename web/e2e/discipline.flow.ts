@@ -6,7 +6,7 @@ test("enforce a daily limit in the ticket, allow selling, and keep an active bre
   await registerForExchange(page, "/register", password);
   await expect(page.locator("#order .place")).toBeVisible();
   await page.goto("/account");
-  await page.locator(".profile-links").getByRole("link", { name: "交易纪律" }).click();
+  await page.locator(".ac-groups").getByRole("link", { name: "交易纪律" }).click();
   const panel = page.locator(".discipline-page");
   const dialog = page.getByRole("dialog");
   const save = async (name: string) => {

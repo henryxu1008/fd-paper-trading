@@ -1,6 +1,13 @@
 import type { Translate } from "../language";
 
 const labels = {
+  countdown: ["到期倒计时", "Time to expiry", "満期まで"],
+  entry: ["入场价", "Entry", "開始価格"],
+  close: ["结算价", "Close", "決済価格"],
+  returned: ["实际返还", "Payout", "受取額"],
+  results: ["近期结算 · 净盈亏", "Recent results · Net P&L", "直近の決済・純損益"],
+  settling: ["等待结算", "Settling", "決済待ち"],
+  demo: ["模拟资金", "Demo funds", "デモ資金"],
   title: ["到期期权", "Fixed-expiry options", "満期固定オプション"],
   expiry: ["结算期", "Settlement period", "決済期間"],
   stake: ["下单金额（USDT）", "Order amount (USDT)", "注文額（USDT）"],

@@ -74,7 +74,7 @@ function Desk({ uid, staff, admin, allowed, floating = false, paused = false, co
   const [offset, setOffset] = useState(0);
   const [params, setParams] = useSearchParams();
   const depositChat = floating || (!staff && params.get("chat") === "deposit");
-  const funding = fundingText(t, false);
+  const funding = fundingText(t);
   const [selected, setSelected] = useState<number | "new" | undefined>(() => {
     if (!depositChat && trial && !staff && params.get("feedback") === "1") return "new";
     const id = (floating ? conversationId : params.get("ticket")) ?? "";
