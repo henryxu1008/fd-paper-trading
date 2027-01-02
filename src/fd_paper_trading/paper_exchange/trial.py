@@ -1,4 +1,4 @@
-"""Admission for a single capacity-limited simulated trading venue."""
+"""Admission for a single optionally capacity-limited simulated trading venue."""
 import asyncio
 import hashlib
 import logging
@@ -60,17 +60,19 @@ def summary(row, at: int) -> dict:
             "batch": row.batch if row.issued_by else None}
 
 
-async def invitations(db: AsyncSession, settings: TrialSettings, batch: str | None = None) -> dict:
+async def invitations(db: AsyncSession, settings: TrialSettings, batch: str | None = None,
+                      page: int = 1) -> dict:
     # These counts are for display. Only issuance and redemption reserve
     # capacity under the venue lock. Reporting must never hold that lock.
     at = access.now()
     pending = and_(*_pending(at))
-    rows = await trial_progress.directory(db, pending, batch, MAX_SEATS + 50)
+    size = 50 if settings.limit is None else MAX_SEATS + 50
+    rows = await trial_progress.directory(db, pending, batch, size + 1, (page - 1) * size)
     items = [dict(summary(row, at), verified_at=row.verified_at, login_at=row.login_at,
-                  funded_at=row.funded_at, first_order_at=row.first_order_at) for row in rows]
+                  funded_at=row.funded_at, first_order_at=row.first_order_at) for row in rows[:size]]
     reserved = await db.scalar(select(func.count(Challenge.id)).where(Challenge.purpose == "invite", pending))
     return {"items": items, "limit": settings.limit, "email_delivery": settings.mode != "local",
-            "registered": await _registered(db),
+            "has_more": len(rows) > size, "registered": await _registered(db),
             "pending": reserved, "batches": await trial_progress.groups(db, at)}
 
 
@@ -109,6 +111,8 @@ def conflict():
 
 
 async def _reserve(db, settings, count, at, *, replace_email=None):
+    if settings.limit is None:
+        return
     pending = select(func.count(Challenge.id)).where(Challenge.purpose == "invite", *_pending(at))
     if replace_email is not None:
         # NULL also represents a reserved seat.
@@ -244,7 +248,7 @@ async def claim(db: AsyncSession, settings: TrialSettings, email: str, code: str
     if row.email is None:
         await _free_addresses(db, [email], at)
         row.email = email
-    if await _registered(db) >= settings.limit:
+    if settings.limit is not None and await _registered(db) >= settings.limit:
         raise APIError("trial_capacity", "Trial account limit reached", 409)
     row.consumed_at = at
     return row

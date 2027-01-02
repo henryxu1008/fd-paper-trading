@@ -84,7 +84,7 @@ it("allows only the assigned workspace without fetching user records", async () 
 
 it("scopes analytics exports to the current permission and clears failed refreshes", async () => {
   open();
-  fireEvent.click(await screen.findByRole("button", { name: "经营分析" }));
+  fireEvent.click(await screen.findByRole("link", { name: "经营分析" }));
   expect(await screen.findByRole("img", { name: "成交次数" })).toBeVisible();
   expect(screen.queryByText("用户管理")).not.toBeInTheDocument();
   expect(screen.queryByText("导出 CSV")).not.toBeInTheDocument();

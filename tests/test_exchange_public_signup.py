@@ -154,3 +154,33 @@ async def test_concurrent_public_signup_reuses_neither_a_recipient_nor_a_grant(s
     assert (await signup(staff, OTHER)).status_code == 201
     listing = await directory(staff)
     assert listing["registered"] == 3 and not listing["batches"]
+
+
+async def test_unlimited_admission_across_public_manual_and_email(staff, monkeypatch):
+    monkeypatch.setenv("FD_TRIAL_LIMIT", "unlimited")
+    staff.app.state.trial = TrialSettings.read()
+    codes = await issue(staff, count=31)
+    assert (await signup(staff)).status_code == 201
+    assert (await register(staff, OTHER, codes[0]["code"])).status_code == 201
+    assert (await invite(staff, "new@example.com")).status_code == 201
+    listing = await directory(staff)
+    assert listing["limit"] is None
+    assert listing["registered"] == 3 and listing["pending"] == 31
+
+
+async def test_unlimited_pending_invites_remain_manageable_across_pages(staff):
+    staff.app.state.trial = replace(staff.app.state.trial, limit=None)
+    issued = await issue(staff, batch="pilot")
+    issued += await issue(staff, count=50, batch="pilot")
+    first = await directory(staff, "pilot")
+    assert first["has_more"] and len(first["items"]) == 50
+    response = await staff.client.get(INVITES, headers=staff.admin, params={"batch": "pilot", "page": 2})
+    assert response.status_code == 200
+    last = response.json()
+    assert not last["has_more"] and last["pending"] == 51
+    # Multiple batches may share the same timestamp. The ID breaks ties.
+    assert len(last["items"]) == 1
+    assert {row["id"] for row in first["items"] + last["items"]} == {row["id"] for row in issued}
+    url = f"{INVITES}/{last['items'][0]['id']}/revoke"
+    assert (await staff.client.post(url, headers=staff.admin, json=VERIFY)).status_code == 204
+    assert (await directory(staff))["pending"] == 50

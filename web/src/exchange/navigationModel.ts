@@ -71,7 +71,7 @@ export function directory(symbol: string | undefined, signedIn: boolean, canMana
     { title: ["账户与安全", "Account & security"], links: [
       page("account"), page("security"), page("mobile"), ...(signedIn ? [page("funding")] : []),
       ...(signedIn && canManage ? [page("admin")] : []),
-      ...(signedIn && isAdmin ? [page("adminIdentity"), page("adminNile"), page("adminRealFunding")] : []),
+      ...(signedIn && isAdmin ? [page("adminIdentity"), page("adminRealFunding")] : []),
     ] },
   ];
   if (local) profile.push({ title: ["账户服务", "Account services"], links: [page("connections"), page("venues")] });

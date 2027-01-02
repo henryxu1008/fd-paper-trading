@@ -23,7 +23,7 @@ type Invitation = {
 type Batch = {
   batch: string; invited: number; verified: number; logged_in: number; funded: number; first_order: number;
 };
-type Invitations = { items: Invitation[]; limit: number; registered: number; pending: number; batches: Batch[]; email_delivery: boolean };
+type Invitations = { items: Invitation[]; has_more: boolean; limit: number | null; registered: number; pending: number; batches: Batch[]; email_delivery: boolean };
 const steps = [
   ["invited", "invited"], ["verified", "activated"], ["logged_in", "signedIn"],
   ["funded", "funded"], ["first_order", "firstOrder"],
@@ -131,15 +131,17 @@ export function TrialInvitations({ admin, refresh }: { admin: Portfolio["user"];
   const publicSignup = usePublicSignup();
   const [action, setAction] = useState<Action | { kind: "manual" }>();
   const [batch, setBatch] = useState("");
+  const [page, setPage] = useState(1);
+  const [expanded, setExpanded] = useState(false);
   const [notice, setNotice] = useState<"revokedDone" | "inviteDone" | "uncertain">();
   const query = useQuery({
-    queryKey: [...invitationsKey(admin.id), batch], gcTime: 0, retry: false,
-    queryFn: async ({ signal }) => (await api.get<Invitations>(endpoint, { signal, timeout: 10000, params: { batch: batch || undefined } })).data,
+    queryKey: [...invitationsKey(admin.id), batch, page], gcTime: 0, retry: false,
+    queryFn: async ({ signal }) => (await api.get<Invitations>(endpoint, { signal, timeout: 10000, params: { batch: batch || undefined, ...(page > 1 ? { page } : {}) } })).data,
   });
   const { data } = query;
   // A background refresh failure must not unmount a one-time set of codes.
   if (!data) return <Loading retry={query.isError ? refresh : undefined} />;
-  const available = Math.max(0, data.limit - data.registered - data.pending);
+  const available = data.limit === null ? Infinity : Math.max(0, data.limit - data.registered - data.pending);
   const full = !available;
   const open = (next: Action | { kind: "manual" }) => { setNotice(undefined); setAction(next); };
   const close = () => { setAction(undefined); refresh(); };
@@ -155,9 +157,16 @@ export function TrialInvitations({ admin, refresh }: { admin: Portfolio["user"];
     </div>
     {publicSignup ? <small>{w("publicAdmin")}</small> : data.email_delivery === false && <small>{w("manualOnly")}</small>}
     {query.isError && <p className="down" role="alert">{w("uncertain")}</p>}
-    <Funnel groups={data.batches ?? []} batch={batch} filter={setBatch} />
-    <details>
-      <summary>{w("limit")} <b>{data.limit}</b> · {w("registered")} <b>{data.registered}</b> · {w("pending")} <b>{data.pending}</b></summary>
+    <Funnel groups={data.batches ?? []} batch={batch} filter={value => { setBatch(value); setPage(1); }} />
+    <details open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>{data.limit !== null && <>{w("limit")} <b>{data.limit}</b> · </>}{w("registered")} <b>{data.registered}</b> · {w("pending")} <b>{data.pending}</b></summary>
+      {(page > 1 || data.has_more) && <div className="trial-actions">
+        <button className="outline" disabled={page === 1 || query.isFetching}
+          onClick={() => setPage(page - 1)}>{w("previousPage")}</button>
+        <span>{page}</span>
+        <button className="outline" disabled={!data.has_more || query.isFetching}
+          onClick={() => setPage(page + 1)}>{w("nextPage")}</button>
+      </div>}
       {!data.items.length ? <p className="empty">{w("noInvites")}</p> :
         <Table columns={[t("邮箱", "Email"), w("batch"), w("delivery"), w("funds"), t("状态", "Status"), w("milestone"), w("expires") + " (UTC)", t("操作", "Actions")]}
           rows={data.items.map(item => ({ key: item.id, cells: [

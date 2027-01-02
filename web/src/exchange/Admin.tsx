@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import AdminLayout, { type Section } from "./AdminLayout";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { IconActivity, IconChartHistogram, IconSpeakerphone, IconChevronLeft, IconChevronRight, IconHistory, IconRefresh, IconUsers } from "@tabler/icons-react";
+import { IconUsers, IconUserCheck, IconUserOff, IconChevronLeft, IconChevronRight, IconRefresh } from "@tabler/icons-react";
 import { AuditControls, Monitor, type Overview, type AuditParams } from "./Operations";
 import Decimal from "decimal.js";
 import { api } from "../api/client";
@@ -10,21 +10,16 @@ import { AdminCommand, AssignRole, rights, roleLabels } from "./AdminCommand";
 import { serviceDeskLabel } from "./locales/serviceDesk";
 import { Analytics, type AnalyticsReport } from "./Analytics";
 import { Governance, type Content } from "./Governance";
-import { usePortal, portalKey, type Role, type Portal } from "./portal";
+import { portalKey, type Role, type Portal } from "./portal";
 import { amount, utc } from "./format";
 import { localError, useT } from "./language";
 import type { Portfolio } from "./types";
 import { Loading } from "./ui";
-import { Protected, Table } from "./Wallet";
+import { Table } from "./Wallet";
 import { invitationsKey, TrialInvitations } from "./TrialInvitations";
 import { useTrial } from "./TrialProvider";
 import { trialLabel } from "./locales/trial";
 import { identityText, isIdentityReason } from "./locales/identityReview";
-import { nileText } from "./locales/nile";
-import { realFundingText } from "./locales/realFunding";
-import { optionText } from "./locales/timedOptions";
-import { TimedOptionSettings } from "./TimedOptions";
-import { pages as routes } from "./routes";
 
 type User = {
   id: string; email: string; is_active: boolean; is_admin: boolean; role: Role; created_at: number;
@@ -112,21 +107,11 @@ function ManageUser({ admin, user, close, success }: {
   </AdminCommand>;
 }
 
-function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Portal }) {
+function AdminConsole({ admin, portal, tab, title }: { admin: Portfolio["user"]; portal: Portal; tab: Section; title: string }) {
   const t = useT();
   const trialAdmin = useTrial() && admin.is_admin && portal.role === "admin";
   const cache = useQueryClient();
   const can = (key: Portal["permissions"][number]) => portal.permissions.includes(key);
-  const tabs = [
-    { key: "users", label: t("用户管理", "Users"), icon: IconUsers },
-    { key: "operations", label: t("活动与公告", "Events and announcements"), icon: IconSpeakerphone },
-    { key: "analytics", label: t("经营分析", "Business analytics"), icon: IconChartHistogram },
-    { key: "audit", label: t("操作审计", "Audit log"), icon: IconHistory },
-    { key: "runtime", label: t("运行监控", "Monitor"), icon: IconActivity },
-  ] as const;
-  const visible = tabs.filter(tab => can(tab.key));
-  const [requested, setTab] = useState<typeof tabs[number]["key"]>();
-  const tab = visible.find(item => item.key === requested)?.key ?? visible.at(0)?.key;
   const [days, setDays] = useState(7);
   const [assign, setAssign] = useState<User>();
   const [filters, setFilters] = useState<AuditParams>({});
@@ -135,12 +120,11 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
   const [pages, setPages] = useState<number[]>([]);
   const [selected, setSelected] = useState<User>();
   const [notice, setNotice] = useState("");
-  const [optionSettings, showOptionSettings] = useState(false);
   const cursor = pages[pages.length - 1];
   const page = useQuery({
     queryKey: ["exchange", "portfolio", "admin", admin.id, portal.role, tab,
       tab === "audit" ? filters : tab === "analytics" ? days : q, cursor],
-    enabled: !!tab, refetchInterval: tab === "runtime" ? 10000 : false,
+    refetchInterval: tab === "runtime" ? 10000 : false,
     gcTime: 0, retry: false,
     queryFn: async ({ signal }) => {
       const config = { signal, timeout: 10000 };
@@ -160,44 +144,32 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
   const refresh = () => {
     void cache.invalidateQueries({ queryKey: portalKey(admin.id) });
     if (tab === "users" && trialAdmin) void cache.invalidateQueries({ queryKey: invitationsKey(admin.id) });
-    if (tab) void page.refetch();
-  };
-  const changeTab = (next: typeof tab) => {
-    setTab(next);
-    setPages([]);
-    setNotice("");
+    void page.refetch();
   };
   const data = page.data;
   const next = data && ("users" in data ? data.next : "items" in data ? data.before : null);
 
   return <div className="wallet operator-console">
-    <div className="page-top"><h1>{t("管理后台", "Administration")}</h1>
+    <div className="page-top"><h1>{title}</h1>
       <span className="gov-role" title={t(...rights[portal.role])}>{t(...roleLabels[portal.role])}</span>
-      {admin.is_admin && <Link className="outline" to={routes.adminIdentity}>{identityText(t)("console")}</Link>}
-      {admin.is_admin && <Link className="outline" to={routes.adminNile}>{nileText(t)("admin")}</Link>}
-      {admin.is_admin && <Link className="outline" to={routes.adminNile + "?view=withdrawals"}>{nileText(t)("withdrawTitle")}</Link>}
-      {admin.is_admin && <Link className="outline" to={routes.adminRealFunding}>{realFundingText(t)("title")}</Link>}
-      {trialAdmin && <button className="outline" aria-expanded={optionSettings}
-        onClick={() => showOptionSettings(open => !open)}>{optionText(t)("settings")}</button>}
-      {can("support") && <a className="outline" href="/support?staff=1">{t("客服工作台", "Support desk")}</a>}
-      {can("moderation") && <a className="outline" href="/social?tab=reports">{t("社区举报", "Community reports")}</a>}
       <button className="outline" onClick={refresh} disabled={page.isFetching}>
         <IconRefresh size={16} />{t("刷新", "Refresh")}
       </button>
     </div>
-    {trialAdmin && optionSettings && <section className="panel activity" aria-label={optionText(t)("settings")}>
-      <TimedOptionSettings />
-    </section>}
-    {!tab ? <p>{t(...rights[portal.role])}</p> : <section className="panel activity">
-      <div className="category-tabs">
-        {visible.map(({ key, label, icon: Icon }) => <button key={key} aria-pressed={key === tab} onClick={() => changeTab(key)}>
-          <Icon size={17} />{label}
-        </button>)}
-      </div>
+    {tab === "users" && !page.isError && data && "users" in data &&
+      <dl className="gk-summary">
+        <div><dt><IconUsers size={18}/>{t("账户总数", "Accounts")}</dt><dd>{data.total}</dd></div>
+        <div><dt><IconUserCheck size={18}/>{t("已启用", "Enabled")}</dt><dd>{data.active}</dd></div>
+        <div><dt><IconUserOff size={18}/>{t("已停用", "Disabled")}</dt><dd>{data.total - data.active}</dd></div>
+      </dl>}
+    {tab === "users" && trialAdmin && <details className="gk-invitations panel">
+      <summary>{t(...trialLabel("invites"))}</summary>
+      <TrialInvitations admin={admin} refresh={refresh} />
+    </details>}
+    <section className="panel activity">
       {tab === "audit" && <AuditControls labels={labels} params={filters}
         ready={can("audit_export") && !page.isError && !!data && "items" in data && data.items.length > 0}
         search={values => { setPages([]); setFilters(values); }} />}
-      {tab === "users" && trialAdmin && <TrialInvitations admin={admin} refresh={refresh} />}
       {tab === "users" && <div className="page-top operator-tools">
         <form onSubmit={event => {
           event.preventDefault();
@@ -210,7 +182,6 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
             value={term} onChange={event => setTerm(event.target.value)} placeholder={t("搜索邮箱", "Search by email")} />
           <button className="outline">{t("搜索", "Search")}</button>
         </form>
-        {data && "users" in data && <p>{t("账户总数", "Accounts")} <b>{data.total}</b> · {t("已启用", "Enabled")} <b>{data.active}</b></p>}
       </div>}
       {notice && <p role="status" className="up">{notice}</p>}
       {page.isError ? <div className="operator-error">
@@ -259,7 +230,7 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
           {t("下一页", "Next")}<IconChevronRight size={15} />
         </button>}
       </div>
-    </section>}
+    </section>
     {assign && <AssignRole admin={admin.email} user={assign} close={() => setAssign(undefined)} success={() => {
       setAssign(undefined);
       setNotice(t("操作已完成", "Action completed") + " · " + assign.email + " · " + t("分配角色", "Assign role"));
@@ -274,15 +245,8 @@ function AdminConsole({ admin, portal }: { admin: Portfolio["user"]; portal: Por
   </div>;
 }
 
-function Authorized({ user }: { user: Portfolio["user"] }) {
-  const t = useT();
-  const portal = usePortal(user.id);
-  if (!portal.data) return <Loading retry={portal.retry} />;
-  return portal.permissions.length
-    ? <AdminConsole key={user.id + portal.data.role} admin={user} portal={portal.data} />
-    : <p className="empty" role="alert">{t("仅管理员和获授权的工作人员可访问此页面。", "Administrator or staff access required.")}</p>;
-}
-
 export default function Admin() {
-  return <Protected>{({ user }) => <Authorized user={user} />}</Protected>;
+  return <AdminLayout content={(admin, portal, tab, title) =>
+    <AdminConsole key={admin.id + portal.role + tab} admin={admin} portal={portal} tab={tab} title={title} />
+  }/>;
 }

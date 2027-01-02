@@ -1,3 +1,4 @@
+import { openAdminSection } from "./adminMenu";
 import { execFileSync } from "node:child_process";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -64,10 +65,10 @@ test("delegate event publishing, enroll a member and inspect aggregate analytics
   await member.goto("/admin");
   await expect(member.locator(".empty")).toContainText("仅管理员");
 
-  await operator.getByRole("button", { name: "经营分析" }).click();
+  await openAdminSection(operator, "经营分析");
   await expect(operator.locator(".gov-analytics")).toContainText("活动报名账户");
   await expect(operator.getByRole("button", { name: "导出 CSV" })).toHaveCount(0);
-  await page.getByRole("button", { name: "经营分析" }).click();
+  await openAdminSection(page, "经营分析");
   await page.getByLabel("统计窗口").selectOption("30");
   await expect(page.locator(".gov-analytics tbody tr")).toHaveCount(30);
   await page.getByRole("button", { name: "用户行为", exact: true }).click();
@@ -88,7 +89,7 @@ test("delegate event publishing, enroll a member and inspect aggregate analytics
   expect(csv).not.toContain(visitor.email);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
   if (process.env.FD_EXCHANGE_CAPTURE) await page.screenshot({ path: info.outputPath("analytics.png") });
-  await page.getByRole("button", { name: "运行监控", exact: true }).click();
+  await openAdminSection(page, "运行监控");
   const release = page.locator(".site-release");
   await release.locator("summary").first().click();
   await expect(release.getByText("仍需现场核验", { exact: true })).toBeVisible();
@@ -107,7 +108,7 @@ test("delegate event publishing, enroll a member and inspect aggregate analytics
   const metrics = page.waitForEvent("download");
   await page.getByRole("button", { name: "导出指标", exact: true }).click();
   expect(await (await metrics).failure()).toBeNull();
-  await page.getByRole("button", { name: "操作审计", exact: true }).click();
+  await openAdminSection(page, "操作审计");
   await expect(page.locator(".operator-console tbody")).toContainText("导出运行指标");
   await expect(page.locator(".operator-console tbody")).toContainText(snapshot);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(info.project.use.viewport!.width);
