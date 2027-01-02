@@ -92,6 +92,8 @@ const messages = {
   revokeHint: ["撤销后，该邀请码将无法用于注册。", "Revoking this code prevents registration with it.", "取り消すと、このコードで登録できなくなります。"],
   registered: ["已注册", "Registered", "登録済み"],
   pending: ["待注册", "Pending", "登録待ち"],
+  previousPage: ["上一页", "Previous page", "前のページ"],
+  nextPage: ["下一页", "Next page", "次のページ"],
   limit: ["试用名额", "Trial capacity", "お試し定員"],
   expires: ["邀请到期时间", "Invitation expires", "招待の有効期限"],
   used: ["已使用", "Used", "使用済み"],

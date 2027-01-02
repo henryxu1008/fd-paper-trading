@@ -2,7 +2,7 @@
 from typing import Annotated
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...paper_exchange import access, trial, trial_progress
@@ -48,8 +48,9 @@ async def progress(db: DB, user: Owner) -> dict:
 
 
 @router.get(INVITATIONS)
-async def invitations(request: Request, db: DB, admin: Administrator, batch: Batch | None = None) -> dict:
-    return await trial.invitations(db, request.app.state.trial, batch)
+async def invitations(request: Request, db: DB, admin: Administrator, batch: Batch | None = None,
+                      page: int = Query(1, ge=1, le=2147483647)) -> dict:
+    return await trial.invitations(db, request.app.state.trial, batch, page)
 
 
 @router.post(INVITATIONS, status_code=201)

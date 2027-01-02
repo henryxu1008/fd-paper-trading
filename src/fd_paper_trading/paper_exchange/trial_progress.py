@@ -63,7 +63,7 @@ async def groups(db: AsyncSession, at: int) -> list[dict]:
     return [dict(row) for row in (await db.execute(query)).mappings()]
 
 
-async def directory(db: AsyncSession, pending, batch: str | None, limit: int):
+async def directory(db: AsyncSession, pending, batch: str | None, limit: int, offset: int):
     # Fetch actionable rows before history. Funnel totals above are never
     # computed from this bounded page. Omit code digests from the result set.
     query = select(Invite.id, Invite.email, Invite.created_at, Invite.expires_at, Invite.delivery, Invite.initial_usdt,
@@ -71,5 +71,5 @@ async def directory(db: AsyncSession, pending, batch: str | None, limit: int):
         Invite.purpose == "invite", Invite.retired_at.is_(None))
     if batch:
         query = query.where(Invite.issued_by.is_not(None), Invite.batch == batch)
-    query = query.order_by(pending.desc(), Invite.created_at.desc(), Invite.id).limit(limit)
+    query = query.order_by(pending.desc(), Invite.created_at.desc(), Invite.id).offset(offset).limit(limit)
     return (await db.execute(query)).all()

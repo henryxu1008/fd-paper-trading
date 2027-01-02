@@ -156,3 +156,15 @@ it("hides unlimited capacity while keeping the batch maximum", async () => {
   expect(screen.queryByText(/试用名额/)).toBeNull();
   expect(dialog.getByLabelText("生成数量")).toHaveAttribute("max", "50");
 });
+
+it("keeps the invitation list open when navigating to older pending codes", async () => {
+  const data = { registered: 1, pending: 51, limit: null, batches: [], email_delivery: false };
+  api.get.mockResolvedValueOnce({ data: { ...data, items: [row], has_more: true } })
+    .mockResolvedValueOnce({ data: { ...data, items: [result[1]], has_more: false } });
+  render(<QueryClientProvider client={cache}><TrialInvitations admin={wallet.user} refresh={refresh} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByText(/已注册/));
+  fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+  expect(await screen.findByText(/cd789012/)).toBeVisible();
+  expect(api.get).toHaveBeenLastCalledWith(endpoint, expect.objectContaining({ params: expect.objectContaining({ page: 2 }) }));
+  expect(screen.getByRole("button", { name: "上一页" })).toBeEnabled();
+});
