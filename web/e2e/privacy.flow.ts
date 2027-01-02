@@ -61,7 +61,7 @@ test("trial privacy links, personal download and irreversible closure", async ({
   await page.getByRole("link", { name: "数据与隐私" }).click();
   await expect(page).toHaveURL(/\/security#privacy$/);
   const panel = page.getByRole("region", { name: "数据与隐私" });
-  const close = panel.getByRole("button", { name: "注销试用账户" });
+  const close = panel.getByRole("button", { name: "注销账户" });
   await expect(panel).toContainText("保留 30 天");
   await expect(panel.getByRole("link", { name: "我的跟单" })).toHaveAttribute("href", "/copy-trading?tab=mine");
   await expect(close).toBeDisabled();
@@ -93,7 +93,7 @@ test("trial privacy links, personal download and irreversible closure", async ({
   await dialog.getByLabel("动态验证码或备用码").fill(factor);
   await dialog.getByRole("button", { name: "确认永久注销" }).click();
   await expect(page).toHaveURL(/\/login$/);
-  await expect(login.getByRole("status")).toContainText("试用账户已注销");
+  await expect(login.getByRole("status")).toContainText("账户已注销");
   await expect(login.getByLabel("邮箱", { exact: true })).toHaveValue("");
   expect(posts).toEqual(["export", "close"]);
   expect(await page.evaluate(() => sessionStorage.getItem("fd-paper-trading-auth"))).not.toContain("trial-fixture");

@@ -116,7 +116,7 @@ function CustomerGuide() {
       {publicSignup && progress.email_verified === false && !placed &&
         <Link to={pages.security} className="trial-feedback">{w("recovery")}</Link>}
     </div>
-    <Steps progress={progress} />
+    {publicSignup ? <img src={hero} width="1774" height="887" alt="" /> : <Steps progress={progress} />}
   </>;
 }
 

@@ -64,7 +64,7 @@ it("does not offer open registration on a malformed mode response and allows an 
   expect(await screen.findByRole("button", { name: /连接失败/ })).toBeVisible();
   expect(screen.queryByLabelText("密码")).toBeNull();
   click("连接失败，重新加载");
-  expect(await screen.findByLabelText("试用邀请码")).toBeVisible();
+  expect(await screen.findByLabelText("邀请码")).toBeVisible();
   expect(api.get.mock.calls.map(([path]) => path)).toEqual(["/auth/trial", "/auth/trial"]);
 });
 
@@ -72,7 +72,7 @@ it("keeps optional community referral codes confined to ordinary local trading",
   api.get.mockResolvedValue({ data: { enabled: false } });
   open("/register", "#invite=" + code);
   expect(await screen.findByLabelText("邀请码（选填）")).toHaveValue("WELCOME12345");
-  expect(screen.queryByLabelText("试用邀请码")).toBeNull();
+  expect(screen.queryByLabelText("邀请码")).toBeNull();
 });
 
 const publicMode = () => api.get.mockResolvedValue({ data: { enabled: true, public_signup: true } });
@@ -80,7 +80,7 @@ const publicMode = () => api.get.mockResolvedValue({ data: { enabled: true, publ
 it("does not open public signup for a truthy string from an older or misconfigured server", async () => {
   api.get.mockResolvedValue({ data: { enabled: true, public_signup: "true" } });
   open("/register");
-  expect(await screen.findByLabelText("试用邀请码")).toBeRequired();
+  expect(await screen.findByLabelText("邀请码")).toBeRequired();
   expect(screen.queryByText("改用普通注册")).toBeNull();
 });
 
@@ -134,15 +134,15 @@ it.each([
 it("does not downgrade invalid invitations to public signups and only removes codes by explicit choice", async () => {
   publicMode();
   open("/register", "#invite=bad");
-  expect(await screen.findByLabelText("试用邀请码")).toBeRequired();
-  expect(screen.getByLabelText("试用邀请码")).toHaveValue("");
+  expect(await screen.findByLabelText("邀请码")).toBeRequired();
+  expect(screen.getByLabelText("邀请码")).toHaveValue("");
   fill("密码", password);
   click("注册");
   expect(api.post).not.toHaveBeenCalled();
   click("改用普通注册");
-  expect(screen.queryByLabelText("试用邀请码")).toBeNull();
+  expect(screen.queryByLabelText("邀请码")).toBeNull();
   click("使用已有邀请码");
-  fill("试用邀请码", code);
+  fill("邀请码", code);
   api.post.mockRejectedValueOnce({ response: { data: { error: { code: "trial_invalid_code" } } } });
   click("注册");
   expect(await screen.findByRole("alert")).toHaveTextContent("最新且未过期");
@@ -159,7 +159,7 @@ it.each([false, true])("consumes a valid invite link only on registration, publi
   if (publicSignup) publicMode();
   api.post.mockResolvedValueOnce({}).mockResolvedValueOnce({ data: { access_token: "signed-in" } });
   open("/register", "#invite=" + code);
-  expect(await screen.findByLabelText("试用邀请码")).toHaveValue(code);
+  expect(await screen.findByLabelText("邀请码")).toHaveValue(code);
   expect(screen.getByText("已从链接填入邀请码")).toBeVisible();
   fill("密码", password);
   click("注册");
@@ -172,7 +172,7 @@ it.each([false, true])("consumes a valid invite link only on registration, publi
 
 it("does not auto-fill a malformed invitation link", async () => {
   open("/register", "#invite=" + code + "&invite=" + code);
-  expect(await screen.findByLabelText("试用邀请码")).toHaveValue("");
+  expect(await screen.findByLabelText("邀请码")).toHaveValue("");
   expect(screen.queryByText("已从链接填入邀请码")).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -180,14 +180,14 @@ it("does not auto-fill a malformed invitation link", async () => {
 it("requires a trial invitation independent of the referral URL and posts it only once", async () => {
   api.post.mockResolvedValueOnce({}).mockResolvedValueOnce({ data: { access_token: "trial-user" } });
   open("/register");
-  const invite = await screen.findByLabelText("试用邀请码");
+  const invite = await screen.findByLabelText("邀请码");
   expect(invite).toHaveValue("");
   expect(screen.queryByLabelText("邀请码（选填）")).toBeNull();
   fill("密码", password);
-  fill("试用邀请码", "invalid");
+  fill("邀请码", "invalid");
   click("注册");
   expect(api.post).not.toHaveBeenCalled();
-  fill("试用邀请码", " " + code + " ");
+  fill("邀请码", " " + code + " ");
   fill("密码", "short");
   click("注册");
   expect(screen.getByRole("alert")).toHaveTextContent("12");

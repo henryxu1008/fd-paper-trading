@@ -10,7 +10,7 @@ const messages = {
   noPrints: ["此合约仅提供盘口和 K 线，未接入逐笔成交。", "This contract provides a book and candles only. No trade feed.", "この契約は板とローソク足のみで、約定履歴は配信されません。"],
   scope: ["可排名", "Eligible for ranking", "ランキング対象"],
   scopeHint: ["仅计入报价有效且有完整 24 小时统计的开市品种。合约使用已收盘 K 线。", "Open markets with current quotes and complete 24h data only. Contracts use closed candles.", "取引時間内で最新価格と24時間集計が揃った銘柄のみ。契約は確定足を使います。"],
-  brand: ["FD Paper · 邀请体验", "FD Paper · Private trial", "FD Paper · 招待制トライアル"],
+  brand: ["GETKR · 邀请体验", "GETKR · Private trial", "GETKR · 招待制トライアル"],
   publicBrand: ["GETKR", "GETKR", "GETKR"],
   recovery: ["前往安全中心保存恢复码", "Save a recovery code in Security", "セキュリティ画面で復旧コードを保存"],
   welcome: ["一个账户，连接全球市场", "Global markets in one account", "ひとつの口座で世界の市場へ"],
@@ -48,9 +48,9 @@ const messages = {
   explain: ["首次打开钱包自动记入 {grant}，余额不可提现。重复登录不会增加余额，挂单会暂时冻结对应金额。", "The wallet starts with {grant}, which cannot be withdrawn. Signing in again adds no credit. Pending orders reserve the relevant balance.", "ウォレットを初めて開くと {grant} が付与されます。出金はできず、再ログインしても残高は増えません。未約定の注文に必要な金額は一時的に拘束されます。"],
   trade: ["试试快捷交易", "Try Quick trade", "クイック取引を試す"],
   history: ["查看订单记录", "View order history", "注文履歴を見る"],
-  feedback: ["反馈试用体验", "Share feedback", "フィードバックを送る"],
-  failed: ["暂时无法确认试用进度", "Trial progress is unavailable", "体験の進捗を確認できません"],
-  network: ["安装后仍需连接试用服务才能查看行情和交易。", "You still need a connection to the trial service for quotes and trading.", "インストール後も、相場の確認と取引には試用サービスへの接続が必要です。"],
+  feedback: ["意见反馈", "Share feedback", "フィードバックを送る"],
+  failed: ["暂时无法加载账户信息", "Account information is unavailable", "体験の進捗を確認できません"],
+  network: ["安装后需联网查看行情和交易。", "Connect to the internet to view quotes and trade.", "インストール後も、相場の確認と取引にはインターネット接続が必要です。"],
 } as const;
 
 export const trialHomeJa = Object.fromEntries(Object.values(messages).map(([zh, , ja]) => [zh, ja]));

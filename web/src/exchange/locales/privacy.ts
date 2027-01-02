@@ -22,7 +22,7 @@ const messages = {
     "個人情報と取引の記録が含まれます。個人の端末に保管し、共有しないでください。",
   ],
   ready: ["已请求下载，请检查浏览器的下载记录。", "Download requested. Check your browser’s downloads.", "ブラウザーのダウンロード履歴をご確認ください。"],
-  close: ["注销试用账户", "Close trial account", "お試しアカウントを削除"],
+  close: ["注销账户", "Close account", "アカウントを削除"],
   impact: [
     "注销后立即退出所有设备，放弃剩余账户额度。账户无法恢复，再次注册会从新账户开始。",
     "Closing signs you out everywhere and forfeits remaining virtual assets. Closure is permanent. Registering again creates a fresh account.",
@@ -42,7 +42,7 @@ const messages = {
   continue: ["继续验证身份", "Continue to verification", "本人確認に進む"],
   confirm: ["确认永久注销", "Permanently close account", "削除を確定"],
   email: ["重新输入账户邮箱", "Re-enter your account email", "メールアドレスを再入力"],
-  done: ["试用账户已注销，所有设备已退出。", "Trial account closed. All sessions signed out.", "お試しアカウントを削除し、全端末からログアウトしました。"],
+  done: ["账户已注销，所有设备已退出。", "Account closed. All sessions signed out.", "アカウントを削除し、全端末からログアウトしました。"],
   uncertain: [
     "暂时无法确认注销结果，请先刷新账户状态或联系管理员。",
     "Closure could not be confirmed. Refresh your account status or contact the administrator.",

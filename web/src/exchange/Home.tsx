@@ -85,7 +85,7 @@ export default function Home() {
     <Markets home />
     <section className="why">
       <img loading="lazy" src={shield} width="1536" height="1024" alt="" />
-      <div><h2>{t("为什么选择 FD Paper", "Why FD Paper")}</h2>
+      <div><h2>{t("为什么选择 GETKR", "Why GETKR")}</h2>
         <div><h3>{t("从行情看到成交", "From a quote to a fill")}</h3>
           <p>{t("逐档查看站内成交明细。在同一页对照 K 线、盘口和最新成交。", "Compare candles, depth and prints on a single page. Review site fills at each price level.")}</p></div>
         <div><h3>{t("一个钱包，四类市场", "One wallet, four markets")}</h3>
@@ -104,7 +104,7 @@ export default function Home() {
       </div>
     </section>
     <section className="mobile-info panel" id="app">
-      <div><h2>{t("把 FD Paper 放到主屏幕", "Add FD Paper to your home screen")}</h2>
+      <div><h2>{t("把 GETKR 放到主屏幕", "Add GETKR to your home screen")}</h2>
         <p>{t("在手机上切换交易、图表和盘口。登录后可直接查看持仓或订单，点击交易对名称即可切换品种。",
           "Switch between the ticket, chart and order book on your phone. Sign in for positions or orders. Tap the pair name to change markets.")}</p>
         <InstallButton className="primary" />

@@ -8,7 +8,7 @@ test("install guidance and a reconnect-only offline page keep private routes out
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/fd-paper-192.png");
   await expect(page.locator('link[rel="manifest"]')).toHaveAttribute("href", "/manifest.webmanifest");
   const manifest = await (await page.request.get("/manifest.webmanifest")).json();
-  expect(manifest).toMatchObject({ name: "FD Paper", scope: "/", start_url: "/", display: "standalone" });
+  expect(manifest).toMatchObject({ name: "GETKR", scope: "/", start_url: "/", display: "standalone" });
   expect(manifest.shortcuts).toEqual([{ name: "快捷交易", url: "/quick" }, { name: "消息中心", url: "/messages" }]);
   expect(manifest.icons.map((icon: { sizes: string }) => icon.sizes)).toEqual(["192x192", "512x512"]);
   await page.waitForFunction(() => !!navigator.serviceWorker?.controller);
@@ -17,8 +17,8 @@ test("install guidance and a reconnect-only offline page keep private routes out
   expect((await browser.send("Page.getAppManifest")).errors).toEqual([]);
   expect((await browser.send("Page.getInstallabilityErrors")).installabilityErrors).toEqual([]);
   await browser.detach();
-  await page.getByRole("button", { name: "安装 FD Paper" }).click();
-  const guide = page.getByRole("dialog", { name: "安装 FD Paper" });
+  await page.getByRole("button", { name: "安装 GETKR" }).click();
+  const guide = page.getByRole("dialog", { name: "安装 GETKR" });
   await expect(guide).toContainText("Safari");
   await expect(guide).toContainText("Android");
   // Headless browsers cannot expose a native prompt. Test the user-gesture
@@ -31,7 +31,7 @@ test("install guidance and a reconnect-only offline page keep private routes out
     window.dispatchEvent(event);
   });
   await guide.getByRole("button", { name: "立即安装" }).click();
-  await expect(page.getByRole("button", { name: "已安装 FD Paper" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "已安装 GETKR" })).toBeVisible();
   await page.goto("/markets");
   await expect(page.locator(".site-header")).toBeVisible();
   await expect(page.locator("meta[name=fd-paper-offline]")).toHaveCount(0);

@@ -158,7 +158,7 @@
 .to-quote{display:contents}
 .to-demo{display:none}
 @media(max-width:820px){
-  body:has(.workspace[data-timed]) .floating-support-launcher{display:none}
+  body:has(.workspace) .floating-support-launcher{display:none}
   .workspace[data-timed][data-tab="order"] .trade-layout{gap:8px;margin-top:9px}
   .workspace[data-timed][data-tab="order"] .trade-journey{order:4}
   .workspace[data-timed][data-tab="order"] .to-quote:has(.to-trend){
@@ -198,18 +198,6 @@
   .options .to-recent details:first-of-type summary b{font-size:18px}
   .options .to-facts{font-size:13px;gap:8px}
   .options .to-facts b{overflow-wrap:anywhere}
-}
-@media(max-width:515px){
-  body:has(.workspace[data-timed],.account-home,.wallet-home,.fc-home) .site-header.authenticated{grid-template-columns:auto minmax(0,1fr) auto auto auto auto;gap:5px}
-  body:has(.workspace[data-timed],.account-home,.wallet-home,.fc-home) .site-header.authenticated .brand span{display:none}
-  body:has(.workspace[data-timed],.account-home,.wallet-home,.fc-home) .authenticated .trading-mode{grid-row:1;grid-column:2;justify-self:start;min-width:0}
-  body:has(.workspace[data-timed],.account-home,.wallet-home,.fc-home) .authenticated .trading-mode summary{font-size:12px;padding:4px;white-space:normal}
-  body:has(.workspace[data-timed],.account-home,.wallet-home,.fc-home) .authenticated .trading-mode-menu{left:0;right:auto}
-  body:has(.workspace[data-timed],.account-home,.wallet-home,.fc-home) .authenticated .site-search{grid-column:3}
-  body:has(.workspace[data-timed],.account-home,.wallet-home,.fc-home) .authenticated .help-trigger{grid-column:4}
-  body:has(.workspace[data-timed],.account-home,.wallet-home,.fc-home) .authenticated .header-right select{grid-column:5}
-  body:has(.workspace[data-timed],.account-home,.wallet-home,.fc-home) .authenticated .user-menu{grid-column:6}
-  body:has(.workspace[data-timed]) .site-header.public-entry nav{grid-row:3}
 }
 @media(max-width:355px){
   .options .timed-option-ticket{padding:9px}

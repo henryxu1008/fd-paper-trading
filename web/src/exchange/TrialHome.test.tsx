@@ -85,10 +85,11 @@ it.each([
   expect(api.get).toHaveBeenCalledTimes(1);
 });
 
-it("shows registration, recovery and the actual account grant for a signed-in public customer", async () => {
+it("hides onboarding steps but shows recovery and the actual account grant for a signed-in public customer", async () => {
   publicTrial();
-  expect(await screen.findByText("完成注册")).toBeVisible();
-  expect(screen.queryByText("已验证试用邮箱")).toBeNull();
+  await screen.findByText("账户余额如何使用？");
+  expect(screen.queryByRole("region", { name: "试用进度" })).toBeNull();
+  expect(screen.queryByText("邮箱已验证")).toBeNull();
   expect(screen.getByRole("link", { name: "前往安全中心保存恢复码" })).toHaveAttribute("href", "/security");
   fireEvent.click(screen.getByText("账户余额如何使用？"));
   expect(screen.getByText(/首次打开钱包自动记入/)).toHaveTextContent("12,500 USDT");
@@ -109,7 +110,7 @@ it("distinguishes successful manual signup from a verified email", async () => {
   api.get.mockResolvedValueOnce({ data: { ...ready, email_verified: false } });
   render(home());
   expect(await screen.findByText("完成注册")).toBeVisible();
-  expect(screen.queryByText("已验证试用邮箱")).toBeNull();
+  expect(screen.queryByText("邮箱已验证")).toBeNull();
 });
 
 it("shows the grant separately from spendable funds and refreshes after a ledger change", async () => {
@@ -118,7 +119,7 @@ it("shows the grant separately from spendable funds and refreshes after a ledger
   expect(screen.getByRole("link", { name: /可用余额/ })).toHaveTextContent("9,200.00 USDT");
   fireEvent.click(screen.getByText("账户余额如何使用？"));
   expect(screen.getByText(/首次打开钱包自动记入/)).toHaveTextContent("12,500 USDT");
-  expect(screen.getByRole("link", { name: "反馈试用体验" })).toHaveAttribute("href", "/support?feedback=1");
+  expect(screen.getByRole("link", { name: "意见反馈" })).toHaveAttribute("href", "/support?feedback=1");
   expect(screen.getByRole("region", { name: "试用进度" })).toHaveTextContent("2 / 3");
   api.get.mockResolvedValue({ data: { ...ready, first_order_at: 40 } });
   venue.sequence = 2;
@@ -133,14 +134,14 @@ it("shows the grant separately from spendable funds and refreshes after a ledger
 it("does not infer a first order from incomplete or stale milestones", async () => {
   api.get.mockResolvedValueOnce({ data: { ...ready, first_order_at: undefined } });
   const view = render(home());
-  expect(await screen.findByText("暂时无法确认试用进度")).toBeVisible();
+  expect(await screen.findByText("暂时无法加载账户信息")).toBeVisible();
   expect(screen.queryByText("试试快捷交易")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "刷新" }));
   expect(await screen.findByText("试试快捷交易")).toBeVisible();
   venue.offline = true;
   view.rerender(home());
   expect(screen.queryByText("可用余额")).toBeNull();
-  expect(screen.getByText("暂时无法确认试用进度")).toBeVisible();
+  expect(screen.getByText("暂时无法加载账户信息")).toBeVisible();
 });
 
 it.each([

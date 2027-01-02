@@ -211,14 +211,15 @@ test("public trial registration requires only an email and password", async ({ p
   await expect(page.locator("body")).not.toContainText("受邀注册");
   await page.locator('.trial-home a[href="/register"]').first().click();
   const form = page.locator(".auth-form");
-  await expect(form.getByLabel("试用邀请码")).not.toBeVisible();
+  await expect(form.getByLabel("邀请码")).not.toBeVisible();
   await form.getByLabel("邮箱", { exact: true }).fill(email);
   await form.getByLabel("密码", { exact: true }).fill(password);
   await fits(page);
   const register = page.waitForRequest(r => r.url().endsWith("/auth/register"));
   await form.getByRole("button", { name: "注册", exact: true }).click();
   expect((await register).postDataJSON()).toEqual({ email, password });
-  await expect(page.locator(".trial-home .trial-steps")).toBeVisible();
+  await expect(page.locator(".trial-home .trial-balance")).toBeVisible();
+  await expect(page.locator(".trial-home .trial-steps")).toHaveCount(0);
   expect(posts).toEqual(["/auth/register", "/auth/login"]);
 });
 
@@ -268,12 +269,12 @@ test("trial home guides an invited customer through a supervised first order and
   await hero.getByRole("link", { name: "注册", exact: true }).click();
   const form = page.locator(".auth-form");
   await form.getByLabel("邮箱", { exact: true }).fill(email);
-  await form.getByLabel("试用邀请码").fill(code);
+  await form.getByLabel("邀请码").fill(code);
   await form.getByLabel("密码", { exact: true }).fill(password);
   await form.getByRole("button", { name: "注册", exact: true }).click();
   const steps = hero.getByRole("region", { name: "试用进度" });
   await expect(steps).toContainText("2 / 3");
-  await expect(hero.getByRole("link", { name: "反馈试用体验" })).toHaveAttribute("href", "/support?feedback=1");
+  await expect(hero.getByRole("link", { name: "意见反馈" })).toHaveAttribute("href", "/support?feedback=1");
   await fits(page);
   await hero.getByRole("link", { name: "试试快捷交易" }).click();
   const ticket = page.locator("#order");
@@ -308,11 +309,11 @@ test("trial visitors recover by email and register using only the invitation fro
   expect(posts).toEqual(["/auth/trial/request-reset", "/auth/trial/reset"]);
   await page.goto("/account");
   await form.getByRole("link", { name: "去注册", exact: true }).click();
-  await expect(form.getByLabel("试用邀请码")).toHaveValue("");
+  await expect(form.getByLabel("邀请码")).toHaveValue("");
   await expect(form).toContainText("真实充值、提现和交易所账户连接尚未开通");
   await fits(page);
   await form.getByLabel("邮箱", { exact: true }).fill(email);
-  await form.getByLabel("试用邀请码").fill(code);
+  await form.getByLabel("邀请码").fill(code);
   await form.getByLabel("密码", { exact: true }).fill(password);
   await form.getByRole("button", { name: "注册", exact: true }).click();
   const accountEmail = page.locator(".ac-person strong");
@@ -409,7 +410,7 @@ test("trial admins share manual invitations without SMTP and customers redeem a 
   guest.on("request", req => { urls.push(req.url()); });
   await guest.goto(link);
   await expect(guest).toHaveURL(url => url.pathname === "/register" && !url.hash);
-  await expect(guest.getByLabel("试用邀请码")).toHaveValue(code);
+  await expect(guest.getByLabel("邀请码")).toHaveValue(code);
   await guest.getByLabel("邮箱", { exact: true }).fill(email);
   await guest.getByLabel("密码", { exact: true }).fill(password);
   const register = guest.waitForRequest(req => req.url().endsWith("/auth/register"));

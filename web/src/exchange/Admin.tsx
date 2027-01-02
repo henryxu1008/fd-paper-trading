@@ -17,7 +17,7 @@ import type { Portfolio } from "./types";
 import { Loading } from "./ui";
 import { Table } from "./Wallet";
 import { invitationsKey, TrialInvitations } from "./TrialInvitations";
-import { useTrial } from "./TrialProvider";
+import { usePublicSignup, useTrial } from "./TrialProvider";
 import { trialLabel } from "./locales/trial";
 import { identityText, isIdentityReason } from "./locales/identityReview";
 
@@ -109,7 +109,8 @@ function ManageUser({ admin, user, close, success }: {
 
 function AdminConsole({ admin, portal, tab, title }: { admin: Portfolio["user"]; portal: Portal; tab: Section; title: string }) {
   const t = useT();
-  const trialAdmin = useTrial() && admin.is_admin && portal.role === "admin";
+  const publicSignup = usePublicSignup();
+  const trialAdmin = useTrial() && !publicSignup && admin.is_admin && portal.role === "admin";
   const cache = useQueryClient();
   const can = (key: Portal["permissions"][number]) => portal.permissions.includes(key);
   const [days, setDays] = useState(7);

@@ -55,7 +55,7 @@ const fill = (name: string, value: string) => fireEvent.change(screen.getByLabel
 
 async function enter(action: "close" | "export") {
   const page = open();
-  fireEvent.click(await screen.findByRole("button", { name: action === "close" ? "注销试用账户" : "导出我的数据" }));
+  fireEvent.click(await screen.findByRole("button", { name: action === "close" ? "注销账户" : "导出我的数据" }));
   if (action === "close") {
     expect(screen.queryByLabelText("当前密码")).toBeNull();
     click("继续验证身份");
@@ -70,7 +70,7 @@ it.each([{ ...policy, user_id: "other" }, { ...policy, blockers: null }, { ...po
     api.get.mockResolvedValue({ data });
     open();
     expect(await screen.findByRole("alert")).toBeVisible();
-    expect(screen.queryByText("注销试用账户")).toBeNull();
+    expect(screen.queryByText("注销账户")).toBeNull();
     expect(screen.queryByText("导出我的数据")).toBeNull();
   },
 );
@@ -78,7 +78,7 @@ it.each([{ ...policy, user_id: "other" }, { ...policy, blockers: null }, { ...po
 it("keeps unknown restrictions blocking, offers direct routes and refreshes eligibility", async () => {
   api.get.mockResolvedValueOnce({ data: { ...policy, blockers: ["active_plans", "staff_role", "not_invited"] } });
   open();
-  expect(await screen.findByRole("button", { name: "注销试用账户" })).toBeDisabled();
+  expect(await screen.findByRole("button", { name: "注销账户" })).toBeDisabled();
   expect(screen.getByText(/解除后台角色/)).toBeVisible();
   expect(screen.getByText(/没有已验证的试用邀请/)).toBeVisible();
   expect(screen.getByText("我的跟单")).toHaveAttribute("href", "/copy-trading?tab=mine");
@@ -87,9 +87,9 @@ it("keeps unknown restrictions blocking, offers direct routes and refreshes elig
   api.get.mockResolvedValueOnce({ data: { ...policy, blockers: ["new_rule"] } });
   click("刷新注销条件");
   await waitFor(() => expect(button("刷新注销条件")).toBeEnabled());
-  expect(button("注销试用账户")).toBeDisabled();
+  expect(button("注销账户")).toBeDisabled();
   click("刷新注销条件");
-  await waitFor(() => expect(button("注销试用账户")).toBeEnabled());
+  await waitFor(() => expect(button("注销账户")).toBeEnabled());
 });
 
 it("reauthenticates exports, handles a newly required factor and avoids storing the archive or credentials", async () => {
@@ -156,7 +156,7 @@ it("refreshes blockers if orders were placed while confirming", async () => {
   click("确认永久注销");
   expect(await screen.findByRole("alert")).toHaveTextContent("账户状态已变化");
   await screen.findByText("当前委托");
-  expect(button("注销试用账户")).toBeDisabled();
+  expect(button("注销账户")).toBeDisabled();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 

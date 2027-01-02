@@ -146,7 +146,7 @@ export async function notifyDevice(owner: string, t: Translate, delivery?: Deliv
       } else {
         if (!permitted()) return "muted";
         if (!registration?.active) return "retry";
-        await registration.showNotification("FD Paper", {
+        await registration.showNotification("GETKR", {
           body: mobileText(t)("notification"), icon: "/fd-paper-192.png",
           tag: "fd-paper-inbox", silent: true,
         });

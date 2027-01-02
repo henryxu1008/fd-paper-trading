@@ -591,3 +591,32 @@ body:has(dialog[open]) { overflow: hidden; }
   .input-row input, .auth-form input, .filter-input input, .search-field input { font-size: 16px; }
   .dropdown a, .dropdown button { min-height: 42px; }
 }
+@media(max-width:515px){
+  .site-header.authenticated{grid-template-columns:auto minmax(0,1fr) auto auto auto auto;gap:5px}
+  .site-header.authenticated .brand span{display:none}
+  .authenticated .trading-mode{grid-row:1;grid-column:2;justify-self:start;min-width:0}
+  .authenticated .trading-mode summary{font-size:12px;padding:4px;white-space:normal}
+  .authenticated .trading-mode-menu{left:0;right:auto}
+  .authenticated .site-search{grid-column:3}
+  .authenticated .help-trigger{grid-column:4}
+  .authenticated .header-right select{grid-column:5}
+  .authenticated .user-menu{grid-column:6}
+  .site-header.public-entry nav{grid-row:3}
+}
+
+@media (max-width: 768px) {
+  body:has(.workspace) .floating-support-launcher { display: none; }
+  .site-header nav { min-width: 0; flex-wrap: wrap; gap: 0 10px; }
+  .site-header nav > * { flex-shrink: 0; }
+  :is(html[lang="es"], html[lang="pt-BR"]) .site-header nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 4px;
+    text-align: center;
+  }
+  :is(html[lang="es"], html[lang="pt-BR"]) .site-header nav > a {
+    justify-content: center;
+    white-space: normal;
+    line-height: 1.25;
+  }
+}
