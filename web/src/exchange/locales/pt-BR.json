@@ -1,4 +1,13 @@
 {
+  "用户列表": "Lista de usuários",
+  "资金管理": "Fundos",
+  "交易管理": "Negociação",
+  "运营管理": "Gestão operacional",
+  "系统管理": "Sistema",
+  "展开菜单": "Abrir menu",
+  "返回交易前台": "Voltar à plataforma",
+  "本机后台": "Painel local",
+  "打开": "Abrir",
   "增加额度": "Adicionar",
   "扣减额度": "Deduzir",
   "重置额度": "Redefinir",

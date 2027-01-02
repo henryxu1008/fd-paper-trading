@@ -333,7 +333,19 @@ test("trial administrators confirm invitations and see refreshed status after re
   await form.getByLabel("邮箱", { exact: true }).fill(adminEmail);
   await form.getByLabel("密码", { exact: true }).fill(password);
   await form.getByRole("button", { name: "登录", exact: true }).click();
+  await page.locator(".gk-invitations > summary").click();
   const panel = page.getByRole("region", { name: "客户试用邀请" });
+  const sidebar = page.locator(".gk-side");
+  await expect(sidebar).toBeAttached();
+  if (!await sidebar.isVisible()) await page.getByRole("button", { name: "展开菜单" }).click();
+  await expect(sidebar).toBeVisible();
+  await expect(sidebar.getByRole("link", { name: "用户列表" })).toHaveAttribute("aria-current", "page");
+  await expect(page.locator('a[href*="/admin/nile-funding"]')).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("Nile");
+  await expect(sidebar.locator('a[href*="/admin/real-funding?"]')).toHaveCount(0);
+  await expect(sidebar.locator('a[href="/admin?tab=options"]')).toBeVisible();
+  await fits(page);
+  if (await sidebar.getByRole("button", { name: "关闭" }).isVisible()) await page.keyboard.press("Escape");
   await panel.getByRole("button", { name: "邀请客户" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("邮箱", { exact: true }).fill(email);
@@ -369,6 +381,7 @@ test("trial admins share manual invitations without SMTP and customers redeem a 
   await form.getByLabel("邮箱", { exact: true }).fill(adminEmail);
   await form.getByLabel("密码", { exact: true }).fill(password);
   await form.getByRole("button", { name: "登录", exact: true }).click();
+  await page.locator(".gk-invitations > summary").click();
   const panel = page.getByRole("region", { name: "客户试用邀请" });
   await expect(panel.getByText(/外部邮件未启用/)).toBeVisible();
   await panel.getByRole("button", { name: "生成邀请码" }).click();

@@ -1,3 +1,4 @@
+import { openAdminSection } from "./adminMenu";
 import { execFileSync } from "node:child_process";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
@@ -100,7 +101,7 @@ test("local operator grants access, adjusts funding and audits a disable", async
     if (action === "credit") await expect(console.locator("table")).toContainText("123.45");
     else await expect(console.locator("table")).toContainText("已停用");
   }
-  await console.getByRole("button", { name: "操作审计" }).click();
+  await openAdminSection(page, "操作审计");
   await expect(console.locator("table")).toContainText("Browser test credit");
   await expect(console.locator("table")).toContainText("Browser test disable");
   await check(page, info, "audit");
@@ -115,7 +116,7 @@ test("local operator grants access, adjusts funding and audits a disable", async
   expect(response.ok()).toBeTruthy();
   expect(new URL(response.url()).searchParams.get("q")).toEqual(person.email);
   expect(new URL(response.url()).searchParams.get("action")).toEqual("credit");
-  await console.getByRole("button", { name: "运行监控" }).click();
+  await openAdminSection(page, "运行监控");
   await expect(console.locator(".ops-monitor")).toContainText("运行正常");
   await check(page, info, "monitor");
   expect((await request.post("/api/v1/auth/login", { data: person })).status()).toBe(403);

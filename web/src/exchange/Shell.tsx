@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
 import { Link, Outlet, useLocation, useMatch } from "react-router-dom";
 import { IconChevronDown, IconHeadset, IconX } from "@tabler/icons-react";
 import { useExchange } from "./data";
@@ -132,7 +132,7 @@ function Footer({ onHelp }: { onHelp: () => void }) {
   </footer>;
 }
 
-
+const AdminLayout=lazy(()=>import("./AdminLayout"));
 
 export default function Shell() {
   useNativeNavigation();
@@ -144,7 +144,7 @@ export default function Shell() {
   const live = !!useMatch(pages.venues);
   const center = !!useMatch(pages.orderCenter);
   const compact = !!useMatch(pages.quick + "/*");
-  const { pathname, hash } = useLocation();
+  const { pathname, hash, search } = useLocation();
   const help = useRef<HTMLDialogElement>(null);
   const showHelp = () => help.current?.showModal();
   useEffect(() => {
@@ -160,6 +160,12 @@ export default function Shell() {
     }
     help.current?.close();
   }, [pathname, hash]);
+  const path=pathname.replace(/\/$/,"");
+  if (path===pages.admin) return <Outlet/>;
+  if (path===pages.adminRealFunding||path===pages.adminIdentity||
+      (path===pages.support&&new URLSearchParams(search).get("staff")==="1")) {
+    return <Suspense fallback={<div role="status">GETKR …</div>}><AdminLayout/></Suspense>;
+  }
   return <>
     <a className="skip-main" href="#main-content" onClick={event => {
       event.preventDefault();

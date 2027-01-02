@@ -1,4 +1,13 @@
 {
+  "用户列表": "Lista de usuarios",
+  "资金管理": "Fondos",
+  "交易管理": "Operaciones",
+  "运营管理": "Gestión operativa",
+  "系统管理": "Sistema",
+  "展开菜单": "Abrir menú",
+  "返回交易前台": "Volver a la plataforma",
+  "本机后台": "Consola local",
+  "打开": "Abrir",
   "提交资料与查看进度": "Documentos y estado de revisión",
   "申请充值与查看记录": "Solicitudes e historial de depósitos",
   "申请提现与查看进度": "Retiros y seguimiento",

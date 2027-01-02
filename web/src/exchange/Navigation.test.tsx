@@ -50,11 +50,23 @@ function renderNavigation(path = "/", admin = false) {
   </MemoryRouter>);
 }
 
-it("indexes every page once per route, gating management and exchange accounts", () => {
+it("keeps both Nile views out of admin menus and search", () => {
+  for (const local of [true, false]) {
+    const menu = directory(undefined, true, true, local, true);
+    for (const links of [menu.profile.flatMap(group => group.links), menu.searchable]) {
+      const paths = links.map(link => link.to);
+      expect(paths.some(path => path.startsWith(pages.adminNile))).toBe(false);
+      expect(paths).toEqual(expect.arrayContaining([pages.adminIdentity, pages.adminRealFunding]));
+    }
+    expect(findPages(menu, "Nile")).toEqual([]);
+  }
+});
+
+it("indexes visible pages once per route, gating management and exchange accounts", () => {
   const admin = directory("BTCUSDT", true, true, true, true);
   const paths = admin.searchable.map(item => item.to);
   expect(paths).toEqual([...new Set(paths)]);
-  for (const path of Object.values(pages)) expect(paths.some(to => to.split("?")[0] === path)).toBe(true);
+  for (const path of Object.values(pages)) expect(paths.some(to => to.split("?")[0] === path)).toBe(path !== pages.adminNile);
   expect(findPages(directory("BTCUSDT", true, false), "管理后台")).toEqual([]);
   expect(findPages(directory("BTCUSDT", true, true), "实名认证审核")).toEqual([]);
   expect(findPages(directory("BTCUSDT", false, true), "管理后台")).toEqual([]);

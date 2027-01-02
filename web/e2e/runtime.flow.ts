@@ -1,3 +1,4 @@
+import { openAdminSection } from "./adminMenu";
 import { execFileSync } from "node:child_process";
 import { test, expect } from "@playwright/test";
 
@@ -13,7 +14,7 @@ test("an operator can inspect job health, drill into a trace and export metrics"
   await page.locator(".auth-form").getByRole("button", { name: "登录", exact: true }).click();
   await expect(page.locator("#order")).toBeVisible();
   await page.goto("/admin");
-  await page.getByRole("button", { name: "运行监控" }).click();
+  await openAdminSection(page, "运行监控");
   const runtime = page.locator(".runtime-panel");
   await expect(runtime.getByRole("heading", { name: "任务调度" })).toBeVisible();
   await expect(runtime.locator(".runtime-jobs")).toContainText("资金对账");

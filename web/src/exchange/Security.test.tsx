@@ -229,6 +229,7 @@ it.each([false, true])("never queries admin endpoints without staff permissions,
 
 it("lets trial administrators issue and revoke invitations without exposing credentials or changing user management", async () => {
   openPage("/admin", true, true);
+  fireEvent.click(await screen.findByText("客户试用邀请", { selector: "summary" }));
   const panel = await screen.findByRole("region", { name: "客户试用邀请" });
   expect(await screen.findByRole("button", { name: "管理" })).toBeVisible();
   click("邀请客户");
@@ -255,6 +256,7 @@ it("lets trial administrators issue and revoke invitations without exposing cred
 
 it("filters conversion using whole cohorts and preselects the batch on the invite form", async () => {
   openPage("/admin", true, true);
+  fireEvent.click(await screen.findByText("客户试用邀请", { selector: "summary" }));
   const funnel = await screen.findByRole("group", { name: "客户试用进度" });
   expect(funnel).toHaveTextContent("25.0%");
   fireEvent.change(within(funnel).getByRole("combobox"), { target: { value: "pilot-a" } });
@@ -275,6 +277,7 @@ it("filters conversion using whole cohorts and preselects the batch on the invit
 it("never automatically reissues an invitation whose delivery was not confirmed", async () => {
   api.post.mockRejectedValueOnce(new Error("timeout"));
   openPage("/admin", true, true);
+  fireEvent.click(await screen.findByText("客户试用邀请", { selector: "summary" }));
   fireEvent.click(await screen.findByText(/试用名额/));
   click("重新邀请");
   fill("管理员密码", pwd);
@@ -337,7 +340,7 @@ it("searches users on submit and pages the audit log with its own cursor", async
   click("搜索");
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/exchange/admin/users",
     expect.objectContaining({ params: { q: "practice", offset: undefined } })));
-  click("操作审计");
+  fireEvent.click(screen.getByRole("link", { name: "操作审计" }));
   expect(await screen.findByText("Test adjustment")).toBeVisible();
   click("下一页");
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/exchange/admin/audit",
