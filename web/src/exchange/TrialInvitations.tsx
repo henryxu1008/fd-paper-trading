@@ -23,7 +23,7 @@ type Invitation = {
 type Batch = {
   batch: string; invited: number; verified: number; logged_in: number; funded: number; first_order: number;
 };
-type Invitations = { items: Invitation[]; limit: number; registered: number; pending: number; batches: Batch[]; email_delivery: boolean };
+type Invitations = { items: Invitation[]; limit: number | null; registered: number; pending: number; batches: Batch[]; email_delivery: boolean };
 const steps = [
   ["invited", "invited"], ["verified", "activated"], ["logged_in", "signedIn"],
   ["funded", "funded"], ["first_order", "firstOrder"],
@@ -139,7 +139,7 @@ export function TrialInvitations({ admin, refresh }: { admin: Portfolio["user"];
   const { data } = query;
   // A background refresh failure must not unmount a one-time set of codes.
   if (!data) return <Loading retry={query.isError ? refresh : undefined} />;
-  const available = Math.max(0, data.limit - data.registered - data.pending);
+  const available = data.limit === null ? Infinity : Math.max(0, data.limit - data.registered - data.pending);
   const full = !available;
   const open = (next: Action | { kind: "manual" }) => { setNotice(undefined); setAction(next); };
   const close = () => { setAction(undefined); refresh(); };
@@ -157,7 +157,7 @@ export function TrialInvitations({ admin, refresh }: { admin: Portfolio["user"];
     {query.isError && <p className="down" role="alert">{w("uncertain")}</p>}
     <Funnel groups={data.batches ?? []} batch={batch} filter={setBatch} />
     <details>
-      <summary>{w("limit")} <b>{data.limit}</b> · {w("registered")} <b>{data.registered}</b> · {w("pending")} <b>{data.pending}</b></summary>
+      <summary>{data.limit !== null && <>{w("limit")} <b>{data.limit}</b> · </>}{w("registered")} <b>{data.registered}</b> · {w("pending")} <b>{data.pending}</b></summary>
       {!data.items.length ? <p className="empty">{w("noInvites")}</p> :
         <Table columns={[t("邮箱", "Email"), w("batch"), w("delivery"), w("funds"), t("状态", "Status"), w("milestone"), w("expires") + " (UTC)", t("操作", "Actions")]}
           rows={data.items.map(item => ({ key: item.id, cells: [

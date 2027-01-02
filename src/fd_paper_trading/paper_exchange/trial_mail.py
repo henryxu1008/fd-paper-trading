@@ -26,7 +26,7 @@ def address(value: str) -> str:
 
 @dataclass(frozen=True)
 class TrialSettings:
-    limit: int
+    limit: int | None
     sender: str
     host: str
     port: int
@@ -46,9 +46,10 @@ class TrialSettings:
         path = os.getenv("FD_TRIAL_SMTP_PASSWORD_FILE", "")
         try:
             port = int(os.environ["FD_TRIAL_SMTP_PORT"])
-            limit = int(os.getenv("FD_TRIAL_LIMIT", "30"))
+            raw_limit = os.getenv("FD_TRIAL_LIMIT", "30")
+            limit = None if raw_limit == "unlimited" else int(raw_limit)
             sender = address(os.environ["FD_TRIAL_FROM"])
-            if not (1 <= limit <= MAX_SEATS and 1 <= port <= 65535 and host):
+            if not ((limit is None or 1 <= limit <= MAX_SEATS) and 1 <= port <= 65535 and host):
                 raise ValueError
             if mode == "local" and host in {"127.0.0.1", "::1"} and not (username or path):
                 return cls(limit, sender, host, port, mode, "", "", public_signup=public == "1")

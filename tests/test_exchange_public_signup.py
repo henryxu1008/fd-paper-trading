@@ -154,3 +154,15 @@ async def test_concurrent_public_signup_reuses_neither_a_recipient_nor_a_grant(s
     assert (await signup(staff, OTHER)).status_code == 201
     listing = await directory(staff)
     assert listing["registered"] == 3 and not listing["batches"]
+
+
+async def test_unlimited_admission_across_public_manual_and_email(staff, monkeypatch):
+    monkeypatch.setenv("FD_TRIAL_LIMIT", "unlimited")
+    staff.app.state.trial = TrialSettings.read()
+    codes = await issue(staff, count=31)
+    assert (await signup(staff)).status_code == 201
+    assert (await register(staff, OTHER, codes[0]["code"])).status_code == 201
+    assert (await invite(staff, "new@example.com")).status_code == 201
+    listing = await directory(staff)
+    assert listing["limit"] is None
+    assert listing["registered"] == 3 and listing["pending"] == 31

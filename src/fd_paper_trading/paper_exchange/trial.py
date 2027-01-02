@@ -1,4 +1,4 @@
-"""Admission for a single capacity-limited simulated trading venue."""
+"""Admission for a single optionally capacity-limited simulated trading venue."""
 import asyncio
 import hashlib
 import logging
@@ -109,6 +109,8 @@ def conflict():
 
 
 async def _reserve(db, settings, count, at, *, replace_email=None):
+    if settings.limit is None:
+        return
     pending = select(func.count(Challenge.id)).where(Challenge.purpose == "invite", *_pending(at))
     if replace_email is not None:
         # NULL also represents a reserved seat.
@@ -244,7 +246,7 @@ async def claim(db: AsyncSession, settings: TrialSettings, email: str, code: str
     if row.email is None:
         await _free_addresses(db, [email], at)
         row.email = email
-    if await _registered(db) >= settings.limit:
+    if settings.limit is not None and await _registered(db) >= settings.limit:
         raise APIError("trial_capacity", "Trial account limit reached", 409)
     row.consumed_at = at
     return row

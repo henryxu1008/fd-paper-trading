@@ -15,8 +15,8 @@ const copy = vi.fn();
 const refresh = vi.fn();
 let cache: QueryClient;
 
-async function open(available = 3) {
-  api.get.mockResolvedValue({ data: { registered: 1, pending: 1, limit: available + 2,
+async function open(available: number | null = 3) {
+  api.get.mockResolvedValue({ data: { registered: 1, pending: 1, limit: available === null ? null : available + 2,
     batches: [], email_delivery: false, items: [row] } });
   render(<QueryClientProvider client={cache}><TrialInvitations admin={wallet.user} refresh={refresh} /></QueryClientProvider>);
   const button = await screen.findByRole("button", { name: "生成邀请码" });
@@ -149,4 +149,10 @@ it("never presents a malformed batch as shareable or repeats its request", async
   expect(api.post).toHaveBeenCalledOnce();
   expect(document.body).not.toHaveTextContent(result[0].code);
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("hides unlimited capacity while keeping the batch maximum", async () => {
+  const dialog = await open(null);
+  expect(screen.queryByText(/试用名额/)).toBeNull();
+  expect(dialog.getByLabelText("生成数量")).toHaveAttribute("max", "50");
 });

@@ -118,7 +118,7 @@ it("offers public signup at login and defaults unverified users to recovery code
 
 it.each([
   ["trial_capacity", "试用名额已满"],
-  ["trial_invite_conflict", "此邮箱已预留名额"],
+  ["trial_invite_conflict", "此邮箱已有有效邀请"],
 ])("shows %s without retrying or attempting sign-in", async (error, message) => {
   publicMode();
   api.post.mockRejectedValueOnce({ response: { data: { error: { code: error } } } });
