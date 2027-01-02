@@ -100,7 +100,7 @@ it("explains manual account recovery without claiming a verified mailbox", async
   expect(await screen.findByText("邮箱未验证")).toBeVisible();
   expect(screen.getByText("已使用手动邀请码注册")).toBeVisible();
   expect(screen.getByText(/暂不能通过邮箱重置密码/)).toBeVisible();
-  expect(screen.queryByText("已验证试用邮箱")).toBeNull();
+  expect(screen.queryByText("邮箱已验证")).toBeNull();
 });
 
 it.each(["/security", "/admin"])("redirects guests without fetching private data from %s", async route => {
@@ -113,7 +113,7 @@ it.each(["/security", "/admin"])("redirects guests without fetching private data
 it("only offers data controls for trials, with reauthentication before download", async () => {
   openPage("/security#privacy", false, true);
   expect(await screen.findByText(/保留 15 天/)).toBeVisible();
-  expect(screen.getByRole("button", { name: "注销试用账户" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "注销账户" })).toBeDisabled();
   expect(screen.getByRole("link", { name: "当前委托" })).toHaveAttribute("href", "/wallet?tab=orders");
   click("导出我的数据");
   expect(screen.getByLabelText("动态验证码或备用码")).toBeRequired();

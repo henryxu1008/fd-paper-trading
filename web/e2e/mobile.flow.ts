@@ -35,7 +35,7 @@ test("swipes require fresh confirmation and the dock preserves the chosen direct
   await expect(page.getByRole("main")).toBeFocused();
   const dock = page.locator(".mobile-dock");
   if (info.project.use.isMobile) {
-    await expect(page.getByRole("button", { name: "安装 FD Paper" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "安装 GETKR" })).toBeVisible();
     await expect(page.getByText("断网提示页已就绪", { exact: false })).toBeVisible();
   }
   await setting.check();

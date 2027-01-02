@@ -4,7 +4,7 @@ const messages = {
   feedback: ["提交反馈", "Send feedback", "フィードバックを送信"],
   security: ["请勿发送密码、邮箱验证码、恢复码或密钥。客服会在工单中回复。", "Keep passwords, email codes, recovery codes and keys private. Support replies in this ticket.", "パスワード、メール認証コード、復旧コード、キーは送信しないでください。担当者がチケットで返信します。"],
   scope: ["你可以接手待分派的反馈，或继续处理分派给你的工单。", "Claim an unassigned ticket or continue working on your own.", "未割り当てのチケットを引き受けるか、自分の担当分を処理できます。"],
-  onboarding: ["新手指引与试用", "Getting started", "お試しと初期設定"],
+  onboarding: ["新手指引", "Getting started", "お試しと初期設定"],
   bug: ["功能故障", "Something isn't working", "不具合"],
   suggestion: ["产品建议", "Product suggestion", "改善の提案"],
   categories: ["全部分类", "All categories", "全カテゴリー"],

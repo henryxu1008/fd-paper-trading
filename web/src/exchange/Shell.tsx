@@ -128,7 +128,7 @@ function Footer({ onHelp }: { onHelp: () => void }) {
         <a href="/third-party/lightweight-charts-4.2.3/NOTICE">TradingView</a>
       </section>
     </div>
-    <div className="footer-credit">© FD Paper · {t("图表由", "Charts by")} <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">TradingView Lightweight Charts™</a> {t("提供", "")}</div>
+    <div className="footer-credit">© GETKR · {t("图表由", "Charts by")} <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">TradingView Lightweight Charts™</a> {t("提供", "")}</div>
   </footer>;
 }
 
@@ -150,7 +150,7 @@ export default function Shell() {
   useEffect(() => {
     document.documentElement.lang = htmlLang(lang);
     const title = routeTitle(pathname, t);
-    document.title = title ? title + " · FD Paper" : t("FD Paper · 多市场交易工作台", "FD Paper · Multi-market workspace");
+    document.title = title ? title + " · GETKR" : t("GETKR · 多市场交易工作台", "GETKR · Multi-market workspace");
   }, [lang, t, pathname]);
   useEffect(() => {
     if (hash) {

@@ -36,7 +36,7 @@ export function FAQ({ compact = false }: { compact?: boolean }) {
       trial ? w("persistence") : t("订单和流水保存在本机数据库。服务运行时按报价自动撮合，重启会回放已有的报价记录。外部行情中断时，停更期间的价格无法还原。账户额度无现金价值，不能转到经典工作台。", "Orders and cash history persist locally. The server processes open orders and replays recorded quotes after restarts. Public feed gaps cannot be reconstructed. Account balance cannot be cashed out or moved to the classic workspace.")],
   ];
   return <section className="faq" id={compact ? undefined : "faq"}>
-    <h2>{compact ? t("帮助中心", "Help center") : t("关于 FD Paper", "About FD Paper")}</h2>
+    <h2>{compact ? t("帮助中心", "Help center") : t("关于 GETKR", "About GETKR")}</h2>
     {questions.map(([title, body], index) => <details key={title} open={index === 0}>
       <summary>{title}</summary><p>{body}</p>
     </details>)}

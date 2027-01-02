@@ -68,7 +68,7 @@ export function NileDeposits({ owner }: { owner: string }) {
   }
 
   if (!data) return <Loading retry={overview.isError ? overview.refetch : undefined} />;
-  if (!data.enabled) return <div><DepositSupportLink /></div>;
+  if (!data.enabled) return <div className="funding-notice"><p role="status">{w("unavailable")}</p><DepositSupportLink /></div>;
   return <div className="nile-deposit" aria-busy={busy}>
     <h3>{w("title")}</h3>
     <div className="funding-notice"><p>{w("testOnly")}</p></div>

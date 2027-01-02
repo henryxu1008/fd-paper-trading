@@ -2,8 +2,8 @@ import type { Translate } from "../language";
 
 const labels = {
   identitySummary: ["提交资料与查看进度", "Documents and review status", "Documentos e análise", "書類提出と審査状況"],
-  depositSummary: ["申请充值与查看记录", "Deposit requests and history", "Solicitações e histórico de depósitos", "入金申請と履歴"],
-  withdrawSummary: ["申请提现与查看进度", "Withdrawals and status", "Saques e andamento", "出金申請と状況"],
+  depositSummary: ["查看充值服务状态", "Deposit availability", "Disponibilidade de depósitos", "入金の利用状況"],
+  withdrawSummary: ["查看提现服务状态", "Withdrawal availability", "Disponibilidade de saques", "出金の利用状況"],
   preview: ["本机预览，请勿转入真实资金。", "Local preview. Do not send real funds.", "Prévia local. Não envie fundos reais.", "ローカルプレビューです。実際の資金を送金しないでください。"],
   title: ["资金中心", "Funding center", "Central de fundos", "資金管理"],
   intro: ["管理身份认证、USDT 充值与提现。", "Manage identity verification and USDT deposits and withdrawals.", "Gerencie a verificação de identidade, depósitos e saques em USDT.", "本人確認とUSDTの入出金を管理します。"],

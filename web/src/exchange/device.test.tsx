@@ -37,7 +37,7 @@ it("requires permission and the current owner's consent, including after a delay
   expect(show).not.toHaveBeenCalled();
   permission.permission = "granted";
   await notifyDevice("a", translate.en);
-  expect(show).toHaveBeenCalledWith("FD Paper", {
+  expect(show).toHaveBeenCalledWith("GETKR", {
     body: "New account notification. Open your inbox.", icon: "/fd-paper-192.png", tag: "fd-paper-inbox", silent: true,
   });
 });

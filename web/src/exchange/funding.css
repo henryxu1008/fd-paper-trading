@@ -150,3 +150,5 @@
   .funding-records { grid-column: 1; }
   .funding-detail { min-height: auto; }
 }
+.funding-notice:has(.primary) { flex-direction: column; }
+.funding-notice > .primary { align-self: stretch; }

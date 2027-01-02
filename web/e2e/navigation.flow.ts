@@ -69,7 +69,7 @@ test.describe("without an instrument feed", () => {
     await page.route(url => url.pathname === "/api/v1/exchange/markets" && url.searchParams.has("symbol"),
       route => route.fulfill({ status: 503, json: { detail: "No current snapshot" } }));
     await page.goto("/markets");
-    await expect(page).toHaveTitle(/行情 · FD Paper/);
+    await expect(page).toHaveTitle(/行情 · GETKR/);
     const { header, open, search, selected } = searchControls(page, info.project.use.isMobile);
     await open();
     await search.fill("BTC");

@@ -20,7 +20,7 @@ test("guide, limit, replace, cancel and follow the linked orders", async ({ page
   await registerForExchange(page, "/register", crypto.randomUUID());
   const nav = page.getByRole("navigation", { name: "交易快捷操作" });
   await expect(nav).toBeVisible();
-  await expect(page).toHaveTitle(/BTCUSDT · 现货 · FD Paper/);
+  await expect(page).toHaveTitle(/BTCUSDT · 现货 · GETKR/);
   await fits();
   await capture("workspace");
   if (mobile) await nav.getByRole("button", { name: "交易指南" }).click();

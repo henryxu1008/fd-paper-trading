@@ -13,7 +13,7 @@ export function InstallButton({ className = "outline" }: { className?: string })
   const t = useT();
   const [open, setOpen] = useState(false);
   const { prompt, installed } = useInstall();
-  const title = installed ? t("已安装 FD Paper", "FD Paper installed") : t("安装 FD Paper", "Install FD Paper");
+  const title = installed ? t("已安装 GETKR", "GETKR installed") : t("安装 GETKR", "Install GETKR");
 
   async function install() {
     if (!prompt) return;

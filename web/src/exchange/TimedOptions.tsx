@@ -142,7 +142,7 @@ export function TimedOptions({ market, snapshot, wallet, blocked, verifying, ret
         const bps=terms.data.rates[seconds];
         return <button type="button" key={seconds} disabled={busy||bps==null} aria-pressed={expiry===seconds}
           onClick={()=>{setExpiry(seconds);setError("");}}>
-          {w(`seconds${seconds}`)}<b>{bps==null?w("unavailable"):percent(bps)+"%"}</b>
+          {w(`seconds${seconds}`)}<b>{bps==null?t("停用","Off"):percent(bps)+"%"}</b>
         </button>;
       })}
     </div>
